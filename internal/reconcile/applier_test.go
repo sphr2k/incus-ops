@@ -34,18 +34,20 @@ var instanceKey = manifest.Identity{Kind: manifest.InstanceKind, Project: projec
 var volumeKey = manifest.Identity{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: volumeName}
 
 type fixture struct {
-	t              *testing.T
-	mu             sync.Mutex
-	workload       *api.Instance
-	volume         *api.StorageVolume
-	operations     map[string]bool
-	etag           int
-	volumeETag     int
-	changeCount    int
-	rejectUpdate   bool
-	loseResponse   bool
-	inherited      bool
-	beforeMutation func(*http.Request)
+	t               *testing.T
+	mu              sync.Mutex
+	workload        *api.Instance
+	volume          *api.StorageVolume
+	operations      map[string]bool
+	etag            int
+	volumeETag      int
+	changeCount     int
+	rejectUpdate    bool
+	loseResponse    bool
+	inherited       bool
+	projectReads    int
+	failProjectRead int
+	beforeMutation  func(*http.Request)
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +65,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/1.0":
 		reply(w, http.StatusOK, map[string]any{"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances"}})
 	case "/1.0/projects/" + project:
+		f.projectReads++
+		if f.projectReads == f.failProjectRead {
+			replyError(w, http.StatusServiceUnavailable)
+			return
+		}
 		reply(w, http.StatusOK, map[string]any{"name": project, "config": map[string]string{
 			"features.storage.volumes": fmt.Sprint(!f.inherited),
 		}})
@@ -416,4 +423,44 @@ func TestMutationGuardCanRevokeAfterIntentIsPrepared(t *testing.T) {
 			t.Fatalf("revoked mutation reached the API: %d", s.changeCount)
 		}
 	})
+}
+
+func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
+	a, f, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	volume := manifest.StorageVolume{Metadata: manifest.Metadata{Project: project, Name: volumeName},
+		Spec: manifest.StorageVolumeSpec{Pool: pool, DeletionPolicy: "Retain",
+			Incus: manifest.StorageVolumeFields{ContentType: "filesystem"}}}
+	testRetry := func(expectedWrites int) {
+		t.Helper()
+		f.change(func(s *fixture) {
+			// The planning read and immediate read succeed. The adapter's
+			// final project check fails before it dispatches the mutation.
+			s.failProjectRead = s.projectReads + 3
+		})
+		if err := a.Volume(ctx, volume, rev); !errors.Is(err, ErrRead) {
+			t.Fatalf("preflight failure returned %v", err)
+		}
+		entry, err := store.Get(ctx, volumeKey)
+		if err != nil || entry.Pending != nil {
+			t.Fatalf("preflight failure left an uncertain intent: %+v, %v", entry, err)
+		}
+		f.change(func(s *fixture) {
+			if s.changeCount != expectedWrites-1 {
+				t.Fatalf("unexpected mutation during failed preflight: %d", s.changeCount)
+			}
+		})
+		if err := a.Volume(ctx, volume, rev); err != nil {
+			t.Fatalf("replan after failed preflight: %v", err)
+		}
+		f.change(func(s *fixture) {
+			if s.changeCount != expectedWrites {
+				t.Fatalf("successful retry did not issue exactly one write: %d", s.changeCount)
+			}
+		})
+	}
+	testRetry(1)
+	description := "updated volume"
+	volume.Spec.Incus.Description = &description
+	testRetry(2)
 }

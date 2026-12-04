@@ -10,7 +10,11 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 )
 
-var ErrUnsafeMutation = errors.New("unsafe Incus mutation parameters")
+var (
+	ErrUnsafeMutation = errors.New("unsafe Incus mutation parameters")
+	// ErrNotDispatched proves that only preflight reads were made.
+	ErrNotDispatched = errors.New("mutation stopped during Incus preflight")
+)
 
 // Writer exposes the operations used by native reconciliation. The observer
 // keeps its read-only Client. There is no delete or rebuild entry point here.
@@ -69,7 +73,7 @@ func (w *Writer) CreateVolume(ctx context.Context, pool string, payload api.Stor
 		return uuid.Nil, ErrUnsafeMutation
 	}
 	if err := w.CheckVolumeProject(ctx); err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
 	}
 	return uuid.Nil, w.server.WithContext(ctx).CreateStoragePoolVolume(pool, payload)
 }
@@ -79,7 +83,7 @@ func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payl
 		return uuid.Nil, ErrUnsafeMutation
 	}
 	if err := w.CheckVolumeProject(ctx); err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
 	}
 	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
 }

@@ -187,9 +187,18 @@ func (a *Applier) execute(ctx context.Context, p plan) error {
 			return uuid.Nil, journal.ErrNotSubmitted
 		}
 		op, err := p.submit(ctx, persisted)
-		if op == uuid.Nil && api.StatusErrorCheck(err, http.StatusPreconditionFailed) {
-			rejection = journal.ErrStale
-			return uuid.Nil, journal.ErrNotSubmitted
+		if op == uuid.Nil {
+			switch {
+			case errors.Is(err, incusapi.ErrNotDispatched):
+				rejection = ErrRead
+			case errors.Is(err, incusapi.ErrUnsafeMutation):
+				rejection = ErrUnsupported
+			case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
+				rejection = journal.ErrStale
+			}
+			if rejection != nil {
+				return uuid.Nil, journal.ErrNotSubmitted
+			}
 		}
 		return op, err
 	})
