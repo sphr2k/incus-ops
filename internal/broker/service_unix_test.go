@@ -27,9 +27,16 @@ func TestBrokerPolicyRevocationReplayAndRestart(t *testing.T) {
 	})
 	first := publish(t, publisher, cfg, 1, a, b)
 	s := openBroker(t, cfg, provider)
+	// Match the permissions left by mkdir with a restrictive umask.
+	if err := os.Mkdir(filepath.Join(cfg.SocketDir, a.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	checkReload(t, s)
 	checkAck(t, s, first, a.ID)
 	checkAck(t, s, first, b.ID)
+	if mode := fileInfo(t, filepath.Join(cfg.SocketDir, a.ID)).Mode().Perm(); mode != 0o750 {
+		t.Fatalf("shared-group traversal mode = %o, want 750", mode)
+	}
 	if code, got := resolveUnix(t, cfg.SocketDir, a.ID); code != http.StatusOK || got.Generation != 1 || got.Env["VALUE"] != "synthetic" {
 		t.Fatal("first binding did not resolve")
 	}
