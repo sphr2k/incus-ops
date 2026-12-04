@@ -1,0 +1,17 @@
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
+task.run_auto_install = false
+
+[tools]
+"aqua:lxc/incus" = "7.7.0"
+doppler = "3.77.1"
+go = "1.27.3"
+
+[tasks.incus]
+description = "Run native Incus CLI with Doppler-backed admin identity"
+run = "./scripts/incus-admin"
+
+[tasks."test:incus-admin"]
+description = "Test the admin client wrapper using synthetic credentials"
+run = "./scripts/test-incus-admin"

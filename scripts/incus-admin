@@ -1,0 +1,59 @@
+#!/bin/sh
+# Use the mise-pinned native client with a dedicated, Doppler-backed identity.
+set +x
+set -eu
+umask 077
+
+config_dir=${INCUS_ADMIN_CONF:-${XDG_CONFIG_HOME:-"$HOME/.config"}/incus-ops/admin}
+case "$config_dir" in
+    /*) ;;
+    *) printf '%s\n' 'INCUS_ADMIN_CONF must be an absolute path.' >&2; exit 2 ;;
+esac
+mkdir -p "$config_dir"
+if [ -L "$config_dir" ] || [ ! -O "$config_dir" ]; then
+    printf '%s\n' 'Refusing an unsafe Incus admin configuration directory.' >&2
+    exit 1
+fi
+chmod 700 "$config_dir"
+stage=$(mktemp -d "$config_dir/.refresh.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# The project and config are resolved by Doppler's local CLI configuration
+# (doppler setup), or by DOPPLER_PROJECT / DOPPLER_CONFIG. Never print values.
+fetch() {
+    doppler secrets get "$1" --plain --raw
+}
+if ! fetch INCUS_ADMIN_CRT > "$stage/client.crt" 2>/dev/null ||
+   ! fetch INCUS_ADMIN_KEY > "$stage/client.key" 2>/dev/null; then
+    printf '%s\n' 'Unable to retrieve Incus admin credentials from Doppler. Check login and project/config.' >&2
+    exit 1
+fi
+if ! openssl x509 -in "$stage/client.crt" -checkend 0 -noout >/dev/null 2>&1 ||
+   ! openssl x509 -in "$stage/client.crt" -pubkey -noout > "$stage/cert.pub" 2>/dev/null ||
+   ! openssl pkey -in "$stage/client.key" -passin pass: -pubout > "$stage/key.pub" 2>/dev/null ||
+   ! cmp -s "$stage/cert.pub" "$stage/key.pub"; then
+    printf '%s\n' 'Incus admin certificate is invalid, expired or does not match the private key.' >&2
+    exit 1
+fi
+chmod 600 "$stage/client.crt" "$stage/client.key"
+# Refuse symlinks and non-regular credential files.
+for name in client.crt client.key; do
+    if [ -L "$config_dir/$name" ] || { [ -e "$config_dir/$name" ] && [ ! -f "$config_dir/$name" ]; }; then
+        printf '%s\n' 'Refusing an unsafe Incus credential path.' >&2
+        exit 1
+    fi
+done
+# Each file is replaced atomically. Concurrent rotation can yield a transient
+# mismatched pair; the TLS client will fail rather than use a different key.
+mv -f "$stage/client.crt" "$config_dir/client.crt"
+mv -f "$stage/client.key" "$config_dir/client.key"
+rm -rf "$stage"
+trap - EXIT INT TERM HUP
+
+export INCUS_CONF="$config_dir"
+# The Doppler token and scope are not needed by the native CLI.
+unset DOPPLER_TOKEN DOPPLER_PROJECT DOPPLER_CONFIG
+exec incus "$@"

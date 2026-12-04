@@ -29,6 +29,8 @@ jobs:
         run: |
           go test ./...
           go test -race ./...
+      - name: Admin client wrapper tests
+        run: scripts/test-incus-admin
       - name: Verify the versioned binary
         env:
           BUILD_VERSION: ${{ github.sha }}
