@@ -124,6 +124,10 @@ type ObservedProfile = typed.Resource[ProfileSpec, profileExtension]
 type ObservedNetwork = typed.Resource[NetworkSpec, networkExtension]
 type Coverage = typed.Resource[CoverageSpec, coverageExtension]
 
+func NewCoverage(report CoverageSpec) *Coverage {
+	return typed.NewResource[CoverageSpec, coverageExtension](report.CoveragePointer(), report)
+}
+
 func instanceItem(key Key, value api.Instance) (resource.Resource, error) {
 	// A recursive list can return an Error placeholder when Incus fails to
 	// render an instance. Its missing fields would make coverage unsafe.

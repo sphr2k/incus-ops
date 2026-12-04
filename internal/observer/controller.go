@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
-	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/lxc/incus/v7/shared/api"
 	"go.uber.org/zap"
 
@@ -306,7 +305,7 @@ func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]
 		} else if reason == "" {
 			report.Reason = "inherited_scope"
 		}
-		if err := publish(ctx, rt, typed.NewResource[CoverageSpec, coverageExtension](scope.CoveragePointer(), report)); err != nil {
+		if err := publish(ctx, rt, NewCoverage(report)); err != nil {
 			return err
 		}
 		coverage[scope] = report

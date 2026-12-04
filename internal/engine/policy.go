@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -125,10 +127,14 @@ type policyResource = typed.Resource[policyStatus, policyExtension]
 
 type policyController struct {
 	store   *journal.Journal
-	native  *incusapi.Writer
+	native  policyInstanceReader
 	volumes *policyVolumes
 	st      state.State
 	epoch   uuid.UUID
+}
+
+type policyInstanceReader interface {
+	GetInstance(context.Context, string) (*api.Instance, string, error)
 }
 
 func (c *policyController) Name() string { return "BrokerPolicyController" }
@@ -170,12 +176,22 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		status.Reason = "policy_journal_unavailable"
 		return status
 	}
+	var awaitingOwnership bool
 	if sourceErr == nil && active.Fresh && active.graph != nil {
-		grants, err := c.grants(ctx, active.graph)
+		var before policy.Snapshot
+		if prepared.Revision.Valid() {
+			before, err = policy.DecodeBundle(prepared.Data)
+			if err != nil {
+				status.Reason = "policy_journal_unavailable"
+				return status
+			}
+		}
+		grants, incomplete, err := c.grants(ctx, active.graph, before.Bundle.Bindings)
 		if err != nil {
 			status.Reason = "policy_ownership_unavailable"
 			return status
 		}
+		awaitingOwnership = incomplete
 		prepared, err = c.store.PreparePolicy(ctx, active.Revision, c.epoch, grants)
 		if err != nil {
 			status.Reason = "policy_prepare_blocked"
@@ -206,43 +222,64 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		}
 	}
 	status.Reason = "policy_acknowledged"
+	if awaitingOwnership {
+		status.Reason = "policy_ownership_unavailable"
+	}
 	return status
 }
 
-func (c *policyController) grants(ctx context.Context, desired *graph) ([]policy.Binding, error) {
+func (c *policyController) grants(ctx context.Context, desired *graph, previous []policy.Binding) ([]policy.Binding, bool, error) {
+	prior := make(map[manifest.Identity]policy.Binding, len(previous))
+	for _, binding := range previous {
+		key := manifest.Identity{Kind: manifest.InstanceKind, Project: binding.Project, Name: binding.Instance}
+		prior[key] = binding
+	}
 	var grants []policy.Binding
+	var incomplete bool
 	for _, n := range desired.nodes {
 		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
 			continue
 		}
 		entry, err := c.store.Get(ctx, n.key)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained {
-			continue
-		}
-		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
-		if api.StatusErrorCheck(err, http.StatusNotFound) {
-			continue
-		}
-		if err != nil || live == nil || !incusapi.ExactETag(etag) || live.Name != n.key.Name ||
-			live.Project != "" && live.Project != n.key.Project {
-			return nil, reconcile.ErrRead
-		}
-		marker, err := journal.ReadMarker(live.Config)
-		if err != nil || marker != entry.Applied.Marker || !reconcile.HeldOCIInstance(live) {
 			continue
 		}
 		env := make(map[string]string, len(n.binding.Spec.Env))
 		for _, ref := range n.binding.Spec.Env {
 			env[ref.Name] = ref.Key
 		}
-		grants = append(grants, policy.Binding{
-			ResourceID: marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env,
-		})
+		grant := policy.Binding{
+			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env,
+		}
+		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+		if err != nil || live == nil || !incusapi.ExactETag(etag) {
+			// A failed read can retain an exact prior grant for this
+			// incarnation. It cannot grant a new mapping, or keep a
+			// different binding that Git removed from the bundle.
+			old := prior[n.key]
+			if old.ResourceID == grant.ResourceID && old.Provider == grant.Provider && maps.Equal(old.Env, grant.Env) {
+				grants = append(grants, grant)
+			}
+			incomplete = true
+			continue
+		}
+		if live.Name != n.key.Name || live.Project != "" && live.Project != n.key.Project {
+			incomplete = true
+			continue
+		}
+		marker, err := journal.ReadMarker(live.Config)
+		if err != nil || marker != entry.Applied.Marker || !reconcile.HeldOCIInstance(live) {
+			continue
+		}
+		grants = append(grants, grant)
 	}
-	return grants, nil
+	return grants, incomplete, nil
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {

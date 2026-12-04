@@ -126,6 +126,10 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
+	q.retainer, err = reconcile.New(w, r.store, q.retainGuard, reconcile.Options{})
+	if err != nil {
+		return err
+	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval}
 	if err := r.engine.RegisterController(o); err != nil {
 		return err

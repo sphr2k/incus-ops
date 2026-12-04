@@ -48,12 +48,13 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
-	st      state.State
-	store   *journal.Journal
-	applier *reconcile.Applier
-	stager  *reconcile.Applier
-	apply   bool
-	project string
+	st       state.State
+	store    *journal.Journal
+	applier  *reconcile.Applier
+	stager   *reconcile.Applier
+	retainer *reconcile.Applier
+	apply    bool
+	project  string
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -168,7 +169,7 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 	}
 	for _, entry := range items {
 		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
-			err := q.applier.Retain(ctx, entry.Key, rev)
+			err := q.retainer.Retain(ctx, entry.Key, rev)
 			return err == nil, err
 		}
 	}
@@ -176,14 +177,26 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 }
 
 func (q *workQueue) guard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	return q.authorize(ctx, key, rev, false)
+	return q.authorize(ctx, key, rev, reconcileResource)
 }
 
 func (q *workQueue) stageGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	return q.authorize(ctx, key, rev, true)
+	return q.authorize(ctx, key, rev, stageInstance)
 }
 
-func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, staging bool) error {
+func (q *workQueue) retainGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	return q.authorize(ctx, key, rev, retainResource)
+}
+
+type admission uint8
+
+const (
+	reconcileResource admission = iota
+	stageInstance
+	retainResource
+)
+
+func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
 	if !q.apply {
 		return errPaused
 	}
@@ -195,7 +208,13 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		return reconcile.ErrGuard
 	}
 	n, desired := active.graph.nodes[nativeID(key)]
-	if staging {
+	if intended == retainResource && !desired {
+		return nil
+	}
+	if !desired || intended == retainResource {
+		return reconcile.ErrGuard
+	}
+	if intended == stageInstance {
 		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
 			return errBinding
 		}
@@ -208,10 +227,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return errBinding
 		}
 	}
-	if !desired {
-		return nil
-	}
-	if n.bound && !staging {
+	if n.bound && intended != stageInstance {
 		return errBinding
 	}
 	for _, dep := range n.requires {

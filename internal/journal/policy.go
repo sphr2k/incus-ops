@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -142,13 +143,18 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 				return ErrUnsafe
 			}
 			record, err := j.state.Get(ctx, entryPointer(id))
+			if state.IsNotFoundError(err) {
+				continue
+			}
 			if err != nil {
-				return ErrOwnership
+				return ErrUnavailable
 			}
 			entry := record.(*entryResource).TypedSpec().Entry
 			if entry == nil || entry.Key != key || entry.Pending != nil || entry.Applied == nil ||
 				entry.Applied.Marker.Resource != grant.ResourceID || entry.Applied.Retained {
-				return ErrOwnership
+				// Native authority changed since the caller observed it.
+				// Drop this grant without delaying independent revocations.
+				continue
 			}
 			existing := prior[key]
 			if existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider && maps.Equal(existing.Env, grant.Env) {
