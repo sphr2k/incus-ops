@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -24,23 +25,45 @@ spec: {pool: local}
 // A real Git repository served over HTTPS makes polling, ref resolution and
 // authentication observable without credentials or network dependencies.
 type gitFixture struct {
-	t      *testing.T
-	repo   string
-	config Config
-	token  string
-	stall  atomic.Bool
+	t          *testing.T
+	repo       string
+	config     Config
+	token      string
+	stall      atomic.Bool
+	redirect   atomic.Bool
+	redirected atomic.Int32
 }
 
 func newGitFixture(t *testing.T) *gitFixture {
 	t.Helper()
 	fixture := &gitFixture{t: t, repo: t.TempDir(), token: "SYNTHETIC_GIT_TOKEN"}
 	fixture.git("init", "--initial-branch=main", "--object-format=sha1")
+	fixture.git("config", "uploadpack.allowReachableSHA1InWant", "true")
 	fixture.commit("manifests/data.yaml", volume)
 
-	disk := http.FileServer(http.Dir(filepath.Join(fixture.repo, ".git")))
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &cgi.Handler{
+		Path: gitPath,
+		Args: []string{"http-backend"},
+		Env: []string{
+			"GIT_PROJECT_ROOT=" + fixture.repo,
+			"GIT_HTTP_EXPORT_ALL=1",
+			"GIT_CONFIG_GLOBAL=" + os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"PATH=" + os.Getenv("PATH"),
+		},
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fixture.stall.Load() {
 			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == "/unexpected" {
+			fixture.redirected.Add(1)
+			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
 		user, password, ok := r.BasicAuth()
@@ -49,7 +72,11 @@ func newGitFixture(t *testing.T) *gitFixture {
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
 			return
 		}
-		disk.ServeHTTP(w, r)
+		if fixture.redirect.Load() {
+			http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
+			return
+		}
+		backend.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 
@@ -59,7 +86,7 @@ func newGitFixture(t *testing.T) *gitFixture {
 		t.Fatal(err)
 	}
 	fixture.config = Config{
-		URL:       server.URL + "/",
+		URL:       server.URL + "/.git",
 		Ref:       "refs/heads/main",
 		Path:      "manifests",
 		Project:   "example",
@@ -98,7 +125,6 @@ func (fixture *gitFixture) commit(path, content string) string {
 	}
 	fixture.git("add", "--", path)
 	fixture.git("commit", "-m", "update "+path)
-	fixture.git("update-server-info")
 	return fixture.git("rev-parse", "HEAD")
 }
 
@@ -170,7 +196,6 @@ func TestPollVerifiedSnapshots(t *testing.T) {
 	}
 
 	fixture.git("reset", "--hard", firstRevision)
-	fixture.git("update-server-info")
 	regressed, err := source.Poll(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "does not descend") || regressed.Fresh ||
 		regressed.Snapshot.Revision != next || regressed.FetchedRevision != firstRevision {
@@ -194,6 +219,28 @@ func TestPollCancellationAndRetry(t *testing.T) {
 	retry, err := source.Poll(t.Context())
 	if err != nil || !retry.Fresh || !retry.Changed {
 		t.Fatalf("retry after cancellation: %+v, %v", retry, err)
+	}
+}
+
+func TestPollUsesVerifiedHTTPSWithoutGitOnPath(t *testing.T) {
+	fixture := newGitFixture(t)
+	t.Setenv("PATH", t.TempDir())
+	source := fixture.source()
+	accepted, err := source.Poll(t.Context())
+	if err != nil || !accepted.Fresh {
+		t.Fatalf("fetch without Git on PATH: %v", err)
+	}
+
+	fixture.redirect.Store(true)
+	got, err := source.Poll(t.Context())
+	if err == nil || got.Fresh || got.Snapshot.Revision != accepted.Snapshot.Revision || fixture.redirected.Load() != 0 {
+		t.Fatal("Git source followed an HTTPS redirect or discarded its prior snapshot")
+	}
+
+	fixture.redirect.Store(false)
+	fixture.config.CAFile = ""
+	if got, err := fixture.source().Poll(t.Context()); err == nil || got.Fresh {
+		t.Fatal("Git source accepted a server signed by an untrusted CA")
 	}
 }
 
@@ -233,7 +280,6 @@ func TestPollRejectsUnsafeTreeAndEmptySnapshot(t *testing.T) {
 			fixture.git("reset", "--hard", accepted.Snapshot.Revision)
 			test.mutate()
 			fixture.git("commit", "-m", test.name)
-			fixture.git("update-server-info")
 			got, err := source.Poll(t.Context())
 			if err == nil || !strings.Contains(err.Error(), test.wantError) || got.Fresh ||
 				got.Snapshot.Revision != accepted.Snapshot.Revision {
@@ -285,7 +331,6 @@ func TestPollAllowsConfiguredHistoryRewrite(t *testing.T) {
 	}
 
 	fixture.git("reset", "--hard", first)
-	fixture.git("update-server-info")
 	if result, err := source.Poll(t.Context()); err != nil || !result.Changed || result.Snapshot.Revision != first {
 		t.Fatalf("opt-in history rewrite: %+v, %v", result, err)
 	}
@@ -316,7 +361,6 @@ func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 	})
 	t.Run("rewind cannot activate an unverified snapshot", func(t *testing.T) {
 		fixture.git("reset", "--hard", first)
-		fixture.git("update-server-info")
 		result, err := fixture.source().Poll(t.Context())
 		if err == nil || result.Fresh || result.Snapshot.Revision != "" || result.FetchedRevision != first {
 			t.Fatalf("rewind accepted after restart: %+v, %v", result, err)

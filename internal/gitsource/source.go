@@ -9,12 +9,12 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
@@ -58,13 +58,11 @@ type Result struct {
 	Changed         bool
 }
 
-// Source owns a private bare repository and serializes access to it. Close it
-// when the source configuration is replaced or the reconciler stops.
+// Source serializes fetches and holds the last accepted snapshot in memory.
 type Source struct {
 	gate       chan struct{}
 	config     Config
-	dir        string
-	git        string
+	closed     bool
 	snapshot   Snapshot
 	verifiedAt time.Time
 }
@@ -73,25 +71,13 @@ func New(ctx context.Context, config Config) (*Source, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		return nil, errors.New("source requires an installed Git executable")
-	}
-	dir, err := os.MkdirTemp("", "incus-ops-git-")
-	if err != nil {
-		return nil, errors.New("unable to create private Git source directory")
-	}
 	if config.Timeout == 0 {
 		config.Timeout = defaultTimeout
 	}
-	source := &Source{gate: make(chan struct{}, 1), config: config, dir: dir, git: git}
-	ctx, cancel := context.WithTimeout(ctx, config.Timeout)
-	defer cancel()
-	if err := source.initialize(ctx); err != nil {
-		_ = source.Close()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return source, nil
+	return &Source{gate: make(chan struct{}, 1), config: config}, nil
 }
 
 func (config Config) validate() error {
@@ -101,9 +87,13 @@ func (config Config) validate() error {
 		strings.Contains(config.URL, "#") {
 		return errors.New("source requires an HTTPS repository URL without credentials, query or fragment")
 	}
-	if !strings.HasPrefix(config.Ref, "refs/heads/") &&
-		!strings.HasPrefix(config.Ref, "refs/tags/") && !objectID.MatchString(config.Ref) {
-		return errors.New("source requires a full branch ref, tag ref or commit ID")
+	if !objectID.MatchString(config.Ref) {
+		if !strings.HasPrefix(config.Ref, "refs/heads/") && !strings.HasPrefix(config.Ref, "refs/tags/") {
+			return errors.New("source requires a full branch ref, tag ref or commit ID")
+		}
+		if plumbing.ReferenceName(config.Ref).Validate() != nil {
+			return errors.New("invalid Git ref")
+		}
 	}
 	if config.AcceptedRevision != "" && !objectID.MatchString(config.AcceptedRevision) {
 		return errors.New("accepted revision must be a SHA-1 commit ID")
@@ -160,13 +150,14 @@ func (source *Source) Poll(ctx context.Context) (Result, error) {
 }
 
 func (source *Source) poll(ctx context.Context) (string, [][]byte, error) {
-	if source.dir == "" {
+	if source.closed {
 		return "", nil, errors.New("source is closed")
 	}
-	revision, err := source.fetch(ctx)
+	fetched, err := source.fetch(ctx)
 	if err != nil {
 		return "", nil, err
 	}
+	revision := fetched.revision
 	if revision == source.snapshot.Revision {
 		return revision, nil, nil
 	}
@@ -174,17 +165,18 @@ func (source *Source) poll(ctx context.Context) (string, [][]byte, error) {
 	if previous == "" {
 		previous = source.config.AcceptedRevision
 	}
-	if previous != "" && previous != revision && !source.config.AllowNonFastForward {
-		ancestor, err := source.isAncestor(ctx, previous, revision)
-		if err != nil {
-			return revision, nil, err
-		}
-		if !ancestor {
-			return revision, nil, errors.New("fetched revision does not descend from the last verified revision")
-		}
+	if source.config.AllowNonFastForward {
+		previous = ""
+	}
+	ancestor, err := fetched.verifyHistory(ctx, previous)
+	if err != nil {
+		return revision, nil, err
+	}
+	if !ancestor {
+		return revision, nil, errors.New("fetched revision does not descend from the last verified revision")
 	}
 
-	files, err := source.readTree(ctx, revision)
+	files, err := fetched.readTree(ctx, source.config.Path)
 	if err != nil {
 		return revision, nil, err
 	}
@@ -205,12 +197,6 @@ func decode(project string, files [][]byte) (manifest.Set, error) {
 func (source *Source) Close() error {
 	source.gate <- struct{}{}
 	defer func() { <-source.gate }()
-	if source.dir == "" {
-		return nil
-	}
-	if err := os.RemoveAll(source.dir); err != nil {
-		return errors.New("unable to remove private Git source directory")
-	}
-	source.dir = ""
+	source.closed = true
 	return nil
 }

@@ -54,7 +54,7 @@ internal/telemetry/        structured redacted status
 internal/testkit/          fake Incus, fake provider, fixture repo
 ```
 
-Go-Modulversionen pinnen: Incus Client und API aus demselben Modulrelease; COSI Runtime und YAML-Parser; go-git nur wenn Auth/host-key handling und resource limits passen, sonst Git executable im Reconciler-Image (kein Host-Git). OCI Metadaten bevorzugt über native Incus-Erzeugung und danach gelesene Konfiguration, Registry-Client nur falls nötig. Keine Versionsnummer erfinden: Capability-Matrix gegen konkretes IncusOS-Release vor Implementierungsfreeze; mindestens gepatchtes Release mit Volume-Subpaths und OCI Overrides. Der bisherige `/v6` Import ist ein historischer Verweis, Go-Modulpfad der gewählten Hauptversion prüfen.
+Go-Modulversionen pinnen: Incus Client und API aus demselben Modulrelease, COSI Runtime, go-git und YAML-Parser. Der Reconciler nutzt go-git im selben Binary für authentifizierte, ressourcenbegrenzte HTTPS-Fetches. OCI Metadaten bevorzugt über native Incus-Erzeugung und danach gelesene Konfiguration, Registry-Client nur falls nötig. Keine Versionsnummer erfinden: Capability-Matrix gegen konkretes IncusOS-Release vor Implementierungsfreeze; mindestens gepatchtes Release mit Volume-Subpaths und OCI Overrides. Der bisherige `/v6` Import ist ein historischer Verweis, Go-Modulpfad der gewählten Hauptversion prüfen.
 
 ## 5. Persistenz und Autorität
 

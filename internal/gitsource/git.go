@@ -1,206 +1,275 @@
 package gitsource
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
-	"path"
-	"slices"
 	"strings"
-	"time"
 
-	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp/capability"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp/sideband"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v5/storage/memory"
 )
 
 const (
-	maxTreeBytes = 2 << 20
-	fetchedRef   = "refs/incus-ops/fetched"
+	maxAdvertisementBytes = 2 << 20
+	maxPackResponseBytes  = 32 << 20
 )
 
-func (source *Source) initialize(ctx context.Context) error {
-	if _, err := source.run(ctx, nil, 4096, "init", "--bare", "--object-format=sha1", "--template="); err != nil {
-		return commandError("unable to initialize private Git repository", err)
-	}
-	if !objectID.MatchString(source.config.Ref) {
-		if _, err := source.run(ctx, nil, 0, "check-ref-format", source.config.Ref); err != nil {
-			return commandError("invalid Git ref", err)
-		}
-	}
-	return nil
+var errGitResponseLimit = errors.New("received Git HTTP response exceeds size limit")
+
+type fetchedRevision struct {
+	revision string
+	commit   *object.Commit
+	store    *memory.Storage
 }
 
-func (source *Source) fetch(ctx context.Context) (string, error) {
-	var env []string
+func (source *Source) fetch(ctx context.Context) (fetchedRevision, error) {
+	var result fetchedRevision
+	var auth transport.AuthMethod
 	if source.config.TokenFile != "" {
 		token, err := readToken(source.config.TokenFile)
 		if err != nil {
-			return "", err
+			return result, err
 		}
-		header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0="+header)
+		auth = &githttp.BasicAuth{Username: "x-access-token", Password: token}
 	}
 
-	if _, err := source.run(ctx, env, 0,
-		"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--",
-		source.config.URL, "+"+source.config.Ref+":"+fetchedRef,
-	); err != nil {
-		return "", commandError("Git fetch failed; check repository access and ref", err)
-	}
-	output, err := source.run(ctx, nil, 128, "rev-parse", "--verify", fetchedRef+"^{commit}")
+	roots, err := readRoots(source.config.CAFile)
 	if err != nil {
-		return "", commandError("fetched Git ref does not resolve to a commit", err)
+		return result, err
 	}
-	revision := strings.TrimSpace(string(output))
-	if !objectID.MatchString(revision) ||
-		(objectID.MatchString(source.config.Ref) && revision != source.config.Ref) {
-		return "", errors.New("fetched commit does not match the requested revision")
+	httpTransport := &http.Transport{
+		TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2:      true,
+		MaxResponseHeaderBytes: 64 << 10,
 	}
-	return revision, nil
+	defer httpTransport.CloseIdleConnections()
+	client := githttp.NewClientWithOptions(&http.Client{Transport: gitHTTP{httpTransport}},
+		&githttp.ClientOptions{RedirectPolicy: githttp.NoFollowRedirects})
+
+	canonical, err := url.Parse(source.config.URL)
+	if err != nil {
+		return result, errors.New("invalid Git repository URL")
+	}
+	endpoint, err := transport.NewEndpoint(source.config.URL)
+	if err != nil {
+		return result, errors.New("invalid Git repository URL")
+	}
+	endpoint.Path = canonical.EscapedPath()
+	session, err := client.NewUploadPackSession(endpoint, auth)
+	if err != nil {
+		return result, gitError(ctx, "unable to open Git HTTPS session")
+	}
+	defer func() { _ = session.Close() }()
+
+	refs, err := session.AdvertisedReferencesContext(ctx)
+	if err != nil {
+		return result, gitError(ctx, "Git fetch failed; check repository access and ref")
+	}
+	hash, pinned := refs.References[source.config.Ref], objectID.MatchString(source.config.Ref)
+	if pinned {
+		hash = plumbing.NewHash(source.config.Ref)
+	}
+	if hash.IsZero() {
+		return result, errors.New("requested Git ref was not advertised")
+	}
+	if !pinned && hash.String() == source.snapshot.Revision {
+		return fetchedRevision{revision: source.snapshot.Revision}, nil
+	}
+
+	pack, err := requestPack(ctx, session, refs, hash)
+	if err != nil {
+		return result, err
+	}
+	result.store, err = parsePack(ctx, pack)
+	if err != nil {
+		return fetchedRevision{}, gitError(ctx, "invalid Git pack or Git pack exceeds resource limits")
+	}
+	result.commit, err = peelCommit(result.store, hash)
+	if err != nil || pinned && result.commit.Hash != hash {
+		return fetchedRevision{}, errors.New("fetched Git ref does not resolve to the requested commit")
+	}
+	result.revision = result.commit.Hash.String()
+	return result, nil
 }
 
-func readToken(name string) (string, error) {
+func requestPack(ctx context.Context, session transport.UploadPackSession, refs *packp.AdvRefs, hash plumbing.Hash) ([]byte, error) {
+	request := packp.NewUploadPackRequestFromCapabilities(refs.Capabilities)
+	request.Capabilities.Delete(capability.ThinPack)
+	request.Wants = append(request.Wants, hash)
+	response, err := session.UploadPack(ctx, request)
+	if err != nil {
+		return nil, gitError(ctx, "Git fetch failed; check repository access and ref")
+	}
+	defer func() { _ = response.Close() }()
+
+	var data io.Reader = response
+	switch {
+	case request.Capabilities.Supports(capability.Sideband64k):
+		data = sideband.NewDemuxer(sideband.Sideband64k, response)
+	case request.Capabilities.Supports(capability.Sideband):
+		data = sideband.NewDemuxer(sideband.Sideband, response)
+	}
+	pack, err := io.ReadAll(io.LimitReader(data, maxPackResponseBytes+1))
+	if err != nil || len(pack) > maxPackResponseBytes {
+		return nil, gitError(ctx, "unable to read Git pack within size limit")
+	}
+	return pack, nil
+}
+
+func peelCommit(store *memory.Storage, hash plumbing.Hash) (*object.Commit, error) {
+	for range 32 {
+		entry, err := object.GetObject(store, hash)
+		if err != nil {
+			return nil, err
+		}
+		switch entry := entry.(type) {
+		case *object.Commit:
+			return entry, nil
+		case *object.Tag:
+			hash = entry.Target
+		default:
+			return nil, errors.New("not a commit or tag")
+		}
+	}
+	return nil, errors.New("too many nested Git tags")
+}
+
+func (revision fetchedRevision) verifyHistory(ctx context.Context, previous string) (bool, error) {
+	wanted := plumbing.NewHash(previous)
+	found := previous == ""
+	pending := []plumbing.Hash{revision.commit.Hash}
+	seen := map[plumbing.Hash]bool{revision.commit.Hash: true}
+	for len(pending) > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		hash := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		commit, err := object.GetCommit(revision.store, hash)
+		if err != nil {
+			return false, errors.New("unable to verify complete Git history")
+		}
+		if _, err := revision.store.EncodedObject(plumbing.TreeObject, commit.TreeHash); err != nil {
+			return false, errors.New("unable to verify complete Git history")
+		}
+		if hash == wanted {
+			found = true
+		}
+		for _, parent := range commit.ParentHashes {
+			if !seen[parent] {
+				if len(seen) == maxPackObjects {
+					return false, errors.New("repository history exceeds Git object limit")
+				}
+				seen[parent] = true
+				pending = append(pending, parent)
+			}
+		}
+	}
+	return found, nil
+}
+
+func readConfigFile(name string, limit int64, purpose string) ([]byte, error) {
 	info, err := os.Stat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("token file for Git must be a readable regular file")
+		return nil, fmt.Errorf("%s must be a readable regular file", purpose)
 	}
 	file, err := os.Open(name)
 	if err != nil {
-		return "", errors.New("unable to open Git token file")
+		return nil, fmt.Errorf("unable to open %s", purpose)
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, 4097))
-	if err != nil || len(data) > 4096 {
-		return "", errors.New("unable to read Git token file within size limit")
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, fmt.Errorf("unable to read %s within size limit", purpose)
+	}
+	return data, nil
+}
+
+func readToken(name string) (string, error) {
+	data, err := readConfigFile(name, 4096, "Git token file")
+	if err != nil {
+		return "", err
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r < '!' || r > '~' }) {
-		return "", errors.New("token file for Git must contain one token")
+		return "", errors.New("source token file must contain one token")
 	}
 	return token, nil
 }
 
-func (source *Source) isAncestor(ctx context.Context, older, newer string) (bool, error) {
-	_, err := source.run(ctx, nil, 0, "merge-base", "--is-ancestor", older, newer)
-	if err == nil {
-		return true, nil
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return false, nil
-	}
-	return false, commandError("unable to verify Git history", err)
-}
-
-func (source *Source) readTree(ctx context.Context, revision string) ([][]byte, error) {
-	tree := revision + "^{tree}"
-	if source.config.Path != "." {
-		tree = revision + ":" + source.config.Path
-	}
-
-	output, err := source.run(ctx, nil, maxTreeBytes, "ls-tree", "-r", "-z", "--full-tree", tree)
-	if err != nil {
-		return nil, commandError("unable to read Git manifest tree within size limit", err)
-	}
-	if len(output) == 0 {
+func readRoots(name string) (*x509.CertPool, error) {
+	if name == "" {
 		return nil, nil
 	}
-	if output[len(output)-1] != 0 {
-		return nil, errors.New("invalid Git tree listing")
-	}
-	type blob struct {
-		name, id string
-	}
-	blobs := make([]blob, 0)
-	for entry := range strings.SplitSeq(strings.TrimSuffix(string(output), "\x00"), "\x00") {
-		line, name, ok := strings.Cut(entry, "\t")
-		fields := strings.Fields(line)
-		if !ok || len(fields) != 3 || !objectID.MatchString(fields[2]) {
-			return nil, errors.New("invalid Git tree entry")
-		}
-		switch fields[0] {
-		case "100644", "100755":
-			if fields[1] != "blob" {
-				return nil, errors.New("expected a regular Git blob")
-			}
-		default:
-			return nil, errors.New("manifest tree may only contain regular files and directories")
-		}
-		switch path.Ext(name) {
-		case ".yaml", ".yml", ".json":
-			blobs = append(blobs, blob{name: name, id: fields[2]})
-			if len(blobs) > 128 {
-				return nil, errors.New("manifest tree exceeds 128 files")
-			}
-		}
-	}
-	slices.SortFunc(blobs, func(a, b blob) int { return strings.Compare(a.name, b.name) })
-	files := make([][]byte, 0, len(blobs))
-	remaining := manifest.MaxInputBytes
-	for _, entry := range blobs {
-		data, err := source.run(ctx, nil, remaining, "cat-file", "blob", entry.id)
-		if err != nil {
-			return nil, commandError("unable to read Git manifest files within size limit", err)
-		}
-		remaining -= len(data)
-		files = append(files, data)
-	}
-	return files, nil
-}
-
-type limitedBuffer struct {
-	data  bytes.Buffer
-	limit int
-}
-
-func (buffer *limitedBuffer) Write(data []byte) (int, error) {
-	if len(data) > buffer.limit-buffer.data.Len() {
-		return 0, errors.New("output from Git exceeds limit")
-	}
-	return buffer.data.Write(data)
-}
-
-func (source *Source) run(ctx context.Context, extraEnv []string, limit int, args ...string) ([]byte, error) {
-	options := []string{
-		"-c", "core.hooksPath=" + os.DevNull,
-		"-c", "protocol.allow=never",
-		"-c", "protocol.https.allow=always",
-		"-c", "http.followRedirects=false",
-		"-c", "fetch.fsckObjects=true",
-	}
-	if source.config.CAFile != "" {
-		options = append(options, "-c", "http.sslCAInfo="+source.config.CAFile)
-	}
-	cmd := exec.CommandContext(ctx, source.git, append(options, args...)...)
-	cancelProcessGroup(cmd)
-	cmd.Dir = source.dir
-	cmd.Env = append([]string{
-		"PATH=" + os.Getenv("PATH"),
-		"LC_ALL=C",
-		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_REPLACE_OBJECTS=1",
-	}, extraEnv...)
-	output := &limitedBuffer{limit: limit}
-	cmd.Stdout = output
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	data, err := readConfigFile(name, 1<<20, "Git CA file")
+	if err != nil {
 		return nil, err
 	}
-	return output.data.Bytes(), nil
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(data) {
+		return nil, errors.New("configured Git CA file contains no valid certificates")
+	}
+	return roots, nil
 }
 
-// Git diagnostics can contain URLs, credentials or content from the remote.
-func commandError(message string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+// Only our HTTPS transport can carry credentials, and every response body is bounded
+// before it reaches go-git's reference, packet or error decoders.
+type gitHTTP struct{ *http.Transport }
+
+func (t gitHTTP) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Scheme != "https" {
+		return nil, errors.New("only HTTPS is permitted for Git requests")
+	}
+	response, err := t.Transport.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	limit := int64(maxAdvertisementBytes)
+	if request.Method == http.MethodPost && response.StatusCode == http.StatusOK {
+		limit = maxPackResponseBytes
+	}
+	if response.ContentLength > limit {
+		_ = response.Body.Close()
+		return nil, errGitResponseLimit
+	}
+	response.Body = &boundedBody{body: response.Body, limit: limit + 1}
+	return response, nil
+}
+
+type boundedBody struct {
+	body  io.ReadCloser
+	limit int64
+}
+
+func (body *boundedBody) Read(buf []byte) (int, error) {
+	if body.limit <= 0 {
+		return 0, errGitResponseLimit
+	}
+	n, err := body.body.Read(buf[:min(int64(len(buf)), body.limit)])
+	body.limit -= int64(n)
+	if body.limit == 0 {
+		return n - 1, errGitResponseLimit
+	}
+	return n, err
+}
+
+func (body *boundedBody) Close() error { return body.body.Close() }
+
+func gitError(ctx context.Context, message string) error {
+	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s: %w", message, err)
 	}
 	return errors.New(message)
