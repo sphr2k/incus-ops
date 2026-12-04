@@ -224,6 +224,7 @@ func TestPollCancellationAndRetry(t *testing.T) {
 
 func TestPollUsesVerifiedHTTPSWithoutGitOnPath(t *testing.T) {
 	fixture := newGitFixture(t)
+	fixture.config.URL += "/"
 	t.Setenv("PATH", t.TempDir())
 	source := fixture.source()
 	accepted, err := source.Poll(t.Context())

@@ -67,7 +67,7 @@ func (source *Source) fetch(ctx context.Context) (fetchedRevision, error) {
 	if err != nil {
 		return result, errors.New("invalid Git repository URL")
 	}
-	endpoint.Path = canonical.EscapedPath()
+	endpoint.Path = strings.TrimRight(canonical.EscapedPath(), "/")
 	session, err := client.NewUploadPackSession(endpoint, auth)
 	if err != nil {
 		return result, gitError(ctx, "unable to open Git HTTPS session")
