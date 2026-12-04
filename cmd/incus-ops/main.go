@@ -43,6 +43,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "reconcile", "broker", "init":
 		role := args[0]
+		if role == "broker" && len(args) > 1 && args[1] == "run" {
+			return runBroker(args[2:], stdout, stderr)
+		}
 		if role == "reconcile" && len(args) > 1 {
 			switch args[1] {
 			case "validate":
@@ -52,6 +55,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if len(args) == 1 {
+			if role == "broker" {
+				_, _ = fmt.Fprintln(stderr, "Usage: incus-ops broker run [options]")
+				return 2
+			}
 			_, _ = fmt.Fprintf(stderr, "incus-ops %s: role is not implemented yet\n", role)
 			return 1
 		}
@@ -59,6 +66,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			switch args[1] {
 			case "-h", "--help":
 				_, _ = fmt.Fprintf(stdout, "Usage: incus-ops %s\n", role)
+				if role == "broker" {
+					_, _ = fmt.Fprintln(stdout, "       incus-ops broker run [options]")
+					return 0
+				}
 				if role == "reconcile" {
 					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
 					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")

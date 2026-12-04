@@ -8,11 +8,12 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const (
@@ -25,8 +26,6 @@ const (
 	bindingRefill      = 2 * time.Second
 	brokerRefill       = time.Second
 )
-
-var bindingID = regexp.MustCompile(`^b-[a-f0-9]{32}$`)
 
 // Resolution is the versioned workload response. Keys are environment names.
 type Resolution struct {
@@ -69,17 +68,10 @@ type Binding struct {
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
 func (r *Resolver) Bind(id string, generation uint64, env map[string]string) (*Binding, error) {
-	if !bindingID.MatchString(id) || generation == 0 || len(env) == 0 || len(env) > maxSelectionBytes {
+	if !policy.ValidBindingID(id) || generation == 0 {
 		return nil, errors.New("invalid listener binding")
 	}
-	keys := make([]string, 0, len(env))
-	for name, key := range env {
-		if !identifier.MatchString(name) || name == "PATH" || strings.HasPrefix(name, "LD_") {
-			return nil, errors.New("invalid environment name")
-		}
-		keys = append(keys, key)
-	}
-	keys, err := secretSelection(keys)
+	keys, err := bindingKeys(env)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +81,26 @@ func (r *Resolver) Bind(id string, generation uint64, env map[string]string) (*B
 		slots: make(chan struct{}, maxBindingRequests), lifetime: lifetime, cancel: cancel,
 		budget: newRequestBudget(maxBindingRequests, bindingRefill),
 	}, nil
+}
+
+func bindingKeys(env map[string]string) ([]string, error) {
+	if len(env) == 0 || len(env) > maxSelectionBytes {
+		return nil, errors.New("invalid listener environment")
+	}
+	keys := make([]string, 0, len(env))
+	for name, key := range env {
+		if !policy.ValidEnvName(name) {
+			return nil, errors.New("invalid environment name")
+		}
+		keys = append(keys, key)
+	}
+	return secretSelection(keys)
+}
+
+func (b *Binding) setGeneration(generation uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.generation = generation
 }
 
 // Revoke cancels in-flight fetches and waits for any response already writing.
@@ -160,15 +172,15 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), resolveTimeout)
+	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
-	stop := context.AfterFunc(b.lifetime, cancel)
+	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
 	if b.lifetime.Err() != nil {
 		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
 		return
 	}
-	body, err := b.resolve(ctx)
+	env, err := b.resolve(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -183,6 +195,11 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeFailure(w, http.StatusServiceUnavailable, "PROVIDER_UNAVAILABLE")
 	default:
+		body, err := json.Marshal(Resolution{Version: policy.Version, BindingID: b.id, Generation: b.generation, Env: env})
+		if err != nil || len(body) > maxResponseBytes {
+			writeFailure(w, http.StatusServiceUnavailable, "PROVIDER_UNAVAILABLE")
+			return
+		}
 		_, _ = w.Write(body)
 	}
 }
@@ -210,7 +227,7 @@ func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
-func (b *Binding) resolve(ctx context.Context) ([]byte, error) {
+func (b *Binding) resolve(ctx context.Context) (map[string]string, error) {
 	values, err := b.resolver.provider.Resolve(ctx, b.keys)
 	if err != nil {
 		return nil, err
@@ -228,11 +245,7 @@ func (b *Binding) resolve(ctx context.Context) ([]byte, error) {
 		}
 		env[name] = value
 	}
-	body, err := json.Marshal(Resolution{Version: 1, BindingID: b.id, Generation: b.generation, Env: env})
-	if err != nil || len(body) > maxResponseBytes {
-		return nil, ErrProviderResponse
-	}
-	return body, nil
+	return env, nil
 }
 
 func acquire(slots chan struct{}) bool {

@@ -29,7 +29,12 @@ func TestRun(t *testing.T) {
 func TestRoles(t *testing.T) {
 	for _, role := range []string{"reconcile", "broker", "init"} {
 		t.Run(role, func(t *testing.T) {
-			checkRun(t, []string{role}, 1, "role is not implemented")
+			if role == "broker" {
+				checkRun(t, []string{role}, 2, "Usage: incus-ops broker run")
+				checkRun(t, []string{role, "run"}, 2, "broker requires absolute paths")
+			} else {
+				checkRun(t, []string{role}, 1, "role is not implemented")
+			}
 			checkRun(t, []string{role, "--version"}, 0, "dev\n")
 			checkRun(t, []string{role, "--help"}, 0, "Usage: incus-ops "+role)
 			checkRun(t, []string{role, "--help", "extra"}, 2, "unexpected argument")

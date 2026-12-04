@@ -1,3 +1,5 @@
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/lxc/incus/v7 v7.7.0 h1:FjvlodAMPjzssDtmie8xWa/8quqgfVpPbTPbV+ekR00=
 github.com/lxc/incus/v7 v7.7.0/go.mod h1:ZgUwc6VU6yRiqRT+VBQhPQ0MaRJOrvIeG23Jo0RhPVY=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
