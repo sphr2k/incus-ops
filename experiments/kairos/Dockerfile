@@ -14,7 +14,7 @@ RUN set -eux; \
     gpg --batch --show-keys --with-colons /etc/apt/keyrings/zabbly.asc | grep -Fx 'fpr:::::::::4EFC590696CB15B87C73A3AD82CC8797C838DCFD:'; \
     printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/zabbly.asc] https://pkgs.zabbly.com/incus/stable trixie main' > /etc/apt/sources.list.d/zabbly-incus.list; \
     apt-get update; \
-    apt-get install -y "incus=$INCUS_VERSION" "incus-base=$INCUS_VERSION" "incus-client=$INCUS_VERSION"; \
+    apt-get install -y "incus=$INCUS_VERSION" "incus-base=$INCUS_VERSION" "incus-client=$INCUS_VERSION" "incus-ui-canonical=$INCUS_VERSION"; \
     install -d -m 0755 /var/lib/incus; \
     systemctl enable incus.socket; \
     incus --version; \
