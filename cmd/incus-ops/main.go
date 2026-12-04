@@ -49,6 +49,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return validateManifests(args[2:], stdout, stderr)
 			case "validate-git":
 				return validateGit(args[2:], stdout, stderr)
+			case "observe":
+				return observeIncus(args[2:], stdout, stderr)
 			}
 		}
 		if len(args) == 1 {
@@ -62,6 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				if role == "reconcile" {
 					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
 					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile observe -help")
 				}
 				_, _ = fmt.Fprintln(stdout, "\nRuntime reconciliation and secret handling are still under development.")
 				return 0

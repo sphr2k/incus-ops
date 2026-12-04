@@ -1,6 +1,6 @@
 # incus-ops
 
-Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Design stage; no implementation or supported release yet.**
+Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Under development.**
 
 One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix sockets), `init` (startup injection and exec). Native Incus resource types with versioned Kubernetes-style YAML envelopes; no Kubernetes, Compose dependency, host modifications, or external database.
 
@@ -37,6 +37,16 @@ Verify the server fingerprint when adding a remote. The helper fetches only `INC
 For fully direct argument forwarding, including arguments that mise itself might interpret, use `mise exec -- ./scripts/incus-admin ...`. The unwrapped client remains available through `mise exec -- incus ...` without fetching credentials.
 
 Test the wrapper without real credentials using `mise run test:incus-admin`.
+
+## Read-only observer
+
+`reconcile observe` starts the COSI observer and streams coverage changes as JSON. Use a project-restricted client certificate and the independently verified server certificate.
+
+```sh
+mise exec -- go run ./cmd/incus-ops reconcile observe \
+  -endpoint https://INCUS_HOST:8443 -project PROJECT -pool POOL \
+  -server-cert server.crt -client-cert client.crt -client-key client.key
+```
 
 ## CI
 

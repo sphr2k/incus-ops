@@ -63,7 +63,12 @@ func forwardEvents(ctx context.Context, listener *incus.EventListener, native <-
 				// Detach under the client's listener lock before reading its
 				// final error. The socket reader can no longer update it.
 				listener.Disconnect()
-				return listener.Wait()
+				err := listener.Wait()
+				// Incus 7.7 reports its own channel overflow as an untyped error.
+				if err != nil && err.Error() == "Event channel is too far behind" {
+					return ErrEventOverflow
+				}
+				return err
 			}
 			select {
 			case events <- event:
@@ -78,3 +83,6 @@ func (s *Subscription) Wait() error {
 	<-s.done
 	return s.err
 }
+
+// Done closes as soon as the subscription stops, even if Events still has buffered entries.
+func (s *Subscription) Done() <-chan struct{} { return s.done }

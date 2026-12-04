@@ -34,8 +34,10 @@ type Config struct {
 // Client provides concurrent, cancellable reads in one project. Close it once
 // the caller no longer needs it and cancel subscriptions through their contexts.
 type Client struct {
-	server *incus.ProtocolIncus
-	dial   func(context.Context) (*incus.ProtocolIncus, error)
+	server    *incus.ProtocolIncus
+	dial      func(context.Context) (*incus.ProtocolIncus, error)
+	project   string
+	clustered bool
 }
 
 // Connect verifies the pinned server and checks that Incus trusts the client.
@@ -78,7 +80,7 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		server.Disconnect()
 		return nil, errors.New("client identity was not authenticated by Incus")
 	}
-	return &Client{server: server, dial: dial}, nil
+	return &Client{server: server, dial: dial, project: config.Project, clustered: info.Environment.ServerClustered}, nil
 }
 
 type pinnedTransport struct{ base *http.Transport }
@@ -141,6 +143,16 @@ func (c *Client) Close() {
 	c.server.Disconnect()
 }
 
+// Project returns the project attached to every request made by this client.
+func (c *Client) Project() string { return c.project }
+
+func (c *Client) Clustered() bool { return c.clustered }
+
+func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
+	project, _, err := c.server.WithContext(ctx).GetProject(c.project)
+	return project, err
+}
+
 func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
 	return c.server.WithContext(ctx).GetInstances(api.InstanceTypeAny)
 }
@@ -177,6 +189,10 @@ func (c *Client) GetProfile(ctx context.Context, name string) (*api.Profile, str
 
 func (c *Client) ListNetworks(ctx context.Context) ([]api.Network, error) {
 	return c.server.WithContext(ctx).GetNetworks()
+}
+
+func (c *Client) ListNetworkNames(ctx context.Context) ([]string, error) {
+	return c.server.WithContext(ctx).GetNetworkNames()
 }
 
 func (c *Client) GetNetwork(ctx context.Context, name string) (*api.Network, string, error) {
