@@ -11,7 +11,7 @@ flowchart TD
   G[Git repository] -->|pull HTTPS/SSH| R[reconcile / COSI]
   D[Doppler] -->|TLS, scoped token| B[broker]
   R -->|pinned TLS + Incus API| I[Incus daemon]
-  I -->|events and reads| R
+  I -->|lifecycle WebSocket + REST reads| R
   R -->|atomic policy bundle + ack| B
   B -->|per-workload Unix socket| W[init then exec application]
   I --> W
@@ -32,6 +32,8 @@ External serverless applications, hosted CI and hosted services are outside the 
 | Init | `incus-ops init --contract /opt/incus-ops/launch.json` | Launch Contract, eigener Socket | Environment und `exec` im ursprünglichen USER/CWD; kein Git/Doppler/Incus-Credential |
 
 CLI-Flags in Entwurfsform. Hilfsbefehle `validate`, `plan`, `status`, `version` und `render` als nicht dauerhaft laufende Subcommands; keine zusätzlichen Rollen oder Services. `plan` ausschließlich lesend; keine impliziten Mutationen beim Validieren. Ein Containerimage mit festem Binary-Pfad und Standardentrypoint; Rollen als Argument. Ein statisches Binary pro Architektur mit reproduzierbarer Version, SBOM, signiertem Release-Image und Digest. Init-Verteilung separat als versioniertes Read-only-Artefakt, siehe Secrets. Keine Shell als Voraussetzung. Broker und Reconciler getrennte Fehler-/Restart-Domänen.
+
+Der Reconciler enthält verbindlich einen `IncusObserverController` als alleinigen Publisher typisierter COSI-Observations. Native Lifecycle-Events invalidieren gezielt den Live State, REST bestätigt ihn; COSI mapped inputs treiben die Reconciliation. Periodischer vollständiger Resync und Recovery nach Streamverlust sind verpflichtend. Siehe [Observer-Vertrag](RECONCILIATION.md#3-incusobservercontroller) und [ADR-004](../adr/004-cosi-gitops.md).
 
 ## 4. Modulstruktur
 

@@ -36,7 +36,7 @@ COSI State nicht öffentlich exponieren. Namespace `ops` und stabile IDs aus nat
 |---|---|---|---|
 | GitSource | Bootstrap, Timer | GitRevisionCandidate | Controller (periodischer Trigger) |
 | Manifest | Candidate, CapabilitySnapshot | ValidatedRevision, DesiredResourceSet | Controller (ganzer Snapshot) |
-| IncusObserver | REST reads, WS events, resync timer | ObservedInstance/Volume/Profile/Network, Coverage | Controller (full + targeted) |
+| IncusObserverController | REST reads, native lifecycle WebSocket events, resync timer | ObservedInstance/Volume/Profile/Network, Coverage | Mandatory dedicated Controller (full + targeted) |
 | DependencyPlanner | AcceptedRevision, observed, inventory | ResourceIntent / DAG readiness | Controller (globaler Plan) |
 | Binding | BindingSpec + InstanceIntent | BindingState, LaunchContractRef | QController je Binding; Broker-ACK |
 | ResourceReconciler | ResourceIntent, observed, dependency, BindingState | AppliedResource, ActionStatus | QController je native key |
@@ -46,9 +46,23 @@ Output Ownership je Typ exklusiv, keine zwei Controller schreiben dieselbe Statu
 
 Atomic snapshot publication: erst alle DesiredResources unter Kandidatenrevision erstellen, dann `ActiveRevision` Pointer umschalten; alte Outputs erst nach Pointerwechsel entfernen. Controller liest Snapshot immer konsistent anhand Revision-ID; superseded intent vor jedem API-Write neu prüfen; laufende Operation nicht blind abbrechen, anschließend reobserve. Abhängigkeiten über explizites dependsOn plus native Profile/Volume/Network refs und Binding. Zyklus als Validierungsfehler mit Pfad. Fehlende externe Dependency blockiert nur abhängiges Objekt, nicht unabhängige Ressourcen. `Ready` bedeutet infra-konvergiert (Incus Running wenn verlangt, Broker ACK), nicht HTTP-App-Gesundheit. Keine readiness polling DSL im MVP; optional native/extern überwachte Checks später.
 
-## 3. Observer
+## 3. IncusObserverController
 
-Subscribe `/1.0/events` Lifecycle via offiziellem Client; Coverage pro Projekt/Kind mit letzter erfolgreicher Vollinventur. Ereignisse nur als Invalidierung, keine vollständigen Zustandsobjekte daraus synthetisieren. Start: subscribe, list, reconcile gepufferte Keys bzw. unmittelbar relist nach Snapshot; race mit Events durch second pass. Bei Disconnect Coverage Unknown, reconnect mit bounded jitter, vollständiger relist, dann Writes wieder freigeben. Periodisch alle fünf Minuten vollständiges List/Get, auch ohne Events. Event-Dedupe/Coalesce; bei Overflow relist. Lifecycle-Events können unter Projekt-Filter und eingeschränkter TLS-Identität unvollständig sein; E2E überprüfen. `GET` vor Write unabhängig vom Cache. 404 als absent nur bei erfolgreicher autorisierter Anfrage; 403, timeout, 5xx nicht als absent interpretieren. Events durch eigene Writes führen zu No-op nach erneutem Vergleich.
+**Verbindliche Architektur (ADR-004):** Ein dedizierter, lesender COSI-Controller innerhalb von `incus-ops reconcile` konsumiert native Incus-Lifecycle-Events über den authentifizierten WebSocket `/1.0/events` des offiziellen Incus Go Clients. Er ist alleiniger Writer der typisierten `ObservedInstance`, `ObservedVolume`, `ObservedProfile`, `ObservedNetwork` und `Coverage`-Ressourcen. Keine zusätzliche Binary-Rolle, kein externer Dienst, kein reiner Polling-Observer. Beobachtung im MVP umfasst Instanzen und Custom Volumes sowie externe Profile/Networks, soweit für die Auflösung von Abhängigkeiten erforderlich.
+
+```text
+Incus lifecycle WebSocket -> coalesced invalidation (native identity)
+                          -> authoritative REST GET/List
+                          -> typed COSI ObservedResource + Coverage
+                          -> mapped QController input
+                          -> idempotent native reconciliation
+```
+
+- **Bootstrap:** Subscribe vor der ersten vollständigen Inventur. Scope pro Projekt/Kind erfassen, Events während der Inventur als bounded dirty-key set sammeln und danach erneut lesen. Unbekannte oder nicht eindeutig einem Key zuordenbare Events invalidieren den betroffenen Scope und veranlassen einen Relist. Rename invalidiert alte und neue Identität, bei unklarer Zuordnung den gesamten Scope. Coverage erst nach erfolgreicher Inventur und Verarbeitung der währenddessen erkannten Invalidierungen als vollständig markieren. Dies ist eventual consistency, keine transaktionale Incus-Snapshot-Garantie.
+- **Steady state:** Ereignisse sind ausschließlich Invalidierungen, niemals vollständiger Live State. Native Identität umfasst Project, Kind und Name sowie Pool und weitere native Scope-Felder, soweit erforderlich. Deduplication/Coalescing, begrenzte Queue und begrenzte parallele Reads. GET/List liefert den autoritativen Zustand; publiziere nur semantisch geänderte Observed Resources (volatile Felder nicht als Desired Drift behandeln). COSI mapped inputs triggern die betroffenen ResourceReconciler-QController. Eigene Writes erzeugen ebenfalls Events und müssen nach frischem Vergleich zum No-op konvergieren. Kein permanentes Vollpolling; vollständiger periodischer Resync (Default 5 min) bleibt verpflichtendes Sicherheitsnetz.
+- **Fehler und Wiederanlauf:** Disconnect, Overflow oder unsichere Coverage sofort als Unknown markieren; Mutationen im betroffenen Scope bis zum erfolgreichen vollständigen Resync sperren. Alte Observations dürfen als stale diagnostisch erhalten bleiben, gelten aber nicht als aktueller Beweis von Existenz oder Abwesenheit. Reconnect mit bounded exponential backoff und jitter; keine Replay-Garantie voraussetzen. Bei Reconnect erneut subscribe, vollständig lesen und gepufferte Invalidierungen abarbeiten. Ein 403, Timeout, 5xx oder Teillist ist kein Abwesenheitsbeweis; nur erfolgreiche autorisierte 404 bzw. vollständige autorisierte Inventur darf Abwesenheit feststellen. Nie aus Event-Action allein löschen. GET/ETag vor Mutation bleibt unabhängig vom Observer-Cache verpflichtend.
+- **Lifecycle/Status:** Context cancellation beendet Listener, Queue und laufende Reads. Exponiere Verbindungsgesundheit, Zeitpunkt der letzten vollständigen Inventur je Scope, Resync-/Fehler-/Overflow-Zähler und stale/unknown Coverage ohne Secret-Werte oder unbeschränkt kardinale Labels. Ein stiller Stream allein beweist weder einen Fehler noch Vollständigkeit; periodische Inventur bleibt notwendig.
+- **Verifikationsgrenze:** Event-Scope, Projektfilter, Berechtigungen und tatsächliche Event-Arten der gepinnten Incus-Version müssen auf einer disposable Incus-Installation belegt werden. Eine API-Erweiterung oder ein fehlendes Event darf nicht durch unsichere Annahmen kaschiert werden. COSI State bleibt rekonstruierbar im RAM; der Observer persistiert keine Secret-Werte und übernimmt keine Mutation oder externe Ownership.
 
 ## 4. Ownership und Drift
 
