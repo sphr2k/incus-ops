@@ -1,0 +1,115 @@
+# Secret Broker, Workload Identity und Init
+
+## 1. Sicherheitsziele und Threat Model
+
+Nur Broker besitzt das Doppler-Credential. Workload erhält die explizit erlaubten Werte; sie erhält keine beliebige Provider-API, keine Incus-Management-API und keine Secrets anderer Instanzen. Keine Klartext-Secret-Werte in Git, nativer Incus-Konfiguration, Launch Contracts, Logs, COSI, Journal oder persistenter Workload-Datei durch incus-ops. Environment ist bewusst kein Schutz gegen andere Prozesse desselben Users, Core Dumps, Container-Admin oder Anwendung selbst. Anwendung kann Werte absichtlich speichern oder exfiltrieren; außerhalb der Kontrolle des Injectors. Verschlüsselung des Host-Storage schützt Offline-Disk, nicht einen laufenden kompromittierten Host.
+
+Trusted: IncusOS/Kernel/Incus Admin; Reconciler (kann Mounts zuweisen, GitOps-Identität), Broker und Administrator des Git-Repos. Untrusted gegenüber anderen Workloads: gewöhnliche unprivilegierte OCI-Container einschließlich eigener Root-Prozesse im Namespace. Kein Schutzversprechen für privileged/nested workloads, raw host mounts, Zugriff auf Incus API, kompromittierten Host oder Kernel-Bugs. Bestehende autorisierte Secret-Values in laufenden Prozessen sind nach Policy-Revocation nicht rückholbar. Workload-Identität ist eine durch Incus zugeteilte Capability, keine attestierte, portable kryptografische Identität. Eine Workload kann einen eigenen autorisierten Wert weitergeben; das kann der Broker nicht verhindern.
+
+Wichtige Voraussetzung: gepatchtes IncusOS/Incus. Advisory CVE-2026-130786 (https://github.com/advisories/GHSA-62mw-4pw9-3hfc) beschreibt einen OCI/LXC-Konfigurationsinjektionsfehler. Installierten Build einschließlich etwaiger LTS-Backports verifizieren. Keine untrusted OCI-Images oder Eingaben auf ungepatchter Plattform zulassen; raw config, unzulässige Zeilenumbrüche und unsichere Mounts im Manifest zusätzlich sperren. Controller-Validierung ersetzt keinen Upstream-Patch.
+
+## 2. Volumes und Capabilities
+
+Vorgeschlagene Struktur (alle Volume-Namen reserviert; keine App kann diese in normalen Devices selbst deklarieren):
+
+| Volume | Reconciler | Broker | Workload |
+|---|---|---|---|
+| ops-reconcile-private | RW | — | — |
+| ops-broker-private | — | RW | — |
+| ops-policy | RW | RO | — |
+| ops-ack | RO | RW | — |
+| ops-sockets | — | RW root | RO eigener Subpath |
+| ops-init-v<digest> | Provisioning RW, danach kein RW zur Laufzeit soweit möglich | — | RO |
+| ops-launch-<bindingID> | RW | — | RO eigener Contract |
+
+Private Volumes mit UID/GID und `0700` bzw. `0600`; private Credentials per einmaligem Incus file push über vertrauenswürdigen Admin-Client oder direkt in zuvor angehängtes Volume, niemals in environment.* oder shell history. Verschlüsseltes Storage + dokumentierter Restore. `ops-policy` und `ops-ack` sind separate Kontrollkanäle, keine Workload-Zugriffsfläche. Keine Policy- oder Credential-Datei im Socket-Volume. Reconciler publiziert Policy und liest ACK; Broker erstellt als einziger die Socket-Verzeichnisse/Listener. Wrapper-Binary ohne Credentials; Launch-Contract enthält keine Secret-Werte. Bei Mount des gesamten Init-Volumes durch Workloads dürfen darin keine anderen Dateien liegen, die Autorisierung umgehen. Mount-Point-Kollisionen mit Anwendungsdateien und Parent-Symlinks ablehnen. Reservierte Pfade `/opt/incus-ops` und `/run/incus-ops` nur nach konkreter OCI Mount-Order-Prüfung; wenn /run durch Incus-tmpfs überdeckt wird, alternativen festen Pfad außerhalb /run verwenden.
+
+Socket-Zuordnung:
+
+```text
+ops-sockets/
+  b-<random-binding-id-1>/
+    s.sock
+  b-<random-binding-id-2>/
+    s.sock
+```
+
+BindingID mindestens 128 Bit zufällig, opaque, pro Objekt-Inkarnation (bei Revocation/Wiederverwendung neue ID). Identity-Zuordnung in Journal und Broker-Policy; niemals allein Name oder IP. Short socket path (Linux AF_UNIX pathname limit beachten). Die Broker-Accept-Schleife bindet pro Listener eine unveränderliche Binding-ID in den Handler; kein client-supplied identity selector. Der Reconciler mountet exakt `ops-sockets/<id>` RO, nicht parent/root. Der Broker erzeugt Listener vor Attach/Start und bestätigt Ready. `security.shifted=true` für shared filesystem volume erlaubt laut Incus-Dokumentation idmapped mounts mehrerer isolierter Container; exakte Kernel-/ZFS-Kombination ist PoC-Gate. UID/GID-Berechtigungen explizit prüfen, Broker nicht privileged. Socket-Mode ggf. `0666` innerhalb eines exklusiven Verzeichnisses, falls unterschiedliche User-Maps keine gemeinsame GID erlauben; dies ist nur nach verifiziertem exklusiven Mount zulässig. Keine globale Socket-Exposure. Besser `0660` mit passender UID/GID wenn möglich. Verzeichnis gegen Write/Delete durch Client via RO, Scope durch Mount-Isolation. Unix-Sockets funktionieren grundsätzlich auch über RO-Mount, da Connect/Send keine Dateisystemänderung ist; konkrete Incus-Mount-Implementierung, idmap und AppArmor bleiben zu prüfen. `SO_PEERCRED` höchstens Diagnose/Defense-in-depth, nicht als eindeutige Container-Identität annehmen.
+
+PoC-nahe Kommandos (nicht ausgeführt; native OCI-Instanzen zuvor anlegen, Pool/Projekt ersetzen):
+
+```sh
+incus storage volume create local ops-sockets security.shifted=true --project home
+incus config device add ops-broker sockets disk pool=local source=ops-sockets path=/run/ops-broker --project home
+# erst nachdem der Broker das Verzeichnis angelegt und s.sock gebunden hat:
+incus config device add demo secrets disk pool=local source=ops-sockets/b-demo path=/run/incus-ops/socket readonly=true --project home
+```
+
+`b-demo` nur Testname; Produktion random BindingID. Upstream Disk-Device-Doku bestätigt `source=myvol/sub/path`, `initial.uid/gid/mode` für automatisch angelegte Subpaths; diese Auto-Erzeugung nicht als Authenticator nutzen. Reconciler mountet nur vom Broker bereitgestellte Directory, `initial.copy` für alle Management-Volumes aus. Keine auto-generated Subpaths aus untrusted Namen. Broker öffnet Verzeichnisse FD-relativ, keine Symlink-Auflösung, verifiziert Eigentümer, nur erwartete socket inode entfernen bei Neustart; unerwartete Datei/Typ => blockieren, nicht rekursiv löschen. Bei Revocation Listener schließen, unlink, bestehende Verbindungen abbrechen und Generation vor jeder Antwort prüfen. Nach Broker-Restart bind am selben Verzeichnis (nicht Directory austauschen, sonst bind mount alter inode); App reconnect findet neuen Socket. Niemals BindingID für andere Workload wiederverwenden. Bei separaten Volumes als Fallback pro Workload Broker-RW + App-RO; Verwaltungsaufwand größer, dafür simpler Scope. Falls auch das scheitert, Architektur erneut bewerten; kein stiller Fallback auf unsichere Source-IP.
+
+## 3. Management-Policy-Protokoll
+
+Zwei native OCI-Prozesse brauchen keine gemeinsame API-Datenbank. Reconciler schreibt vollständiges **nicht geheimes** Policy-Bundle in `ops-policy` mittels temp file + fsync + rename + parent fsync; Broker liest RO, validiert Schema und monotone Generation, bildet Listener Set und ACK in `ops-ack`. Atomic rename innerhalb selben Dateisystems; kein In-place Update. Broker prüft regelmäßig (z.B. 2s, fsnotify optional), verarbeitet Bundle seriell. ACK bindet Policy-Hash, epoch, generation, Listener-Readiness. Reconciler startet betroffene Workload erst nach ACK der tatsächlich gewünschten Binding-ID und Generation. ACK ist nicht gleich Doppler-Verfügbarkeit; konkrete Fetch passiert bei init. Broker Readiness im Controller nur bei frischem ACK/heartbeat; veraltetes ACK wird nicht als Bereitschaft ausgegeben. Broker-Zeitstempel nicht allein für Sicherheit verwenden.
+
+```json
+{
+  "version": 1,
+  "epoch": "bootstrap-unique-id",
+  "generation": 12,
+  "bindings": [
+    {"id":"b-opaque-id","resourceId":"r-opaque-id","project":"home","instance":"demo","provider":"doppler","env":{"API_KEY":"DEMO_API_KEY"}}
+  ]
+}
+```
+
+Policy enthält keine Pfade, die ein Workload kontrolliert; Broker generiert Socket-Pfad aus strict opaque ID. Keine doppelte ID/Resource-ID oder ENV-Namen, keine unbekannten Provider-Aliase. Config-Scope kommt aus Broker-Bootstrap, nicht Git. Policy publication und ACK sind Generation-gebunden, atomare Whole-Bundle-Änderung. Bei Policy-Änderungen: revoke betroffene alte Listener zuerst, bestehende Requests abbrechen, neue binden, ACK erst bei vollständiger Umsetzung. Bei Fehler kann alte unveränderte Listener-Gruppe weiter dienen, niemals widerrufene Rechte reaktivieren. Broker speichert letzte akzeptierte Generation/Hash privat (keine Werte) und kann beim Restart nur gleiches oder neueres gültiges Bundle akzeptieren; Epoch-Wechsel nur expliziter Bootstrap/Restore. Korruptes/fehlendes oder rückwärts gerichtetes Bundle -> refuse delivery, Status Failed, kein Fallback auf ältere Policy. Reconciler muss Generation und pending policy vor Publikation persistieren, damit Crash zwischen Write/ACK recoverbar bleibt. Reconciler-Restart liest Policy/ACK und Journal, nicht einfach Generation zurücksetzen. Revocation-Window solange Reconciler offline und letztes Bundle aktiv: Broker kennt Git-Änderung noch nicht. Das ist bewusst, um Boot ohne Git zu ermöglichen, nicht mit Sofort-Revocation verwechseln. Doppler-Token-Rotation/Revocation wirkt providerseitig beim nächsten Abruf. Policy-Ablauf/Lease später evaluieren; keine heimliche Dauerautorisierung nach expliziter Widerruf-Bestätigung.
+
+## 4. Workload-Protokoll
+
+HTTP/1.1 über Unix Stream Socket, kein TCP listener. Go `net/http` mit Unix DialContext im Init. Versionierter minimaler `POST /v1/resolve` Request mit leerem JSON `{}`; keine frei wählbare Workload/Provider/Key-Liste. Handler löst ausschließlich vollständiges Environment für den Listener auf. Kein list/debug/metadata/admin Endpoint. Response:
+
+```json
+{"version":1,"bindingId":"b-opaque-id","generation":12,"env":{"API_KEY":"example-placeholder"}}
+```
+
+`bindingId` im Response dient Init zur Prüfung gegen seinen Launch Contract, nicht zur Authentifizierung des Clients. Generation muss >= required generation und zur erwarteten Binding-ID passen; bei Policy-Änderung mit verändertem Mapping neue BindingID und Contract, alte Capability widerrufen. Kein Secret in Error-Body; begrenzte reason codes: `POLICY_UNAVAILABLE`, `PROVIDER_UNAVAILABLE`, `SECRET_MISSING`, `BINDING_REVOKED`, `RATE_LIMITED`, `PROTOCOL_ERROR`. HTTP 503 für temporäre Fehler, 403 widerrufen, 400 Protokoll; kein Provider-Body weiterreichen. Max request z.B. 1 KiB, response 256 KiB (zusätzlich OS argv/env limits beachten), deadlines (connect 2s, request 10s), max 4 parallel pro Binding und 16 global als Startwerte, rate limit gegen selbst verursachten Doppler-DoS. Keine Header-/Body-Logs. No-store, kein Redirect; Remote-Provider-Client ebenfalls keine Redirects zu anderen Hosts. Eine bösartige autorisierte Workload kann ihre eigenen Werte wiederholt abrufen; Broker muss andere Workloads vor Ressourcenerschöpfung schützen. Für jede Anfrage frischer Provider-Abruf, keine Memoization von Secret-Werten im MVP. Kontext-Cancellation bei Revocation; Generation re-check unmittelbar vor Write, bereits ausgelieferte Bytes nicht zurückholbar.
+
+## 5. Doppler Provider
+
+Interface (schematisch):
+
+```go
+type Provider interface {
+    Resolve(ctx context.Context, keys []string) (map[string]string, error)
+}
+```
+
+Provider bekommt ausschließlich vom Broker validierte deduplizierte Keys. Alias `doppler` an ein Host-/Management-Deployment gebunden, read-only Service Token für genau eine Project/Config (z.B. `incus/prd`); keine Annahme eines kostenlosen Multi-Project Service-Account-Tokens. Keine Personal-/CLI-Tokens mit überbreiten Rechten. Doppler dokumentiert GET `/v3/configs/config/secrets/download` mit `format=json` und `secrets` als Liste; Scope bei Service Token implizit. Nur notwendige Keys anfordern, `include_dynamic_secrets=false`, zusätzliche Keys aus Response verwerfen, fehlende Keys fail-closed. Leere Liste niemals an Download API senden (Default lädt alle). Key-Namen mit Komma/NUL/unerlaubten Zeichen ablehnen; URL query encoding; HTTPS mit Standard trust store, feste Allowlist Endpoint. HTTP Authorization header ausschließlich im Provider. Kein Token in Git, Env der Apps, native Instance.Config, argv oder URLs. Broker liest Token-Datei beim Start; Rotation: neuen Token erzeugen, Datei atomar via Admin ersetzen, Broker reload/restart, Fetch-Test, erst dann alten Token widerrufen. Online-only baseline: kein Secret-Cache auf Disk oder zentraler Export; optionaler verschlüsselter Offline-Cache nur nach ADR-015. Provider-Fehler nur kategorisieren, keine rohen Response-/Request-Dumps, kein HTTP trace in Produktion. Kein Versprechen sicherer Zeroization in Go-GC; Werte kurzlebig halten und keine Debug-/pprof-Exposition. Provider-Interface bleibt erweiterbar, weitere Anbieter erst nach MVP.
+
+## 6. Init und unveränderte OCI-Images
+
+Incus dokumentiert `oci.entrypoint` als String-Override (nicht argv-array), `oci.cwd`, `oci.uid`, `oci.gid`. Create-Flow ohne Start: Instance aus Image erstellen (`Start=false`), native lokale/effektive Startkonfiguration und ursprünglichen Entrypoint lesen; originaler Image-Metadata/Override-Pfad und korrektes Quoting gegen **gepinnten** Incus-Quellcode validieren. Nicht blind Shell-Splitting verwenden, keine `sh -c`-Interpolation. Das eigentliche argv muss bytegenau erhalten bleiben (leere args, spaces, quotes, backslashes, unicode, relative executable PATH). Wenn Incus' native String-Semantik nicht zuverlässig invertierbar ist, OCI Image Config als strukturierte EntryPoint/Cmd Arrays über Registry/manifest resolver lesen und native Default-/Override-Semantik nachvollziehen; als minimaler sicherer Fallback explizite strukturierte `launch.argv` pro Secret-Workload verlangen. Kein App-Start mit geratenem argv. Neue Manifest-Option nur falls PoC nötig. Native USER, CWD, supplementary groups, image Env und Signalverhalten müssen im PoC erhalten bleiben. `oci.entrypoint` darf nicht durch User-Manifeste mit Injected Override kollidieren: ursprünglicher deklarierter Wert ist Intent, Injector owns effektiven Startwert. Controller vergleicht **gerenderten** Zustand, nicht ursprünglichen String gegen Live Wrapper.
+
+Launch Contract (no secrets):
+
+```json
+{"version":1,"bindingId":"b-opaque-id","minGeneration":12,"socket":"/run/incus-ops/socket/s.sock","argv":["/usr/bin/app","--name","two words"],"expectedEnv":["API_KEY"]}
+```
+
+Contract read-only und per Workload; content hash im Journal. Wrapper-Pfad versioniert, aus vertrauenswürdigem Release, einmal pro Version in Init-Volume provisionieren (API file transfer durch bootstrap/temporären provisioner im Incus, nicht auf Host). Image bleibt unverändert. Kein init-Binary in PATH suchen; fester absoluter Pfad. `oci.entrypoint` auf Wrapper mit festem Contract-Pfad setzen, kontrollierte Zeichen. Init selbst läuft mit dem vom OCI-Image intendierten UID/GID/CWD, keine Privilege Escalation. Read-only Binary-Mount muss executable sein; noexec/SELinux/AppArmor und Mount-Order testen. Binary möglichst statisch (`CGO_ENABLED=0` für Zielplattform sofern Abhängigkeiten), keine Shell/Libc-Abhängigkeit, amd64 zunächst. Contract beim ersten Start laden und strikte Prüfung; Socket-Verbindung mit bounded exponential jitter, Gesamtstartbudget 90s als Vorschlag; permanente Protokoll-/Bindingfehler ohne endlose Retry. SIGTERM während Wait beendet init, Signal an App nach `exec` geht nativ an Prozess; Init nicht als dauerhaft laufender Supervisor. PID1-Zombie-Reaping bleibt Verhalten der ursprünglichen App/Incus, nicht zusätzlich versprechen.
+
+Environment aus `os.Environ()` übernehmen, erlaubte Secret-Namen gezielt ersetzen, keine doppelte Key-Einträge; erwartete Key-Menge und BindingID/Generation verifizieren; NUL in Werten ablehnen, size limit prüfen; multiline Werte als echte Strings, niemals Shell export erzeugen. Falls relative executable, Lookup anhand **beabsichtigtem** PATH; `syscall.Exec` mit argv und env, keine secret values in args; Exitcode/Signale des Prozesses nach erfolgreichem exec unverändert. Fehlercodes des Wrappers dokumentieren, z.B. 78 configuration, 75 temporary unavailable, 126 exec error; keine tatsächlichen Secret-Werte in Stderr. Keine Datei-Injection im MVP; später Incus `tmpfs:` disk device (dokumentiert, UID/Mode test) oder app-eigenes tmpfs, nicht persistentes shared volume. Environment ist MVP; file-only Apps benötigen zunächst expliziten Folge-Milestone.
+
+## 7. Start-/Update-/Revoke-Reihenfolge
+
+Create: Journal intent -> Incus create stopped -> original launch lesen -> Broker policy publish -> ACK -> Contract/Wrapper und Socket RO attach -> fresh GET/verify -> start -> beobachten. Kein initialer App-Prozess ohne Wrapper, auch bei Host-Reboot zwischen Schritten: neue Instanz zunächst `boot.autostart=false`, erst nach vollständiger Verifikation Zielwert setzen. Bei bestehenden Instanzen vor Änderung stoppen (explizit autorisiert), Autostart für Übergang sicher sperren; nach Crash aus Journal fortsetzen, nicht provisorischen Start zulassen. Revocation: Policy entfernen und ACK, aktive Verbindung abbrechen, Workload stoppen soweit verwaltet, Contract/Socket entfernen, keine fremden Werte. Rotation: Doppler-Wert geändert, nächster nativer Restart zieht neuen Wert; laufender Prozess bleibt unverändert. Broker-Outage: bestehende Prozesse laufen, neue fail-closed; keine heimliche Secret-Verwendung aus letztem Start. App kann ihren autorisierten Socket nach Startup weiter öffnen; Capability ist bewusst Workload-lifetime, keine One-Shot-Identity (notwendig für Restart). Wenn weniger Exposition gewünscht, spätere one-use Semantik braucht vertrauenswürdiges Incus-Lifecycle-Signal; nicht im MVP.
+
+## 8. Sicherheits-PoC (Go/No-Go)
+
+- Zwei unprivilegierte OCI-Instanzen A/B mit verschiedenen und gleichen UID/GID mappings, jeweils non-root. Broker selbst OCI, nicht Debian-Systemcontainer. Test zuerst mit fake values, keine produktiven Tokens.
+- Positiv: A kann A, B kann B; RO-Mount Connect; reconnect nach Broker restart; concurrent init; stale socket cleanup; Host-Reboot; Startup ohne Git bei persistierter Policy; Doppler-Ausfall stoppt nur neue starts.
+- Negativ: A kann B nicht mounten/erreichen; fremde IDs/Keys/Provider im Request, Parent-Traversal, symlink, rename, bind mount, stale FD, Policy/ACK-Manipulation, ungepatchte Release/unsafe config, Zugriff auf Incus API aus Workload; Revocation während Fetch; Reuse gleicher Workload-Namen; kein Secret in `incus config show`, logs, Journal oder Snapshot des Injector-Volumes.
+- Wenn subpath/shifted Kombination scheitert: separate socket volumes testen, danach erneut ADR; keine Freigabe mit unsicherem Netzwerk-Fallback. Live Secrets bei bereits gestarteten Apps und ihre Logs/Persistenz sind separat zu prüfen; der Broker garantiert nur eigenes Verhalten.
+
+## Offline fallback (deferred)
+ADR-015 defines the proposed opt-in encrypted COSI-backed cache; online-only fail-closed is the baseline. Do not enable fallback before the key management, TTL and revocation tests pass.
