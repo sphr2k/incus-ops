@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestVersionedBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the build script requires a POSIX shell")
+	}
+	const version = "v0.0.0-test"
+	dir := t.TempDir()
+	first := filepath.Join(dir, "incus-ops")
+	second := filepath.Join(dir, "incus-ops-repeat")
+	for _, binary := range []string{first, second} {
+		runProjectCommand(t, "./scripts/build", version, binary)
+	}
+	firstBytes, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondBytes, err := os.ReadFile(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstBytes, secondBytes) {
+		t.Fatal("versioned builds of the same source differ")
+	}
+	if output := runProjectCommand(t, first, "--version"); output != version+"\n" {
+		t.Fatalf("unexpected version output: %q", output)
+	}
+}
+
+func TestAdminWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the admin wrapper requires a POSIX shell")
+	}
+	runProjectCommand(t, "./scripts/test-incus-admin")
+}
+
+func runProjectCommand(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), name, args...)
+	cmd.Dir = "../.."
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, output)
+	}
+	return string(output)
+}

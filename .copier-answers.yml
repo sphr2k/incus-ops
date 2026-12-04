@@ -1,0 +1,7 @@
+_commit: 3c352ae
+_src_path: gh:sphr2k/ci
+ci_ref: 3c352aea34720d13ed39a9572f3a9e7d088c329d
+language: go
+module: github.com/sphr2k/incus-ops
+profile: image
+target: ./cmd/incus-ops
