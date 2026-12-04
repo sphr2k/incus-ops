@@ -245,7 +245,7 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		if err != nil {
 			return nil, "", err
 		}
-		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained {
+		if entry.Applied == nil || entry.Applied.Retained {
 			continue
 		}
 		env := make(map[string]string, len(n.binding.Spec.Env))
@@ -257,6 +257,11 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		}
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider && maps.Equal(old.Env, grant.Env)
+		inPlace := entry.Pending != nil && (entry.Pending.Action == journal.Update || entry.Pending.Action == journal.Power) &&
+			entry.Pending.Marker.Resource == grant.ResourceID
+		if entry.Pending != nil && (!inPlace || !unchanged) {
+			continue
+		}
 		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
 		if api.StatusErrorCheck(err, http.StatusNotFound) {
 			continue
@@ -276,10 +281,13 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 			continue
 		}
 		marker, err := journal.ReadMarker(live.Config)
-		if err != nil || marker != entry.Applied.Marker || !reconcile.HeldOCIInstance(live) {
+		if err != nil || (marker != entry.Applied.Marker && (!inPlace || marker != entry.Pending.Marker)) {
 			continue
 		}
-		if !unchanged {
+		if entry.Launch == nil && !reconcile.HeldOCIInstance(live) || entry.Launch != nil && !reconcile.OwnedOCIInstance(live) {
+			continue
+		}
+		if !unchanged && entry.Launch == nil {
 			if _, err := c.native.OCIArgv(ctx, live); err != nil {
 				if blockedReason == "" {
 					blockedReason = "policy_launch_unavailable"

@@ -81,6 +81,10 @@ func HeldOCIInstance(live *api.Instance) bool {
 // Instance reconciles one validated desired instance. Dependency and binding
 // readiness are supplied by the guard. Provisioning never starts an instance.
 func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
+	return a.instance(ctx, instance, rev, false)
+}
+
+func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -132,6 +136,14 @@ func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev 
 		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
 			return ErrUnsupported
 		}
+		if wrapped && live.instance.Config["oci.entrypoint"] == "" {
+			// The wrapper adds a local override to the inherited launch
+			// intent. The original profile remains unmodified.
+			planning := *live.instance
+			planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
+			delete(planning.ExpandedConfig, "oci.entrypoint")
+			live.instance = &planning
+		}
 		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
 		if err != nil {
 			return err
@@ -145,7 +157,7 @@ func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev 
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.power(ctx, key, rev, state)
+	return a.power(ctx, key, rev, state, nil)
 }
 
 func instanceCreate(request journal.Request, spec manifest.InstanceFields, a *Applier) (plan, error) {
@@ -200,13 +212,16 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 	}}, true, nil
 }
 
-func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string) error {
+func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
 	}
 	if entry.Applied == nil || live.instance == nil || live.instance.Ephemeral {
 		return journal.ErrOwnership
+	}
+	if check != nil && !check(live) {
+		return ErrLaunch
 	}
 	target, action := api.Running, "start"
 	if desired == "Stopped" {
@@ -229,7 +244,7 @@ func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
-	return a.execute(ctx, plan{request: request, priorPower: current, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+	return a.execute(ctx, plan{request: request, priorPower: current, check: check, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)
 	}})
 }

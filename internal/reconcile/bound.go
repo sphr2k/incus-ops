@@ -1,0 +1,272 @@
+package reconcile
+
+import (
+	"context"
+	"maps"
+	"slices"
+
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
+
+	"github.com/sphr2k/incus-ops/internal/initwrap"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+// BoundInstance applies the rendered OCI configuration after broker ACK. Its
+// applier guard is specific to the ready binding and runs again at submission.
+func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, rev journal.Revision, volumes *LaunchVolumes,
+	grant policy.Binding, publication policy.Revision,
+) error {
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: desired.Metadata.Project, Name: desired.Metadata.Name}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if !OwnedOCIInstance(live.instance) || live.marker.Resource != grant.ResourceID ||
+		grant.Project != key.Project || grant.Instance != key.Name || entry.Applied == nil || entry.Applied.Retained {
+		return journal.ErrOwnership
+	}
+	if entry.Launch == nil && !HeldOCIInstance(live.instance) {
+		return ErrLaunch
+	}
+	if err := volumes.validateNative(ctx, a.native); err != nil {
+		return err
+	}
+	if desired.Spec.Incus.Source != nil {
+		source, err := digest(desired.Spec.Incus.Source)
+		if err != nil || source != entry.Applied.RootSource {
+			return ErrImageChanged
+		}
+	}
+	if !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
+		return ErrLaunch
+	}
+	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication)
+	if err != nil {
+		return err
+	}
+
+	isRunning := live.instance.StatusCode == api.Running
+	if isRunning && !volumes.matches(live.instance, launch) {
+		if !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
+			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
+			return ErrUnsupported
+		}
+		if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
+			return err
+		}
+		isRunning = false
+	}
+	if !isRunning {
+		for _, target := range []string{wrapperTarget, contractTarget, socketTarget} {
+			if err := a.authorize(ctx, key, rev); err != nil {
+				return err
+			}
+			if err := a.native.EnsureGuestDirectory(ctx, key.Name, target); err != nil {
+				return ErrLaunchMount
+			}
+		}
+	}
+
+	rendered := renderLaunch(desired, volumes.devices(launch))
+	if err := a.instance(ctx, rendered, rev, true); err != nil {
+		return err
+	}
+	if desired.Spec.PowerState == "Unmanaged" {
+		return nil
+	}
+	if !a.options.AllowPower {
+		return ErrUnsupported
+	}
+	if desired.Spec.PowerState == "Stopped" {
+		return a.power(ctx, key, rev, "Stopped", nil)
+	}
+	if _, err := volumes.read(ctx, a.native, launch); err != nil {
+		return ErrLaunchFile
+	}
+	return a.power(ctx, key, rev, "Running", func(current resourceState) bool {
+		return OwnedOCIInstance(current.instance) && volumes.matches(current.instance, launch)
+	})
+}
+
+func OwnedOCIInstance(live *api.Instance) bool {
+	return live != nil && !live.Ephemeral && (live.StatusCode == api.Stopped || live.StatusCode == api.Running) &&
+		live.Type == string(api.InstanceTypeContainer) &&
+		(live.Config["image.type"] == "oci" || util.IsTrue(live.ExpandedConfig["volatile.container.oci"]))
+}
+
+func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry journal.Entry, volumes *LaunchVolumes) bool {
+	owned := entry.Applied.OwnedFields
+	if live.Config["oci.entrypoint"] != "" && !slices.Contains(owned, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
+		return false
+	}
+	reserved := volumes.devices(journal.Launch{})
+	if spec.Devices != nil {
+		for name, device := range *spec.Devices {
+			if reserved[name] != nil || launchPathConflict(device["path"]) {
+				return false
+			}
+		}
+	}
+	for name, device := range live.ExpandedDevices {
+		if (reserved[name] != nil || launchPathConflict(device["path"])) &&
+			!slices.Contains(owned, ownership.Field{Kind: ownership.Device, Name: name}) {
+			return false
+		}
+	}
+	return true
+}
+
+func renderLaunch(instance manifest.Instance, reserved api.DevicesMap) manifest.Instance {
+	config := make(map[string]string)
+	if instance.Spec.Incus.Config != nil {
+		maps.Copy(config, *instance.Spec.Incus.Config)
+	}
+	config["oci.entrypoint"] = wrapperCommand
+	// The controller verifies the current broker ACK before every start. A
+	// daemon reboot must not bypass that gate or use a retired binding.
+	config["boot.autostart"] = "false"
+	instance.Spec.Incus.Config = &config
+	devices := make(map[string]map[string]string)
+	if instance.Spec.Incus.Devices != nil {
+		maps.Copy(devices, *instance.Spec.Incus.Devices)
+	}
+	maps.Copy(devices, reserved)
+	instance.Spec.Incus.Devices = &devices
+	instance.Spec.PowerState = "Unmanaged"
+	return instance
+}
+
+func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFields, key manifest.Identity, rev journal.Revision,
+	volumes *LaunchVolumes, entry journal.Entry, live *api.Instance, grant policy.Binding, publication policy.Revision,
+) (journal.Launch, error) {
+	original, origin, err := a.originalLaunch(ctx, spec, live)
+	if err != nil {
+		return journal.Launch{}, err
+	}
+	if previous := entry.Launch; previous != nil && previous.BindingID == grant.ID && previous.Origin == origin {
+		if _, err := volumes.read(ctx, a.native, *previous); err != nil {
+			return journal.Launch{}, ErrLaunchFile
+		}
+		return *previous, nil
+	}
+	argv, err := a.native.OCIArgv(ctx, &original)
+	if err != nil {
+		return journal.Launch{}, ErrLaunch
+	}
+	contract := initwrap.Contract{
+		Version: policy.Version, BindingID: grant.ID, MinGeneration: publication.Generation,
+		Socket: socketTarget + "/" + policy.SocketFile, Argv: argv, ExpectedEnv: slices.Sorted(maps.Keys(grant.Env)),
+	}
+	data, err := contract.Encode()
+	if err != nil {
+		return journal.Launch{}, ErrLaunch
+	}
+	launch := journal.Launch{ResourceID: grant.ResourceID, BindingID: grant.ID, Generation: publication.Generation,
+		Contract: journal.Hash(data), Origin: origin}
+	if err := a.authorize(ctx, key, rev); err != nil {
+		return journal.Launch{}, err
+	}
+	if err := volumes.publish(launch, data); err != nil {
+		return journal.Launch{}, ErrLaunchFile
+	}
+	// Verify the bytes through Incus as well, so a misconfigured writer mount
+	// cannot cause startup with a contract from a different native volume.
+	if _, err := volumes.read(ctx, a.native, launch); err != nil {
+		return journal.Launch{}, ErrLaunchFile
+	}
+	if err := a.journal.RecordLaunch(ctx, key, rev, publication, launch); err != nil {
+		return journal.Launch{}, err
+	}
+	return launch, nil
+}
+
+func (a *Applier) originalLaunch(ctx context.Context, spec manifest.InstanceFields, live *api.Instance) (api.Instance, journal.Digest, error) {
+	original := *live
+	original.ExpandedConfig = maps.Clone(live.ExpandedConfig)
+	if original.ExpandedConfig == nil {
+		original.ExpandedConfig = make(api.ConfigMap)
+	}
+	entrypoint, override := "", false
+	if spec.Config != nil {
+		entrypoint, override = (*spec.Config)["oci.entrypoint"]
+	}
+	if !override {
+		profiles := live.Profiles
+		if spec.Profiles != nil {
+			profiles = *spec.Profiles
+		}
+		// Profiles are expanded in order. An explicit local value, including
+		// an empty one, takes precedence over all profile values.
+		for _, name := range profiles {
+			profile, _, err := a.native.GetProfile(ctx, name)
+			if err != nil || profile == nil || profile.Name != name {
+				return api.Instance{}, "", ErrLaunch
+			}
+			if value, set := profile.Config["oci.entrypoint"]; set {
+				entrypoint = value
+			}
+		}
+	}
+	original.ExpandedConfig["oci.entrypoint"] = entrypoint
+	origin, err := digest([]string{live.Config["volatile.base_image"], entrypoint})
+	return original, origin, err
+}
+
+// RevokeBound stops an owned app and releases its contract and socket mounts.
+// The revoked wrapper stays in place, so a manual startup remains fail-closed.
+func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if entry.Launch == nil || entry.Applied == nil || !OwnedOCIInstance(live.instance) {
+		return journal.ErrOwnership
+	}
+	if entry.Applied.Retained {
+		return nil
+	}
+	if live.instance.StatusCode == api.Running {
+		if !a.options.AllowPower {
+			return ErrUnsupported
+		}
+		if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
+			return err
+		}
+		entry, live, err = a.entryAndRead(ctx, key, rev)
+		if err != nil {
+			return err
+		}
+	}
+	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer}
+	config := map[string]string{"boot.autostart": "false", "oci.entrypoint": wrapperCommand}
+	devices := make(map[string]map[string]string)
+	for _, field := range entry.Applied.OwnedFields {
+		switch field.Kind {
+		case ownership.Config:
+			if value, exists := live.instance.Config[field.Name]; exists && field.Name != "boot.autostart" && field.Name != "oci.entrypoint" {
+				config[field.Name] = value
+			}
+		case ownership.Device:
+			if device, exists := live.instance.Devices[field.Name]; exists && field.Name != "ops-launch" && field.Name != "ops-socket" {
+				devices[field.Name] = device
+			}
+		case ownership.Description:
+			spec.Description = &live.instance.Description
+		case ownership.Profiles:
+			spec.Profiles = &live.instance.Profiles
+		}
+	}
+	spec.Config = &config
+	spec.Devices = &devices
+	lifecycle := "Persistent"
+	if entry.Applied.Lifecycle == journal.Disposable {
+		lifecycle = "Disposable"
+	}
+	workload := manifest.Instance{Metadata: manifest.Metadata{Name: key.Name, Project: key.Project},
+		Spec: manifest.InstanceSpec{PowerState: "Unmanaged", RootLifecycle: lifecycle, Incus: spec}}
+	return a.instance(ctx, workload, rev, true)
+}

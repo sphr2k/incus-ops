@@ -3,6 +3,7 @@ package incusapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -112,4 +113,29 @@ func operationID(op incus.Operation, err error) (uuid.UUID, error) {
 		return uuid.Nil, errors.New("native response contained an invalid operation identity")
 	}
 	return id, err
+}
+
+// EnsureGuestDirectory prepares a flat mount target on a stopped instance.
+// A pre-existing file or symlink is a conflict, and no existing path is removed.
+func (w *Writer) EnsureGuestDirectory(ctx context.Context, instance, target string) error {
+	if !strings.HasPrefix(target, "/ops-") || strings.ContainsAny(target[1:], "/\\\x00\r\n") {
+		return ErrUnsafeMutation
+	}
+	client := w.server.WithContext(ctx)
+	content, details, err := client.GetInstanceFile(instance, target)
+	if content != nil {
+		_ = content.Close()
+	}
+	if err == nil {
+		if details == nil || details.Type != "directory" {
+			return ErrUnsafeMutation
+		}
+		return nil
+	}
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return err
+	}
+	return client.CreateInstanceFile(instance, target, incus.InstanceFileArgs{
+		Type: "directory", Mode: 0755, Content: strings.NewReader(""),
+	})
 }

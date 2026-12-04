@@ -150,14 +150,19 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 				return ErrUnavailable
 			}
 			entry := record.(*entryResource).TypedSpec().Entry
-			if entry == nil || entry.Key != key || entry.Pending != nil || entry.Applied == nil ||
+			if entry == nil || entry.Key != key || entry.Applied == nil ||
 				entry.Applied.Marker.Resource != grant.ResourceID || entry.Applied.Retained {
 				// Native authority changed since the caller observed it.
 				// Drop this grant without delaying independent revocations.
 				continue
 			}
 			existing := prior[key]
-			if existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider && maps.Equal(existing.Env, grant.Env) {
+			unchanged := existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider && maps.Equal(existing.Env, grant.Env)
+			if pending := entry.Pending; pending != nil && (!unchanged || pending.Marker.Resource != grant.ResourceID ||
+				(pending.Action != Update && pending.Action != Power)) {
+				continue
+			}
+			if unchanged {
 				grant.ID = existing.ID
 			} else {
 				var id [16]byte

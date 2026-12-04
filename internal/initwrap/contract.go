@@ -2,6 +2,7 @@
 package initwrap
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 )
 
 const (
-	maxContractBytes = 64 << 10
+	MaxContractBytes = 64 << 10
 	maxSocketPath    = 103
 	maxExecString    = 128 << 10
 )
@@ -43,8 +44,27 @@ func readContract(path string) (Contract, error) {
 		return contract, ErrContract
 	}
 	defer func() { _ = root.Close() }()
-	data, err := policy.ReadFile(root, filepath.Base(path), maxContractBytes)
-	if err != nil || !utf8.Valid(data) || policy.DecodeStrict(data, &contract) != nil {
+	data, err := policy.ReadFile(root, filepath.Base(path), MaxContractBytes)
+	if err != nil {
+		return Contract{}, ErrContract
+	}
+	return DecodeContract(data)
+}
+
+func (contract Contract) Encode() ([]byte, error) {
+	if err := contract.validate(); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(contract)
+	if err != nil || len(data) > MaxContractBytes {
+		return nil, ErrContract
+	}
+	return data, nil
+}
+
+func DecodeContract(data []byte) (Contract, error) {
+	var contract Contract
+	if len(data) > MaxContractBytes || !utf8.Valid(data) || policy.DecodeStrict(data, &contract) != nil {
 		return Contract{}, ErrContract
 	}
 	if err := contract.validate(); err != nil {

@@ -56,7 +56,7 @@ incus-ops reconcile run \
 
 Der Reconciler benötigt Git im `PATH`. `-initialize-journal` erstellt das Journal beim ersten Start. Folgestarts öffnen die vorhandene Datei. Die Journal-Bindung umfasst die Controller-ID, den öffentlichen Schlüssel des gepinnten Incus-Zertifikats sowie Git-URL, Ref, Pfad und Projekt. Für native Schreiboperationen ist `-apply` erforderlich. `-allow-power` gibt Start und Stop im ausdrücklich abgesicherten Single-Writer-Projekt frei.
 
-Der Prozess veröffentlicht den aktiven Commit und Änderungen am Status als JSON. Eine fehlgeschlagene Repo-Prüfung sperrt Schreibvorgänge, bis eine vollständige Revision wieder frisch verifiziert wurde. Ein Kandidat, der mehr als die Hälfte der bisher akzeptierten nativen Objekte entfernt, wird zurückgewiesen. Bei gewöhnlicher Entfernung protokolliert der Reconciler die Übernahme in den Retain-Status. Workloads mit SecretBinding bleiben bis zur Anbindung von Broker und Init gesperrt.
+Der Prozess veröffentlicht den aktiven Commit und Änderungen am Status als JSON. Eine fehlgeschlagene Repo-Prüfung sperrt Schreibvorgänge, bis eine vollständige Revision wieder frisch verifiziert wurde. Ein Kandidat, der mehr als die Hälfte der bisher akzeptierten nativen Objekte entfernt, wird zurückgewiesen. Bei gewöhnlicher Entfernung protokolliert der Reconciler die Übernahme in den Retain-Status. Mit den in der Hilfe von `reconcile run` beschriebenen Launch-Volumes durchlaufen Workloads mit SecretBinding die [Broker- und Init-Freigabe](SECRETS.md#7-start-update-revoke-reihenfolge). Ohne Launch-Volumes bleiben sie gestoppt.
 
 ## 2. COSI Runtime und Resource Graph
 

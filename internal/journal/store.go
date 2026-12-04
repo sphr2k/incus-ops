@@ -92,6 +92,10 @@ func (d document) DeepCopy() document {
 			r.OwnedFields = slices.Clone(r.OwnedFields)
 			c.Applied = &r
 		}
+		if c.Launch != nil {
+			launch := *c.Launch
+			c.Launch = &launch
+		}
 		copy.Entry = &c
 	}
 	return copy
@@ -233,6 +237,9 @@ func (j *Journal) validate(ctx context.Context) error {
 		return err
 	}
 	for _, entry := range entries {
+		if entry.Launch != nil && !entry.Launch.valid(entry.Key, entry.Applied) {
+			return ErrWrongJournal
+		}
 		if pending := entry.Pending; pending != nil {
 			switch pending.Phase {
 			case Prepared, Submitting, Submitted, Uncertain, Verified:

@@ -26,6 +26,7 @@ const intentType = "ResourceIntents.incus-ops.io"
 var (
 	errDependency = errors.New("dependency is not ready")
 	errBinding    = errors.New("secret binding is not ready")
+	errRevoked    = errors.New("secret launch revoked")
 	errPaused     = errors.New("native writes are paused")
 )
 
@@ -52,6 +53,7 @@ type workQueue struct {
 	store    *journal.Journal
 	applier  *reconcile.Applier
 	stager   *reconcile.Applier
+	launch   *boundLauncher
 	retainer *reconcile.Applier
 	apply    bool
 	project  string
@@ -66,7 +68,7 @@ func (q *workQueue) Settings() controller.QSettings {
 		Outputs:     []controller.Output{{Type: statusType, Kind: controller.OutputExclusive}},
 	}
 	for _, kind := range []resource.Type{
-		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.CoverageType, statusType,
+		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.CoverageType, statusType, brokerPolicyType,
 	} {
 		settings.Inputs = append(settings.Inputs, controller.Input{Namespace: observer.Namespace, Type: kind, Kind: controller.InputQMapped})
 	}
@@ -85,6 +87,14 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	}
 	var mapped []resource.Pointer
 	inputKind := input.Type()
+	if inputKind == brokerPolicyType {
+		for id, node := range active.graph.nodes {
+			if node.binding != nil && q.launch != nil {
+				mapped = append(mapped, metadata(intentType, id))
+			}
+		}
+		return mapped, nil
+	}
 	if inputKind != sourceType {
 		for _, id := range active.graph.routes[eventKey{inputKind, input.ID()}] {
 			mapped = append(mapped, metadata(intentType, id))
@@ -133,12 +143,15 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 		switch {
 		case n.binding != nil && q.stager != nil:
-			err = q.stager.StageInstance(ctx, *n.instance, active.Revision)
-			if err == nil {
-				err = errBinding
-			}
+			err = q.reconcileBound(ctx, n, active.Revision)
 		case n.instance != nil:
-			err = q.applier.Instance(ctx, *n.instance, active.Revision)
+			var revoked bool
+			revoked, err = q.revokeBound(ctx, n.key, active.Revision)
+			if err == nil && revoked {
+				err = errRevoked
+			} else if err == nil {
+				err = q.applier.Instance(ctx, *n.instance, active.Revision)
+			}
 		case n.volume != nil:
 			err = q.applier.Volume(ctx, *n.volume, active.Revision)
 		}
@@ -156,7 +169,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			return publishErr
 		}
 	}
-	if err != nil && !errors.Is(err, errBinding) && !errors.Is(err, errPaused) {
+	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) && !errors.Is(err, errRevoked) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -169,6 +182,9 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 	}
 	for _, entry := range items {
 		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
+			if _, err := q.revokeBound(ctx, entry.Key, rev); err != nil {
+				return false, err
+			}
 			err := q.retainer.Retain(ctx, entry.Key, rev)
 			return err == nil, err
 		}
@@ -275,6 +291,16 @@ func statusReason(err error) string {
 		return "apply_paused"
 	case errors.Is(err, errBinding):
 		return "secret_binding_pending"
+	case errors.Is(err, errRevoked):
+		return "secret_binding_revoked"
+	case errors.Is(err, reconcile.ErrLaunchVolumes):
+		return "secret_launch_volumes_unavailable"
+	case errors.Is(err, reconcile.ErrLaunchFile):
+		return "secret_launch_contract_unavailable"
+	case errors.Is(err, reconcile.ErrLaunchMount):
+		return "secret_launch_mount_unavailable"
+	case errors.Is(err, reconcile.ErrLaunch):
+		return "secret_launch_unavailable"
 	case errors.Is(err, errDependency):
 		return "dependency_pending"
 	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):

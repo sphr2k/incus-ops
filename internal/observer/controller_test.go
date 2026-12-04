@@ -404,3 +404,21 @@ func TestObserverRejectsPartialInventoryAfterAmbiguousEvent(t *testing.T) {
 		return coverageOf(t, st, instanceScope).Complete && powerOf(t, st, service) == 0
 	})
 }
+
+func TestFileReadDoesNotInvalidateInventory(t *testing.T) {
+	volumeScope := Scope{Project: projectName, Kind: VolumeType, Pool: "test-pool"}
+	controller := Controller{project: projectName, byScope: map[Scope]inventoryScope{instanceScope: {}, volumeScope: {}}}
+	for _, tc := range []struct{ action, source string }{
+		{api.EventLifecycleInstanceFileRetrieved, "/1.0/instances/service"},
+		{api.EventLifecycleStorageVolumeFileRetrieved, "/1.0/storage-pools/test-pool/volumes/custom/scratch"},
+	} {
+		metadata, err := json.Marshal(api.EventLifecycle{Action: tc.action, Source: tc.source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, resync := controller.route(api.Event{Type: api.EventTypeLifecycle, Project: projectName, Metadata: metadata})
+		if resync || len(keys) != 0 {
+			t.Fatalf("%s invalidated inventory", tc.action)
+		}
+	}
+}

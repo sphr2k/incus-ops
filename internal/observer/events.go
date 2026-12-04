@@ -38,6 +38,14 @@ func (c *Controller) route(event api.Event) ([]Key, bool) {
 		return nil, true
 	}
 
+	// File reads are reported as lifecycle events in Incus 7.7. They do
+	// not change native inventory. In particular, verifying a launch
+	// contract must not invalidate the read authority for its own start.
+	switch lifecycle.Action {
+	case api.EventLifecycleInstanceFileRetrieved, api.EventLifecycleStorageVolumeFileRetrieved:
+		return nil, false
+	}
+
 	source, err := url.Parse(lifecycle.Source)
 	if err != nil || source.IsAbs() || source.Host != "" || source.Fragment != "" {
 		return nil, true
@@ -116,9 +124,11 @@ func knownObjectAction(action string) bool {
 		api.EventLifecycleInstanceRenamed, api.EventLifecycleInstanceStarted, api.EventLifecycleInstanceStopped,
 		api.EventLifecycleInstanceRestarted, api.EventLifecycleInstanceRestored, api.EventLifecycleInstancePaused,
 		api.EventLifecycleInstanceResumed, api.EventLifecycleInstanceShutdown, api.EventLifecycleInstanceReady,
+		api.EventLifecycleInstanceFilePushed, api.EventLifecycleInstanceFileDeleted,
 		api.EventLifecycleProfileCreated, api.EventLifecycleProfileUpdated, api.EventLifecycleProfileDeleted, api.EventLifecycleProfileRenamed,
 		api.EventLifecycleNetworkCreated, api.EventLifecycleNetworkUpdated, api.EventLifecycleNetworkDeleted, api.EventLifecycleNetworkRenamed,
-		api.EventLifecycleStorageVolumeCreated, api.EventLifecycleStorageVolumeUpdated, api.EventLifecycleStorageVolumeDeleted, api.EventLifecycleStorageVolumeRenamed:
+		api.EventLifecycleStorageVolumeCreated, api.EventLifecycleStorageVolumeUpdated, api.EventLifecycleStorageVolumeDeleted, api.EventLifecycleStorageVolumeRenamed,
+		api.EventLifecycleStorageVolumeFilePushed, api.EventLifecycleStorageVolumeFileDeleted:
 		return true
 	default:
 		return false

@@ -171,6 +171,7 @@ type Entry struct {
 	Key     manifest.Identity
 	Pending *Intent  `json:",omitempty"`
 	Applied *Applied `json:",omitempty"`
+	Launch  *Launch  `json:",omitempty"`
 }
 
 var (

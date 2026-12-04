@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -197,4 +198,23 @@ func (c *Client) ListNetworkNames(ctx context.Context) ([]string, error) {
 
 func (c *Client) GetNetwork(ctx context.Context, name string) (*api.Network, string, error) {
 	return c.server.WithContext(ctx).GetNetwork(name)
+}
+
+// ReadCustomVolumeFile reads an immutable, world-readable file from the selected project.
+func (c *Client) ReadCustomVolumeFile(ctx context.Context, pool, volume, path string, limit int64) ([]byte, error) {
+	body, info, err := c.server.WithContext(ctx).GetStorageVolumeFile(pool, "custom", volume, path)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		defer func() { _ = body.Close() }()
+	}
+	if body == nil || info == nil || info.Type != "file" || info.Mode&0777 != 0444 {
+		return nil, errors.New("unsafe custom volume file")
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errors.New("unreadable custom volume file")
+	}
+	return data, nil
 }

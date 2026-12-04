@@ -71,6 +71,7 @@ func (s resourceState) live() journal.Live {
 type plan struct {
 	request    journal.Request
 	priorPower api.StatusCode
+	check      func(resourceState) bool
 	submit     func(context.Context, journal.Intent) (uuid.UUID, error)
 }
 
@@ -178,7 +179,7 @@ func (a *Applier) execute(ctx context.Context, p plan) error {
 		// Native conditional updates also check their ETag on the server.
 		// For power this is the last identity check before submission.
 		if live.live() != r.Live || (r.Action == journal.Power &&
-			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) {
+			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
 			rejection = journal.ErrStale
 			return uuid.Nil, journal.ErrNotSubmitted
 		}

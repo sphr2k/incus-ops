@@ -58,6 +58,28 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	if !policy.ValidBindingID(oldID) || before.Revision.Generation != 1 {
 		t.Fatal("first policy lacks a generation or opaque binding ID")
 	}
+	launch := Launch{ResourceID: grant.ResourceID, BindingID: oldID, Generation: before.Revision.Generation,
+		Contract: Hash([]byte("fixture contract")), Origin: Hash([]byte("fixture origin"))}
+	invalid := launch
+	invalid.ResourceID = uuid.New()
+	if err := j.RecordLaunch(ctx, testKey, source, before.Revision, invalid); !errors.Is(err, ErrOwnership) {
+		t.Fatal("unowned incarnation could record a launch")
+	}
+	if err := j.RecordLaunch(ctx, testKey, source, before.Revision, launch); err != nil {
+		t.Fatal(err)
+	}
+	update := request(source, Update)
+	update.Live = Live{Present: true, Marker: intent.Marker, Fingerprint: Hash([]byte("native etag"))}
+	pending, err := j.Prepare(ctx, update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if during := prepare(j, source, grant); during.Revision != before.Revision || bindingID(during) != oldID {
+		t.Fatal("an in-place operation revoked an unchanged binding")
+	}
+	if err := j.AbandonPrepared(ctx, testKey, pending.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +92,9 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	restored, err := reopened.PreparedPolicy(ctx, epoch)
 	if err != nil || restored.Revision != before.Revision || !bytes.Equal(restored.Data, before.Data) {
 		t.Fatal("failed to restore the unsent exact policy")
+	}
+	if entry := readEntry(t, reopened); entry.Launch == nil || *entry.Launch != launch {
+		t.Fatal("the journal lost the launch contract identity across restart")
 	}
 	if err := reopened.PublishPreparedPolicy(ctx, restored, func(pub PolicyPublication) error {
 		if !bytes.Equal(pub.Data, before.Data) {
@@ -90,6 +115,12 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	rotated := prepare(reopened, source, grant)
 	if rotated.Revision.Generation != 2 || bindingID(rotated) == oldID {
 		t.Fatal("changed mapping reused its binding ID")
+	}
+	if err := reopened.RecordLaunch(ctx, testKey, source, before.Revision, launch); !errors.Is(err, ErrStale) {
+		t.Fatal("an obsolete publication could record a launch")
+	}
+	if err := reopened.RecordLaunch(ctx, testKey, source, rotated.Revision, launch); !errors.Is(err, ErrOwnership) {
+		t.Fatal("a rotated binding still authorized the old launch")
 	}
 	next, err := reopened.ActivateSnapshot(ctx, source, strings.Repeat("c", 40), 1)
 	if err != nil {

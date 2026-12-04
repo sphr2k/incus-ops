@@ -1,0 +1,135 @@
+package engine
+
+import (
+	"context"
+	"maps"
+	"os"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+type boundLauncher struct {
+	native     *incusapi.Writer
+	volumes    *reconcile.LaunchVolumes
+	ack        *os.Root
+	epoch      uuid.UUID
+	allowPower bool
+}
+
+func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revision) error {
+	entry, err := q.store.Get(ctx, n.key)
+	if err != nil {
+		return err
+	}
+	if entry.Launch == nil {
+		if err := q.stager.StageInstance(ctx, *n.instance, rev); err != nil {
+			return err
+		}
+	}
+	if q.launch == nil {
+		return errBinding
+	}
+	if err := q.stageGuard(ctx, n.key, rev); err != nil {
+		return err
+	}
+	grant, publication, err := q.readyGrant(ctx, n, rev)
+	if err != nil {
+		return err
+	}
+	guard := func(ctx context.Context, key manifest.Identity, active journal.Revision) error {
+		if key != n.key || active != rev {
+			return reconcile.ErrGuard
+		}
+		if err := q.stageGuard(ctx, key, active); err != nil {
+			return err
+		}
+		current, _, err := q.readyGrant(ctx, n, active)
+		if err != nil || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
+			return errBinding
+		}
+		return nil
+	}
+	applier, err := reconcile.New(q.launch.native, q.store, guard, reconcile.Options{AllowPower: q.launch.allowPower})
+	if err != nil {
+		return err
+	}
+	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication)
+}
+
+func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
+	prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+	if err != nil || prepared.Source != rev {
+		return policy.Binding{}, policy.Revision{}, errBinding
+	}
+	snapshot, err := policy.DecodeBundle(prepared.Data)
+	if err != nil || snapshot.Revision != prepared.Revision {
+		return policy.Binding{}, policy.Revision{}, errBinding
+	}
+	ack, err := policy.ReadAck(q.launch.ack)
+	if err != nil {
+		return policy.Binding{}, policy.Revision{}, errBinding
+	}
+	mapping := make(map[string]string, len(n.binding.Spec.Env))
+	for _, key := range n.binding.Spec.Env {
+		mapping[key.Name] = key.Key
+	}
+	for _, binding := range snapshot.Bundle.Bindings {
+		if binding.Project == n.key.Project && binding.Instance == n.key.Name && binding.Provider == n.binding.Spec.Provider &&
+			maps.Equal(mapping, binding.Env) && ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
+			return binding, prepared.Revision, nil
+		}
+	}
+	return policy.Binding{}, policy.Revision{}, errBinding
+}
+
+func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
+	if q.launch == nil || key.Kind != manifest.InstanceKind {
+		return false, nil
+	}
+	entry, err := q.store.Get(ctx, key)
+	if err != nil || entry.Launch == nil {
+		return false, err
+	}
+	guard := func(ctx context.Context, requested manifest.Identity, active journal.Revision) error {
+		if requested != key || active != rev || !q.apply || !q.covered(ctx, observation(key).Scope) {
+			return reconcile.ErrGuard
+		}
+		source, err := readSource(ctx, q.st)
+		if err != nil || !source.Fresh || source.Revision != active || source.graph == nil {
+			return reconcile.ErrGuard
+		}
+		if n, desired := source.graph.nodes[nativeID(key)]; desired && n.binding != nil {
+			return reconcile.ErrGuard
+		}
+		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+		if err != nil || prepared.Source != active {
+			return errBinding
+		}
+		snapshot, err := policy.DecodeBundle(prepared.Data)
+		if err != nil || snapshot.Revision != prepared.Revision {
+			return errBinding
+		}
+		ack, err := policy.ReadAck(q.launch.ack)
+		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
+			return errBinding
+		}
+		for _, binding := range snapshot.Bundle.Bindings {
+			if binding.Project == key.Project && binding.Instance == key.Name {
+				return errBinding
+			}
+		}
+		return nil
+	}
+	applier, err := reconcile.New(q.launch.native, q.store, guard, reconcile.Options{AllowPower: q.launch.allowPower})
+	if err != nil {
+		return true, err
+	}
+	return true, applier.RevokeBound(ctx, key, rev)
+}

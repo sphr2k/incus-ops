@@ -67,6 +67,9 @@ func WriteFile(root *os.Root, name string, data []byte, mode os.FileMode) error 
 	if writeErr != nil {
 		return errors.Join(writeErr, file.Close())
 	}
+	if err := file.Chmod(mode); err != nil {
+		return errors.Join(err, file.Close())
+	}
 	if err := errors.Join(file.Sync(), file.Close()); err != nil {
 		return err
 	}

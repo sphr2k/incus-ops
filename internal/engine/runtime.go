@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type Config struct {
 	Git               gitsource.Config
 	Observer          observer.Options
 	BrokerPolicy      BrokerPolicyConfig
+	Launch            reconcile.LaunchConfig
 	JournalPath       string
 	ControllerID      uuid.UUID
 	PollInterval      time.Duration
@@ -43,12 +45,14 @@ type Runtime struct {
 	git    *gitsource.Source
 	store  *journal.Journal
 	policy *policyVolumes
+	launch *reconcile.LaunchVolumes
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
-		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) {
+		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
+		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
 	}
 	if cfg.PollInterval == 0 {
@@ -149,6 +153,14 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err != nil {
 			return err
 		}
+		if cfg.Launch.Enabled() {
+			r.launch, err = reconcile.OpenLaunchVolumes(cfg.Launch)
+			if err != nil {
+				return err
+			}
+			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming,
+				epoch: cfg.BrokerPolicy.Epoch, allowPower: cfg.AllowPower}
+		}
 		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
@@ -167,6 +179,9 @@ func (r *Runtime) Close() error {
 	}
 	if r.policy != nil {
 		result = errors.Join(result, r.policy.close())
+	}
+	if r.launch != nil {
+		result = errors.Join(result, r.launch.Close())
 	}
 	if r.client != nil {
 		r.client.Close()
