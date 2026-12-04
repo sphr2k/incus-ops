@@ -2,6 +2,8 @@
 install:
   auto: false
   poweroff: true
+  bind_mounts:
+    - /var/lib/incus
 stages:
   initramfs:
     - name: Set the hostname
