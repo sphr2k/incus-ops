@@ -127,6 +127,7 @@ type Request struct {
 	ConfirmRebuild Digest
 	DesiredHash    Digest
 	Postcondition  Digest
+	RootSource     Digest
 	OwnedFields    []ownership.Field
 	Lifecycle      Lifecycle
 }
@@ -150,6 +151,7 @@ type Intent struct {
 	Marker        Marker
 	Before        Digest
 	Postcondition Digest
+	RootSource    Digest
 	OwnedFields   []ownership.Field
 	Lifecycle     Lifecycle
 }
@@ -159,6 +161,7 @@ type Applied struct {
 	Revision      Revision
 	Marker        Marker
 	Postcondition Digest
+	RootSource    Digest
 	OwnedFields   []ownership.Field
 	Lifecycle     Lifecycle
 	Retained      bool

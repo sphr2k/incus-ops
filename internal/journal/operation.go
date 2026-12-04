@@ -13,7 +13,8 @@ import (
 // Prepare records an intent after planning from fresh native state. Prepare
 // and Submit both fence stale revisions, and only Submit may cross into Incus.
 func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
-	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) {
+	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
+		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) {
 		return Intent{}, ErrUnsafe
 	}
 	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
@@ -47,7 +48,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 				Controller: j.binding.Controller, Source: j.binding.Source,
 				Resource: resourceID, Desired: req.DesiredHash,
 			},
-			Before: req.Live.Fingerprint, Postcondition: req.Postcondition,
+			Before: req.Live.Fingerprint, Postcondition: req.Postcondition, RootSource: req.RootSource,
 			OwnedFields: fields, Lifecycle: req.Lifecycle,
 		}
 		entry.Pending = &intent
@@ -78,7 +79,7 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" {
 			return zero, ErrOwnership
 		}
-		if req.Lifecycle != applied.Lifecycle ||
+		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
 			(req.Action == Rebuild && (applied.Lifecycle != Disposable || req.ConfirmRebuild != RebuildConfirmation(req))) ||
 			(req.Action == Power && req.Key.Kind != manifest.InstanceKind) {
 			return zero, ErrUnsafe
@@ -247,7 +248,7 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 		}
 		entry.Applied = &Applied{
 			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker,
-			Postcondition: pending.Postcondition, OwnedFields: pending.OwnedFields,
+			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
 			Lifecycle: pending.Lifecycle,
 		}
 		entry.Pending = nil

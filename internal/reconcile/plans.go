@@ -1,0 +1,342 @@
+package reconcile
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/units"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+)
+
+// Instance reconciles one validated desired instance. Dependency and binding
+// readiness are supplied by the guard. Provisioning never starts an instance.
+func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	state := instance.Spec.PowerState
+	if state != "Running" && state != "Stopped" && state != "Unmanaged" {
+		return ErrUnsupported
+	}
+	if state != "Unmanaged" && !a.options.AllowPower {
+		return ErrUnsupported
+	}
+	switch instance.Spec.RootLifecycle {
+	case "Persistent", "Disposable":
+	default:
+		return ErrUnsupported
+	}
+	lifecycle := journal.Persistent
+	if instance.Spec.RootLifecycle == "Disposable" {
+		lifecycle = journal.Disposable
+	}
+	spec := instance.Spec.Incus
+	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Lifecycle: lifecycle}
+	request.DesiredHash, err = digest(instance.Spec)
+	if err != nil {
+		return err
+	}
+	if spec.Source != nil {
+		request.RootSource, err = digest(spec.Source)
+		if err != nil {
+			return err
+		}
+	}
+	if live.instance == nil {
+		created, err := instanceCreate(request, spec, a)
+		if err != nil {
+			return err
+		}
+		if err := a.execute(ctx, created); err != nil {
+			return err
+		}
+	} else {
+		if request.RootSource == "" {
+			request.RootSource = entry.Applied.RootSource
+		}
+		if request.RootSource != entry.Applied.RootSource {
+			return ErrImageChanged
+		}
+		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
+			return ErrUnsupported
+		}
+		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if err := a.execute(ctx, updated); err != nil {
+				return err
+			}
+		}
+	}
+	if state == "Unmanaged" {
+		return nil
+	}
+	return a.power(ctx, key, rev, state)
+}
+
+func instanceCreate(request journal.Request, spec manifest.InstanceFields, a *Applier) (plan, error) {
+	payload, ok := spec.CreatePayload(request.Key.Name)
+	if !ok || !immutableImage(payload.Source) {
+		return plan{}, ErrUnsupported
+	}
+	if payload.Source.Protocol == "oci" {
+		if payload.Type != api.InstanceTypeContainer {
+			return plan{}, ErrUnsupported
+		}
+		payload.Source.Mode = "pull"
+	} else if request.Lifecycle == journal.Disposable {
+		return plan{}, ErrUnsupported
+	}
+	request.Action = journal.Create
+	request.OwnedFields = createFields(payload.Config, payload.Devices, spec.Description != nil, spec.Profiles != nil)
+	raw, err := ownership.InstanceProjection(payload.InstancePut, request.OwnedFields)
+	if err != nil {
+		return plan{}, err
+	}
+	request.Postcondition = journal.Hash(raw)
+	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.native.CreateInstance(ctx, payload)
+	}}, nil
+}
+
+func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier) (plan, bool, error) {
+	payload, next, changed, err := ownership.PlanInstance(*live.instance, spec, appliedFields(entry))
+	if err != nil {
+		return plan{}, false, err
+	}
+	if changed && !safeInstanceUpdate(*live.instance, payload) {
+		return plan{}, false, ErrUnsupported
+	}
+	request.Action = journal.Update
+	request.OwnedFields = next
+	fields := ownership.ProjectionFields(appliedFields(entry), next)
+	raw, err := ownership.InstanceProjection(payload, fields)
+	if err != nil {
+		return plan{}, false, err
+	}
+	request.Postcondition = journal.Hash(raw)
+	if !changed && live.marker.Desired == request.DesiredHash &&
+		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+		return plan{}, false, nil
+	}
+	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.native.UpdateInstance(ctx, request.Key.Name, live.etag, payload)
+	}}, true, nil
+}
+
+func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string) error {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if entry.Applied == nil || live.instance == nil || live.instance.Ephemeral {
+		return journal.ErrOwnership
+	}
+	target, action := api.Running, "start"
+	if desired == "Stopped" {
+		target, action = api.Stopped, "stop"
+	}
+	current := live.instance.StatusCode
+	if current == target {
+		return nil
+	}
+	if current != api.Running && current != api.Stopped {
+		return ErrUnsupported
+	}
+	fields := entry.Applied.OwnedFields
+	postcondition, err := instanceProjection(live.instance.Writable(), fields, target)
+	if err != nil {
+		return err
+	}
+	request := journal.Request{
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Power,
+		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
+		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
+	}
+	return a.execute(ctx, plan{request: request, priorPower: current, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+		return a.native.ChangePower(ctx, key.Name, action)
+	}})
+}
+
+func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
+	if live.StatusCode == api.Stopped {
+		return true
+	}
+	if !slices.Equal(live.Profiles, payload.Profiles) || !maps.EqualFunc(live.Devices, payload.Devices, maps.Equal) {
+		return false
+	}
+	hot := func(key string) bool {
+		switch key {
+		case "boot.autostart", "security.protection.delete":
+			return true
+		case "limits.cpu", "limits.memory":
+			return live.Type == string(api.InstanceTypeContainer)
+		default:
+			return false
+		}
+	}
+	for key, before := range live.Config {
+		if after, set := payload.Config[key]; (!set || after != before) && !hot(key) {
+			return false
+		}
+	}
+	for key := range payload.Config {
+		if _, set := live.Config[key]; !set && !hot(key) {
+			return false
+		}
+	}
+	return true
+}
+
+// Volume applies a retained custom volume. Existing volume size changes are
+// limited to an explicitly verifiable increase.
+func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev journal.Revision) error {
+	key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: volume.Metadata.Project,
+		Pool: volume.Spec.Pool, Name: volume.Metadata.Name}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	spec := volume.Spec.Incus
+	desired, err := digest(volume.Spec)
+	if err != nil {
+		return err
+	}
+	req := journal.Request{Key: key, Revision: rev, Live: live.live(), DesiredHash: desired, Lifecycle: journal.Persistent}
+	if live.volume == nil {
+		payload := spec.CreatePayload(key.Name)
+		req.Action = journal.Create
+		req.OwnedFields = createFields(payload.Config, nil, spec.Description != nil, false)
+		raw, err := ownership.VolumeProjection(payload.StorageVolumePut, req.OwnedFields)
+		if err != nil {
+			return err
+		}
+		req.Postcondition = journal.Hash(raw)
+		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, intent.Marker)
+			return a.native.CreateVolume(ctx, key.Pool, payload)
+		}})
+	}
+	payload, next, changed, err := ownership.PlanVolume(*live.volume, spec, appliedFields(entry))
+	if err != nil {
+		return err
+	}
+	if changed && !safeVolumeSize(live.volume.Config["size"], payload.Config["size"]) {
+		return ErrUnsupported
+	}
+	if !changed && live.marker.Desired == req.DesiredHash &&
+		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+		return nil
+	}
+	req.Action, req.OwnedFields = journal.Update, next
+	raw, err := ownership.VolumeProjection(payload, ownership.ProjectionFields(appliedFields(entry), next))
+	if err != nil {
+		return err
+	}
+	req.Postcondition = journal.Hash(raw)
+	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
+	}})
+}
+
+func safeVolumeSize(before, after string) bool {
+	if before == after {
+		return true
+	}
+	initial, err := units.ParseByteSizeString(before)
+	if err != nil || initial <= 0 {
+		return false
+	}
+	target, err := units.ParseByteSizeString(after)
+	return err == nil && target >= initial
+}
+
+func createFields(config api.ConfigMap, devices api.DevicesMap, description, profiles bool) []ownership.Field {
+	fields := make([]ownership.Field, 0, len(config)+len(devices)+2)
+	for key := range config {
+		fields = append(fields, ownership.Field{Kind: ownership.Config, Name: key})
+	}
+	for key := range devices {
+		fields = append(fields, ownership.Field{Kind: ownership.Device, Name: key})
+	}
+	if description {
+		fields = append(fields, ownership.Field{Kind: ownership.Description})
+	}
+	if profiles {
+		fields = append(fields, ownership.Field{Kind: ownership.Profiles})
+	}
+	return fields
+}
+
+func withMarker(config api.ConfigMap, marker journal.Marker) api.ConfigMap {
+	config = maps.Clone(config)
+	if config == nil {
+		config = make(api.ConfigMap)
+	}
+	maps.Copy(config, marker.Values())
+	return config
+}
+
+func immutableImage(source api.InstanceSource) bool {
+	if source.Type != "image" {
+		return false
+	}
+	if source.Protocol == "" {
+		return source.Server == "" && source.Alias == "" && hexDigest(source.Fingerprint)
+	}
+	image, hash, digest := strings.Cut(source.Alias, "@sha256:")
+	return source.Protocol == "oci" && digest && image != "" &&
+		!strings.Contains(image, "@") && hexDigest(hash) && source.Fingerprint == ""
+}
+
+func hexDigest(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s resourceState) project(fields []ownership.Field, action journal.Action) (journal.Digest, error) {
+	if s.instance != nil {
+		var status api.StatusCode
+		if action == journal.Power {
+			status = s.instance.StatusCode
+		}
+		return instanceProjection(s.instance.Writable(), fields, status)
+	}
+	raw, err := ownership.VolumeProjection(s.volume.Writable(), fields)
+	if err != nil {
+		return "", err
+	}
+	return journal.Hash(raw), nil
+}
+
+func instanceProjection(instance api.InstancePut, fields []ownership.Field, power api.StatusCode) (journal.Digest, error) {
+	raw, err := ownership.InstanceProjection(instance, fields)
+	if err != nil {
+		return "", err
+	}
+	if power == 0 {
+		return journal.Hash(raw), nil
+	}
+	return journal.Hash(append(raw, []byte("\n"+power.String())...)), nil
+}

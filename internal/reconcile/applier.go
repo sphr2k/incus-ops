@@ -1,0 +1,301 @@
+// Package reconcile applies native Incus plans through the operation journal.
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+)
+
+var (
+	ErrGuard        = errors.New("mutation authority is unavailable")
+	ErrRead         = errors.New("authoritative Incus read failed")
+	ErrUnsupported  = errors.New("native change is unsupported under the active lifecycle policy")
+	ErrImageChanged = errors.New("different root image requires an explicit lifecycle operation")
+	ErrRecovery     = errors.New("native operation needs recovery")
+	ErrOperation    = errors.New("native operation ended without a confirmed effect")
+)
+
+// Guard verifies current source freshness, Incus coverage and dependency
+// readiness. The applier calls it again immediately before native submission.
+type Guard func(context.Context, manifest.Identity, journal.Revision) error
+
+type Options struct {
+	// AllowPower requires a trusted single-writer project. Incus 7.7
+	// offers no conditional power endpoint.
+	AllowPower bool
+}
+
+type Applier struct {
+	native  *incusapi.Writer
+	journal *journal.Journal
+	guard   Guard
+	options Options
+}
+
+func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
+	if native == nil || operations == nil || guard == nil {
+		return nil, ErrGuard
+	}
+	return &Applier{native: native, journal: operations, guard: guard, options: options}, nil
+}
+
+type resourceState struct {
+	marker   journal.Marker
+	etag     string
+	instance *api.Instance
+	volume   *api.StorageVolume
+}
+
+func (s resourceState) present() bool {
+	return s.instance != nil || s.volume != nil
+}
+
+func (s resourceState) live() journal.Live {
+	if !s.present() {
+		return journal.Live{}
+	}
+	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(s.etag))}
+}
+
+type plan struct {
+	request    journal.Request
+	priorPower api.StatusCode
+	submit     func(context.Context, journal.Intent) (uuid.UUID, error)
+}
+
+func (a *Applier) read(ctx context.Context, key manifest.Identity) (resourceState, error) {
+	var live resourceState
+	var config api.ConfigMap
+	var err error
+	switch key.Kind {
+	case manifest.InstanceKind:
+		live.instance, live.etag, err = a.native.GetInstance(ctx, key.Name)
+		if live.instance != nil {
+			if live.instance.Name != key.Name || (live.instance.Project != "" && live.instance.Project != key.Project) {
+				return resourceState{}, ErrRead
+			}
+			config = live.instance.Config
+		}
+	case manifest.StorageVolumeKind:
+		if err := a.native.CheckVolumeProject(ctx); err != nil {
+			return resourceState{}, ErrRead
+		}
+		live.volume, live.etag, err = a.native.GetCustomVolume(ctx, key.Pool, key.Name)
+		if live.volume != nil {
+			if live.volume.Name != key.Name || live.volume.Type != "custom" ||
+				(live.volume.Project != "" && live.volume.Project != key.Project) {
+				return resourceState{}, ErrRead
+			}
+			config = live.volume.Config
+		}
+	}
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return resourceState{}, nil
+	}
+	if err != nil || !live.present() || !incusapi.ExactETag(live.etag) {
+		return resourceState{}, ErrRead
+	}
+	live.marker, err = journal.ReadMarker(config)
+	return live, err
+}
+
+func (a *Applier) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	if !key.IsNativeResource() || key.Project != a.native.Project() {
+		return ErrGuard
+	}
+	if err := a.guard(ctx, key, rev); err != nil {
+		return err
+	}
+	active, err := a.journal.Active(ctx)
+	if err != nil {
+		return err
+	}
+	if active != rev || rev.Generation == 0 {
+		return journal.ErrStale
+	}
+	return nil
+}
+
+func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
+	if err := a.authorize(ctx, key, rev); err != nil {
+		return journal.Entry{}, resourceState{}, err
+	}
+	entry, err := a.journal.Get(ctx, key)
+	if err != nil {
+		return journal.Entry{}, resourceState{}, err
+	}
+	if entry.Pending != nil {
+		if err := a.recoverPending(ctx, entry); err != nil {
+			return journal.Entry{}, resourceState{}, err
+		}
+		entry, err = a.journal.Get(ctx, key)
+		if err != nil {
+			return journal.Entry{}, resourceState{}, err
+		}
+	}
+	live, err := a.read(ctx, key)
+	if err != nil {
+		return journal.Entry{}, resourceState{}, err
+	}
+	if entry.Applied == nil {
+		if live.present() {
+			return journal.Entry{}, resourceState{}, journal.ErrOwnership
+		}
+	} else if !live.present() || entry.Applied.Marker != live.marker {
+		return journal.Entry{}, resourceState{}, journal.ErrOwnership
+	}
+	return entry, live, nil
+}
+
+func (a *Applier) execute(ctx context.Context, p plan) error {
+	r := p.request
+	intent, err := a.journal.Prepare(ctx, r)
+	if err != nil {
+		return err
+	}
+	var rejection error
+	err = a.journal.Submit(ctx, r.Key, intent.ID, func(ctx context.Context, persisted journal.Intent) (uuid.UUID, error) {
+		if err := a.authorize(ctx, r.Key, r.Revision); err != nil {
+			rejection = err
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		live, err := a.read(ctx, r.Key)
+		if err != nil {
+			rejection = err
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		// Native conditional updates also check their ETag on the server.
+		// For power this is the last identity check before submission.
+		if live.live() != r.Live || (r.Action == journal.Power &&
+			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) {
+			rejection = journal.ErrStale
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		if err := a.guard(ctx, r.Key, r.Revision); err != nil {
+			rejection = err
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		op, err := p.submit(ctx, persisted)
+		if op == uuid.Nil && api.StatusErrorCheck(err, http.StatusPreconditionFailed) {
+			rejection = journal.ErrStale
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		return op, err
+	})
+	if errors.Is(err, journal.ErrNotSubmitted) && rejection != nil {
+		return rejection
+	}
+	if err != nil {
+		return err
+	}
+	entry, err := a.journal.Get(ctx, r.Key)
+	if err != nil {
+		return err
+	}
+	if entry.Pending == nil || entry.Pending.ID != intent.ID {
+		return journal.ErrTransition
+	}
+	return a.recoverPending(ctx, entry)
+}
+
+func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error {
+	pending := entry.Pending
+	switch pending.Phase {
+	case journal.Prepared:
+		if err := a.journal.AbandonPrepared(ctx, entry.Key, pending.ID); err != nil {
+			return err
+		}
+		return nil
+	case journal.Verified:
+		return a.journal.Commit(ctx, entry.Key, pending.ID)
+	}
+	if pending.Operation != uuid.Nil {
+		if err := a.waitOperation(ctx, pending.Operation); err != nil {
+			return err
+		}
+	}
+	live, err := a.read(ctx, entry.Key)
+	if err != nil {
+		return errors.Join(ErrRecovery, err)
+	}
+	if !live.present() || live.marker != pending.Marker {
+		return ErrRecovery
+	}
+	fields := ownership.ProjectionFields(appliedFields(entry), pending.OwnedFields)
+	actual, err := live.project(fields, pending.Action)
+	if err != nil || actual != pending.Postcondition {
+		return ErrRecovery
+	}
+	if err := a.journal.Verify(ctx, entry.Key, pending.ID, live.marker, actual); err != nil {
+		return err
+	}
+	return a.journal.Commit(ctx, entry.Key, pending.ID)
+}
+
+func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		op, err := a.native.Operation(ctx, id)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			// Incus expires operation records. Recovery requires the exact
+			// live marker and expected postcondition in that case.
+			return nil
+		}
+		if err != nil || op == nil || op.ID != id.String() {
+			return ErrRecovery
+		}
+		if op.StatusCode == api.Success {
+			return nil
+		}
+		if op.StatusCode.IsFinal() {
+			return ErrOperation
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ErrRecovery, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func appliedFields(entry journal.Entry) []ownership.Field {
+	if entry.Applied == nil {
+		return nil
+	}
+	return entry.Applied.OwnedFields
+}
+
+func digest(value any) (journal.Digest, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return journal.Hash(raw), nil
+}
+
+// Retain records removal from the accepted desired snapshot without changing
+// the Incus object. The caller verifies the object is absent from that revision.
+func (a *Applier) Retain(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if entry.Applied == nil {
+		return journal.ErrOwnership
+	}
+	return a.journal.Retain(ctx, key, rev, live.marker)
+}

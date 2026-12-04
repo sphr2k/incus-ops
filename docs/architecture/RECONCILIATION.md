@@ -118,6 +118,11 @@ Persist Intent vor Side Effect. Bei Timeout nicht automatisch erneut erstellen o
 
 Journal-Schema: `schemaVersion`, controller/server UUID, source ID, active revision/snapshot, resource key, native marker ID, owned field paths, last applied canonical nonsecret values, appliedHash, lifecycle class, action records (phase `Prepared`, `Submitted`, `Verified`, `Committed`, `Uncertain`), operation id, pending prune; transaktionale Migration und Backups. Keine beliebigen unredacted native response bodies (können Secret-Config enthalten), keine URLs mit Zugangsdaten. Start nach DB-Korruption: keine Mutationen oder Prunes, read-only Diagnose, restore/adopt. Schema-Inkompatibilität = refuse start; kein automatisches Downgrade der DB.
 
+
+Der native Writer verlangt für Konfigurations- und Volume-Updates den aktuellen ETag. Eine bestätigte Ablehnung mit HTTP 412 erlaubt eine Neuplanung. Bei einer verlorenen Antwort bleibt der Intent bestehen, bis eine native Operation und ein frischer GET die Postcondition bestätigen oder der GET nach Ablauf der Operationsdaten die exakte Postcondition belegt. Für Start und Stop auf Incus 7.7 gilt eine ausdrückliche Single-Writer-Freigabe mit einem frischen Abgleich der nativen Identität und der Power-State-Vorbedingung. Ephemere Instanzen sind von diesem Pfad ausgeschlossen.
+
+Der Journal-Eintrag einer Instanz bindet die gewählte Image-Quelle an die Ownership. Ein geänderter Image-Digest verlangt eine Lifecycle-Operation. Der native Pfad für Create, Update und Power lässt Rootdisk und persistente Volumes bestehen. Änderungen der Volume-Größe erfordern eine belegte bisherige Größe und erlauben nur die Erweiterung.
+
 ## 6. Image- und Power-Lifecycle
 
 Git enthält gewünschte immutable OCI image digest; Renovate oder CI aktualisiert Referenz. Tag-only im Dev zulässig, im MVP keine periodische Tag-Überwachung: Image-Version folgt Git, nicht Registry Drift; native Incus Image Cache/Auto-Update nicht als Workload-Rollout interpretieren. Resolve platform digest und nativen image fingerprint, persist mapping; Registry auth ausschließlich Reconciler-/Incus-seitig, kein Secret in API Source-URL oder Manifest. Private Registry-Pull als separater PoC; initial public images. Bei Image-Wechsel gilt:
