@@ -13,6 +13,7 @@ import (
 	"github.com/siderolabs/gen/optional"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -31,11 +32,13 @@ var (
 )
 
 type actionStatus struct {
-	Revision journal.Revision
-	Ready    bool
-	Retained bool
-	Reason   string
-	Observed uint64
+	Revision               journal.Revision
+	Ready                  bool
+	Retained               bool
+	Reason                 string
+	Observed               uint64
+	RebuildApproval        journal.Digest
+	RebuildFrom, RebuildTo string
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }
@@ -159,6 +162,11 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	}
 	if err != nil {
 		result.Reason = statusReason(err)
+		var approval *reconcile.RebuildApprovalRequired
+		if errors.As(err, &approval) {
+			result.RebuildApproval = approval.Confirmation
+			result.RebuildFrom, result.RebuildTo = approval.From, approval.To
+		}
 	}
 	if result.Ready || result.Retained || result.Reason != "" {
 		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
@@ -307,6 +315,10 @@ func statusReason(err error) string {
 		return "authority_unavailable"
 	case errors.Is(err, journal.ErrOwnership):
 		return "ownership_conflict"
+	case errors.Is(err, incusapi.ErrRebuildSnapshots):
+		return "image_rebuild_snapshots_present"
+	case errors.Is(err, incusapi.ErrOCIImage):
+		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
 		return "image_update_pending"
 	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):

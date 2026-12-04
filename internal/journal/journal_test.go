@@ -376,8 +376,10 @@ func TestJournalRebuildApprovalIsBoundToCurrentPlan(t *testing.T) {
 
 	req.Action = Rebuild
 	req.Live = Live{Present: true, Marker: created.Marker, Fingerprint: Hash([]byte("previous read"))}
+	req.RebuildSubject = Hash([]byte("previous approved native state"))
 	req.ConfirmRebuild = RebuildConfirmation(req)
 	req.Live.Fingerprint = Hash([]byte("fresh read"))
+	req.RebuildSubject = Hash([]byte("changed native state"))
 	if _, err := j.Prepare(t.Context(), req); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("stale rebuild confirmation returned %v", err)
 	}

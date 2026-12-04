@@ -33,7 +33,8 @@ type Guard func(context.Context, manifest.Identity, journal.Revision) error
 type Options struct {
 	// AllowPower requires a trusted single-writer project. Incus 7.7
 	// offers no conditional power endpoint.
-	AllowPower bool
+	AllowPower       bool
+	RebuildApprovals []journal.Digest
 }
 
 type Applier struct {

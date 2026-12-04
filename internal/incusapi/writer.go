@@ -18,7 +18,7 @@ var (
 )
 
 // Writer exposes the operations used by native reconciliation. The observer
-// keeps its read-only Client. There is no delete or rebuild entry point here.
+// keeps its read-only Client. Instance and volume deletion are outside this API.
 type Writer struct{ *Client }
 
 func NewWriter(client *Client) (*Writer, error) {

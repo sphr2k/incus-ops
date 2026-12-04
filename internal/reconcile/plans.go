@@ -43,7 +43,10 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	}
 	if live.instance != nil {
 		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
-			return ErrImageChanged
+			_, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
+			if err != nil {
+				return err
+			}
 		}
 		if !HeldOCIInstance(live.instance) {
 			return ErrUnsupported
@@ -131,16 +134,25 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 			request.RootSource = entry.Applied.RootSource
 		}
 		if request.RootSource != entry.Applied.RootSource {
-			return ErrImageChanged
+			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
+			if err != nil {
+				return err
+			}
+			request.Live = live.live()
 		}
 		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
 			return ErrUnsupported
 		}
-		if wrapped && live.instance.Config["oci.entrypoint"] == "" {
-			// The wrapper adds a local override to the inherited launch
-			// intent. The original profile remains unmodified.
+		if wrapped && !slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
+			if !a.canReserveEntrypoint(ctx, live.instance, entry) {
+				return ErrLaunch
+			}
+			// Keep the inherited profile or image default as launch intent.
+			// The actual local override belongs to the wrapper after apply.
 			planning := *live.instance
+			planning.Config = maps.Clone(planning.Config)
 			planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
+			delete(planning.Config, "oci.entrypoint")
 			delete(planning.ExpandedConfig, "oci.entrypoint")
 			live.instance = &planning
 		}
@@ -394,6 +406,9 @@ func hexDigest(value string) bool {
 }
 
 func (s resourceState) project(fields []ownership.Field, action journal.Action) (journal.Digest, error) {
+	if action == journal.Rebuild {
+		return rebuildResult(s.instance)
+	}
 	if s.instance != nil {
 		var status api.StatusCode
 		if action == journal.Power {

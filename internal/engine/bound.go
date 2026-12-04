@@ -21,11 +21,11 @@ type bindingStager interface {
 }
 
 type boundLauncher struct {
-	native     *incusapi.Writer
-	volumes    *reconcile.LaunchVolumes
-	ack        *os.Root
-	epoch      uuid.UUID
-	allowPower bool
+	native  *incusapi.Writer
+	volumes *reconcile.LaunchVolumes
+	ack     *os.Root
+	epoch   uuid.UUID
+	options reconcile.Options
 }
 
 func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revision) error {
@@ -67,7 +67,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		}
 		return nil
 	}
-	applier, err := reconcile.New(q.launch.native, q.store, guard, reconcile.Options{AllowPower: q.launch.allowPower})
+	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		}
 		return nil
 	}
-	applier, err := reconcile.New(q.launch.native, q.store, guard, reconcile.Options{AllowPower: q.launch.allowPower})
+	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
 	if err != nil {
 		return true, err
 	}

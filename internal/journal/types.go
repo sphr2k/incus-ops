@@ -41,6 +41,14 @@ var (
 
 func (digest Digest) valid() bool { return digestPattern.MatchString(string(digest)) }
 
+func ParseDigest(value string) (Digest, error) {
+	digest := Digest(value)
+	if !digest.valid() {
+		return "", errors.New("expected a lowercase SHA-256 digest")
+	}
+	return digest, nil
+}
+
 type Action string
 
 const (
@@ -125,6 +133,7 @@ type Request struct {
 	Live           Live
 	ConfirmAdopt   Digest
 	ConfirmRebuild Digest
+	RebuildSubject Digest
 	DesiredHash    Digest
 	Postcondition  Digest
 	RootSource     Digest
@@ -135,9 +144,9 @@ type Request struct {
 // RebuildConfirmation identifies the exact reviewed disposable-root plan.
 // The caller obtains independent approval before supplying the confirmation.
 func RebuildConfirmation(req Request) Digest {
-	return Hash([]byte(fmt.Sprintf("rebuild-v1\n%s\n%d\n%s\n%s\n%s\n%s",
+	return Hash([]byte(fmt.Sprintf("rebuild-v2\n%s\n%d\n%s\n%s\n%s\n%s\n%s",
 		req.Revision.Commit, req.Revision.Generation, req.Live.Marker.Resource,
-		req.Live.Fingerprint, req.DesiredHash, req.Postcondition)))
+		req.RebuildSubject, req.DesiredHash, req.RootSource, req.Postcondition)))
 }
 
 // Intent identifies the persisted operation and its expected result. The

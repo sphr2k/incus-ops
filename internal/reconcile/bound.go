@@ -37,11 +37,17 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	}
 	if desired.Spec.Incus.Source != nil {
 		source, err := digest(desired.Spec.Incus.Source)
-		if err != nil || source != entry.Applied.RootSource {
-			return ErrImageChanged
+		if err != nil {
+			return err
+		}
+		if source != entry.Applied.RootSource {
+			entry, live, err = a.rebuild(ctx, desired, key, rev, entry, live, source, true)
+			if err != nil {
+				return err
+			}
 		}
 	}
-	if !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
+	if !a.canReserveEntrypoint(ctx, live.instance, entry) || !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
 		return ErrLaunch
 	}
 	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication)
@@ -98,11 +104,19 @@ func OwnedOCIInstance(live *api.Instance) bool {
 		(live.Config["image.type"] == "oci" || util.IsTrue(live.ExpandedConfig["volatile.container.oci"]))
 }
 
+// A local value written by Incus itself on OCI import can be replaced by the
+// wrapper. A different, unmanaged local entrypoint remains protected.
+func (a *Applier) canReserveEntrypoint(ctx context.Context, live *api.Instance, entry journal.Entry) bool {
+	current := live.Config["oci.entrypoint"]
+	if current == "" || slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
+		return true
+	}
+	process, err := a.native.OCIImageProcess(ctx, live.Config["volatile.base_image"])
+	return err == nil && process.Defaults()["oci.entrypoint"] == current
+}
+
 func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry journal.Entry, volumes *LaunchVolumes) bool {
 	owned := entry.Applied.OwnedFields
-	if live.Config["oci.entrypoint"] != "" && !slices.Contains(owned, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
-		return false
-	}
 	reserved := volumes.devices(journal.Launch{})
 	if spec.Devices != nil {
 		for name, device := range *spec.Devices {
@@ -201,15 +215,11 @@ func (a *Applier) originalLaunch(ctx context.Context, spec manifest.InstanceFiel
 		}
 		// Profiles are expanded in order. An explicit local value, including
 		// an empty one, takes precedence over all profile values.
-		for _, name := range profiles {
-			profile, _, err := a.native.GetProfile(ctx, name)
-			if err != nil || profile == nil || profile.Name != name {
-				return api.Instance{}, "", ErrLaunch
-			}
-			if value, set := profile.Config["oci.entrypoint"]; set {
-				entrypoint = value
-			}
+		config, err := a.profileConfig(ctx, profiles)
+		if err != nil {
+			return api.Instance{}, "", ErrLaunch
 		}
+		entrypoint = config["oci.entrypoint"]
 	}
 	original.ExpandedConfig["oci.entrypoint"] = entrypoint
 	origin, err := digest([]string{live.Config["volatile.base_image"], entrypoint})

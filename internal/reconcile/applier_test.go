@@ -48,6 +48,7 @@ type fixture struct {
 	projectReads    int
 	failProjectRead int
 	beforeMutation  func(*http.Request)
+	extraRoute      func(http.ResponseWriter, *http.Request) bool
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +64,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/1.0":
-		reply(w, http.StatusOK, map[string]any{"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances"}})
+		reply(w, http.StatusOK, map[string]any{"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"}})
 	case "/1.0/projects/" + project:
 		f.projectReads++
 		if f.projectReads == f.failProjectRead {
@@ -179,6 +180,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.changeCount++
 		reply(w, http.StatusOK, nil)
 	default:
+		if f.extraRoute != nil && f.extraRoute(w, r) {
+			return
+		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/"); ok && f.operations[id] {
 			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Success})
 			return

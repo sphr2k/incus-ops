@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/engine"
+	"github.com/sphr2k/incus-ops/internal/journal"
 )
 
 func runReconcile(args []string, stdout, stderr io.Writer) int {
@@ -47,6 +48,14 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
 	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
 	flags.BoolVar(&cfg.AllowPower, "allow-power", false, "Enable power changes in a trusted single-writer project")
+	flags.Func("approve-rebuild", "Approve the exact RebuildApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.RebuildApprovals = append(cfg.RebuildApprovals, digest)
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

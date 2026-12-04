@@ -80,7 +80,7 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 			return zero, ErrOwnership
 		}
 		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
-			(req.Action == Rebuild && (applied.Lifecycle != Disposable || req.ConfirmRebuild != RebuildConfirmation(req))) ||
+			(req.Action == Rebuild && (applied.Lifecycle != Disposable || !req.RebuildSubject.valid() || req.ConfirmRebuild != RebuildConfirmation(req))) ||
 			(req.Action == Power && req.Key.Kind != manifest.InstanceKind) {
 			return zero, ErrUnsafe
 		}

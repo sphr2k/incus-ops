@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -40,6 +41,7 @@ type header struct {
 	SnapshotSize int                 `json:",omitempty"`
 	Policy       *PolicyPublication  `json:",omitempty"`
 	Bound        []manifest.Identity `json:",omitempty"`
+	Images       map[Digest]Digest   `json:",omitempty"`
 }
 
 type document struct {
@@ -73,6 +75,7 @@ func (d document) DeepCopy() document {
 		c := *d.Header
 		c.Retired = slices.Clone(c.Retired)
 		c.Bound = slices.Clone(c.Bound)
+		c.Images = maps.Clone(c.Images)
 		if c.Policy != nil {
 			p := *c.Policy
 			p.Data = slices.Clone(p.Data)
@@ -221,6 +224,11 @@ func (j *Journal) validate(ctx context.Context) error {
 		(meta.Active.Generation != 0 && (!commitPattern.MatchString(meta.Active.Commit) ||
 			meta.Active.Generation != uint64(len(meta.Retired))+1)) {
 		return ErrWrongJournal
+	}
+	for source, native := range meta.Images {
+		if !source.valid() || !native.valid() {
+			return ErrWrongJournal
+		}
 	}
 	if err := validatePolicyHeader(meta); err != nil {
 		return err

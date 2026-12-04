@@ -36,6 +36,7 @@ type Config struct {
 	InitializeJournal bool
 	Apply             bool
 	AllowPower        bool
+	RebuildApprovals  []journal.Digest
 }
 
 type Runtime struct {
@@ -51,6 +52,7 @@ type Runtime struct {
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
+		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
 		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
@@ -126,7 +128,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		return err
 	}
 	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project}
-	q.applier, err = reconcile.New(w, r.store, q.guard, reconcile.Options{AllowPower: cfg.AllowPower})
+	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals}
+	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {
 		return err
 	}
@@ -149,7 +152,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err != nil {
 			return err
 		}
-		q.stager, err = reconcile.New(w, r.store, q.stageGuard, reconcile.Options{})
+		q.stager, err = reconcile.New(w, r.store, q.stageGuard, options)
 		if err != nil {
 			return err
 		}
@@ -159,7 +162,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 				return err
 			}
 			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming,
-				epoch: cfg.BrokerPolicy.Epoch, allowPower: cfg.AllowPower}
+				epoch: cfg.BrokerPolicy.Epoch, options: options}
 		}
 		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
 		if err := r.engine.RegisterController(controller); err != nil {
@@ -239,13 +242,17 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	case *statusResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {
-			Kind     string
-			ID       string
-			Revision string
-			Ready    bool
-			Retained bool
-			Reason   string
-		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason})
+			Kind            string
+			ID              string
+			Revision        string
+			Ready           bool
+			Retained        bool
+			Reason          string
+			RebuildApproval journal.Digest `json:",omitempty"`
+			RebuildFrom     string         `json:",omitempty"`
+			RebuildTo       string         `json:",omitempty"`
+		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
+			current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
 	case *policyResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {

@@ -1,0 +1,270 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+)
+
+// RebuildApprovalRequired exposes an opaque confirmation for the current plan.
+// A different revision, native incarnation or plan cannot reuse it.
+type RebuildApprovalRequired struct {
+	Confirmation journal.Digest
+	From, To     string
+}
+
+func (e *RebuildApprovalRequired) Error() string {
+	return fmt.Sprintf("%s (approval %s)", ErrImageChanged, e.Confirmation)
+}
+func (e *RebuildApprovalRequired) Unwrap() error { return ErrImageChanged }
+
+func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key manifest.Identity, rev journal.Revision,
+	entry journal.Entry, live resourceState, targetSource journal.Digest, bound bool,
+) (journal.Entry, resourceState, error) {
+	spec := desired.Spec
+	payload, validSource := spec.Incus.CreatePayload(key.Name)
+	if !a.options.AllowPower || spec.UpdatePolicy != "RecreateRoot" || spec.RootLifecycle != "Disposable" ||
+		spec.AllowRestart == nil || !*spec.AllowRestart || (spec.PowerState != "Running" && spec.PowerState != "Stopped") ||
+		entry.Applied.Lifecycle != journal.Disposable || entry.Applied.Retained || !validSource ||
+		payload.Source.Protocol != "oci" || !immutableImage(payload.Source) || !canRebuild(live.instance) {
+		return entry, live, ErrImageChanged
+	}
+	if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
+		return entry, live, err
+	}
+	fingerprint, err := a.stageRebuildImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture)
+	if err != nil {
+		return entry, live, err
+	}
+	p, err := a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, bound)
+	if err != nil {
+		return entry, live, err
+	}
+	confirmation := journal.RebuildConfirmation(p.request)
+	if !slices.Contains(a.options.RebuildApprovals, confirmation) {
+		return entry, live, &RebuildApprovalRequired{Confirmation: confirmation, From: live.instance.Config["volatile.base_image"], To: fingerprint}
+	}
+	if live.instance.StatusCode == api.Running {
+		before := rebuildSubject(live.instance)
+		if err := a.power(ctx, key, rev, "Stopped", func(r resourceState) bool {
+			return canRebuild(r.instance) && rebuildSubject(r.instance) == before
+		}); err != nil {
+			return entry, live, err
+		}
+		entry, live, err = a.entryAndRead(ctx, key, rev)
+		if err != nil {
+			return entry, live, err
+		}
+		if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
+			return entry, live, err
+		}
+		p, err = a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, bound)
+		if err != nil {
+			return entry, live, err
+		}
+		if revised := journal.RebuildConfirmation(p.request); revised != confirmation {
+			return entry, live, &RebuildApprovalRequired{Confirmation: revised, From: live.instance.Config["volatile.base_image"], To: fingerprint}
+		}
+	}
+	p.request.ConfirmRebuild = confirmation
+	if err := a.execute(ctx, p); err != nil {
+		return entry, live, err
+	}
+	return a.entryAndRead(ctx, key, rev)
+}
+
+func canRebuild(instance *api.Instance) bool {
+	return OwnedOCIInstance(instance) && !instance.Stateful && hexDigest(instance.Config["volatile.base_image"]) &&
+		!util.IsTrue(instance.ExpandedConfig["boot.autostart"]) && !util.IsTrue(instance.ExpandedConfig["security.protection.delete"])
+}
+
+func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, instance *api.Instance, bound bool) error {
+	if !canRebuild(instance) || a.native.CheckVolumeProject(ctx) != nil {
+		return ErrUnsupported
+	}
+	if err := a.native.CheckRebuild(ctx, instance.Name); err != nil {
+		return errors.Join(ErrUnsupported, err)
+	}
+	root := false
+	for name, device := range instance.ExpandedDevices {
+		if device["type"] != "disk" {
+			continue
+		}
+		if device["path"] == "/" && device["pool"] != "" && device["source"] == "" {
+			root = true
+			continue
+		}
+		if bound && (name == "ops-init" || name == "ops-launch" || name == "ops-socket") && device["readonly"] == "true" {
+			continue
+		}
+		// Every data disk crossing a replacement is an explicit retained
+		// custom-volume attachment. Host paths and remote devices are blocked.
+		if desired.Devices == nil || !maps.Equal((*desired.Devices)[name], device) ||
+			!launchVolumeName.MatchString(device["pool"]) || !launchVolumeName.MatchString(device["source"]) ||
+			device["path"] == "" || path.Clean(device["path"]) == "/" {
+			return ErrUnsupported
+		}
+		volume, _, err := a.native.GetCustomVolume(ctx, device["pool"], device["source"])
+		if err != nil || volume == nil || volume.Type != "custom" || volume.ContentType != "filesystem" ||
+			(volume.Project != "" && volume.Project != a.native.Project()) {
+			return ErrUnsupported
+		}
+	}
+	if !root {
+		return ErrUnsupported
+	}
+	return nil
+}
+
+func (a *Applier) stageRebuildImage(ctx context.Context, key manifest.Identity, rev journal.Revision, source api.InstanceSource,
+	targetSource journal.Digest, architecture string,
+) (string, error) {
+	imageKey, err := digest([]string{string(targetSource), architecture})
+	if err != nil {
+		return "", err
+	}
+	current, err := a.journal.StagedImage(ctx, imageKey)
+	if err != nil {
+		return "", err
+	}
+	if current != "" {
+		err := a.native.LocalOCIImage(ctx, string(current), architecture)
+		if err == nil {
+			return string(current), nil
+		}
+		if !api.StatusErrorCheck(err, http.StatusNotFound) {
+			return "", incusapi.ErrOCIImage
+		}
+	}
+	if err := a.authorize(ctx, key, rev); err != nil {
+		return "", err
+	}
+	fingerprint, err := a.native.ImportOCIImage(ctx, source, architecture)
+	if err != nil {
+		return "", err
+	}
+	if err := a.journal.RecordStagedImage(ctx, rev, imageKey, journal.Digest(fingerprint)); err != nil {
+		return "", err
+	}
+	return fingerprint, nil
+}
+
+func (a *Applier) rebuildPlan(ctx context.Context, desired manifest.Instance, key manifest.Identity, rev journal.Revision,
+	entry journal.Entry, live resourceState, targetSource journal.Digest, fingerprint string, bound bool,
+) (plan, error) {
+	previous, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
+	if err != nil {
+		return plan{}, incusapi.ErrOCIImage
+	}
+	target, err := a.native.OCIImageProcess(ctx, fingerprint)
+	if err != nil {
+		return plan{}, incusapi.ErrOCIImage
+	}
+	updated := *live.instance
+	updated.Config = maps.Clone(live.instance.Config)
+	updated.ExpandedConfig = maps.Clone(live.instance.ExpandedConfig)
+	for name, value := range previous.Defaults() {
+		if updated.Config[name] == value {
+			delete(updated.Config, name)
+		}
+	}
+	profiles, err := a.profileConfig(ctx, live.instance.Profiles)
+	if err != nil {
+		return plan{}, err
+	}
+	for name, value := range target.Defaults() {
+		if updated.Config[name] == "" && profiles[name] == "" {
+			updated.Config[name] = value
+		}
+	}
+	updated.Config["volatile.base_image"] = fingerprint
+	updated.StatusCode = api.Stopped
+	if bound {
+		original, _, err := a.originalLaunch(ctx, desired.Spec.Incus, &updated)
+		if err != nil {
+			return plan{}, err
+		}
+		if _, err := a.native.OCIArgv(ctx, &original); err != nil {
+			return plan{}, ErrLaunch
+		}
+	}
+	postcondition, err := rebuildResult(&updated)
+	if err != nil {
+		return plan{}, err
+	}
+	request := journal.Request{
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Rebuild,
+		DesiredHash: live.marker.Desired, Postcondition: postcondition, RebuildSubject: rebuildSubject(live.instance),
+		RootSource: targetSource, OwnedFields: entry.Applied.OwnedFields, Lifecycle: entry.Applied.Lifecycle,
+	}
+	return plan{request: request, check: func(r resourceState) bool {
+		return canRebuild(r.instance) && r.instance.StatusCode == api.Stopped && rebuildSubject(r.instance) == request.RebuildSubject
+	}, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+		return a.native.RebuildInstance(ctx, key.Name, fingerprint, updated.Architecture)
+	}}, nil
+}
+
+func (a *Applier) profileConfig(ctx context.Context, names []string) (api.ConfigMap, error) {
+	config := make(api.ConfigMap)
+	for _, name := range names {
+		profile, _, err := a.native.GetProfile(ctx, name)
+		if err != nil || profile == nil || profile.Name != name {
+			return nil, ErrRead
+		}
+		maps.Copy(config, profile.Config)
+	}
+	return config, nil
+}
+
+// Native stop may update volatile counters. The approval instead commits to
+// the existing root image, incarnation and stable native configuration.
+func rebuildSubject(instance *api.Instance) journal.Digest {
+	state, _ := digest(struct {
+		Original journal.Digest
+		Expanded api.ConfigMap
+	}{rebuildStateHash(instance), stableRebuildConfig(instance.ExpandedConfig)})
+	return state
+}
+
+func rebuildResult(instance *api.Instance) (journal.Digest, error) {
+	if !OwnedOCIInstance(instance) || instance.StatusCode != api.Stopped {
+		return "", ErrRecovery
+	}
+	return rebuildStateHash(instance), nil
+}
+
+func rebuildStateHash(instance *api.Instance) journal.Digest {
+	state, _ := digest(struct {
+		Fingerprint, UUID, Architecture, Description string
+		Created                                      time.Time
+		Local, Expanded                              api.DevicesMap
+		Profiles                                     []string
+		Config                                       api.ConfigMap
+	}{instance.Config["volatile.base_image"], instance.Config["volatile.uuid"], instance.Architecture, instance.Description,
+		instance.CreatedAt, instance.Devices, instance.ExpandedDevices, instance.Profiles, stableRebuildConfig(instance.Config)})
+	return state
+}
+
+func stableRebuildConfig(config api.ConfigMap) api.ConfigMap {
+	stable := make(api.ConfigMap)
+	for name, value := range config {
+		if !strings.HasPrefix(name, "volatile.") && !strings.HasPrefix(name, "image.") {
+			stable[name] = value
+		}
+	}
+	return stable
+}

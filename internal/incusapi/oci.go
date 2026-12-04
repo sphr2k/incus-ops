@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,7 +52,9 @@ func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string,
 		// or evaluation and retains the original structured argument boundaries.
 		argv, err = shellquote.Split(entrypoint)
 	} else {
-		argv, err = c.imageProcessArgs(ctx, instance.Config["volatile.base_image"])
+		var process OCIProcess
+		process, err = c.OCIImageProcess(ctx, instance.Config["volatile.base_image"])
+		argv = process.Args
 	}
 	if err != nil || len(argv) == 0 || argv[0] == "" {
 		if ctx.Err() != nil {
@@ -73,13 +76,34 @@ func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string,
 	return argv, nil
 }
 
-func (c *Client) imageProcessArgs(ctx context.Context, fingerprint string) ([]string, error) {
+type OCIProcess struct {
+	Args []string `json:"args"`
+	Cwd  string   `json:"cwd"`
+	User struct {
+		UID uint32 `json:"uid"`
+		GID uint32 `json:"gid"`
+	} `json:"user"`
+}
+
+// Defaults mirrors the config fields populated by the pinned Incus OCI import.
+func (p OCIProcess) Defaults() api.ConfigMap {
+	config := api.ConfigMap{"oci.uid": strconv.FormatUint(uint64(p.User.UID), 10), "oci.gid": strconv.FormatUint(uint64(p.User.GID), 10)}
+	if len(p.Args) > 0 {
+		config["oci.entrypoint"] = shellquote.Join(p.Args...)
+	}
+	if p.Cwd != "" {
+		config["oci.cwd"] = p.Cwd
+	}
+	return config
+}
+
+func (c *Client) OCIImageProcess(ctx context.Context, fingerprint string) (OCIProcess, error) {
 	if !ociFingerprint.MatchString(fingerprint) {
-		return nil, ErrOCILaunch
+		return OCIProcess{}, ErrOCILaunch
 	}
 	conn, err := c.server.GetConnectionInfo()
 	if err != nil {
-		return nil, err
+		return OCIProcess{}, err
 	}
 	query := url.Values{"project": {c.project}}
 	endpoint := fmt.Sprintf("%s/1.0/images/%s/export?%s", strings.TrimSuffix(conn.URL, "/"), fingerprint, query.Encode())
@@ -87,19 +111,19 @@ func (c *Client) imageProcessArgs(ctx context.Context, fingerprint string) ([]st
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return OCIProcess{}, err
 	}
 	response, err := c.server.DoHTTP(req)
 	if err != nil {
-		return nil, err
+		return OCIProcess{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK || response.Header.Get("X-Incus-Type") != "oci" {
-		return nil, ErrOCILaunch
+		return OCIProcess{}, ErrOCILaunch
 	}
 	mediaType, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		return nil, ErrOCILaunch
+		return OCIProcess{}, ErrOCILaunch
 	}
 
 	// Incus emits a gzip metadata archive as the first part, followed by the
@@ -107,26 +131,26 @@ func (c *Client) imageProcessArgs(ctx context.Context, fingerprint string) ([]st
 	stream := io.LimitReader(response.Body, maxImageMetadataBytes+1)
 	part, err := multipart.NewReader(stream, params["boundary"]).NextPart()
 	if err != nil || part.FormName() != "metadata" {
-		return nil, ErrOCILaunch
+		return OCIProcess{}, ErrOCILaunch
 	}
 	zip, err := gzip.NewReader(part)
 	if err != nil {
-		return nil, err
+		return OCIProcess{}, err
 	}
 	defer func() { _ = zip.Close() }()
 	archive, err := io.ReadAll(io.LimitReader(zip, maxImageMetadataBytes+1))
 	if err != nil {
-		return nil, err
+		return OCIProcess{}, err
 	}
 	if len(archive) > maxImageMetadataBytes {
-		return nil, ErrOCILaunch
+		return OCIProcess{}, ErrOCILaunch
 	}
-	return decodeOCIArgs(archive)
+	return decodeOCIProcess(archive)
 }
 
-func decodeOCIArgs(data []byte) ([]string, error) {
+func decodeOCIProcess(data []byte) (OCIProcess, error) {
 	archive := tar.NewReader(bytes.NewReader(data))
-	var argv []string
+	var process OCIProcess
 	var found bool
 	for {
 		header, err := archive.Next()
@@ -134,25 +158,26 @@ func decodeOCIArgs(data []byte) ([]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return OCIProcess{}, err
 		}
 		if header.Name != "config.json" {
 			continue
 		}
 		if found || header.Typeflag != tar.TypeReg || header.Size > maxOCIConfigBytes {
-			return nil, ErrOCILaunch
+			return OCIProcess{}, ErrOCILaunch
 		}
 		found = true
 		var config struct {
-			Process struct {
-				Args []string `json:"args"`
-			} `json:"process"`
+			Process *OCIProcess `json:"process"`
 		}
 		data, err := io.ReadAll(archive)
-		if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &config) != nil {
-			return nil, ErrOCILaunch
+		if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &config) != nil || config.Process == nil {
+			return OCIProcess{}, ErrOCILaunch
 		}
-		argv = config.Process.Args
+		process = *config.Process
 	}
-	return argv, nil
+	if !found {
+		return OCIProcess{}, ErrOCILaunch
+	}
+	return process, nil
 }
