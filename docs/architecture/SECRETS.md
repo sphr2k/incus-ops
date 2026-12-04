@@ -54,15 +54,17 @@ Zwei native OCI-Prozesse brauchen keine gemeinsame API-Datenbank. Reconciler sch
 ```json
 {
   "version": 1,
-  "epoch": "bootstrap-unique-id",
+  "epoch": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   "generation": 12,
   "bindings": [
-    {"id":"b-opaque-id","resourceId":"r-opaque-id","project":"home","instance":"demo","provider":"doppler","env":{"API_KEY":"DEMO_API_KEY"}}
+    {"id":"b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","resourceId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","project":"home","instance":"demo","provider":"doppler","env":{"API_KEY":"DEMO_API_KEY"}}
   ]
 }
 ```
 
 Policy enthält keine Pfade, die ein Workload kontrolliert; Broker generiert Socket-Pfad aus strict opaque ID. Keine doppelte ID/Resource-ID oder ENV-Namen, keine unbekannten Provider-Aliase. Config-Scope kommt aus Broker-Bootstrap, nicht Git. Policy publication und ACK sind Generation-gebunden, atomare Whole-Bundle-Änderung. Bei Policy-Änderungen: revoke betroffene alte Listener zuerst, bestehende Requests abbrechen, neue binden, ACK erst bei vollständiger Umsetzung. Bei Fehler kann alte unveränderte Listener-Gruppe weiter dienen, niemals widerrufene Rechte reaktivieren. Broker speichert letzte akzeptierte Generation/Hash privat (keine Werte) und kann beim Restart nur gleiches oder neueres gültiges Bundle akzeptieren; Epoch-Wechsel nur expliziter Bootstrap/Restore. Korruptes/fehlendes oder rückwärts gerichtetes Bundle -> refuse delivery, Status Failed, kein Fallback auf ältere Policy. Reconciler muss Generation und pending policy vor Publikation persistieren, damit Crash zwischen Write/ACK recoverbar bleibt. Reconciler-Restart liest Policy/ACK und Journal, nicht einfach Generation zurücksetzen. Revocation-Window solange Reconciler offline und letztes Bundle aktiv: Broker kennt Git-Änderung noch nicht. Das ist bewusst, um Boot ohne Git zu ermöglichen, nicht mit Sofort-Revocation verwechseln. Doppler-Token-Rotation/Revocation wirkt providerseitig beim nächsten Abruf. Policy-Ablauf/Lease später evaluieren; keine heimliche Dauerautorisierung nach expliziter Widerruf-Bestätigung.
+
+`incus-ops broker run` liest vier getrennte Volumes. `--initialize-state` ist für den ersten Start mit leerem privatem State und leerem Socket-Volume bestimmt. Folgende Starts verwenden dieselbe Epoch und den bestehenden High-Water-State. Der Broker speichert je aktiver Bindung einen Prüfsummenwert und merkt sich widerrufene IDs. Er sperrt die beschreibbaren Volumes gegen einen zweiten Broker und bestätigt die Policy nach dem Aufbau der Listener. Die ACK enthält die tatsächlich bereiten Bindings und einen Heartbeat. Eine Generation gilt für eine Bindung erst mit identischer Epoch, Generation, Prüfsumme und einer frischen ACK.
 
 ## 4. Workload-Protokoll
 

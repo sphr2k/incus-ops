@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	strictjson "sigs.k8s.io/json"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const (
@@ -24,7 +26,6 @@ const (
 )
 
 var (
-	identifier          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	serviceToken        = regexp.MustCompile(`^dp\.st\.(?:[a-z0-9_-]{2,35}\.)?[a-zA-Z0-9]{40,44}$`)
 	errCredential       = errors.New("Doppler service token file invalid or unreadable")
 	errInvalidSelection = errors.New("invalid secret selection")
@@ -101,7 +102,7 @@ func secretSelection(keys []string) ([]string, error) {
 	for _, key := range selection {
 		// In the query, each comma separator becomes %2C.
 		size += len(key) + 3
-		if size > maxSelectionBytes || !identifier.MatchString(key) {
+		if size > maxSelectionBytes || !policy.ValidSecretKey(key) {
 			return nil, errInvalidSelection
 		}
 	}
