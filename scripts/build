@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+    echo "Usage: scripts/build <version> <output>" >&2
+    exit 2
+fi
+case "$1" in
+    *[!A-Za-z0-9._+-]*)
+        echo "Build version contains unsupported characters" >&2
+        exit 2
+        ;;
+esac
+
+CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+    -ldflags "-X main.version=$1" -o "$2" ./cmd/incus-ops
