@@ -33,10 +33,11 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
-	Schema  int
-	Binding Binding
-	Active  Revision
-	Retired []string
+	Schema       int
+	Binding      Binding
+	Active       Revision
+	Retired      []string
+	SnapshotSize int `json:",omitempty"`
 }
 
 type document struct {
@@ -335,6 +336,19 @@ func (j *Journal) Active(ctx context.Context) (Revision, error) {
 // Activate accepts an already validated Git snapshot using compare-and-swap
 // on the previously accepted generation. Git ancestry is checked by the source.
 func (j *Journal) Activate(ctx context.Context, previous Revision, commit string) (Revision, error) {
+	return j.activate(ctx, previous, commit, 0)
+}
+
+// ActivateSnapshot records the manifest count with the active commit so the
+// runtime can reject a sudden shrink even after a restart.
+func (j *Journal) ActivateSnapshot(ctx context.Context, previous Revision, commit string, count int) (Revision, error) {
+	if count <= 0 {
+		return Revision{}, ErrUnsafe
+	}
+	return j.activate(ctx, previous, commit, count)
+}
+
+func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int) (Revision, error) {
 	if !commitPattern.MatchString(commit) {
 		return Revision{}, ErrUnsafe
 	}
@@ -352,8 +366,17 @@ func (j *Journal) Activate(ctx context.Context, previous Revision, commit string
 			return ErrStale
 		}
 		if h.Active.Commit == commit {
+			if count > 0 {
+				if h.SnapshotSize != 0 && h.SnapshotSize != count {
+					return ErrWrongJournal
+				}
+				h.SnapshotSize = count
+			}
 			revision = previous
 			return nil
+		}
+		if count > 0 && count < h.SnapshotSize-count {
+			return ErrSnapshotShrink
 		}
 		if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
 			return ErrRegression
@@ -362,6 +385,7 @@ func (j *Journal) Activate(ctx context.Context, previous Revision, commit string
 			h.Retired = append(h.Retired, h.Active.Commit)
 		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
+		h.SnapshotSize = count
 		revision = h.Active
 		return nil
 	})

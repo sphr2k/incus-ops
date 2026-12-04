@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/engine"
+)
+
+func runReconcile(args []string, stdout, stderr io.Writer) int {
+	var cfg engine.Config
+	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
+	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
+	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
+	clientCert := flags.String("client-cert", "", "Incus client certificate file")
+	clientKey := flags.String("client-key", "", "Incus client private key file")
+	flags.Func("pool", "Observed storage pool (repeatable)", func(value string) error {
+		cfg.Observer.Pools = append(cfg.Observer.Pools, value)
+		return nil
+	})
+	flags.StringVar(&cfg.Git.URL, "url", "", "HTTPS Git repository URL")
+	flags.StringVar(&cfg.Git.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
+	flags.StringVar(&cfg.Git.Path, "path", ".", "Manifest directory relative to the repository root")
+	flags.StringVar(&cfg.Git.TokenFile, "token-file", "", "Read-only HTTPS token file")
+	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
+	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
+	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	controllerID := flags.String("controller-id", "", "Stable private UUID for this reconciler")
+	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
+	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
+	flags.BoolVar(&cfg.AllowPower, "allow-power", false, "Enable power changes in a trusted single-writer project")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	id, err := uuid.Parse(*controllerID)
+	if flags.NArg() != 0 || err != nil || id == uuid.Nil || cfg.JournalPath == "" || cfg.Git.URL == "" || cfg.Git.Ref == "" ||
+		cfg.Incus.Endpoint == "" || cfg.Incus.Project == "" || *serverCert == "" || *clientCert == "" || *clientKey == "" {
+		_, _ = fmt.Fprintln(stderr, "reconcile run requires an endpoint, project, Git source, journal, controller ID and TLS files")
+		return 2
+	}
+	cfg.ControllerID = id
+	for _, file := range []struct {
+		path   string
+		target *string
+	}{
+		{*serverCert, &cfg.Incus.ServerCertPEM},
+		{*clientCert, &cfg.Incus.ClientCertPEM},
+		{*clientKey, &cfg.Incus.ClientKeyPEM},
+	} {
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "reconcile run could not read TLS files")
+			return 1
+		}
+		*file.target = string(data)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	runtime, err := engine.New(ctx, cfg)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	runErr := runtime.Run(ctx, stdout)
+	closeErr := runtime.Close()
+	if runErr != nil || closeErr != nil {
+		_, _ = fmt.Fprintln(stderr, "reconcile runtime stopped with an error")
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,210 @@
+package engine
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"strings"
+	"time"
+
+	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/gitsource"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+type Config struct {
+	Incus             incusapi.Config
+	Git               gitsource.Config
+	Observer          observer.Options
+	JournalPath       string
+	ControllerID      uuid.UUID
+	PollInterval      time.Duration
+	InitializeJournal bool
+	Apply             bool
+	AllowPower        bool
+}
+
+type Runtime struct {
+	st     state.State
+	engine *cosi.Runtime
+	client *incusapi.Client
+	git    *gitsource.Source
+	store  *journal.Journal
+}
+
+func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
+		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) {
+		return nil, errors.New("invalid reconcile runtime configuration")
+	}
+	if cfg.PollInterval == 0 {
+		cfg.PollInterval = time.Minute
+	}
+	cfg.Git.Project = cfg.Incus.Project
+	binding, err := journalBinding(cfg)
+	if err != nil {
+		return nil, err
+	}
+	result := &Runtime{}
+	if err := result.setup(ctx, cfg, binding); err != nil {
+		_ = result.Close()
+		return nil, err
+	}
+	return result, nil
+}
+
+func journalBinding(cfg Config) (journal.Binding, error) {
+	block, _ := pem.Decode([]byte(cfg.Incus.ServerCertPEM))
+	if block == nil {
+		return journal.Binding{}, errors.New("invalid Incus server pin")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return journal.Binding{}, errors.New("invalid Incus server pin")
+	}
+	source := strings.Join([]string{cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Incus.Project}, "\x00")
+	return journal.Binding{
+		Controller: cfg.ControllerID,
+		Server:     uuid.NewSHA1(uuid.NameSpaceOID, cert.RawSubjectPublicKeyInfo),
+		Source:     uuid.NewSHA1(uuid.NameSpaceURL, []byte(source)),
+	}, nil
+}
+
+func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
+	var err error
+	r.client, err = incusapi.Connect(ctx, cfg.Incus)
+	if err != nil {
+		return errors.New("could not connect to the pinned Incus server")
+	}
+	w, err := incusapi.NewWriter(r.client)
+	if err != nil {
+		return err
+	}
+	o, err := observer.New(r.client, cfg.Observer)
+	if err != nil {
+		return err
+	}
+	if cfg.InitializeJournal {
+		r.store, err = journal.Initialize(ctx, cfg.JournalPath, binding)
+	} else {
+		r.store, err = journal.Open(ctx, cfg.JournalPath, binding)
+	}
+	if err != nil {
+		return err
+	}
+	active, err := r.store.Active(ctx)
+	if err != nil {
+		return err
+	}
+	cfg.Git.AcceptedRevision = active.Commit
+	r.git, err = gitsource.New(ctx, cfg.Git)
+	if err != nil {
+		return err
+	}
+
+	r.st = state.WrapCore(inmem.NewState())
+	r.engine, err = cosi.NewRuntime(r.st, zap.NewNop())
+	if err != nil {
+		return err
+	}
+	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project}
+	q.applier, err = reconcile.New(w, r.store, q.guard, reconcile.Options{AllowPower: cfg.AllowPower})
+	if err != nil {
+		return err
+	}
+	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval}
+	if err := r.engine.RegisterController(o); err != nil {
+		return err
+	}
+	if err := r.engine.RegisterController(s); err != nil {
+		return err
+	}
+	return r.engine.RegisterQController(q)
+}
+
+func (r *Runtime) Close() error {
+	var result error
+	if r.git != nil {
+		result = r.git.Close()
+	}
+	if r.store != nil {
+		result = errors.Join(result, r.store.Close())
+	}
+	if r.client != nil {
+		r.client.Close()
+	}
+	return result
+}
+
+// Run starts the COSI runtime. Output contains sanitized source and action
+// status transitions. Cancel the context to stop before calling Close.
+func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if output == nil {
+		return r.engine.Run(ctx)
+	}
+	updates := make(chan state.Event)
+	for _, kind := range []string{sourceType, statusType} {
+		if err := r.st.WatchKind(ctx, metadata(kind, ""), updates); err != nil {
+			return err
+		}
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.engine.Run(ctx) }()
+	encoder := json.NewEncoder(output)
+	for {
+		select {
+		case err := <-stopped:
+			return err
+		case event := <-updates:
+			if err := encodeStatus(encoder, event); err != nil {
+				cancel()
+				return errors.Join(err, <-stopped)
+			}
+		}
+	}
+}
+
+func encodeStatus(encoder *json.Encoder, event state.Event) error {
+	if event.Type == state.Errored {
+		return event.Error
+	}
+	if event.Type != state.Created && event.Type != state.Updated {
+		return nil
+	}
+	switch value := event.Resource.(type) {
+	case *sourceResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind      string
+			Active    string
+			Candidate string
+			Fresh     bool
+			Reason    string
+		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason})
+	case *statusResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind     string
+			ID       string
+			Revision string
+			Ready    bool
+			Retained bool
+			Reason   string
+		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason})
+	default:
+		return nil
+	}
+}

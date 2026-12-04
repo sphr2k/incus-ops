@@ -174,15 +174,16 @@ type Entry struct {
 }
 
 var (
-	ErrUnavailable  = errors.New("operation journal is unavailable")
-	ErrWrongJournal = errors.New("journal schema or identity does not match")
-	ErrStale        = errors.New("revision is no longer active")
-	ErrRegression   = errors.New("revision was already retired")
-	ErrPending      = errors.New("an operation is pending recovery for this object")
-	ErrOwnership    = errors.New("native ownership or adoption precondition does not match")
-	ErrUnsafe       = errors.New("operation violates the object lifecycle or preconditions")
-	ErrTransition   = errors.New("invalid or stale operation transition")
-	ErrUncertain    = errors.New("native operation outcome is uncertain")
+	ErrUnavailable    = errors.New("operation journal is unavailable")
+	ErrWrongJournal   = errors.New("journal schema or identity does not match")
+	ErrStale          = errors.New("revision is no longer active")
+	ErrSnapshotShrink = errors.New("candidate removes more than half of the accepted resources")
+	ErrRegression     = errors.New("revision was already retired")
+	ErrPending        = errors.New("an operation is pending recovery for this object")
+	ErrOwnership      = errors.New("native ownership or adoption precondition does not match")
+	ErrUnsafe         = errors.New("operation violates the object lifecycle or preconditions")
+	ErrTransition     = errors.New("invalid or stale operation transition")
+	ErrUncertain      = errors.New("native operation outcome is uncertain")
 	// ErrNotSubmitted reports that the callback proved Incus never accepted
 	// the mutation. Timeouts and other ambiguous failures use ordinary errors.
 	ErrNotSubmitted = errors.New("native mutation was not submitted")

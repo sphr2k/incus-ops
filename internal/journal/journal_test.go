@@ -431,3 +431,31 @@ func TestJournalReplansAfterProvenRejection(t *testing.T) {
 	}
 	prepare(t, reopened, req)
 }
+
+func TestSnapshotShrinkFenceSurvivesRestart(t *testing.T) {
+	ctx := t.Context()
+	j, file, first := newJournal(t)
+	accepted := strings.Repeat("c", 40)
+	next, err := j.ActivateSnapshot(ctx, first, accepted, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, file, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if _, err := reopened.ActivateSnapshot(ctx, next, strings.Repeat("d", 40), 3); !errors.Is(err, ErrSnapshotShrink) {
+		t.Fatalf("unexpected result for a shrinking snapshot: %v", err)
+	}
+	if _, err := reopened.ActivateSnapshot(ctx, next, accepted, 6); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("changed size for the same commit was accepted: %v", err)
+	}
+	active, err := reopened.Active(ctx)
+	if err != nil || active != next {
+		t.Fatalf("rejected candidate changed the journal: %+v, %v", active, err)
+	}
+}

@@ -39,7 +39,24 @@ incus-ops reconcile validate-git \
 
 Der Befehl benötigt Git im `PATH` und prüft einen Commit ohne Incus-Verbindung. Der implementierte Transport nutzt HTTPS, optional mit einem Read-only-Token aus einer Datei. Vollständige Branch- und Tag-Refs sowie SHA-1-Commit-IDs werden unterstützt. Ein temporäres Bare-Repository hält Git-Objekte, und der Decoder liest YAML- und JSON-Blobs rekursiv aus dem gewählten Verzeichnis. Symlinks und Submodule im Manifestbaum führen zur Ablehnung. SSH-Transport und die Wahl einer separaten Datenträgerquote für Git-Objekte bleiben offen.
 
-Die Git-Quelle behält beim wiederholten Polling den zuletzt statisch validierten Satz im Speicher. Ein unveränderter Commit erneuert die Quellfrische. Ein Fehler oder eine standardmäßig abgelehnte Änderung der Historie lässt die letzte Revision erhalten und markiert die Quelle als nicht frisch. Beim Neustart dient der zuletzt im Journal akzeptierte Commit als Anker für die Abstammungsprüfung. Ein fehlender oder nicht belegbarer Vorfahr lässt die Quelle unverifiziert. `validate-git -accepted-revision` prüft diese Bedingung auch offline gegenüber Incus. Übergabe des Journal-Ankers und periodisches Scheduling erfolgen in der Reconciler-Integration.
+Die Git-Quelle behält beim wiederholten Polling den zuletzt statisch validierten Satz im Speicher. Ein unveränderter Commit erneuert die Quellfrische. Ein Fehler oder eine standardmäßig abgelehnte Änderung der Historie lässt die letzte Revision erhalten und markiert die Quelle als nicht frisch. Beim Neustart dient der zuletzt im Journal akzeptierte Commit als Anker für die Abstammungsprüfung. Ein fehlender oder nicht belegbarer Vorfahr lässt die Quelle unverifiziert. `validate-git -accepted-revision` prüft diese Bedingung auch offline gegenüber Incus. Der laufende Reconciler übernimmt den Anker beim Öffnen des Journals.
+
+
+### Laufende native Reconciliation
+
+```sh
+incus-ops reconcile run \
+  -endpoint https://INCUS_HOST:8443 -project PROJECT -pool POOL \
+  -server-cert /credentials/incus-server.crt \
+  -client-cert /credentials/incus-client.crt -client-key /credentials/incus-client.key \
+  -url https://github.com/example/incus-homelab.git -ref refs/heads/main \
+  -token-file /credentials/git -journal /state/operations.db \
+  -controller-id 6db5ced9-9b99-4ed1-bcc4-f1a54126dfab
+```
+
+Der Reconciler benötigt Git im `PATH`. `-initialize-journal` erstellt das Journal beim ersten Start. Folgestarts öffnen die vorhandene Datei. Die Journal-Bindung umfasst die Controller-ID, den öffentlichen Schlüssel des gepinnten Incus-Zertifikats sowie Git-URL, Ref, Pfad und Projekt. Für native Schreiboperationen ist `-apply` erforderlich. `-allow-power` gibt Start und Stop im ausdrücklich abgesicherten Single-Writer-Projekt frei.
+
+Der Prozess veröffentlicht den aktiven Commit und Änderungen am Status als JSON. Eine fehlgeschlagene Repo-Prüfung sperrt Schreibvorgänge, bis eine vollständige Revision wieder frisch verifiziert wurde. Ein Kandidat, der mehr als die Hälfte der bisher akzeptierten nativen Objekte entfernt, wird zurückgewiesen. Bei gewöhnlicher Entfernung protokolliert der Reconciler die Übernahme in den Retain-Status. Workloads mit SecretBinding bleiben bis zur Anbindung von Broker und Init gesperrt.
 
 ## 2. COSI Runtime und Resource Graph
 

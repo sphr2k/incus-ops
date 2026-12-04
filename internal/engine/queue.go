@@ -1,0 +1,247 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/controller"
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/siderolabs/gen/optional"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+const statusType = "ActionStatuses.incus-ops.io"
+const intentType = "ResourceIntents.incus-ops.io"
+
+var (
+	errDependency = errors.New("dependency is not ready")
+	errBinding    = errors.New("secret binding is not ready")
+	errPaused     = errors.New("native writes are paused")
+)
+
+type actionStatus struct {
+	Revision journal.Revision
+	Ready    bool
+	Retained bool
+	Reason   string
+	Observed uint64
+}
+
+func (s actionStatus) DeepCopy() actionStatus { return s }
+
+type statusExtension struct{}
+
+func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
+	return spec.ResourceDefinitionSpec{Type: statusType, DefaultNamespace: observer.Namespace}
+}
+
+type statusResource = typed.Resource[actionStatus, statusExtension]
+
+type workQueue struct {
+	st      state.State
+	store   *journal.Journal
+	applier *reconcile.Applier
+	apply   bool
+	project string
+}
+
+func (q *workQueue) Name() string { return "ResourceReconciler" }
+
+func (q *workQueue) Settings() controller.QSettings {
+	settings := controller.QSettings{
+		Concurrency: optional.Some(uint(2)),
+		Inputs:      []controller.Input{{Namespace: observer.Namespace, Type: intentType, Kind: controller.InputQPrimary}},
+		Outputs:     []controller.Output{{Type: statusType, Kind: controller.OutputExclusive}},
+	}
+	for _, kind := range []resource.Type{
+		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.CoverageType, statusType,
+	} {
+		settings.Inputs = append(settings.Inputs, controller.Input{Namespace: observer.Namespace, Type: kind, Kind: controller.InputQMapped})
+	}
+	return settings
+}
+
+func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QRuntime,
+	input controller.ReducedResourceMetadata,
+) ([]resource.Pointer, error) {
+	active, err := readSource(ctx, q.st)
+	if state.IsNotFoundError(err) || (err == nil && active.graph == nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var mapped []resource.Pointer
+	inputKind := input.Type()
+	if inputKind != sourceType {
+		for _, id := range active.graph.routes[eventKey{inputKind, input.ID()}] {
+			mapped = append(mapped, metadata(intentType, id))
+		}
+		// A removed manifest has no current graph route. Its retention is
+		// scheduled on snapshot change and retried below on authority loss.
+		return mapped, nil
+	}
+	for id := range active.graph.nodes {
+		mapped = append(mapped, metadata(intentType, id))
+	}
+	entries, err := q.store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		id := nativeID(entry.Key)
+		if _, desired := active.graph.nodes[id]; !desired && entry.Key.Project == q.project &&
+			(entry.Pending != nil || (entry.Applied != nil && !entry.Applied.Retained)) {
+			mapped = append(mapped, metadata(intentType, id))
+		}
+	}
+	return mapped, nil
+}
+
+func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.QRuntime, input resource.Pointer) error {
+	active, err := readSource(ctx, q.st)
+	if state.IsNotFoundError(err) || (err == nil && active.graph == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	id := input.ID()
+	n, desired := active.graph.nodes[id]
+	result := actionStatus{Revision: active.Revision}
+	if !active.Fresh {
+		result.Reason = "source_unverified"
+	} else if !desired {
+		result.Retained, err = q.retain(ctx, id, active.Revision)
+	} else {
+		// Identify the COSI observation that triggered this attempt. If
+		// reconciliation races a later event, dependents wait for its pass.
+		if seen, readErr := q.st.Get(ctx, observation(n.key).Pointer()); readErr == nil {
+			result.Observed = seen.Metadata().Version().Value()
+		}
+		switch {
+		case n.instance != nil:
+			err = q.applier.Instance(ctx, *n.instance, active.Revision)
+		case n.volume != nil:
+			err = q.applier.Volume(ctx, *n.volume, active.Revision)
+		}
+		result.Ready = err == nil
+	}
+	if err != nil {
+		result.Reason = statusReason(err)
+	}
+	if result.Ready || result.Retained || result.Reason != "" {
+		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
+		if publishErr := rt.Modify(ctx, item, func(value resource.Resource) error {
+			*value.(*statusResource).TypedSpec() = result
+			return nil
+		}); publishErr != nil {
+			return publishErr
+		}
+	}
+	if err != nil && !errors.Is(err, errBinding) && !errors.Is(err, errPaused) {
+		return controller.NewRequeueInterval(3 * time.Second)
+	}
+	return nil
+}
+
+func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revision) (bool, error) {
+	items, err := q.store.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range items {
+		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
+			err := q.applier.Retain(ctx, entry.Key, rev)
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func (q *workQueue) guard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	if !q.apply {
+		return errPaused
+	}
+	active, err := readSource(ctx, q.st)
+	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
+		return reconcile.ErrGuard
+	}
+	if !q.covered(ctx, observation(key).Scope) {
+		return reconcile.ErrGuard
+	}
+	n, desired := active.graph.nodes[nativeID(key)]
+	if !desired {
+		return nil
+	}
+	if n.bound {
+		return errBinding
+	}
+	for _, dep := range n.requires {
+		if !q.covered(ctx, dep.Scope) {
+			return errDependency
+		}
+		live, err := q.st.Get(ctx, dep.Pointer())
+		if err != nil {
+			return errDependency
+		}
+		dependencyKind := manifest.InstanceKind
+		switch dep.Kind {
+		case observer.ProfileType:
+			continue
+		case observer.VolumeType:
+			dependencyKind = manifest.StorageVolumeKind
+		}
+		id := nativeID(manifest.Identity{Kind: dependencyKind, Project: dep.Project, Pool: dep.Pool, Name: dep.Name})
+		if _, declared := active.graph.nodes[id]; declared {
+			action, err := q.st.Get(ctx, metadata(statusType, id))
+			if err != nil {
+				return errDependency
+			}
+			status := action.(*statusResource).TypedSpec()
+			if !status.Ready || status.Revision != rev || status.Observed != live.Metadata().Version().Value() {
+				return errDependency
+			}
+		}
+	}
+	return nil
+}
+
+func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
+	value, err := q.st.Get(ctx, scope.CoveragePointer())
+	if err != nil {
+		return false
+	}
+	coverage := value.(*observer.Coverage).TypedSpec()
+	return coverage.Scope == scope && coverage.Connected && coverage.Complete
+}
+
+func statusReason(err error) string {
+	switch {
+	case errors.Is(err, errPaused):
+		return "apply_paused"
+	case errors.Is(err, errBinding):
+		return "secret_binding_pending"
+	case errors.Is(err, errDependency):
+		return "dependency_pending"
+	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):
+		return "authority_unavailable"
+	case errors.Is(err, journal.ErrOwnership):
+		return "ownership_conflict"
+	case errors.Is(err, reconcile.ErrImageChanged):
+		return "image_update_pending"
+	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):
+		return "recovery_required"
+	default:
+		return "apply_blocked"
+	}
+}
