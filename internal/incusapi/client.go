@@ -1,0 +1,184 @@
+// Package incusapi exposes the read-only, project-scoped Incus transport used
+// to observe resources. Inventory and coverage decisions belong to its caller.
+package incusapi
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+const requestTimeout = 30 * time.Second
+
+// Config pins one Incus server and selects an explicit Incus project. The
+// client identity must also be authorized for that project on the server.
+type Config struct {
+	Endpoint      string
+	Project       string
+	ServerCertPEM string
+	ClientCertPEM string
+	ClientKeyPEM  string
+}
+
+// Client provides concurrent, cancellable reads in one project. Close it once
+// the caller no longer needs it and cancel subscriptions through their contexts.
+type Client struct {
+	server *incus.ProtocolIncus
+	dial   func(context.Context) (*incus.ProtocolIncus, error)
+}
+
+// Connect verifies the pinned server and checks that Incus trusts the client.
+func Connect(ctx context.Context, config Config) (*Client, error) {
+	endpoint, err := url.Parse(config.Endpoint)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
+		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery ||
+		endpoint.Fragment != "" || (endpoint.EscapedPath() != "" && endpoint.EscapedPath() != "/") {
+		return nil, errors.New("endpoint must be an Incus HTTPS origin")
+	}
+	if config.Project == "" || strings.TrimSpace(config.Project) != config.Project {
+		return nil, errors.New("an explicit Incus project is required")
+	}
+	if config.ClientCertPEM == "" || config.ClientKeyPEM == "" {
+		return nil, errors.New("a client certificate and key are required")
+	}
+
+	block, rest := pem.Decode([]byte(config.ServerCertPEM))
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+		return nil, errors.New("one Incus server certificate PEM is required")
+	}
+	pin, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, errors.New("invalid Incus server certificate")
+	}
+
+	dial := func(ctx context.Context) (*incus.ProtocolIncus, error) {
+		return newProjectClient(ctx, config, pin)
+	}
+	server, err := dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info, _, err := server.GetServer()
+	if err != nil {
+		server.Disconnect()
+		return nil, fmt.Errorf("read Incus server information: %w", err)
+	}
+	if info.Auth != "trusted" || info.Public {
+		server.Disconnect()
+		return nil, errors.New("client identity was not authenticated by Incus")
+	}
+	return &Client{server: server, dial: dial}, nil
+}
+
+type pinnedTransport struct{ base *http.Transport }
+
+func (t pinnedTransport) Transport() *http.Transport { return t.base }
+
+func (t pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.base.RoundTrip(req)
+}
+
+func newProjectClient(ctx context.Context, config Config, pin *x509.Certificate) (*incus.ProtocolIncus, error) {
+	httpClient := &http.Client{Timeout: requestTimeout}
+	server, err := incus.ConnectIncusWithContext(ctx, config.Endpoint, &incus.ConnectionArgs{
+		TLSClientCert: config.ClientCertPEM,
+		TLSClientKey:  config.ClientKeyPEM,
+		UserAgent:     "incus-ops",
+		HTTPClient:    httpClient,
+		SkipGetServer: true,
+		SkipGetEvents: true,
+		Proxy:         func(*http.Request) (*url.URL, error) { return nil, nil },
+		TransportWrapper: func(transport *http.Transport) incus.HTTPTransporter {
+			tlsConfig := transport.TLSClientConfig
+			// Incus certificates may use a hostname other than the endpoint.
+			// Authenticate the exact leaf during the handshake, before the
+			// client certificate can be sent, for both REST and WebSocket.
+			tlsConfig.InsecureSkipVerify = true
+			tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 || !state.PeerCertificates[0].Equal(pin) {
+					return errors.New("server certificate does not match the Incus pin")
+				}
+				now := time.Now()
+				if now.Before(pin.NotBefore) || now.After(pin.NotAfter) {
+					return errors.New("pinned Incus server certificate is outside its validity period")
+				}
+				return nil
+			}
+			dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: requestTimeout}, Config: tlsConfig}
+			transport.DialTLSContext = dialer.DialContext
+			return pinnedTransport{transport}
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configure Incus client: %w", err)
+	}
+
+	// The official client installs a redirect policy during construction.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	server.RequireAuthenticated(true)
+	scoped, ok := server.UseProject(config.Project).(*incus.ProtocolIncus)
+	if !ok {
+		server.Disconnect()
+		return nil, errors.New("unexpected Incus client protocol")
+	}
+	return scoped, nil
+}
+
+func (c *Client) Close() {
+	c.server.Disconnect()
+}
+
+func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
+	return c.server.WithContext(ctx).GetInstances(api.InstanceTypeAny)
+}
+
+func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, string, error) {
+	return c.server.WithContext(ctx).GetInstance(name)
+}
+
+func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.StorageVolume, error) {
+	volumes, err := c.server.WithContext(ctx).GetStoragePoolVolumes(pool)
+	if err != nil {
+		return nil, err
+	}
+	custom := make([]api.StorageVolume, 0, len(volumes))
+	for _, volume := range volumes {
+		if volume.Type == "custom" {
+			custom = append(custom, volume)
+		}
+	}
+	return custom, nil
+}
+
+func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.StorageVolume, string, error) {
+	return c.server.WithContext(ctx).GetStoragePoolVolume(pool, "custom", name)
+}
+
+func (c *Client) ListProfiles(ctx context.Context) ([]api.Profile, error) {
+	return c.server.WithContext(ctx).GetProfiles()
+}
+
+func (c *Client) GetProfile(ctx context.Context, name string) (*api.Profile, string, error) {
+	return c.server.WithContext(ctx).GetProfile(name)
+}
+
+func (c *Client) ListNetworks(ctx context.Context) ([]api.Network, error) {
+	return c.server.WithContext(ctx).GetNetworks()
+}
+
+func (c *Client) GetNetwork(ctx context.Context, name string) (*api.Network, string, error) {
+	return c.server.WithContext(ctx).GetNetwork(name)
+}
