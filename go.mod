@@ -7,6 +7,7 @@ require (
 	github.com/go-git/go-git/v5 v5.19.4
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
+	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
 	github.com/lxc/incus/v7 v7.7.0
 	github.com/siderolabs/gen v0.8.8
 	go.etcd.io/bbolt v1.5.0

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -67,10 +68,18 @@ func TestPolicyPublicationRefusesAnOlderOrEquivocatedBundle(t *testing.T) {
 	}
 }
 
-type unavailablePolicyReader struct{}
+type policyReaderFixture struct {
+	live      *api.Instance
+	readErr   error
+	launchErr error
+}
 
-func (unavailablePolicyReader) GetInstance(context.Context, string) (*api.Instance, string, error) {
-	return nil, "", errors.New("synthetic API read failure")
+func (f policyReaderFixture) GetInstance(context.Context, string) (*api.Instance, string, error) {
+	return f.live, `"fixture"`, f.readErr
+}
+
+func (f policyReaderFixture) OCIArgv(context.Context, *api.Instance) ([]string, error) {
+	return []string{"fixture"}, f.launchErr
 }
 
 func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
@@ -118,12 +127,43 @@ func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
 		t.Fatal(err)
 	}
-	publisher := policyController{store: store, native: unavailablePolicyReader{}, volumes: volumes, st: cache, epoch: cfg.Epoch}
+	publisher := policyController{store: store, native: policyReaderFixture{readErr: errors.New("synthetic API read failure")}, volumes: volumes, st: cache, epoch: cfg.Epoch}
 	publisher.sync(ctx)
 	got, err := policy.ReadBundle(volumes.outgoing)
 	if err != nil || got.Revision.Generation <= before.Revision.Generation ||
 		len(got.Bundle.Bindings) != 1 || got.Bundle.Bindings[0].ID != retainedID {
 		t.Fatalf("unrelated failed read prevented independent revocation: %v", err)
+	}
+}
+
+func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
+	ctx := t.Context()
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "workload"}
+	store := newPolicyJournal(t)
+	revision, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, []manifest.Identity{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ownedPolicyGrant(t, store, revision, key)
+	entry, err := store.Get(ctx, key)
+	if err != nil || entry.Applied == nil {
+		t.Fatal("owned fixture was not journaled")
+	}
+	config := entry.Applied.Marker.Values()
+	config["image.type"] = "oci"
+	config["boot.autostart"] = "false"
+	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
+		Name: key.Name, Project: key.Project, Type: "container", StatusCode: api.Stopped}
+	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.SecretBinding{
+		Spec: manifest.SecretBindingSpec{Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}}},
+	}}}}
+	c := policyController{store: store, native: policyReaderFixture{live: live, launchErr: incusapi.ErrOCINativeInit}}
+	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 0 || reason != "policy_launch_unavailable" {
+		t.Fatalf("unwrappable OCI launch received a grant: %v", err)
+	}
+	c.native = policyReaderFixture{live: live}
+	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 1 || reason != "" {
+		t.Fatalf("valid OCI launch did not receive a grant: %v", err)
 	}
 }
 

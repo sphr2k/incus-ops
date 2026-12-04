@@ -135,6 +135,7 @@ type policyController struct {
 
 type policyInstanceReader interface {
 	GetInstance(context.Context, string) (*api.Instance, string, error)
+	OCIArgv(context.Context, *api.Instance) ([]string, error)
 }
 
 func (c *policyController) Name() string { return "BrokerPolicyController" }
@@ -176,7 +177,7 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		status.Reason = "policy_journal_unavailable"
 		return status
 	}
-	var awaitingOwnership bool
+	var blockedReason string
 	if sourceErr == nil && active.Fresh && active.graph != nil {
 		var before policy.Snapshot
 		if prepared.Revision.Valid() {
@@ -186,12 +187,12 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 				return status
 			}
 		}
-		grants, incomplete, err := c.grants(ctx, active.graph, before.Bundle.Bindings)
+		grants, pending, err := c.grants(ctx, active.graph, before.Bundle.Bindings)
 		if err != nil {
 			status.Reason = "policy_ownership_unavailable"
 			return status
 		}
-		awaitingOwnership = incomplete
+		blockedReason = pending
 		prepared, err = c.store.PreparePolicy(ctx, active.Revision, c.epoch, grants)
 		if err != nil {
 			status.Reason = "policy_prepare_blocked"
@@ -222,27 +223,27 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		}
 	}
 	status.Reason = "policy_acknowledged"
-	if awaitingOwnership {
-		status.Reason = "policy_ownership_unavailable"
+	if blockedReason != "" {
+		status.Reason = blockedReason
 	}
 	return status
 }
 
-func (c *policyController) grants(ctx context.Context, desired *graph, previous []policy.Binding) ([]policy.Binding, bool, error) {
+func (c *policyController) grants(ctx context.Context, desired *graph, previous []policy.Binding) ([]policy.Binding, string, error) {
 	prior := make(map[manifest.Identity]policy.Binding, len(previous))
 	for _, binding := range previous {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: binding.Project, Name: binding.Instance}
 		prior[key] = binding
 	}
 	var grants []policy.Binding
-	var incomplete bool
+	var blockedReason string
 	for _, n := range desired.nodes {
 		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
 			continue
 		}
 		entry, err := c.store.Get(ctx, n.key)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained {
 			continue
@@ -254,6 +255,8 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		grant := policy.Binding{
 			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env,
 		}
+		old := prior[n.key]
+		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider && maps.Equal(old.Env, grant.Env)
 		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
 		if api.StatusErrorCheck(err, http.StatusNotFound) {
 			continue
@@ -262,24 +265,31 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 			// A failed read can retain an exact prior grant for this
 			// incarnation. It cannot grant a new mapping, or keep a
 			// different binding that Git removed from the bundle.
-			old := prior[n.key]
-			if old.ResourceID == grant.ResourceID && old.Provider == grant.Provider && maps.Equal(old.Env, grant.Env) {
+			if unchanged {
 				grants = append(grants, grant)
 			}
-			incomplete = true
+			blockedReason = "policy_ownership_unavailable"
 			continue
 		}
 		if live.Name != n.key.Name || live.Project != "" && live.Project != n.key.Project {
-			incomplete = true
+			blockedReason = "policy_ownership_unavailable"
 			continue
 		}
 		marker, err := journal.ReadMarker(live.Config)
 		if err != nil || marker != entry.Applied.Marker || !reconcile.HeldOCIInstance(live) {
 			continue
 		}
+		if !unchanged {
+			if _, err := c.native.OCIArgv(ctx, live); err != nil {
+				if blockedReason == "" {
+					blockedReason = "policy_launch_unavailable"
+				}
+				continue
+			}
+		}
 		grants = append(grants, grant)
 	}
-	return grants, incomplete, nil
+	return grants, blockedReason, nil
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
