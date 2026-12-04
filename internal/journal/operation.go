@@ -101,7 +101,8 @@ func validLifecycle(key manifest.Identity, class Lifecycle) bool {
 // Submit durably crosses into Submitting before invoking the native operation.
 // The callback must use fresh native preconditions and honor ctx. A lost
 // response or a restart in this phase requires recovery; Submit will refuse
-// to call the callback again for that intent.
+// to call the callback again for that intent. Return ErrNotSubmitted only if
+// the request was never sent or Incus conclusively rejected its admission.
 func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUID,
 	call func(context.Context, Intent) (uuid.UUID, error),
 ) error {
@@ -121,6 +122,7 @@ func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUI
 	}()
 
 	operation, callErr := call(ctx, intent)
+	rejected := operation == uuid.Nil && errors.Is(callErr, ErrNotSubmitted)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	// A canceled network call still needs a durable outcome or an
@@ -130,6 +132,10 @@ func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUI
 		if err != nil {
 			return err
 		}
+		if rejected {
+			entry.Pending = nil
+			return nil
+		}
 		pending.Operation = operation
 		pending.Phase = Submitted
 		if callErr != nil {
@@ -137,11 +143,36 @@ func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUI
 		}
 		return nil
 	})
+	if rejected && err == nil {
+		return ErrNotSubmitted
+	}
 	if err != nil || callErr != nil {
 		// Native errors can contain resource configuration or credentials.
 		return errors.Join(ErrUncertain, err)
 	}
 	return nil
+}
+
+// ConfirmRejected clears a known operation after an authoritative terminal
+// rejection before effects and a fresh read of the unchanged precondition.
+// A missing operation or an unchanged GET alone cannot establish rejection.
+func (j *Journal) ConfirmRejected(ctx context.Context, key manifest.Identity, id, operation uuid.UUID, observedBefore Digest) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight[id] || operation == uuid.Nil {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitted, Uncertain)
+		if err != nil {
+			return err
+		}
+		if pending.Operation != operation || pending.Before != observedBefore {
+			return ErrUncertain
+		}
+		entry.Pending = nil
+		return nil
+	})
 }
 
 func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id uuid.UUID) (Intent, error) {

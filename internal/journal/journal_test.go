@@ -387,3 +387,47 @@ func TestJournalRebuildApprovalIsBoundToCurrentPlan(t *testing.T) {
 		t.Fatalf("incorrect rebuild intent %+v", intent)
 	}
 }
+
+func TestJournalReplansAfterProvenRejection(t *testing.T) {
+	j, path, rev := newJournal(t)
+	req := request(rev, Create)
+	intent := prepare(t, j, req)
+	if err := j.Submit(t.Context(), req.Key, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return uuid.Nil, ErrNotSubmitted
+	}); !errors.Is(err, ErrNotSubmitted) {
+		t.Fatalf("rejected submission returned %v", err)
+	}
+	if readEntry(t, j).Pending != nil {
+		t.Fatal("definitive rejection left a pending intent")
+	}
+	second := prepare(t, j, req)
+	if second.ID == intent.ID {
+		t.Fatal("replanning reused the rejected intent")
+	}
+	if err := j.Submit(t.Context(), req.Key, second.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, ErrNotSubmitted
+	}); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("contradictory rejection with a native operation ID returned %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(t.Context(), path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if err := reopened.ConfirmRejected(t.Context(), req.Key, second.ID, uuid.New(), ""); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("rejection of a different operation returned %v", err)
+	}
+	if err := reopened.ConfirmRejected(t.Context(), req.Key, second.ID, operationID, Hash([]byte("unexpected live state"))); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("rejection with a changed precondition returned %v", err)
+	}
+	if err := reopened.ConfirmRejected(t.Context(), req.Key, second.ID, operationID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if readEntry(t, reopened).Pending != nil {
+		t.Fatal("verified rejection did not release intent")
+	}
+	prepare(t, reopened, req)
+}
