@@ -43,8 +43,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "reconcile", "broker", "init":
 		role := args[0]
-		if role == "reconcile" && len(args) > 1 && args[1] == "validate" {
-			return validateManifests(args[2:], stdout, stderr)
+		if role == "reconcile" && len(args) > 1 {
+			switch args[1] {
+			case "validate":
+				return validateManifests(args[2:], stdout, stderr)
+			case "validate-git":
+				return validateGit(args[2:], stdout, stderr)
+			}
 		}
 		if len(args) == 1 {
 			_, _ = fmt.Fprintf(stderr, "incus-ops %s: role is not implemented yet\n", role)
@@ -56,6 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stdout, "Usage: incus-ops %s\n", role)
 				if role == "reconcile" {
 					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")
 				}
 				_, _ = fmt.Fprintln(stdout, "\nRuntime reconciliation and secret handling are still under development.")
 				return 0
