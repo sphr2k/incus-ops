@@ -7,3 +7,5 @@
 **Alternativen:** rein in-memory und Incus-Marker (weniger Persistenz, aber bei Crash keine zuverlässige Rekonstruktion entfernter Keys/halber Operationen); komplette persistente COSI-Datenbank (mehr persistenter abgeleiteter State, keine Lösung für externe API-Atomizität); separate SQL-Datenbank (unnötig).
 
 **Folgen:** kleines Backup-/Schema-Migrationserfordernis. Journal-Verlust -> kein Apply/Prune ohne Recovery; nie automatische Adoption von Fremdressourcen. Keine externe DB. Persistente Operation-Intents ersetzen nicht ETag und Postcondition-Tests.
+
+Das Journal nutzt den bbolt-Backing-Store von COSI in einem eigenen privaten State. Pro nativer Ressource liegen der ausstehende Intent und die bestätigte Ownership im selben Datensatz. Dadurch können beide in einem COSI-Update gespeichert werden. Eine Prozesssperre schützt den Übergang von der aktiven Git-Revision zur nativen API-Anfrage. Der vor dem API-Aufruf gespeicherte Zustand `Submitting` verlangt nach einem Neustart eine autoritative Prüfung in Incus. Das Journal speichert Feldpfade und Digests der kanonischen Werte. Git und ein frischer Incus-GET liefern die Werte für einen neuen Plan.
