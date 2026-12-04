@@ -1,6 +1,6 @@
 # Native Manifest API v1alpha1
 
-Status: vorgeschlagener API-Vertrag; Beispiele syntaktisch YAML, noch nicht mit einem implementierten Decoder oder echten Incus-Server validiert.
+Status: Der lokale v1alpha1-Decoder validiert die Ressourcenbeispiele in Abschnitt 3–5. Der Vertrag umfasst auch nachgelagerte Funktionen, insbesondere die Auflösung effektiver Projekte, Server-Preflight und Laufzeit-Reconciliation.
 
 ## 1. Designprinzipien
 
@@ -159,5 +159,13 @@ Ein Binding pro OCI-Instanz im MVP, n:1-Merging später. `provider` ist Alias au
 YAML Multi-Doc, JSON, optional KYAML-Emission. YAML ist Datenformat, nicht Template Engine. Strict Decoder: doppelte Mapping-Keys, unbekannte Felder, falsche Typen, Merge Keys/Anchors/Aliases (MVP bewusst verboten), nichtstring Keys, Mehrdeutigkeiten in Native-String-Maps ablehnen. Dokument-/Datei-/Repo-Größenlimits, Pfadvalidierung, keine Symlinks außerhalb des Arbeitsbaums, keine Submodules/Exec-/Kustomize-Plugins. `apiVersion` Dispatch explizit; unbekannte Version/Kind lässt die gesamte neue Revision nicht aktiv werden. Keine stillen Defaults, die Ressourcen verändern: Defaulting dokumentieren und deterministisch vor Hashing anwenden. Kanonischer Hash über validiertes normalisiertes JSON, sortierte Map-Keys, Listenreihenfolge erhalten wo semantisch (Profiles/argv). Git-SHA und specHash getrennt; Kommentare/Whitespace ändern nicht die Spec. KYAML optional über Bibliothek passend zum gewählten YAML-Stack prüfen. Schema als versioniertes JSON Schema aus kontrollierten Typen plus manuelle Cross-Field-Regeln; Unit-/Golden-Tests pro Kind, negative Tests, Roundtrips. Keine Annahme dass Go Embedding bei yaml/json automatisch gleich serialisiert.
 
 ## 7. Export, Format und Tooling
+
+```sh
+incus-ops reconcile validate -project example manifest.yaml binding.json
+```
+
+Der Befehl prüft die angegebenen Dateien als gemeinsamen Satz ohne Serververbindung. `-project` liefert den Standard für ein fehlendes `metadata.project`. Er prüft deklarierte Identitäten, Referenzform und Zyklen im Satz. Effektive Projektzuordnung und Existenz externer Abhängigkeiten erfordern einen Server. Für ein Binding an eine bestehende Instanz ohne `source` muss der spätere Preflight den tatsächlichen OCI-Typ bestätigen.
+
+Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `boot.autostart`, `security.protection.delete`, `oci.entrypoint` und `oci.cwd` bei Instanzen sowie `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
 
 `incus-ops render` zeigt kanonische desired Manifeste; `plan` zeigt create/update/no-op/block/prune mit redacted Diff, niemals secret-bearing Felder oder komplette native GETs ausgeben. Später `import` native Instance/Volume in Manifest (nur lesend; Credentials/volatile/image/restore entfernen; explizite Adoption separat). Optionaler Compose-Importer als Übersetzer, keine Runtime-Abhängigkeit und kein eigener Stack-Kind im MVP. Verzeichnisse als Gruppierung, Source-Pfad explizit. Kustomize später nur ohne ausführbare Plugins.

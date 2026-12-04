@@ -23,7 +23,7 @@ jobs:
           cache: false
       - name: Format and vet
         run: |
-          test -z "$(gofmt -l cmd)"
+          test -z "$(gofmt -l cmd internal)"
           go vet ./...
       - name: Unit and race tests
         run: |

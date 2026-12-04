@@ -1,0 +1,304 @@
+package manifest
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+var (
+	resourceName    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
+	environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	fingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+func validName(name string) bool {
+	return len(name) <= 255 && resourceName.MatchString(name)
+}
+
+func (spec *InstanceSpec) normalize() error {
+	switch spec.Incus.Type {
+	case api.InstanceTypeContainer, api.InstanceTypeVM:
+	default:
+		return errors.New("instance type must be container or virtual-machine")
+	}
+	source := spec.Incus.Source
+	oci := source != nil && source.Protocol == "oci"
+	if source != nil && !source.valid() {
+		return errors.New("instance source must be a local image fingerprint or an HTTPS OCI image without credentials")
+	}
+	if oci && spec.Incus.Type != api.InstanceTypeContainer {
+		return errors.New("OCI images require a container")
+	}
+	spec.PowerState = defaultString(spec.PowerState, "Unmanaged")
+	spec.RootLifecycle = defaultString(spec.RootLifecycle, "Persistent")
+	spec.UpdatePolicy = defaultString(spec.UpdatePolicy, "Manual")
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
+	if !slices.Contains([]string{"Running", "Stopped", "Unmanaged"}, spec.PowerState) {
+		return errors.New("invalid instance powerState")
+	}
+	switch spec.RootLifecycle {
+	case "Persistent":
+	case "Disposable":
+		if !oci {
+			return errors.New("Disposable root requires an explicit OCI image")
+		}
+	default:
+		return errors.New("invalid instance rootLifecycle")
+	}
+	switch spec.UpdatePolicy {
+	case "Manual":
+	case "RecreateRoot":
+		if spec.RootLifecycle != "Disposable" || (spec.AllowRestart != nil && !*spec.AllowRestart) {
+			return errors.New("RecreateRoot requires Disposable root and restart permission")
+		}
+	default:
+		return errors.New("invalid instance updatePolicy")
+	}
+	if spec.DeletionPolicy != "Retain" {
+		return errors.New("instance deletionPolicy must be Retain in the current API")
+	}
+	if spec.Incus.Config != nil {
+		for key, value := range *spec.Incus.Config {
+			switch key {
+			case "limits.cpu", "limits.memory", "security.protection.delete":
+			case "boot.autostart":
+				if !slices.Contains([]string{"true", "false"}, value) {
+					return errors.New("boot.autostart must be the string true or false")
+				}
+				if spec.PowerState == "Stopped" && value == "true" {
+					return errors.New("Stopped conflicts with boot.autostart")
+				}
+			case "oci.entrypoint", "oci.cwd":
+				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) {
+					return errors.New("OCI launch fields require an OCI container")
+				}
+				if strings.ContainsAny(value, "\r\n\x00") {
+					return errors.New("OCI launch fields must be single-line strings")
+				}
+			default:
+				return errors.New("unsupported instance config key")
+			}
+		}
+	}
+	if spec.Incus.Devices != nil {
+		for name, device := range *spec.Incus.Devices {
+			if !validName(name) || device["type"] != "disk" || !validName(device["pool"]) || !strings.HasPrefix(device["path"], "/") {
+				return errors.New("only storage pool disk devices with an absolute guest path are supported")
+			}
+			source, present := device["source"]
+			if present && !validName(source) {
+				return errors.New("disk source must name a storage pool volume")
+			}
+			if (device["path"] == "/") == present {
+				return errors.New("root disks omit source and data disks require a volume source")
+			}
+			for key := range device {
+				if !slices.Contains([]string{"type", "pool", "source", "path", "readonly", "required", "size"}, key) {
+					return errors.New("unsupported disk device option")
+				}
+			}
+		}
+	}
+	if spec.Incus.Profiles != nil {
+		seen := map[string]bool{}
+		for _, profile := range *spec.Incus.Profiles {
+			if !validName(profile) || seen[profile] {
+				return errors.New("invalid or duplicate profile name")
+			}
+			seen[profile] = true
+		}
+	}
+	return nil
+}
+
+func (source ImageSource) valid() bool {
+	if source.Type != "image" {
+		return false
+	}
+	if source.Protocol == "" {
+		return source.Server == "" && source.Alias == "" && fingerprint.MatchString(source.Fingerprint)
+	}
+	server, err := url.Parse(source.Server)
+	return err == nil && source.Protocol == "oci" && source.Fingerprint == "" &&
+		server.Scheme == "https" && server.Hostname() != "" &&
+		server.User == nil && server.RawQuery == "" && !server.ForceQuery && server.Fragment == "" &&
+		(server.Path == "" || server.Path == "/") &&
+		source.Alias != "" && !strings.ContainsAny(source.Alias, " \t\r\n\x00?#")
+}
+
+func (spec *StorageVolumeSpec) normalize() error {
+	if !validName(spec.Pool) {
+		return errors.New("storage volume requires a valid pool")
+	}
+	spec.Incus.ContentType = defaultString(spec.Incus.ContentType, "filesystem")
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
+	if spec.Incus.ContentType != "filesystem" || spec.DeletionPolicy != "Retain" {
+		return errors.New("storage volumes must be filesystem volumes with Retain policy")
+	}
+	if spec.Incus.Config != nil {
+		for key := range *spec.Incus.Config {
+			if key != "size" {
+				return errors.New("unsupported storage volume config key")
+			}
+		}
+	}
+	return nil
+}
+
+func (spec *SecretBindingSpec) normalize() error {
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
+	if spec.DeletionPolicy != "Retain" {
+		return errors.New("binding deletionPolicy must be Retain")
+	}
+	if spec.InstanceRef.Kind != InstanceKind || !validName(spec.Provider) || len(spec.Env) == 0 {
+		return errors.New("binding requires an Instance reference, provider alias and at least one env reference")
+	}
+	seen := map[string]bool{}
+	for _, entry := range spec.Env {
+		if !environmentName.MatchString(entry.Name) || !environmentName.MatchString(entry.Key) {
+			return errors.New("binding env names and keys must be identifiers")
+		}
+		if seen[entry.Name] || entry.Name == "PATH" || strings.HasPrefix(entry.Name, "LD_") {
+			return errors.New("duplicate or reserved binding env name")
+		}
+		seen[entry.Name] = true
+	}
+	return nil
+}
+
+func defaultString(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func (ref Reference) identity(project string) (Identity, error) {
+	project = defaultString(ref.Project, project)
+	if !validName(ref.Name) || !validName(project) {
+		return Identity{}, errors.New("reference requires a valid name and project")
+	}
+	switch ref.Kind {
+	case InstanceKind, SecretBindingKind:
+		if ref.Pool != "" {
+			return Identity{}, errors.New("only volume references may specify pool")
+		}
+	case StorageVolumeKind:
+		if !validName(ref.Pool) {
+			return Identity{}, errors.New("volume references require a valid pool")
+		}
+	default:
+		return Identity{}, errors.New("unsupported reference kind")
+	}
+	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name}, nil
+}
+
+func (set Set) validate() error {
+	graph := make(map[Identity][]Identity)
+	var order []Identity
+	add := func(id Identity, refs []Reference) error {
+		if _, exists := graph[id]; exists {
+			return fmt.Errorf("duplicate %s identity", id.Kind)
+		}
+		var dependencies []Identity
+		seen := make(map[Identity]bool)
+		for _, ref := range refs {
+			dependency, err := ref.identity(id.Project)
+			if err != nil {
+				return err
+			}
+			if seen[dependency] {
+				return errors.New("duplicate dependsOn reference")
+			}
+			dependencies = append(dependencies, dependency)
+			seen[dependency] = true
+		}
+		graph[id] = dependencies
+		order = append(order, id)
+		return nil
+	}
+
+	instances := make(map[Identity]InstanceFields)
+	for _, item := range set.Instances {
+		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
+		if err := add(id, item.Spec.DependsOn); err != nil {
+			return err
+		}
+		instances[id] = item.Spec.Incus
+		if devices := item.Spec.Incus.Devices; devices != nil {
+			for _, name := range slices.Sorted(maps.Keys(*devices)) {
+				device := (*devices)[name]
+				if source := device["source"]; source != "" {
+					dependency := Identity{Kind: StorageVolumeKind, Project: id.Project, Pool: device["pool"], Name: source}
+					if !slices.Contains(graph[id], dependency) {
+						graph[id] = append(graph[id], dependency)
+					}
+				}
+			}
+		}
+	}
+	for _, item := range set.StorageVolumes {
+		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name}
+		if err := add(id, item.Spec.DependsOn); err != nil {
+			return err
+		}
+	}
+	bound := make(map[Identity]bool)
+	for _, item := range set.SecretBindings {
+		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
+		if err := add(id, item.Spec.DependsOn); err != nil {
+			return err
+		}
+		target, err := item.Spec.InstanceRef.identity(id.Project)
+		if err != nil {
+			return err
+		}
+		instance, present := instances[target]
+		if target.Project != id.Project || !present || instance.Type != api.InstanceTypeContainer ||
+			(instance.Source != nil && instance.Source.Protocol != "oci") {
+			return errors.New("binding must target a declared OCI container in the same project")
+		}
+		if bound[target] {
+			return errors.New("multiple bindings for one instance")
+		}
+		bound[target] = true
+		if !slices.Contains(graph[id], target) {
+			graph[id] = append(graph[id], target)
+		}
+	}
+
+	visiting := make(map[Identity]bool)
+	done := make(map[Identity]bool)
+	var visit func(Identity) error
+	visit = func(id Identity) error {
+		dependencies, declared := graph[id]
+		if !declared || done[id] {
+			return nil
+		}
+		if visiting[id] {
+			return fmt.Errorf("dependency cycle involving %s %s/%s", id.Kind, id.Project, id.Name)
+		}
+		visiting[id] = true
+		for _, dependency := range dependencies {
+			if err := visit(dependency); err != nil {
+				return err
+			}
+		}
+		delete(visiting, id)
+		done[id] = true
+		return nil
+	}
+	for _, id := range order {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
