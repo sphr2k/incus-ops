@@ -16,7 +16,7 @@ jobs:
       id-token: write
       attestations: write
 
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@3c352aea34720d13ed39a9572f3a9e7d088c329d
+    uses: sphr2k/ci/.github/workflows/go-oci.yml@bb68c381a62fa8d18afe19882ab3f46d9acb1fa3
 
     with:
       target: ./cmd/incus-ops
