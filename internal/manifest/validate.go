@@ -47,7 +47,7 @@ func (spec *InstanceSpec) normalize() error {
 	case "Persistent":
 	case "Disposable":
 		if !oci {
-			return errors.New("Disposable root requires an explicit OCI image")
+			return errors.New("disposable root requires an explicit OCI image")
 		}
 	default:
 		return errors.New("invalid instance rootLifecycle")
@@ -73,7 +73,7 @@ func (spec *InstanceSpec) normalize() error {
 					return errors.New("boot.autostart must be the string true or false")
 				}
 				if spec.PowerState == "Stopped" && value == "true" {
-					return errors.New("Stopped conflicts with boot.autostart")
+					return errors.New("stopped powerState conflicts with boot.autostart")
 				}
 			case "oci.entrypoint", "oci.cwd":
 				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) {
