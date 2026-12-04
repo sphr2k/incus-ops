@@ -37,7 +37,9 @@ type header struct {
 	Binding      Binding
 	Active       Revision
 	Retired      []string
-	SnapshotSize int `json:",omitempty"`
+	SnapshotSize int                 `json:",omitempty"`
+	Policy       *PolicyPublication  `json:",omitempty"`
+	Bound        []manifest.Identity `json:",omitempty"`
 }
 
 type document struct {
@@ -70,6 +72,12 @@ func (d document) DeepCopy() document {
 	if d.Header != nil {
 		c := *d.Header
 		c.Retired = slices.Clone(c.Retired)
+		c.Bound = slices.Clone(c.Bound)
+		if c.Policy != nil {
+			p := *c.Policy
+			p.Data = slices.Clone(p.Data)
+			c.Policy = &p
+		}
 		copy.Header = &c
 	}
 	if d.Entry != nil {
@@ -210,6 +218,9 @@ func (j *Journal) validate(ctx context.Context) error {
 			meta.Active.Generation != uint64(len(meta.Retired))+1)) {
 		return ErrWrongJournal
 	}
+	if err := validatePolicyHeader(meta); err != nil {
+		return err
+	}
 	seen := map[string]bool{meta.Active.Commit: true}
 	for _, commit := range meta.Retired {
 		if !commitPattern.MatchString(commit) || seen[commit] {
@@ -336,7 +347,7 @@ func (j *Journal) Active(ctx context.Context) (Revision, error) {
 // Activate accepts an already validated Git snapshot using compare-and-swap
 // on the previously accepted generation. Git ancestry is checked by the source.
 func (j *Journal) Activate(ctx context.Context, previous Revision, commit string) (Revision, error) {
-	return j.activate(ctx, previous, commit, 0)
+	return j.activate(ctx, previous, commit, 0, nil)
 }
 
 // ActivateSnapshot records the manifest count with the active commit so the
@@ -345,10 +356,21 @@ func (j *Journal) ActivateSnapshot(ctx context.Context, previous Revision, commi
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count)
+	return j.activate(ctx, previous, commit, count, nil)
 }
 
-func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int) (Revision, error) {
+// ActivateSnapshotWithBindings records launch protection in the same commit
+// that accepts the source. Removing the manifest cannot reopen ordinary power.
+func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Revision, commit string,
+	count int, bindings []manifest.Identity,
+) (Revision, error) {
+	if count <= 0 {
+		return Revision{}, ErrUnsafe
+	}
+	return j.activate(ctx, previous, commit, count, bindings)
+}
+
+func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int, bindings []manifest.Identity) (Revision, error) {
 	if !commitPattern.MatchString(commit) {
 		return Revision{}, ErrUnsafe
 	}
@@ -364,6 +386,14 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		}
 		if h.Active != previous {
 			return ErrStale
+		}
+		for _, key := range bindings {
+			if !validPolicyTarget(key) {
+				return ErrUnsafe
+			}
+			if !slices.Contains(h.Bound, key) {
+				h.Bound = append(h.Bound, key)
+			}
 		}
 		if h.Active.Commit == commit {
 			if count > 0 {

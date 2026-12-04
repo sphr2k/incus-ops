@@ -1,0 +1,250 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/controller"
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+const (
+	brokerPolicyType = "BrokerPolicyStatuses.incus-ops.io"
+	brokerPolicyID   = "active"
+	policyInterval   = 2 * time.Second
+	brokerAckMaxAge  = 20 * time.Second
+)
+
+var errPolicyConflict = errors.New("broker policy file is ahead of the journal or has a different identity")
+
+type BrokerPolicyConfig struct {
+	PolicyDir string
+	AckDir    string
+	Epoch     uuid.UUID
+}
+
+func (cfg BrokerPolicyConfig) enabled() bool {
+	return cfg != (BrokerPolicyConfig{})
+}
+
+type policyVolumes struct {
+	outgoing *os.Root
+	incoming *os.Root
+	lock     *os.File
+}
+
+func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
+	volumes := &policyVolumes{}
+	failed := true
+	defer func() {
+		if failed {
+			_ = volumes.close()
+		}
+	}()
+	var err error
+	volumes.outgoing, err = os.OpenRoot(cfg.PolicyDir)
+	if err != nil {
+		return nil, errors.New("cannot open the writable broker policy volume")
+	}
+	volumes.incoming, err = os.OpenRoot(cfg.AckDir)
+	if err != nil {
+		return nil, errors.New("cannot open the read-only broker acknowledgment volume")
+	}
+	out, outErr := volumes.outgoing.Stat(".")
+	in, inErr := volumes.incoming.Stat(".")
+	if outErr != nil || inErr != nil || os.SameFile(out, in) {
+		return nil, errors.New("policy and acknowledgment require distinct volume directories")
+	}
+	volumes.lock, err = policy.LockWriter(volumes.outgoing)
+	if err != nil {
+		return nil, errors.New("cannot establish exclusive broker policy publication")
+	}
+	failed = false
+	return volumes, nil
+}
+
+func (volumes *policyVolumes) close() error {
+	var err error
+	if volumes.lock != nil {
+		err = volumes.lock.Close()
+	}
+	for _, root := range []*os.Root{volumes.outgoing, volumes.incoming} {
+		if root != nil {
+			err = errors.Join(err, root.Close())
+		}
+	}
+	return err
+}
+
+func (volumes *policyVolumes) publish(prepared journal.PolicyPublication) error {
+	current, err := policy.ReadBundle(volumes.outgoing)
+	switch {
+	case err == nil && current.Revision == prepared.Revision:
+		return nil
+	case err == nil && (current.Revision.Epoch != prepared.Revision.Epoch ||
+		current.Revision.Generation >= prepared.Revision.Generation):
+		return errPolicyConflict
+	case err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, policy.ErrMalformed):
+		return err
+	}
+	return policy.WriteFile(volumes.outgoing, policy.BundleFile, prepared.Data, 0o644)
+}
+
+type policyStatus struct {
+	Source   journal.Revision
+	Revision policy.Revision
+	Reason   string
+}
+
+func (s policyStatus) DeepCopy() policyStatus { return s }
+
+type policyExtension struct{}
+
+func (policyExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
+	return spec.ResourceDefinitionSpec{Type: brokerPolicyType, DefaultNamespace: observer.Namespace}
+}
+
+type policyResource = typed.Resource[policyStatus, policyExtension]
+
+type policyController struct {
+	store   *journal.Journal
+	native  *incusapi.Writer
+	volumes *policyVolumes
+	st      state.State
+	epoch   uuid.UUID
+}
+
+func (c *policyController) Name() string { return "BrokerPolicyController" }
+func (c *policyController) Inputs() []controller.Input {
+	return []controller.Input{{Namespace: observer.Namespace, Type: sourceType, Kind: controller.InputWeak}}
+}
+func (c *policyController) Outputs() []controller.Output {
+	return []controller.Output{{Type: brokerPolicyType, Kind: controller.OutputExclusive}}
+}
+
+func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
+	ticker := time.NewTicker(policyInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		status := c.sync(ctx)
+		empty := typed.NewResource[policyStatus, policyExtension](metadata(brokerPolicyType, brokerPolicyID), policyStatus{})
+		if err := r.Modify(ctx, empty, func(value resource.Resource) error {
+			*value.(*policyResource).TypedSpec() = status
+			return nil
+		}); err != nil {
+			return err
+		}
+		r.ResetRestartBackoff()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-r.EventCh():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func (c *policyController) sync(ctx context.Context) policyStatus {
+	active, sourceErr := readSource(ctx, c.st)
+	status := policyStatus{Source: active.Revision, Reason: "policy_waiting_for_source"}
+	prepared, err := c.store.PreparedPolicy(ctx, c.epoch)
+	if err != nil {
+		status.Reason = "policy_journal_unavailable"
+		return status
+	}
+	if sourceErr == nil && active.Fresh && active.graph != nil {
+		grants, err := c.grants(ctx, active.graph)
+		if err != nil {
+			status.Reason = "policy_ownership_unavailable"
+			return status
+		}
+		prepared, err = c.store.PreparePolicy(ctx, active.Revision, c.epoch, grants)
+		if err != nil {
+			status.Reason = "policy_prepare_blocked"
+			return status
+		}
+	}
+	if !prepared.Revision.Valid() {
+		return status
+	}
+	status.Revision = prepared.Revision
+	err = c.store.PublishPreparedPolicy(ctx, prepared, c.volumes.publish)
+	if err != nil {
+		status.Reason = "policy_publish_blocked"
+		return status
+	}
+	status.Source = prepared.Source
+	ack, err := policy.ReadAck(c.volumes.incoming)
+	snapshot, decodeErr := policy.DecodeBundle(prepared.Data)
+	if err != nil || decodeErr != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) ||
+		len(ack.Ready) != len(snapshot.Bundle.Bindings) {
+		status.Reason = "policy_waiting_for_ack"
+		return status
+	}
+	for _, binding := range snapshot.Bundle.Bindings {
+		if !slices.Contains(ack.Ready, binding.ID) {
+			status.Reason = "policy_waiting_for_ack"
+			return status
+		}
+	}
+	status.Reason = "policy_acknowledged"
+	return status
+}
+
+func (c *policyController) grants(ctx context.Context, desired *graph) ([]policy.Binding, error) {
+	var grants []policy.Binding
+	for _, n := range desired.nodes {
+		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
+			continue
+		}
+		entry, err := c.store.Get(ctx, n.key)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained {
+			continue
+		}
+		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+		if err != nil || live == nil || !incusapi.ExactETag(etag) || live.Name != n.key.Name ||
+			live.Project != "" && live.Project != n.key.Project {
+			return nil, reconcile.ErrRead
+		}
+		marker, err := journal.ReadMarker(live.Config)
+		if err != nil || marker != entry.Applied.Marker || !reconcile.HeldOCIInstance(live) {
+			continue
+		}
+		env := make(map[string]string, len(n.binding.Spec.Env))
+		for _, ref := range n.binding.Spec.Env {
+			env[ref.Name] = ref.Key
+		}
+		grants = append(grants, policy.Binding{
+			ResourceID: marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env,
+		})
+	}
+	return grants, nil
+}
+
+func (cfg BrokerPolicyConfig) valid() bool {
+	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir)
+}

@@ -27,6 +27,7 @@ type Config struct {
 	Incus             incusapi.Config
 	Git               gitsource.Config
 	Observer          observer.Options
+	BrokerPolicy      BrokerPolicyConfig
 	JournalPath       string
 	ControllerID      uuid.UUID
 	PollInterval      time.Duration
@@ -41,11 +42,13 @@ type Runtime struct {
 	client *incusapi.Client
 	git    *gitsource.Source
 	store  *journal.Journal
+	policy *policyVolumes
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
-		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) {
+		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
+		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) {
 		return nil, errors.New("invalid reconcile runtime configuration")
 	}
 	if cfg.PollInterval == 0 {
@@ -130,6 +133,23 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err := r.engine.RegisterController(s); err != nil {
 		return err
 	}
+	if cfg.BrokerPolicy.enabled() && cfg.Apply {
+		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
+			return err
+		}
+		r.policy, err = openPolicyVolumes(cfg.BrokerPolicy)
+		if err != nil {
+			return err
+		}
+		q.stager, err = reconcile.New(w, r.store, q.stageGuard, reconcile.Options{})
+		if err != nil {
+			return err
+		}
+		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
+		if err := r.engine.RegisterController(controller); err != nil {
+			return err
+		}
+	}
 	return r.engine.RegisterQController(q)
 }
 
@@ -140,6 +160,9 @@ func (r *Runtime) Close() error {
 	}
 	if r.store != nil {
 		result = errors.Join(result, r.store.Close())
+	}
+	if r.policy != nil {
+		result = errors.Join(result, r.policy.close())
 	}
 	if r.client != nil {
 		r.client.Close()
@@ -156,7 +179,7 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 		return r.engine.Run(ctx)
 	}
 	updates := make(chan state.Event)
-	for _, kind := range []string{sourceType, statusType} {
+	for _, kind := range []string{sourceType, statusType, brokerPolicyType} {
 		if err := r.st.WatchKind(ctx, metadata(kind, ""), updates); err != nil {
 			return err
 		}
@@ -204,6 +227,13 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Retained bool
 			Reason   string
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason})
+	case *policyResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind       string
+			Generation uint64
+			Reason     string
+		}{"broker_policy", current.Revision.Generation, current.Reason})
 	default:
 		return nil
 	}

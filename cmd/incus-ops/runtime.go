@@ -35,6 +35,9 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	flags.StringVar(&cfg.BrokerPolicy.PolicyDir, "policy-dir", "", "Writable broker policy volume")
+	flags.StringVar(&cfg.BrokerPolicy.AckDir, "ack-dir", "", "Read-only broker acknowledgment volume")
+	policyEpoch := flags.String("policy-epoch", "", "Broker policy epoch UUID")
 	controllerID := flags.String("controller-id", "", "Stable private UUID for this reconciler")
 	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
 	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
@@ -52,6 +55,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg.ControllerID = id
+	if *policyEpoch != "" || cfg.BrokerPolicy.PolicyDir != "" || cfg.BrokerPolicy.AckDir != "" {
+		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
+		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.PolicyDir == "" || cfg.BrokerPolicy.AckDir == "" {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires both volumes and an epoch UUID")
+			return 2
+		}
+	}
 	for _, file := range []struct {
 		path   string
 		target *string

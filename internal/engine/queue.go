@@ -16,6 +16,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
@@ -50,6 +51,7 @@ type workQueue struct {
 	st      state.State
 	store   *journal.Journal
 	applier *reconcile.Applier
+	stager  *reconcile.Applier
 	apply   bool
 	project string
 }
@@ -129,6 +131,11 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			result.Observed = seen.Metadata().Version().Value()
 		}
 		switch {
+		case n.binding != nil && q.stager != nil:
+			err = q.stager.StageInstance(ctx, *n.instance, active.Revision)
+			if err == nil {
+				err = errBinding
+			}
 		case n.instance != nil:
 			err = q.applier.Instance(ctx, *n.instance, active.Revision)
 		case n.volume != nil:
@@ -169,6 +176,14 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 }
 
 func (q *workQueue) guard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	return q.authorize(ctx, key, rev, false)
+}
+
+func (q *workQueue) stageGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	return q.authorize(ctx, key, rev, true)
+}
+
+func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, staging bool) error {
 	if !q.apply {
 		return errPaused
 	}
@@ -180,10 +195,23 @@ func (q *workQueue) guard(ctx context.Context, key manifest.Identity, rev journa
 		return reconcile.ErrGuard
 	}
 	n, desired := active.graph.nodes[nativeID(key)]
+	if staging {
+		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
+			return errBinding
+		}
+	} else if key.Kind == manifest.InstanceKind {
+		bound, err := q.store.BoundInstance(ctx, key)
+		if err != nil {
+			return reconcile.ErrGuard
+		}
+		if bound {
+			return errBinding
+		}
+	}
 	if !desired {
 		return nil
 	}
-	if n.bound {
+	if n.bound && !staging {
 		return errBinding
 	}
 	for _, dep := range n.requires {

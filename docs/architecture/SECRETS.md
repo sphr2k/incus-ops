@@ -66,6 +66,8 @@ Policy enthält keine Pfade, die ein Workload kontrolliert; Broker generiert Soc
 
 `incus-ops broker run` liest vier getrennte Volumes. `--initialize-state` ist für den ersten Start mit leerem privatem State und leerem Socket-Volume bestimmt. Folgende Starts verwenden dieselbe Epoch und den bestehenden High-Water-State. Der Broker speichert je aktiver Bindung einen Prüfsummenwert und merkt sich widerrufene IDs. Er sperrt die beschreibbaren Volumes gegen einen zweiten Broker und bestätigt die Policy nach dem Aufbau der Listener. Die ACK enthält die tatsächlich bereiten Bindings und einen Heartbeat. Eine Generation gilt für eine Bindung erst mit identischer Epoch, Generation, Prüfsumme und einer frischen ACK.
 
+Der Reconciler bereitet Policy-Bundles im Journal vor und veröffentlicht sie exklusiv in der konfigurierten Policy-Freigabe. Ein Neustart kann den identischen Bundle-Inhalt für die zuletzt akzeptierte Git-Revision erneut publizieren. Bei einer neuen Bindung erstellt der Reconciler die OCI-Instanz gestoppt und mit deaktiviertem Autostart. Das Journal sperrt den gewöhnlichen Startpfad ab Annahme der Bindung, auch nach deren Entfernung aus Git. Eine Policy-ACK bestätigt die Listener-Bereitschaft. Die Workload-Startfreigabe verlangt zusätzlich vorbereitete und überprüfte Wrapper-, Contract- und Socket-Mounts.
+
 ## 4. Workload-Protokoll
 
 HTTP/1.1 über Unix Stream Socket, kein TCP listener. Go `net/http` mit Unix DialContext im Init. Versionierter minimaler `POST /v1/resolve` Request mit leerem JSON `{}`; keine frei wählbare Workload/Provider/Key-Liste. Handler löst ausschließlich vollständiges Environment für den Listener auf. Kein list/debug/metadata/admin Endpoint. Response:

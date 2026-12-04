@@ -149,11 +149,15 @@ func DecodeStrict(data []byte, target any) error {
 // Confirm binds permission to start to one published revision and a live broker
 // heartbeat. Timestamp freshness can never substitute for revision equality.
 func (ack Ack) Confirm(revision Revision, binding string, now time.Time, maxAge time.Duration) error {
-	if !ack.valid() || ack.Revision != revision || ack.RefreshedAt.After(now) || maxAge <= 0 ||
-		now.Sub(ack.RefreshedAt) > maxAge || !slices.Contains(ack.Ready, binding) {
+	if !ack.Current(revision, now, maxAge) || !slices.Contains(ack.Ready, binding) {
 		return ErrRevision
 	}
 	return nil
+}
+
+func (ack Ack) Current(revision Revision, now time.Time, maxAge time.Duration) bool {
+	return ack.valid() && ack.Revision == revision && !ack.RefreshedAt.After(now) &&
+		maxAge > 0 && now.Sub(ack.RefreshedAt) <= maxAge
 }
 
 func (ack Ack) valid() bool {

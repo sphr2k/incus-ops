@@ -108,7 +108,7 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active
 	}
-	revision, err := s.store.ActivateSnapshot(ctx, active.Revision, candidate.Revision, len(g.nodes))
+	revision, err := s.store.ActivateSnapshotWithBindings(ctx, active.Revision, candidate.Revision, len(g.nodes), g.bindingTargets())
 	if err != nil {
 		active.Reason = "candidate_rejected"
 		return active

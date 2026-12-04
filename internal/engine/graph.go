@@ -13,6 +13,7 @@ type node struct {
 	key      manifest.Identity
 	instance *manifest.Instance
 	volume   *manifest.StorageVolume
+	binding  *manifest.SecretBinding
 	requires []observer.Key
 	bound    bool
 }
@@ -96,7 +97,12 @@ func compileGraph(set manifest.Set, project string, pools []string) (*graph, err
 			return nil, errSnapshotScope
 		}
 		n.bound = true
+		n.binding = &binding
+		if err := n.references(binding.Spec.DependsOn, project, pools); err != nil {
+			return nil, err
+		}
 		g.nodes[id] = n
+		g.routeRequirements(n, id)
 	}
 	return g, nil
 }
@@ -135,6 +141,11 @@ func (g *graph) addNode(n node, project string) error {
 	}
 	g.nodes[id] = n
 	g.routeObservation(observation(n.key), id)
+	g.routeRequirements(n, id)
+	return nil
+}
+
+func (g *graph) routeRequirements(n node, id resource.ID) {
 	for _, dependency := range n.requires {
 		g.routeObservation(dependency, id)
 		var kind manifest.Kind
@@ -149,7 +160,16 @@ func (g *graph) addNode(n node, project string) error {
 			g.route(eventKey{statusType, dependencyID}, id)
 		}
 	}
-	return nil
+}
+
+func (g *graph) bindingTargets() []manifest.Identity {
+	var targets []manifest.Identity
+	for _, n := range g.nodes {
+		if n.binding != nil {
+			targets = append(targets, n.key)
+		}
+	}
+	return targets
 }
 
 func (g *graph) routeObservation(key observer.Key, id resource.ID) {

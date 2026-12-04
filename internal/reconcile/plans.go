@@ -15,6 +15,69 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
+// StageInstance creates a bound OCI instance with boot disabled. Its separate
+// guard permits provisioning only; the ordinary reconciler cannot start it.
+func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	spec := instance.Spec.Incus
+	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Lifecycle: journal.Persistent}
+	switch instance.Spec.RootLifecycle {
+	case "Persistent":
+	case "Disposable":
+		request.Lifecycle = journal.Disposable
+	default:
+		return ErrUnsupported
+	}
+	if spec.Source != nil {
+		if spec.Source.Protocol != "oci" {
+			return ErrUnsupported
+		}
+		request.RootSource, err = digest(spec.Source)
+		if err != nil {
+			return err
+		}
+	}
+	if live.instance != nil {
+		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
+			return ErrImageChanged
+		}
+		if !HeldOCIInstance(live.instance) {
+			return ErrUnsupported
+		}
+		return nil
+	}
+	if spec.Source == nil {
+		return ErrUnsupported
+	}
+	config := make(map[string]string)
+	if spec.Config != nil {
+		maps.Copy(config, *spec.Config)
+	}
+	config["boot.autostart"] = "false"
+	instance.Spec.Incus.Config = &config
+	request.DesiredHash, err = digest(instance.Spec)
+	if err != nil {
+		return err
+	}
+	created, err := instanceCreate(request, instance.Spec.Incus, a)
+	if err != nil {
+		return err
+	}
+	return a.execute(ctx, created)
+}
+
+// HeldOCIInstance identifies the safe pre-launch state for a policy grant.
+func HeldOCIInstance(live *api.Instance) bool {
+	return live != nil && !live.Ephemeral && live.StatusCode == api.Stopped &&
+		live.Type == string(api.InstanceTypeContainer) &&
+		(live.Config["image.type"] == "oci" || live.ExpandedConfig["volatile.container.oci"] == "true") &&
+		live.Config["boot.autostart"] == "false" && live.ExpandedConfig["boot.autostart"] == "false"
+}
+
 // Instance reconciles one validated desired instance. Dependency and binding
 // readiness are supplied by the guard. Provisioning never starts an instance.
 func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {

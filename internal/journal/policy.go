@@ -1,0 +1,217 @@
+package journal
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"maps"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+var ErrPolicyEpoch = errors.New("broker policy epoch differs from the journal")
+
+// PolicyPublication is the durable outbox for an exact, non-secret bundle.
+type PolicyPublication struct {
+	Source   Revision
+	Revision policy.Revision
+	Data     []byte
+}
+
+func validPolicyTarget(key manifest.Identity) bool {
+	_, err := keyID(key)
+	return err == nil && key.Kind == manifest.InstanceKind
+}
+
+func validatePolicyHeader(h *header) error {
+	seen := make(map[manifest.Identity]bool, len(h.Bound))
+	for _, key := range h.Bound {
+		if !validPolicyTarget(key) || seen[key] {
+			return ErrWrongJournal
+		}
+		seen[key] = true
+	}
+	if h.Policy == nil {
+		return nil
+	}
+	current, err := policy.DecodeBundle(h.Policy.Data)
+	source := h.Policy.Source
+	if err != nil || current.Revision != h.Policy.Revision || source.Generation == 0 ||
+		source.Generation > h.Active.Generation {
+		return ErrWrongJournal
+	}
+	commit := h.Active.Commit
+	if source.Generation != h.Active.Generation {
+		commit = h.Retired[source.Generation-1]
+	}
+	if source.Commit != commit {
+		return ErrWrongJournal
+	}
+	for _, grant := range current.Bundle.Bindings {
+		if !seen[policyTarget(grant)] {
+			return ErrWrongJournal
+		}
+	}
+	return nil
+}
+
+func policyTarget(grant policy.Binding) manifest.Identity {
+	return manifest.Identity{Kind: manifest.InstanceKind, Project: grant.Project, Name: grant.Instance}
+}
+
+func (j *Journal) BoundInstance(ctx context.Context, key manifest.Identity) (bool, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return false, err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(h.Bound, key), nil
+}
+
+func (j *Journal) PreparedPolicy(ctx context.Context, epoch uuid.UUID) (PolicyPublication, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return PolicyPublication{}, err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil || h.Policy == nil {
+		return PolicyPublication{}, err
+	}
+	if h.Policy.Revision.Epoch != epoch {
+		return PolicyPublication{}, ErrPolicyEpoch
+	}
+	result := *h.Policy
+	result.Data = slices.Clone(result.Data)
+	return result, nil
+}
+
+// PreparePolicy records exact bytes before their atomic publication. A changed
+// mapping or instance incarnation gets a new binding ID. Unchanged grants
+// and identical policy bytes survive retries and restarts.
+func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uuid.UUID,
+	grants []policy.Binding,
+) (PolicyPublication, error) {
+	if epoch == uuid.Nil || expected.Generation == 0 {
+		return PolicyPublication{}, ErrUnsafe
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var result PolicyPublication
+	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		h := doc.Header
+		if h == nil {
+			return ErrWrongJournal
+		}
+		if h.Active != expected {
+			return ErrStale
+		}
+		var before policy.Snapshot
+		if h.Policy != nil {
+			if h.Policy.Revision.Epoch != epoch {
+				return ErrPolicyEpoch
+			}
+			var err error
+			before, err = policy.DecodeBundle(h.Policy.Data)
+			if err != nil || before.Revision != h.Policy.Revision {
+				return ErrWrongJournal
+			}
+		}
+		prior := make(map[manifest.Identity]policy.Binding, len(before.Bundle.Bindings))
+		for _, existing := range before.Bundle.Bindings {
+			prior[policyTarget(existing)] = existing
+		}
+		next := policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: before.Revision.Generation,
+			Bindings: make([]policy.Binding, 0, len(grants))}
+		for _, grant := range grants {
+			key := policyTarget(grant)
+			if grant.ID != "" || !slices.Contains(h.Bound, key) {
+				return ErrUnsafe
+			}
+			id, err := keyID(key)
+			if err != nil {
+				return ErrUnsafe
+			}
+			record, err := j.state.Get(ctx, entryPointer(id))
+			if err != nil {
+				return ErrOwnership
+			}
+			entry := record.(*entryResource).TypedSpec().Entry
+			if entry == nil || entry.Key != key || entry.Pending != nil || entry.Applied == nil ||
+				entry.Applied.Marker.Resource != grant.ResourceID || entry.Applied.Retained {
+				return ErrOwnership
+			}
+			existing := prior[key]
+			if existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider && maps.Equal(existing.Env, grant.Env) {
+				grant.ID = existing.ID
+			} else {
+				var id [16]byte
+				if _, err := rand.Read(id[:]); err != nil {
+					return ErrUnavailable
+				}
+				grant.ID = "b-" + hex.EncodeToString(id[:])
+			}
+			next.Bindings = append(next.Bindings, grant)
+		}
+		if h.Policy != nil {
+			_, revision, err := next.Encode()
+			if err != nil {
+				return err
+			}
+			if h.Policy.Revision == revision {
+				h.Policy.Source = expected
+				result = *h.Policy
+				return nil
+			}
+		}
+		if next.Generation == ^uint64(0) {
+			return ErrRegression
+		}
+		next.Generation++
+		data, revision, err := next.Encode()
+		if err != nil {
+			return err
+		}
+		result = PolicyPublication{Source: expected, Revision: revision, Data: data}
+		h.Policy = &result
+		return nil
+	})
+	result.Data = slices.Clone(result.Data)
+	return result, err
+}
+
+// PublishPreparedPolicy keeps the accepted source fixed through the durable
+// file replacement. A newer Git snapshot wins before any stale write begins.
+func (j *Journal) PublishPreparedPolicy(ctx context.Context, expected PolicyPublication,
+	publish func(PolicyPublication) error,
+) error {
+	if publish == nil {
+		return ErrUnsafe
+	}
+	j.fence.RLock()
+	defer j.fence.RUnlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	if h.Active != expected.Source || h.Policy == nil || h.Policy.Revision != expected.Revision {
+		return ErrStale
+	}
+	prepared := *h.Policy
+	prepared.Data = slices.Clone(prepared.Data)
+	return publish(prepared)
+}

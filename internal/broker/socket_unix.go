@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -35,18 +33,6 @@ func ownedDirectory(info os.FileInfo, disallowed os.FileMode) bool {
 func owned(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && stat.Uid == uint32(os.Geteuid())
-}
-
-func lockDirectory(root *os.Root) (*os.File, error) {
-	dir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = dir.Close()
-		return nil, err
-	}
-	return dir, nil
 }
 
 func (s *service) listen(record policy.Binding, generation uint64) (_ *socketListener, listenErr error) {

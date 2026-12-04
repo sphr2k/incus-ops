@@ -124,7 +124,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		return nil, errVolumes
 	}
 	for _, root := range []*os.Root{s.ackDir, s.stateDir, s.socketDir} {
-		lock, err := lockDirectory(root)
+		lock, err := policy.LockWriter(root)
 		if err != nil {
 			return nil, errVolumes
 		}

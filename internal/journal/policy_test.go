@@ -1,0 +1,114 @@
+package journal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
+	ctx := t.Context()
+	j, path, source := newJournal(t)
+	epoch := uuid.New()
+	source, err := j.ActivateSnapshotWithBindings(ctx, source, source.Commit, 1, []manifest.Identity{testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := prepare(t, j, request(source, Create))
+	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Verify(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	grant := policy.Binding{
+		Project: testKey.Project, Instance: testKey.Name, ResourceID: intent.Marker.Resource,
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"},
+	}
+	prepare := func(j *Journal, source Revision, granted ...policy.Binding) PolicyPublication {
+		t.Helper()
+		pub, err := j.PreparePolicy(ctx, source, epoch, granted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
+	bindingID := func(pub PolicyPublication) string {
+		t.Helper()
+		snapshot, err := policy.DecodeBundle(pub.Data)
+		if err != nil || len(snapshot.Bundle.Bindings) != 1 {
+			t.Fatalf("expected one verified grant: %v", err)
+		}
+		return snapshot.Bundle.Bindings[0].ID
+	}
+	before := prepare(j, source, grant)
+	oldID := bindingID(before)
+	if !policy.ValidBindingID(oldID) || before.Revision.Generation != 1 {
+		t.Fatal("first policy lacks a generation or opaque binding ID")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	restored, err := reopened.PreparedPolicy(ctx, epoch)
+	if err != nil || restored.Revision != before.Revision || !bytes.Equal(restored.Data, before.Data) {
+		t.Fatal("failed to restore the unsent exact policy")
+	}
+	if err := reopened.PublishPreparedPolicy(ctx, restored, func(pub PolicyPublication) error {
+		if !bytes.Equal(pub.Data, before.Data) {
+			t.Fatal("restored publication changed")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := prepare(reopened, source, grant)
+	if unchanged.Revision != restored.Revision || bindingID(unchanged) != oldID {
+		t.Fatal("same policy changed identity on replay")
+	}
+	if _, err := reopened.PreparedPolicy(ctx, uuid.New()); !errors.Is(err, ErrPolicyEpoch) {
+		t.Fatal("restored journal accepted a different epoch")
+	}
+	grant.Env["APP_KEY"] = "FIXTURE_TWO"
+	rotated := prepare(reopened, source, grant)
+	if rotated.Revision.Generation != 2 || bindingID(rotated) == oldID {
+		t.Fatal("changed mapping reused its binding ID")
+	}
+	next, err := reopened.ActivateSnapshot(ctx, source, strings.Repeat("c", 40), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.PublishPreparedPolicy(ctx, rotated, func(PolicyPublication) error {
+		t.Error("stale policy reached the outbox writer")
+		return nil
+	}); !errors.Is(err, ErrStale) {
+		t.Fatalf("old source granted publication: %v", err)
+	}
+	if gone := prepare(reopened, next); gone.Revision.Generation != 3 {
+		t.Fatal("revocation did not advance policy")
+	}
+	bound, err := reopened.BoundInstance(ctx, testKey)
+	if err != nil || !bound {
+		t.Fatal("removing a binding reopened ordinary power operations")
+	}
+	if latest := prepare(reopened, next, grant); bindingID(latest) == bindingID(rotated) {
+		t.Fatal("a removed binding ID was reused")
+	}
+}
