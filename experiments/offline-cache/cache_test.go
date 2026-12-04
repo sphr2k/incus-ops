@@ -1,0 +1,347 @@
+// This experiment uses synthetic secrets. It is not linked into incus-ops.
+package offlinecache_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
+	"github.com/cosi-project/runtime/pkg/resource/protobuf"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state/impl/store"
+	"github.com/cosi-project/runtime/pkg/state/impl/store/bolt"
+	"github.com/cosi-project/runtime/pkg/state/impl/store/encryption"
+	"github.com/google/uuid"
+	"go.etcd.io/bbolt"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/sphr2k/incus-ops/internal/broker"
+)
+
+const namespace = "offline-proof"
+const resourceType = "OfflineCacheProofs.incus-ops.io"
+
+var errUnavailable = errors.New("offline resolution refused")
+
+type authority struct {
+	Scope, Binding, PolicyHash, KeySetHash string
+	Epoch, Incarnation                     uuid.UUID
+	Generation                             uint64
+}
+
+type record struct {
+	Authority authority
+	FetchedAt time.Time
+	ExpiresAt time.Time
+	Values    map[string]string
+}
+
+func (r record) DeepCopy() record {
+	r.Values = maps.Clone(r.Values)
+	return r
+}
+
+func (r *record) MarshalProto() ([]byte, error) {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	return protobuf.ProtoMarshal(wrapperspb.Bytes(data))
+}
+
+func (r *record) UnmarshalProto(data []byte) error {
+	var payload wrapperspb.BytesValue
+	if err := protobuf.ProtoUnmarshal(data, &payload); err != nil {
+		return err
+	}
+	return json.Unmarshal(payload.Value, r)
+}
+
+type extension struct{}
+
+func (extension) ResourceDefinition() spec.ResourceDefinitionSpec {
+	return spec.ResourceDefinitionSpec{Type: resourceType, DefaultNamespace: namespace}
+}
+
+type cachedResource = typed.Resource[record, extension]
+
+func init() {
+	if err := protobuf.RegisterResource(resourceType, &cachedResource{}); err != nil {
+		panic(err)
+	}
+}
+
+func open(path string, key []byte) (*bolt.BackingStore, error) {
+	cipher := encryption.NewCipher(encryption.KeyProviderFunc(func() ([]byte, error) {
+		if key == nil {
+			return nil, errUnavailable
+		}
+		return key, nil
+	}))
+	return bolt.NewBackingStore(func() (*bbolt.DB, error) {
+		return bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second})
+	}, encryption.NewMarshaler(store.ProtobufMarshaler{}, cipher))
+}
+
+func put(ctx context.Context, db *bolt.BackingStore, id string, value record) error {
+	md := resource.NewMetadata(namespace, resourceType, id, resource.VersionUndefined)
+	return db.Put(ctx, namespace, resourceType, typed.NewResource[record, extension](md, value))
+}
+
+func load(ctx context.Context, db *bolt.BackingStore, id string) (record, error) {
+	var value record
+	found := false
+	err := db.Load(ctx, func(ns resource.Namespace, typ resource.Type, res resource.Resource) error {
+		if ns == namespace && typ == resourceType && res.Metadata().ID() == id {
+			value = res.(*cachedResource).TypedSpec().DeepCopy()
+			found = true
+		}
+		return nil
+	})
+	if err != nil || !found {
+		return record{}, errUnavailable
+	}
+	return value, nil
+}
+
+// fallback is called only after an online fetch fails. The acceptance of
+// current local policy and the protection of the supplied clock floor are
+// outside this storage experiment.
+func fallback(ctx context.Context, db *bolt.BackingStore, id string, desired authority, now, clockFloor time.Time,
+	ttl time.Duration, optedIn, policyCurrent bool, providerErr error,
+) (map[string]string, error) {
+	if !optedIn || !policyCurrent || !errors.Is(providerErr, broker.ErrProviderUnavailable) ||
+		ttl <= 0 || now.Before(clockFloor) {
+		return nil, errUnavailable
+	}
+	value, err := load(ctx, db, id)
+	if err != nil || value.Authority != desired || now.Before(value.FetchedAt) || !now.Before(value.ExpiresAt) ||
+		now.Sub(value.FetchedAt) >= ttl || len(value.Values) == 0 {
+		return nil, errUnavailable
+	}
+	return value.Values, nil
+}
+
+func randomKey(t *testing.T) []byte {
+	t.Helper()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func resourceFixture() (string, record) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return uuid.NewString(), record{
+		Authority: authority{
+			Scope: "synthetic-provider-private-scope", Binding: "synthetic-binding-identity", KeySetHash: "synthetic-key-set-hash",
+			Epoch: uuid.New(), Incarnation: uuid.New(), Generation: 9, PolicyHash: "synthetic-policy-hash",
+		},
+		FetchedAt: now, ExpiresAt: now.Add(time.Minute), Values: map[string]string{"SYNTHETIC_KEY_NAME": "SYNTHETIC_PROVIDER_VALUE"},
+	}
+}
+
+func openFixture(t *testing.T, path string, key []byte) *bolt.BackingStore {
+	t.Helper()
+	db, err := open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestEncryptedCacheMetadataRestoreAndKeyRotation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cache.db")
+	key := randomKey(t)
+	id, value := resourceFixture()
+	db := openFixture(t, path, key)
+	if err := put(ctx, db, id, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plaintext := range []string{value.Authority.Binding, value.Authority.Scope, value.Authority.KeySetHash, value.Authority.PolicyHash,
+		"SYNTHETIC_KEY_NAME", "SYNTHETIC_PROVIDER_VALUE"} {
+		if bytes.Contains(backup, []byte(plaintext)) {
+			t.Fatal("private record data was found in the raw database")
+		}
+	}
+	for _, plaintext := range []string{namespace, resourceType, id} {
+		if !bytes.Contains(backup, []byte(plaintext)) {
+			t.Fatal("expected to observe the Bolt bucket or its opaque key")
+		}
+	}
+	if bytes.Contains(backup, key) {
+		t.Fatal("key material was found in the database")
+	}
+
+	reopened := openFixture(t, path, key)
+	restored, err := load(ctx, reopened, id)
+	if err != nil || restored.Authority != value.Authority || !maps.Equal(restored.Values, value.Values) {
+		t.Fatal("restart failed to decrypt the original record")
+	}
+	backupPath := filepath.Join(dir, "restored.db")
+	if err := os.WriteFile(backupPath, backup, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range [][]byte{nil, randomKey(t)} {
+		unreadable := openFixture(t, backupPath, wrong)
+		if _, err := load(ctx, unreadable, id); !errors.Is(err, errUnavailable) {
+			t.Fatal("record opened without the matching key")
+		}
+		if err := unreadable.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldCopy := openFixture(t, backupPath, key)
+	if got, err := load(ctx, oldCopy, id); err != nil || !maps.Equal(got.Values, value.Values) {
+		t.Fatal("backup did not restore with the matching key")
+	}
+
+	newPath := filepath.Join(dir, "rotated.db")
+	newKey := randomKey(t)
+	rotated := openFixture(t, newPath, newKey)
+	// Rotation creates a fresh encrypted database instead of mutating the key
+	// of a COSI Cipher. The caller must commit its key/database pair together.
+	if err := put(ctx, rotated, id, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oldCipher := openFixture(t, newPath, key)
+	if _, err := load(ctx, oldCipher, id); !errors.Is(err, errUnavailable) {
+		t.Fatal("old key opened the newly encrypted database")
+	}
+	if err := oldCipher.Close(); err != nil {
+		t.Fatal(err)
+	}
+	newCipher := openFixture(t, newPath, newKey)
+	if got, err := load(ctx, newCipher, id); err != nil || !maps.Equal(got.Values, value.Values) {
+		t.Fatal("rotation lost the synthetic record")
+	}
+}
+
+func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
+	ctx := t.Context()
+	db := openFixture(t, filepath.Join(t.TempDir(), "cache.db"), randomKey(t))
+	id, value := resourceFixture()
+	if err := put(ctx, db, id, value); err != nil {
+		t.Fatal(err)
+	}
+	now := value.FetchedAt.Add(15 * time.Second)
+	ttl := time.Minute
+	clockFloor := value.FetchedAt.Add(5 * time.Second)
+	if got, err := fallback(ctx, db, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderUnavailable); err != nil || !maps.Equal(got, value.Values) {
+		t.Fatal("well-scoped transient outage failed to resolve")
+	}
+	changedPolicy := value.Authority
+	changedPolicy.Generation++
+	changedPolicy.PolicyHash = strings.Repeat("a", 64)
+	changedEpoch := value.Authority
+	changedEpoch.Epoch = uuid.New()
+	changedIncarnation := value.Authority
+	changedIncarnation.Incarnation = uuid.New()
+	for _, test := range []struct {
+		name      string
+		authority authority
+		now       time.Time
+		ttl       time.Duration
+		optedIn   bool
+		current   bool
+		provider  error
+	}{
+		{"expired", value.Authority, value.ExpiresAt, ttl, true, true, broker.ErrProviderUnavailable},
+		{"shortened TTL", value.Authority, now, time.Second, true, true, broker.ErrProviderUnavailable},
+		{"clock rollback", value.Authority, clockFloor.Add(-time.Second), ttl, true, true, broker.ErrProviderUnavailable},
+		{"restored database with old policy", changedPolicy, now, ttl, true, true, broker.ErrProviderUnavailable},
+		{"old policy epoch", changedEpoch, now, ttl, true, true, broker.ErrProviderUnavailable},
+		{"stale instance incarnation", changedIncarnation, now, ttl, true, true, broker.ErrProviderUnavailable},
+		{"revocation", value.Authority, now, ttl, true, false, broker.ErrProviderUnavailable},
+		{"online default", value.Authority, now, ttl, false, true, broker.ErrProviderUnavailable},
+		{"missing key", value.Authority, now, ttl, true, true, broker.ErrSecretMissing},
+		{"provider throttled", value.Authority, now, ttl, true, true, broker.ErrProviderRateLimited},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values, err := fallback(ctx, db, id, test.authority, test.now, clockFloor, test.ttl, test.optedIn, test.current, test.provider)
+			if !errors.Is(err, errUnavailable) || values != nil {
+				t.Fatal("offline policy exposed a cached response")
+			}
+		})
+	}
+	// The Doppler adapter classifies these three responses as denied. The
+	// production adapter's HTTP fixtures assert that mapping separately.
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			values, err := fallback(ctx, db, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderDenied)
+			if !errors.Is(err, errUnavailable) || values != nil {
+				t.Fatal("an explicit provider denial exposed a cached response")
+			}
+		})
+	}
+}
+
+func TestRestoredCacheCannotOverrideIndependentPolicy(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cache.db")
+	key := randomKey(t)
+	id, value := resourceFixture()
+	db := openFixture(t, path, key)
+	if err := put(ctx, db, id, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := openFixture(t, path, key)
+	ptr := resource.NewMetadata(namespace, resourceType, id, resource.VersionUndefined)
+	if err := active.Destroy(ctx, namespace, resourceType, ptr); err != nil {
+		t.Fatal(err)
+	}
+	if err := active.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, backup, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored := openFixture(t, path, key)
+	if _, err := load(ctx, restored, id); err != nil {
+		t.Fatal("fixture did not restore the retired, decryptable cache record")
+	}
+	now := value.FetchedAt.Add(15 * time.Second)
+	replacement := value.Authority
+	replacement.Generation++
+	if values, err := fallback(ctx, restored, id, replacement, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderUnavailable); !errors.Is(err, errUnavailable) || values != nil {
+		t.Fatal("restoring the encrypted database revived retired authority")
+	}
+	// The same ciphertext is still acceptable if the policy witness is also
+	// rolled back within the TTL. Encryption alone provides no rollback proof.
+	if values, err := fallback(ctx, restored, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderUnavailable); err != nil || !maps.Equal(values, value.Values) {
+		t.Fatal("fixture did not demonstrate the joint-rollback limitation")
+	}
+}
