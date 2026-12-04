@@ -52,7 +52,7 @@ type workQueue struct {
 	st       state.State
 	store    *journal.Journal
 	applier  *reconcile.Applier
-	stager   *reconcile.Applier
+	stager   bindingStager
 	launch   *boundLauncher
 	retainer *reconcile.Applier
 	apply    bool

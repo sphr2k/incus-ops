@@ -15,6 +15,11 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
+type bindingStager interface {
+	StageInstance(context.Context, manifest.Instance, journal.Revision) error
+	Recover(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error)
+}
+
 type boundLauncher struct {
 	native     *incusapi.Writer
 	volumes    *reconcile.LaunchVolumes
@@ -30,6 +35,12 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	}
 	if entry.Launch == nil {
 		if err := q.stager.StageInstance(ctx, *n.instance, rev); err != nil {
+			return err
+		}
+	} else if entry.Pending != nil {
+		// Pending work belongs to the old grant. Journal recovery only
+		// verifies its result, while a new grant still fences all writes.
+		if _, err := q.stager.Recover(ctx, n.key, rev); err != nil {
 			return err
 		}
 	}

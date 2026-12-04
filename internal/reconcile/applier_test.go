@@ -339,7 +339,9 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain {
 		t.Fatalf("lost mutation was not journaled: %+v, %v", entry, err)
 	}
-	check()
+	if settled, err := a.Recover(ctx, instanceKey, rev); err != nil || settled.Pending != nil {
+		t.Fatalf("read-only recovery did not settle the submitted operation: %v", err)
+	}
 	check()
 	f.change(func(s *fixture) {
 		if s.changeCount != 4 || s.workload.Config["limits.cpu"] != "1" {

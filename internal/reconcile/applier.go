@@ -128,22 +128,26 @@ func (a *Applier) authorize(ctx context.Context, key manifest.Identity, rev jour
 	return nil
 }
 
-func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
+// Recover settles a previously submitted operation from journal and native
+// evidence. It does not submit a mutation or require admission to a new grant.
+func (a *Applier) Recover(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, error) {
 	if err := a.authorize(ctx, key, rev); err != nil {
-		return journal.Entry{}, resourceState{}, err
+		return journal.Entry{}, err
 	}
 	entry, err := a.journal.Get(ctx, key)
+	if err != nil || entry.Pending == nil {
+		return entry, err
+	}
+	if err := a.recoverPending(ctx, entry); err != nil {
+		return journal.Entry{}, err
+	}
+	return a.journal.Get(ctx, key)
+}
+
+func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
+	entry, err := a.Recover(ctx, key, rev)
 	if err != nil {
 		return journal.Entry{}, resourceState{}, err
-	}
-	if entry.Pending != nil {
-		if err := a.recoverPending(ctx, entry); err != nil {
-			return journal.Entry{}, resourceState{}, err
-		}
-		entry, err = a.journal.Get(ctx, key)
-		if err != nil {
-			return journal.Entry{}, resourceState{}, err
-		}
 	}
 	live, err := a.read(ctx, key)
 	if err != nil {
