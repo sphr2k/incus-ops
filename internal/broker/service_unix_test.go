@@ -307,11 +307,11 @@ func policyUnixClient(t *testing.T, root, id string) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
 }
 
-func resolveUnix(t *testing.T, root, id string) (int, Resolution) {
+func resolveUnix(t *testing.T, root, id string) (int, policy.Resolution) {
 	t.Helper()
 	response := post(t, policyUnixClient(t, root, id), "{}")
 	defer func() { _ = response.Body.Close() }()
-	var value Resolution
+	var value policy.Resolution
 	if err := json.NewDecoder(response.Body).Decode(&value); err != nil {
 		t.Fatal(err)
 	}

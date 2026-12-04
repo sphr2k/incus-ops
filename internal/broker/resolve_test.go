@@ -15,6 +15,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const (
@@ -54,7 +58,7 @@ func TestResolveIsolatesUnixListeners(t *testing.T) {
 		{bClient, bindingB, map[string]string{"VALUE": "synthetic-b"}},
 	} {
 		response := post(t, test.client, `{ }`)
-		var got Resolution
+		var got policy.Resolution
 		err := json.NewDecoder(response.Body).Decode(&got)
 		_ = response.Body.Close()
 		if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" ||
@@ -137,7 +141,7 @@ func TestResolveLimitsOneBindingWithoutBlockingAnother(t *testing.T) {
 	a := bind(t, resolver, bindingA, map[string]string{"VALUE": "KEY"})
 	b := bind(t, resolver, bindingB, map[string]string{"VALUE": "KEY"})
 	// No refill during the test, regardless of scheduling.
-	a.budget.interval = time.Hour
+	a.limiter = rate.NewLimiter(0, maxBindingRequests)
 	for range maxBindingRequests {
 		response := httptest.NewRecorder()
 		a.ServeHTTP(response, httptest.NewRequest(http.MethodPost, resolvePath, strings.NewReader(`{}`)))

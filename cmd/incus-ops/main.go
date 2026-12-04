@@ -58,6 +58,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return observeIncus(args[2:], stdout, stderr)
 			}
 		}
+		if len(args) == 2 {
+			switch args[1] {
+			case "-h", "--help":
+				_, _ = fmt.Fprintf(stdout, "Usage: incus-ops %s\n", role)
+				switch role {
+				case "init":
+					_, _ = fmt.Fprintln(stdout, "       incus-ops init -contract <path>")
+				case "broker":
+					_, _ = fmt.Fprintln(stdout, "       incus-ops broker run [options]")
+				case "reconcile":
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile observe -help")
+					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile run -help")
+					_, _ = fmt.Fprintln(stdout, "\nRuntime reconciliation and secret handling are still under development.")
+				}
+				return 0
+			case "--version":
+				_, _ = fmt.Fprintln(stdout, version)
+				return 0
+			}
+		}
+		if role == "init" {
+			return runInit(args[1:], stderr)
+		}
 		if len(args) == 1 {
 			if role == "broker" {
 				_, _ = fmt.Fprintln(stderr, "Usage: incus-ops broker run [options]")
@@ -65,27 +90,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			_, _ = fmt.Fprintf(stderr, "incus-ops %s: role is not implemented yet\n", role)
 			return 1
-		}
-		if len(args) == 2 {
-			switch args[1] {
-			case "-h", "--help":
-				_, _ = fmt.Fprintf(stdout, "Usage: incus-ops %s\n", role)
-				if role == "broker" {
-					_, _ = fmt.Fprintln(stdout, "       incus-ops broker run [options]")
-					return 0
-				}
-				if role == "reconcile" {
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile observe -help")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile run -help")
-				}
-				_, _ = fmt.Fprintln(stdout, "\nRuntime reconciliation and secret handling are still under development.")
-				return 0
-			case "--version":
-				_, _ = fmt.Fprintln(stdout, version)
-				return 0
-			}
 		}
 		_, _ = fmt.Fprintf(stderr, "incus-ops %s: unexpected argument %q\n", role, args[1])
 		return 2

@@ -20,7 +20,7 @@ import (
 
 const (
 	dopplerEndpoint   = "https://api.doppler.com/v3/configs/config/secrets/download"
-	maxResponseBytes  = 256 << 10
+	maxResponseBytes  = policy.MaxResolutionBody
 	maxSelectionBytes = 8 << 10
 	providerTimeout   = 8 * time.Second
 )

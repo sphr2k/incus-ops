@@ -13,11 +13,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/time/rate"
+
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const (
-	resolvePath        = "/v1/resolve"
+	resolvePath        = policy.ResolvePath
 	maxRequestBytes    = 1 << 10
 	maxBindingRequests = 4
 	maxBrokerRequests  = 16
@@ -27,26 +29,18 @@ const (
 	brokerRefill       = time.Second
 )
 
-// Resolution is the versioned workload response. Keys are environment names.
-type Resolution struct {
-	Version    int               `json:"version"`
-	BindingID  string            `json:"bindingId"`
-	Generation uint64            `json:"generation"`
-	Env        map[string]string `json:"env"`
-}
-
 // Resolver shares a provider and concurrency budget across workload bindings.
 type Resolver struct {
 	provider Provider
 	slots    chan struct{}
-	budget   requestBudget
+	limiter  *rate.Limiter
 }
 
 func NewResolver(provider Provider) *Resolver {
 	return &Resolver{
 		provider: provider,
 		slots:    make(chan struct{}, maxBrokerRequests),
-		budget:   newRequestBudget(maxBrokerRequests, brokerRefill),
+		limiter:  rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
 	}
 }
 
@@ -62,8 +56,8 @@ type Binding struct {
 	lifetime   context.Context
 	cancel     context.CancelFunc
 
-	mu     sync.Mutex
-	budget requestBudget
+	mu      sync.Mutex
+	limiter *rate.Limiter
 }
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
@@ -79,7 +73,7 @@ func (r *Resolver) Bind(id string, generation uint64, env map[string]string) (*B
 	return &Binding{
 		resolver: r, id: id, generation: generation, env: maps.Clone(env), keys: keys,
 		slots: make(chan struct{}, maxBindingRequests), lifetime: lifetime, cancel: cancel,
-		budget: newRequestBudget(maxBindingRequests, bindingRefill),
+		limiter: rate.NewLimiter(rate.Every(bindingRefill), maxBindingRequests),
 	}, nil
 }
 
@@ -110,65 +104,40 @@ func (b *Binding) Revoke() {
 	b.mu.Unlock() //nolint:staticcheck // Wait for a response that has already started writing.
 }
 
-type requestBudget struct {
-	mu         sync.Mutex
-	burst      int
-	interval   time.Duration
-	tokens     int
-	lastRefill time.Time
-}
-
-func newRequestBudget(burst int, interval time.Duration) requestBudget {
-	return requestBudget{burst: burst, interval: interval, tokens: burst, lastRefill: time.Now()}
-}
-
-func (b *requestBudget) take() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	refill := time.Since(b.lastRefill) / b.interval
-	b.tokens = min(b.burst, b.tokens+int(refill))
-	b.lastRefill = b.lastRefill.Add(refill * b.interval)
-	if b.tokens == 0 {
-		return false
-	}
-	b.tokens--
-	return true
-}
-
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "close")
 	if r.Method != http.MethodPost || r.URL.Path != resolvePath || r.URL.RawQuery != "" {
-		writeFailure(w, http.StatusBadRequest, "PROTOCOL_ERROR")
+		writeFailure(w, http.StatusBadRequest, policy.ProtocolError)
 		return
 	}
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
+		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
 		return
 	}
 	if !acquire(b.slots) {
-		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
+		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
 		return
 	}
 	defer func() { <-b.slots }()
 
 	valid := b.readRequest(w, r)
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
+		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
 		return
 	}
 	if !valid {
-		writeFailure(w, http.StatusBadRequest, "PROTOCOL_ERROR")
+		writeFailure(w, http.StatusBadRequest, policy.ProtocolError)
 		return
 	}
-	if !b.budget.take() || !acquire(b.resolver.slots) {
-		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
+	if !b.limiter.Allow() || !acquire(b.resolver.slots) {
+		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
 		return
 	}
 	defer func() { <-b.resolver.slots }()
-	if !b.resolver.budget.take() {
-		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
+	if !b.resolver.limiter.Allow() {
+		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
 		return
 	}
 
@@ -177,7 +146,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
+		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
 		return
 	}
 	env, err := b.resolve(ctx)
@@ -185,19 +154,19 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	switch {
 	case b.lifetime.Err() != nil:
-		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
+		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
 	case ctx.Err() != nil:
-		writeFailure(w, http.StatusServiceUnavailable, "PROVIDER_UNAVAILABLE")
+		writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
 	case errors.Is(err, ErrSecretMissing):
-		writeFailure(w, http.StatusServiceUnavailable, "SECRET_MISSING")
+		writeFailure(w, http.StatusServiceUnavailable, policy.SecretMissing)
 	case errors.Is(err, ErrProviderRateLimited):
-		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
+		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
 	case err != nil:
-		writeFailure(w, http.StatusServiceUnavailable, "PROVIDER_UNAVAILABLE")
+		writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
 	default:
-		body, err := json.Marshal(Resolution{Version: policy.Version, BindingID: b.id, Generation: b.generation, Env: env})
+		body, err := json.Marshal(policy.Resolution{Version: policy.Version, BindingID: b.id, Generation: b.generation, Env: env})
 		if err != nil || len(body) > maxResponseBytes {
-			writeFailure(w, http.StatusServiceUnavailable, "PROVIDER_UNAVAILABLE")
+			writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
 			return
 		}
 		_, _ = w.Write(body)
@@ -259,7 +228,5 @@ func acquire(slots chan struct{}) bool {
 
 func writeFailure(w http.ResponseWriter, status int, code string) {
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(struct {
-		Code string `json:"code"`
-	}{Code: code})
+	_ = json.NewEncoder(w).Encode(policy.ResolveFailure{Code: code})
 }

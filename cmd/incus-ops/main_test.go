@@ -29,10 +29,13 @@ func TestRun(t *testing.T) {
 func TestRoles(t *testing.T) {
 	for _, role := range []string{"reconcile", "broker", "init"} {
 		t.Run(role, func(t *testing.T) {
-			if role == "broker" {
+			switch role {
+			case "broker":
 				checkRun(t, []string{role}, 2, "Usage: incus-ops broker run")
 				checkRun(t, []string{role, "run"}, 2, "broker requires absolute paths")
-			} else {
+			case "init":
+				checkRun(t, []string{role}, 2, "Usage: incus-ops init")
+			default:
 				checkRun(t, []string{role}, 1, "role is not implemented")
 			}
 			checkRun(t, []string{role, "--version"}, 0, "dev\n")
