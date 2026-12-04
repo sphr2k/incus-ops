@@ -22,6 +22,7 @@ func validateGit(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.Project, "project", "", "default project for manifests that omit metadata.project")
 	flags.StringVar(&config.TokenFile, "token-file", "", "absolute path to a read-only HTTPS token file")
 	flags.StringVar(&config.CAFile, "ca-file", "", "absolute path to a PEM CA bundle for the Git server")
+	flags.StringVar(&config.AcceptedRevision, "accepted-revision", "", "previously accepted SHA-1 commit ID for history verification")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
