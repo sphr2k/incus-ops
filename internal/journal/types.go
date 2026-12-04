@@ -180,6 +180,9 @@ var (
 	ErrUnsafe       = errors.New("operation violates the object lifecycle or preconditions")
 	ErrTransition   = errors.New("invalid or stale operation transition")
 	ErrUncertain    = errors.New("native operation outcome is uncertain")
+	// ErrNotSubmitted reports that the callback proved Incus never accepted
+	// the mutation. Timeouts and other ambiguous failures use ordinary errors.
+	ErrNotSubmitted = errors.New("native mutation was not submitted")
 )
 
 func keyID(key manifest.Identity) (string, error) {
