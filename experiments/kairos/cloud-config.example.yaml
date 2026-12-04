@@ -1,0 +1,17 @@
+#cloud-config
+install:
+  auto: false
+  poweroff: true
+  bind_mounts:
+    - /var/lib/incus
+stages:
+  initramfs:
+    - name: Set the hostname
+      hostname: incus-node
+  network:
+    - name: Create the administrator
+      users:
+        kairos:
+          groups: [admin]
+          ssh_authorized_keys:
+            - "ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY"
