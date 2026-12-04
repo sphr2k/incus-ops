@@ -37,3 +37,7 @@ Verify the server fingerprint when adding a remote. The helper fetches only `INC
 For fully direct argument forwarding, including arguments that mise itself might interpret, use `mise exec -- ./scripts/incus-admin ...`. The unwrapped client remains available through `mise exec -- incus ...` without fetching credentials.
 
 Test the wrapper without real credentials using `mise run test:incus-admin`.
+
+## CI
+
+GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.

@@ -1,6 +1,6 @@
 module github.com/sphr2k/incus-ops
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/lxc/incus/v7 v7.7.0

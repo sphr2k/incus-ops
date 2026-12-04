@@ -4,9 +4,21 @@ lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
 task.run_auto_install = false
 
 [tools]
+go = "1.27.4"
+ko = "0.19.1"
+gotestsum = "1.13.0"
+golangci-lint = "2.15.0"
 "aqua:lxc/incus" = "7.7.0"
 doppler = "3.77.1"
-go = "1.27.3"
+
+[tasks.test]
+run = "gotestsum -- -race -count=1 ./..."
+[tasks.lint]
+run = "golangci-lint run"
+[tasks.check]
+depends = ["test", "lint"]
+[tasks.build]
+run = "go build -trimpath -o bin/incus-ops ./cmd/incus-ops"
 
 [tasks.incus]
 description = "Run native Incus CLI with Doppler-backed admin identity"

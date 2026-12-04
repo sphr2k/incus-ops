@@ -1,41 +1,22 @@
 name: CI
-
 on:
   pull_request:
   push:
     branches: [main]
 
-permissions:
-  contents: read
-
+concurrency:
+  group: ci-caller-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+permissions: {}
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Format and vet
-        run: |
-          test -z "$(gofmt -l cmd internal)"
-          go vet ./...
-      - name: Unit and race tests
-        run: |
-          go test ./...
-          go test -race ./...
-      - name: Admin client wrapper tests
-        run: scripts/test-incus-admin
-      - name: Verify the versioned binary
-        env:
-          BUILD_VERSION: ${{ github.sha }}
-        run: |
-          scripts/build "$BUILD_VERSION" "$RUNNER_TEMP/incus-ops"
-          scripts/build "$BUILD_VERSION" "$RUNNER_TEMP/incus-ops-repeat"
-          cmp "$RUNNER_TEMP/incus-ops" "$RUNNER_TEMP/incus-ops-repeat"
-          test "$("$RUNNER_TEMP/incus-ops" --version)" = "$BUILD_VERSION"
+  go:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
+    uses: sphr2k/ci/.github/workflows/go-oci.yml@bb68c381a62fa8d18afe19882ab3f46d9acb1fa3
+
+    with:
+      target: ./cmd/incus-ops
