@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -158,6 +159,49 @@ func TestResolveLimitsOneBindingWithoutBlockingAnother(t *testing.T) {
 	b.ServeHTTP(response, httptest.NewRequest(http.MethodPost, resolvePath, strings.NewReader(`{}`)))
 	if response.Code != http.StatusOK {
 		t.Fatal("another binding was affected by the exhausted request budget")
+	}
+}
+
+func TestResolveLimitsAggregateRequestRate(t *testing.T) {
+	resolver := NewResolver(providerFunc(func(context.Context, []string) (map[string]string, error) {
+		return map[string]string{"KEY": "synthetic"}, nil
+	}))
+	resolver.limiter = rate.NewLimiter(0, maxBrokerRequests)
+	for index := range maxBrokerRequests + 1 {
+		binding := bind(t, resolver, fmt.Sprintf("b-%032x", index), map[string]string{"VALUE": "KEY"})
+		response := httptest.NewRecorder()
+		binding.ServeHTTP(response, httptest.NewRequest(http.MethodPost, resolvePath, strings.NewReader(`{}`)))
+		want := http.StatusOK
+		if index == maxBrokerRequests {
+			want = http.StatusTooManyRequests
+		}
+		if response.Code != want {
+			t.Fatalf("aggregate request %d returned %d, want %d", index+1, response.Code, want)
+		}
+	}
+}
+
+func TestResolveRejectsWhenEitherConcurrencyLimitIsFull(t *testing.T) {
+	for _, scope := range []string{"binding", "broker"} {
+		t.Run(scope, func(t *testing.T) {
+			resolver := NewResolver(providerFunc(func(context.Context, []string) (map[string]string, error) {
+				t.Fatal("request exceeded concurrency limit")
+				return nil, ErrSecretMissing
+			}))
+			binding := bind(t, resolver, bindingA, map[string]string{"VALUE": "KEY"})
+			slots := binding.slots
+			if scope == "broker" {
+				slots = resolver.slots
+			}
+			for range cap(slots) {
+				slots <- struct{}{}
+			}
+			response := httptest.NewRecorder()
+			binding.ServeHTTP(response, httptest.NewRequest(http.MethodPost, resolvePath, strings.NewReader(`{}`)))
+			if response.Code != http.StatusTooManyRequests || !strings.Contains(response.Body.String(), policy.RateLimited) {
+				t.Fatalf("saturated concurrency returned %d, want 429 RATE_LIMITED", response.Code)
+			}
+		})
 	}
 }
 
