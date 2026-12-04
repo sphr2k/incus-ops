@@ -70,6 +70,17 @@ func (s *service) listen(record policy.Binding, generation uint64) (_ *socketLis
 	if !sameDirectory(dir, info, bindDir) {
 		return nil, errListeners
 	}
+	if info.Mode().Perm() != 0o750 {
+		directory, err := dir.Open(".")
+		if err != nil {
+			return nil, err
+		}
+		// The initial mkdir obeys the process umask. Apply the intended
+		// shared-group traversal mode through the verified directory FD.
+		if err := errors.Join(directory.Chmod(0o750), directory.Close()); err != nil {
+			return nil, err
+		}
+	}
 	if err := removeStaleSocket(dir); err != nil {
 		return nil, err
 	}
@@ -157,6 +168,10 @@ func (live *socketListener) running() bool {
 	case <-live.done:
 		return false
 	default:
+	}
+	directory, err := live.dir.Stat(".")
+	if err != nil || directory.Mode().Perm() != 0o750 {
+		return false
 	}
 	info, err := live.dir.Lstat(policy.SocketFile)
 	if err != nil || !os.SameFile(live.inode, info) || info.Mode().Perm() != 0o660 {
