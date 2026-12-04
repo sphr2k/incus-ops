@@ -28,6 +28,19 @@ Schema dieser Bootstrap-Datei ist getrennt von Manifest API. Genau ein Source im
 
 Ablauf: fetch → resolve SHA → immutable Snapshot → strict decode alle Dokumente → statische Schema-/Scope-/Policy-Validierung → globale Referenz-/DAG-Prüfung → Capability-/Ownership-Preflight → transaktional Revision und normalisierte desired specs als aktiv markieren → Runtime publish. Ein ungültiges Dokument macht die Kandidatenrevision ungültig; zuletzt akzeptierter Snapshot bleibt aktiv. Kein partielles Anwenden ungültiger Revisionen; die **Ausführung** gültiger Revisionen ist trotzdem nicht atomar über mehrere Incus-Objekte. Status trennt `fetchedRevision`, `acceptedRevision`, `convergedRevision`. Empty-Snapshot oder unerwartet stark sinkende Ressourcenanzahl explizit blockieren bis genehmigt. Keine Löschung aus fehlgeschlagenem Fetch, Parsing, unbekanntem Kind oder Teillinventar. Persistierter Snapshot enthält keine Secret-Werte; falls Git ausfällt, zuletzt bestätigten Snapshot nur für nichtdestruktive Korrektur verwenden, Prune blockiert.
 
+### Lokale Prüfung einer Git-Quelle
+
+```sh
+incus-ops reconcile validate-git \
+  -url https://github.com/example/incus-homelab.git \
+  -ref refs/heads/main -path manifests/home -project home \
+  -token-file /credentials/git
+```
+
+Der Befehl benötigt Git im `PATH` und prüft einen Commit ohne Incus-Verbindung. Der implementierte Transport nutzt HTTPS, optional mit einem Read-only-Token aus einer Datei. Vollständige Branch- und Tag-Refs sowie SHA-1-Commit-IDs werden unterstützt. Ein temporäres Bare-Repository hält Git-Objekte, und der Decoder liest YAML- und JSON-Blobs rekursiv aus dem gewählten Verzeichnis. Symlinks und Submodule im Manifestbaum führen zur Ablehnung. SSH-Transport und die Wahl einer separaten Datenträgerquote für Git-Objekte bleiben offen.
+
+Die Git-Quelle behält beim wiederholten Polling den zuletzt statisch validierten Satz im Speicher. Ein unveränderter Commit erneuert die Quellfrische. Ein Fehler oder eine standardmäßig abgelehnte Änderung der Historie lässt die letzte Revision erhalten und markiert die Quelle als nicht frisch. Aktivierung, persistentes Journal und periodisches Scheduling werden in der Reconciler-Integration angebunden.
+
 ## 2. COSI Runtime und Resource Graph
 
 COSI State nicht öffentlich exponieren. Namespace `ops` und stabile IDs aus native identity; COSI resources als getypte DTOs, nicht zwangsläufig identisch mit Manifest-Typen. Versionsnummer/ResourceVersion der COSI-Engine ist nicht Git-Generation. `desiredHash` pro Ressource; `revision` global; generation als Journal-Counter nur wenn benötigt. In-Memory State kann bei Start komplett neu befüllt werden. Keine Secret-Werte in COSI.
