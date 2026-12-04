@@ -1,0 +1,53 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestRun(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"missing role", nil, 2, "Usage: incus-ops <role>"},
+		{"help", []string{"--help"}, 0, "Usage: incus-ops <role>"},
+		{"version", []string{"--version"}, 0, "dev\n"},
+		{"invalid role", []string{"worker"}, 2, "unknown role"},
+		{"extra global argument", []string{"--version", "extra"}, 2, "unexpected argument"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			checkRun(t, test.args, test.code, test.want)
+		})
+	}
+}
+
+func TestRoles(t *testing.T) {
+	for _, role := range []string{"reconcile", "broker", "init"} {
+		t.Run(role, func(t *testing.T) {
+			checkRun(t, []string{role}, 1, "role is not implemented")
+			checkRun(t, []string{role, "--version"}, 0, "dev\n")
+			checkRun(t, []string{role, "--help"}, 0, "Usage: incus-ops "+role)
+			checkRun(t, []string{role, "--help", "extra"}, 2, "unexpected argument")
+		})
+	}
+}
+
+func checkRun(t *testing.T, args []string, wantCode int, wantOutput string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run(args, &stdout, &stderr); code != wantCode {
+		t.Fatalf("exit code = %d, want %d", code, wantCode)
+	}
+	output, unused := &stdout, &stderr
+	if wantCode != 0 {
+		output, unused = &stderr, &stdout
+	}
+	if !strings.Contains(output.String(), wantOutput) || unused.Len() != 0 {
+		t.Fatalf("stdout = %q, stderr = %q, want %q on the expected stream only", &stdout, &stderr, wantOutput)
+	}
+}
