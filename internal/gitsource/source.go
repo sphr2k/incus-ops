@@ -32,6 +32,8 @@ type Config struct {
 	CAFile              string
 	Timeout             time.Duration
 	AllowNonFastForward bool
+	// AcceptedRevision is the source-bound commit recovered from the journal.
+	AcceptedRevision string
 }
 
 // Snapshot holds an immutable, statically validated tree. The zero snapshot
@@ -103,6 +105,9 @@ func (config Config) validate() error {
 		!strings.HasPrefix(config.Ref, "refs/tags/") && !objectID.MatchString(config.Ref) {
 		return errors.New("source requires a full branch ref, tag ref or commit ID")
 	}
+	if config.AcceptedRevision != "" && !objectID.MatchString(config.AcceptedRevision) {
+		return errors.New("accepted revision must be a SHA-1 commit ID")
+	}
 	if !fs.ValidPath(config.Path) || strings.ContainsAny(config.Path, "\\:\x00\r\n") {
 		return errors.New("source path must be a clean relative path or the repository root")
 	}
@@ -165,8 +170,12 @@ func (source *Source) poll(ctx context.Context) (string, [][]byte, error) {
 	if revision == source.snapshot.Revision {
 		return revision, nil, nil
 	}
-	if source.snapshot.Revision != "" && !source.config.AllowNonFastForward {
-		ancestor, err := source.isAncestor(ctx, source.snapshot.Revision, revision)
+	previous := source.snapshot.Revision
+	if previous == "" {
+		previous = source.config.AcceptedRevision
+	}
+	if previous != "" && previous != revision && !source.config.AllowNonFastForward {
+		ancestor, err := source.isAncestor(ctx, previous, revision)
 		if err != nil {
 			return revision, nil, err
 		}

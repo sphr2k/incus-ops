@@ -263,6 +263,7 @@ func TestInvalidConfig(t *testing.T) {
 		{URL: "https://user:secret@example.test/repo", Ref: "refs/heads/main", Path: "."},
 		{URL: "https://example.test/repo", Ref: "refs/heads/main:other", Path: "."},
 		{URL: "https://example.test/repo", Ref: "refs/heads/main", Path: "../manifests"},
+		{URL: "https://example.test/repo", Ref: "refs/heads/main", Path: ".", AcceptedRevision: "--not-a-commit"},
 	} {
 		if source, err := New(t.Context(), test); err == nil {
 			_ = source.Close()
@@ -288,4 +289,44 @@ func TestPollAllowsConfiguredHistoryRewrite(t *testing.T) {
 	if result, err := source.Poll(t.Context()); err != nil || !result.Changed || result.Snapshot.Revision != first {
 		t.Fatalf("opt-in history rewrite: %+v, %v", result, err)
 	}
+}
+
+func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
+	fixture := newGitFixture(t)
+	first := fixture.git("rev-parse", "HEAD")
+	accepted := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: accepted", 1))
+	fixture.config.AcceptedRevision = accepted
+
+	t.Run("unchanged commit reconstructs snapshot", func(t *testing.T) {
+		result, err := fixture.source().Poll(t.Context())
+		if err != nil || !result.Fresh || result.Snapshot.Revision != accepted {
+			t.Fatalf("reconstructing accepted snapshot: %+v, %v", result, err)
+		}
+		set, err := result.Snapshot.Manifests()
+		if err != nil || len(set.StorageVolumes) != 1 {
+			t.Fatalf("accepted snapshot has no manifest: %+v, %v", set, err)
+		}
+	})
+	t.Run("advanced commit must descend from anchor", func(t *testing.T) {
+		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: newer", 1))
+		result, err := fixture.source().Poll(t.Context())
+		if err != nil || !result.Fresh || result.Snapshot.Revision != next {
+			t.Fatalf("verifying descendant: %+v, %v", result, err)
+		}
+	})
+	t.Run("rewind cannot activate an unverified snapshot", func(t *testing.T) {
+		fixture.git("reset", "--hard", first)
+		fixture.git("update-server-info")
+		result, err := fixture.source().Poll(t.Context())
+		if err == nil || result.Fresh || result.Snapshot.Revision != "" || result.FetchedRevision != first {
+			t.Fatalf("rewind accepted after restart: %+v, %v", result, err)
+		}
+	})
+	t.Run("diverged history cannot activate an unverified snapshot", func(t *testing.T) {
+		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: diverged", 1))
+		result, err := fixture.source().Poll(t.Context())
+		if err == nil || result.Fresh || result.Snapshot.Revision != "" || result.FetchedRevision != next {
+			t.Fatalf("diverged branch accepted after restart: %+v, %v", result, err)
+		}
+	})
 }
