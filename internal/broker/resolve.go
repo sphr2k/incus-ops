@@ -20,6 +20,7 @@ const (
 	maxRequestBytes    = 1 << 10
 	maxBindingRequests = 4
 	maxBrokerRequests  = 16
+	bodyReadTimeout    = 2 * time.Second
 	resolveTimeout     = 10 * time.Second
 	bindingRefill      = 2 * time.Second
 	brokerRefill       = time.Second
@@ -125,6 +126,7 @@ func (b *requestBudget) take() bool {
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "close")
 	if r.Method != http.MethodPost || r.URL.Path != resolvePath || r.URL.RawQuery != "" {
 		writeFailure(w, http.StatusBadRequest, "PROTOCOL_ERROR")
 		return
@@ -138,19 +140,22 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-b.slots }()
-	if !acquire(b.resolver.slots) {
+
+	valid := b.readRequest(w, r)
+	if b.lifetime.Err() != nil {
+		writeFailure(w, http.StatusForbidden, "BINDING_REVOKED")
+		return
+	}
+	if !valid {
+		writeFailure(w, http.StatusBadRequest, "PROTOCOL_ERROR")
+		return
+	}
+	if !b.budget.take() || !acquire(b.resolver.slots) {
 		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
 	defer func() { <-b.resolver.slots }()
-
-	var request map[string]json.RawMessage
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
-	if err != nil || json.Unmarshal(raw, &request) != nil || request == nil || len(request) != 0 {
-		writeFailure(w, http.StatusBadRequest, "PROTOCOL_ERROR")
-		return
-	}
-	if !b.budget.take() || !b.resolver.budget.take() {
+	if !b.resolver.budget.take() {
 		writeFailure(w, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
@@ -180,6 +185,29 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		_, _ = w.Write(body)
 	}
+}
+
+func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
+	controller := http.NewResponseController(w)
+	err := controller.SetReadDeadline(time.Now().Add(bodyReadTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(b.lifetime, func() {
+		_ = controller.SetReadDeadline(time.Now())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			// The deadline callback must finish before the handler returns.
+			<-interrupted
+		}
+	}()
+
+	var request map[string]json.RawMessage
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
 func (b *Binding) resolve(ctx context.Context) ([]byte, error) {

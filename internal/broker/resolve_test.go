@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -35,8 +37,8 @@ func TestResolveIsolatesUnixListeners(t *testing.T) {
 	}))
 	a := bind(t, resolver, bindingA, map[string]string{"VALUE": "ALPHA", "ANOTHER": "ALPHA"})
 	b := bind(t, resolver, bindingB, map[string]string{"VALUE": "BETA"})
-	aClient := unixClient(t, a)
-	bClient := unixClient(t, b)
+	aClient, _ := unixClient(t, a)
+	bClient, _ := unixClient(t, b)
 
 	bad := post(t, aClient, `{"bindingId":"`+bindingB+`","keys":["BETA"]}`)
 	if bad.StatusCode != http.StatusBadRequest {
@@ -155,6 +157,49 @@ func TestResolveLimitsOneBindingWithoutBlockingAnother(t *testing.T) {
 	}
 }
 
+func TestRevocationInterruptsStalledUnixRequest(t *testing.T) {
+	resolver := NewResolver(providerFunc(func(context.Context, []string) (map[string]string, error) {
+		t.Error("incomplete request reached the provider")
+		return nil, ErrSecretMissing
+	}))
+	binding := bind(t, resolver, bindingA, map[string]string{"VALUE": "KEY"})
+	started, finished := make(chan struct{}), make(chan struct{})
+	_, socket := unixClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		r.Body = &signalingBody{ReadCloser: r.Body, reading: started}
+		binding.ServeHTTP(w, r)
+	}))
+	conn, err := net.DialTimeout("unix", socket, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "POST /v1/resolve HTTP/1.1\r\nHost: unix\r\nContent-Length: 2\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	await(t, started)
+	if len(resolver.slots) != 0 {
+		t.Fatal("incomplete request holds shared capacity")
+	}
+	binding.Revoke()
+	select {
+	case <-finished:
+	case <-time.After(bodyReadTimeout / 2):
+		t.Fatal("revocation left the Unix request blocked reading its body")
+	}
+}
+
+type signalingBody struct {
+	io.ReadCloser
+	reading chan struct{}
+	once    sync.Once
+}
+
+func (body *signalingBody) Read(buf []byte) (int, error) {
+	body.once.Do(func() { close(body.reading) })
+	return body.ReadCloser.Read(buf)
+}
+
 func bind(t *testing.T, resolver *Resolver, id string, env map[string]string) *Binding {
 	t.Helper()
 	binding, err := resolver.Bind(id, 42, env)
@@ -165,7 +210,7 @@ func bind(t *testing.T, resolver *Resolver, id string, env map[string]string) *B
 	return binding
 }
 
-func unixClient(t *testing.T, binding *Binding) *http.Client {
+func unixClient(t *testing.T, handler http.Handler) (*http.Client, string) {
 	t.Helper()
 	// Use a short directory because sockaddr_un has a platform-specific path limit.
 	dir, err := os.MkdirTemp("/tmp", "incus-ops-socket-")
@@ -178,7 +223,7 @@ func unixClient(t *testing.T, binding *Binding) *http.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: binding, ReadHeaderTimeout: time.Second, WriteTimeout: time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second, WriteTimeout: time.Second}
 	go func() {
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			t.Error("Unix test listener failed")
@@ -193,7 +238,7 @@ func unixClient(t *testing.T, binding *Binding) *http.Client {
 		return dialer.DialContext(ctx, "unix", socket)
 	}}
 	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second}, socket
 }
 
 func post(t *testing.T, client *http.Client, payload string) *http.Response {
