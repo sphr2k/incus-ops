@@ -91,6 +91,21 @@ resource "keycloak_saml_identity_provider" "workspace" {
   depends_on = [keycloak_authentication_execution.create_user]
 }
 
+resource "keycloak_custom_identity_provider_mapper" "workspace_profile" {
+  for_each = toset(["firstName", "lastName"])
+
+  realm                    = keycloak_realm.workspace.id
+  name                     = "Google Workspace ${each.key}"
+  identity_provider_alias  = keycloak_saml_identity_provider.workspace.alias
+  identity_provider_mapper = "saml-user-attribute-idp-mapper"
+
+  extra_config = {
+    syncMode         = "FORCE"
+    "attribute.name" = each.key
+    "user.attribute" = each.key
+  }
+}
+
 resource "keycloak_authentication_execution_config" "redirect" {
   realm_id     = keycloak_realm.workspace.id
   execution_id = keycloak_authentication_execution.redirect.id
@@ -107,6 +122,7 @@ resource "keycloak_authentication_bindings" "workspace" {
   depends_on = [
     keycloak_authentication_execution.cookie,
     keycloak_custom_identity_provider_mapper.workspace_admin,
+    keycloak_custom_identity_provider_mapper.workspace_profile,
     keycloak_authentication_execution_config.redirect,
   ]
 }

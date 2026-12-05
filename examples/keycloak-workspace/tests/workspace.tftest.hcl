@@ -21,6 +21,15 @@ run "workspace_contract" {
   command = plan
 
   assert {
+    condition = alltrue([
+      for attribute in ["firstName", "lastName"] :
+      keycloak_custom_identity_provider_mapper.workspace_profile[attribute].extra_config["attribute.name"] == attribute &&
+      keycloak_custom_identity_provider_mapper.workspace_profile[attribute].extra_config["user.attribute"] == attribute
+    ])
+    error_message = "The Google first and last names must populate the Keycloak profile."
+  }
+
+  assert {
     condition = (
       keycloak_saml_identity_provider.workspace.validate_signature &&
       keycloak_saml_identity_provider.workspace.want_assertions_signed &&
