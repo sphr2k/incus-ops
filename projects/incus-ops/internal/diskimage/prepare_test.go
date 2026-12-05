@@ -25,10 +25,12 @@ func TestPrepareDisk(t *testing.T) {
 		name        string
 		mutate      func([]byte)
 		wrongDigest bool
+		redirect    bool
 		limit       int64
 		want        error
 	}{
 		{name: "standalone", limit: 1024},
+		{name: "signed redirect", redirect: true, limit: 1024},
 		{name: "backing file", mutate: func(d []byte) { binary.BigEndian.PutUint64(d[8:], 104) }, limit: 1024, want: ErrFormat},
 		{name: "external data", mutate: func(d []byte) { binary.BigEndian.PutUint64(d[72:], 4) }, limit: 1024, want: ErrFormat},
 		{name: "digest mismatch", wrongDigest: true, limit: 1024, want: ErrDigest},
@@ -43,7 +45,11 @@ func TestPrepareDisk(t *testing.T) {
 			if tc.wrongDigest {
 				sum = strings.Repeat("0", 64)
 			}
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.redirect && r.URL.Path == "/disk" {
+					http.Redirect(w, r, "/asset?signature=fixture", http.StatusFound)
+					return
+				}
 				_, _ = w.Write(data)
 			}))
 			defer server.Close()
@@ -74,7 +80,7 @@ func TestPrepareRejectsUnlistedRedirect(t *testing.T) {
 	}))
 	defer destination.Close()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, destination.URL+"/disk", http.StatusFound)
+		http.Redirect(w, r, destination.URL+"/disk?signature=fixture", http.StatusFound)
 	}))
 	defer server.Close()
 	_, err := prepare(context.Background(), t.TempDir(), server.URL+"/disk", strings.Repeat("0", 64), "none", "x86_64", []string{server.URL}, server.Client().Transport, 1024)

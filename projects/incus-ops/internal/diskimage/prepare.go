@@ -51,7 +51,7 @@ func prepare(ctx context.Context, parent, rawURL, expected, compression, arch st
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil || !allowed(req.URL, origins) {
+	if err != nil || req.URL.RawQuery != "" || req.URL.ForceQuery || !allowed(req.URL, origins) {
 		return "", ErrSource
 	}
 	req.Header.Set("Accept-Encoding", "identity")
@@ -66,6 +66,8 @@ func prepare(ctx context.Context, parent, rawURL, expected, compression, arch st
 		if len(via) >= 5 || !allowed(req.URL, origins) {
 			return ErrSource
 		}
+		// A previous hop may carry a signed URL. Do not forward it.
+		req.Header.Del("Referer")
 		return nil
 	}}
 	dir, err := os.MkdirTemp(parent, "disk-image-")
@@ -108,7 +110,7 @@ func prepare(ctx context.Context, parent, rawURL, expected, compression, arch st
 
 func allowed(target *url.URL, origins []string) bool {
 	return target.Scheme == "https" && target.Hostname() != "" && target.User == nil && target.Opaque == "" &&
-		target.RawQuery == "" && !target.ForceQuery && target.Fragment == "" && !strings.ContainsAny(target.Path, "\\") &&
+		target.Fragment == "" && !strings.ContainsAny(target.Path, "\\") &&
 		slices.Contains(origins, "https://"+strings.ToLower(target.Host))
 }
 
