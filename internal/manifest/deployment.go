@@ -90,6 +90,17 @@ func (spec *ProjectSpec) normalize() error {
 			if value == "true" {
 				continue
 			}
+		case "restricted.networks.access":
+			for name := range strings.SplitSeq(value, ",") {
+				if !validName(strings.TrimSpace(name)) {
+					return errors.New("invalid network in Project access list")
+				}
+			}
+			continue
+		case "restricted.devices.nic":
+			if value == "managed" || value == "block" {
+				continue
+			}
 		case "restricted.devices.disk":
 			if value == "managed" || value == "block" {
 				continue

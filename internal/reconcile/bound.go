@@ -32,6 +32,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if entry.Launch == nil && !HeldOCIInstance(live.instance) {
 		return ErrLaunch
 	}
+	if err := a.checkNetworkDevice(ctx, live.instance, desired.Spec.Incus, appliedFields(entry)); err != nil {
+		return err
+	}
 	if err := volumes.validateNative(ctx, a.native); err != nil {
 		return err
 	}

@@ -31,6 +31,15 @@ func (spec *InstanceSpec) normalize() error {
 	if err := spec.normalizeMounts(); err != nil {
 		return err
 	}
+	if spec.NetworkRef != nil {
+		if err := spec.NetworkRef.validate(); err != nil {
+			return err
+		}
+		if spec.Incus.Profiles == nil {
+			profiles := []string{}
+			spec.Incus.Profiles = &profiles
+		}
+	}
 	switch spec.Incus.Type {
 	case api.InstanceTypeContainer, api.InstanceTypeVM:
 	default:

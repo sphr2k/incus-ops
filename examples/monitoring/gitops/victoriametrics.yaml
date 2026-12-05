@@ -57,6 +57,7 @@ spec:
   updatePolicy: Manual
   deletionPolicy: Retain
   imageRef: {name: victoriametrics}
+  networkRef: {kind: Network, name: metrics-net}
   storagePool: metrics
   mounts:
     data:
@@ -79,8 +80,6 @@ spec:
         key: metrics.key
   incus:
     type: container
-    profiles:
-      - monitoring-private
     config:
       boot.autostart: 'false'
       oci.entrypoint: /victoria-metrics-prod -promscrape.config=/vm-config/scrape.yaml -storageDataPath=/vm-data -retentionPeriod=90d

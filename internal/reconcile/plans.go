@@ -24,6 +24,9 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
+	if err := a.checkNetworkDevice(ctx, live.instance, instance.Spec.Incus, appliedFields(entry)); err != nil {
+		return err
+	}
 	if entry.Applied != nil && entry.Applied.Retained {
 		if !HeldOCIInstance(live.instance) ||
 			live.instance.ExpandedDevices["ops-launch"] != nil || live.instance.ExpandedDevices["ops-socket"] != nil {
@@ -99,6 +102,9 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
+		return err
+	}
+	if err := a.checkNetworkDevice(ctx, live.instance, instance.Spec.Incus, appliedFields(entry)); err != nil {
 		return err
 	}
 	state := instance.Spec.PowerState

@@ -1,0 +1,13 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: Network
+metadata:
+  name: metrics-net
+spec:
+  incus:
+    type: bridge
+    project: default
+    config:
+      ipv4.address: auto
+      ipv4.nat: "true"
+      ipv4.dhcp: "true"
+      ipv6.address: none

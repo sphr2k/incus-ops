@@ -38,6 +38,10 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	for _, item := range set.Networks {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
 	for _, item := range set.Instances {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)

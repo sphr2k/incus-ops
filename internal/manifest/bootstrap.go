@@ -12,6 +12,7 @@ type BootstrapPlan struct {
 	Reconciler Instance
 	Broker     Instance
 	Pools      []string
+	Networks   []Network
 }
 
 func (set Set) validateIncusOps() error {
@@ -35,7 +36,25 @@ func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
 		return BootstrapPlan{}, errors.New("authenticated Git requires an IncusOps Git credential reference")
 	}
 	plan.Pools, err = set.managementPools(plan)
-	return plan, err
+	if err != nil {
+		return BootstrapPlan{}, err
+	}
+	networks, err := set.NetworkReferences()
+	if err != nil {
+		return BootstrapPlan{}, err
+	}
+	seen := make(map[string]bool)
+	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+		ref := role.Spec.NetworkRef
+		if ref == nil {
+			return BootstrapPlan{}, errors.New("bootstrap requires a Network reference for each management Instance")
+		}
+		if !seen[ref.Name] {
+			plan.Networks = append(plan.Networks, networks[ref.Name])
+			seen[ref.Name] = true
+		}
+	}
+	return plan, nil
 }
 
 func (set Set) managementInstances() (BootstrapPlan, error) {

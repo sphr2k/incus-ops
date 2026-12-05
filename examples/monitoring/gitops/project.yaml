@@ -8,6 +8,8 @@ spec:
     config:
       features.images: "true"
       features.profiles: "true"
+      features.networks: "false"
+      restricted.networks.access: metrics-net
       features.storage.volumes: "true"
       restricted: "true"
       restricted.devices.disk: managed

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +25,7 @@ import (
 
 type Options struct {
 	Git                                         gitsource.Config
-	Revision, StateDir, Network                 string
+	Revision, StateDir                          string
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
@@ -47,12 +46,10 @@ type deployment struct {
 	volumes  map[string]incusapi.BootstrapVolume
 }
 
-var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
-
 func (cfg Options) Validate() error {
-	if !gitRevision.MatchString(cfg.Revision) || !filepath.IsAbs(cfg.StateDir) || !networkName.MatchString(cfg.Network) ||
+	if !gitRevision.MatchString(cfg.Revision) || !filepath.IsAbs(cfg.StateDir) ||
 		cfg.Endpoint == "" || !filepath.IsAbs(cfg.ServerCert) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {
-		return errors.New("apply requires an exact revision, absolute state and TLS paths, Incus endpoint and existing network")
+		return errors.New("apply requires an exact revision, absolute state and TLS paths, and an Incus endpoint")
 	}
 	return nil
 }
@@ -119,7 +116,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	defer func() { _ = lock.Close() }()
 	binding := sha256.Sum256([]byte(strings.Join([]string{
-		cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity,
+		cfg.Endpoint, string(pin), project, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity,
 	}, "\x00")))
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
 	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]))
@@ -224,9 +221,15 @@ func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifes
 			}
 		}
 	}
-	network, _, err := d.writer.GetNetwork(ctx, cfg.Network)
-	if err != nil || network == nil || network.Name != cfg.Network || !network.Managed {
-		return errors.New("the assigned Incus network is unavailable in the declared project")
+	for _, network := range plan.Networks {
+		if !d.state.Authorized {
+			if err := d.writer.EnsureNetwork(ctx, network, d.state.Owner, ctx.Err); err != nil {
+				return fmt.Errorf("prepare Network %s: %w", network.Metadata.Name, err)
+			}
+		}
+		if err := d.writer.CheckNetworkAttachment(ctx, network, d.state.Owner); err != nil {
+			return fmt.Errorf("check Network %s from the managed project: %w", network.Metadata.Name, err)
+		}
 	}
 	return nil
 }

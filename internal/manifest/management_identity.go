@@ -20,13 +20,22 @@ func (set Set) ManagementIdentity() (string, error) {
 		Images    map[string]ImageSpec
 		Providers map[string]SecretProviderSpec
 		Secrets   map[string]SecretSpec
+		Networks  map[string]NetworkSpec `json:",omitempty"`
 	}{
 		Metadata: identityMetadata(set.IncusOps.Metadata), Spec: set.IncusOps.Spec,
 		Roles: make(map[string]InstanceSpec), Images: make(map[string]ImageSpec),
 		Providers: make(map[string]SecretProviderSpec), Secrets: make(map[string]SecretSpec),
+		Networks: make(map[string]NetworkSpec),
 	}
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = role.Spec
+		if ref := role.Spec.NetworkRef; ref != nil {
+			for _, network := range set.Networks {
+				if network.Metadata.Name == ref.Name {
+					config.Networks[ref.Name] = network.Spec
+				}
+			}
+		}
 		for _, image := range set.Images {
 			if role.Spec.ImageRef != nil && image.Metadata.Name == role.Spec.ImageRef.Name &&
 				image.Metadata.Project == config.Metadata.Project {

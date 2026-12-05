@@ -32,7 +32,6 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.ServerCert, "server-cert", "", "Pinned Incus server certificate file")
 	flags.StringVar(&cfg.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
 	flags.StringVar(&cfg.ClientKey, "client-key", "", "Private Incus operator key file")
-	flags.StringVar(&cfg.Network, "network", "", "Existing managed Incus network used by both roles")
 	flags.Func("broker-token-file", "Doppler provider name and private token file as provider=/path (repeatable)", func(value string) error {
 		provider, file, ok := strings.Cut(value, "=")
 		if !ok || provider == "" || file == "" || cfg.BrokerTokens[provider] != "" {
@@ -65,7 +64,7 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	} else if cfg.StateDir != "" || cfg.Endpoint != "" || cfg.ServerCert != "" || cfg.ClientCert != "" ||
-		cfg.ClientKey != "" || cfg.Network != "" || len(cfg.BrokerTokens) != 0 || len(cfg.PoolApprovals) != 0 {
+		cfg.ClientKey != "" || len(cfg.BrokerTokens) != 0 || len(cfg.PoolApprovals) != 0 {
 		_, _ = fmt.Fprintln(stderr, "Incus deployment inputs require -apply")
 		return 2
 	}
@@ -105,7 +104,13 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 			result.Snapshot.Revision, desired.Project.Metadata.Name)
 		return 0
 	}
-	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, reconciler %s, broker %s and required pools %s\n",
-		result.Snapshot.Revision, desired.Project.Metadata.Name, plan.Reconciler.Metadata.Name, plan.Broker.Metadata.Name, strings.Join(plan.Pools, ", "))
+	networks := make([]string, 0, len(plan.Networks))
+	for _, network := range plan.Networks {
+		networks = append(networks, fmt.Sprintf("%s (%s/%s, %s)", network.Metadata.Name,
+			network.Spec.Incus.Project, network.Spec.Incus.Type, network.Spec.ManagementPolicy))
+	}
+	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, reconciler %s, broker %s, required pools %s and required networks %s\n",
+		result.Snapshot.Revision, desired.Project.Metadata.Name, plan.Reconciler.Metadata.Name, plan.Broker.Metadata.Name,
+		strings.Join(plan.Pools, ", "), strings.Join(networks, ", "))
 	return 0
 }

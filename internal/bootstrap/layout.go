@@ -86,8 +86,8 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		}
 		fields.Source = oci.NativePublicSource()
 		req, ok := fields.CreatePayload(instance.Metadata.Name)
-		if !ok || len(req.Devices) != 1 {
-			return l, errors.New("management bootstrap requires one root disk and an existing network")
+		if !ok || len(req.Devices) != 1 || instance.Spec.NetworkRef == nil {
+			return l, errors.New("management bootstrap requires one root disk and a Network reference")
 		}
 		for _, device := range req.Devices {
 			if device["type"] != "disk" || device["path"] != "/" || device["pool"] == "" {
@@ -111,7 +111,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		req.Profiles = []string{}
 		req.Config["security.idmap.isolated"] = "true"
 		req.Architecture = image.Architecture
-		req.Devices["ops-network"] = map[string]string{"type": "nic", "network": cfg.Network, "name": "eth0"}
+		req.Devices = *instance.Spec.NetworkRef.NetworkDevices(fields.Devices)
 		l.roles[i] = req
 	}
 

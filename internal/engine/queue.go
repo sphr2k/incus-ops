@@ -88,7 +88,7 @@ func (q *workQueue) Settings() controller.QSettings {
 		Outputs:     []controller.Output{{Type: statusType, Kind: controller.OutputExclusive}},
 	}
 	for _, kind := range []resource.Type{
-		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.CoverageType, statusType, brokerPolicyType,
+		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.NetworkType, observer.CoverageType, statusType, brokerPolicyType,
 	} {
 		settings.Inputs = append(settings.Inputs, controller.Input{Namespace: observer.Namespace, Type: kind, Kind: controller.InputQMapped})
 	}
@@ -131,6 +131,9 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	}
 	for name := range active.graph.pools {
 		mapped = append(mapped, metadata(intentType, poolID(name)))
+	}
+	for name := range active.graph.networks {
+		mapped = append(mapped, metadata(intentType, networkID(name)))
 	}
 	for id := range active.graph.nodes {
 		mapped = append(mapped, metadata(intentType, id))
@@ -179,6 +182,10 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		approval, poolErr := q.reconcilePool(ctx, id, active)
 		result.AdoptionApproval, err = journal.Digest(approval), poolErr
 		result.Ready = err == nil
+	} else if strings.HasPrefix(id, networkPrefix) {
+		attempted = true
+		err = q.reconcileNetwork(ctx, id, active)
+		result.Ready = err == nil
 	} else if !active.Fresh {
 		result.Reason = "source_unverified"
 	} else if !desired {
@@ -196,6 +203,8 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			err = incusapi.ErrManagedProject
 		case active.graph.managementPending():
 			err = errManagementUnavailable
+		case q.checkNetwork(ctx, active, n) != nil:
+			err = incusapi.ErrManagedNetwork
 		case active.graph.managementRole(n.key):
 			err = q.managementRoleReady(ctx, n.key)
 		case n.imageImportRequired:
@@ -337,6 +346,9 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if !desired || intended == retainResource {
 		return reconcile.ErrGuard
 	}
+	if err := q.checkNetwork(ctx, active, n); err != nil {
+		return err
+	}
 	if intended == adoptResource {
 		return nil
 	}
@@ -415,6 +427,10 @@ func statusReason(err error) string {
 		return "managed_project_unavailable"
 	case errors.Is(err, incusapi.ErrPoolApproval):
 		return "pool_adoption_approval_required"
+	case errors.Is(err, incusapi.ErrManagedNetwork):
+		return "declared_network_unavailable"
+	case errors.Is(err, reconcile.ErrNetworkChange):
+		return "network_change_pending"
 	case errors.Is(err, incusapi.ErrManagedPool):
 		return "managed_pool_unavailable"
 	case errors.Is(err, reconcile.ErrFileUpdatePending):

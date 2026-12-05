@@ -34,6 +34,7 @@ type graph struct {
 	routes    map[eventKey][]resource.ID
 	launch    reconcile.LaunchConfig
 	pools     map[string]manifest.StoragePool
+	networks  map[string]manifest.Network
 	project   *manifest.Project
 	incusOps  *manifest.IncusOps
 	handedOff bool
@@ -79,6 +80,13 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			return nil, errSnapshotScope
 		}
 		g.pools[pool.Metadata.Name] = pool
+	}
+	g.networks, err = set.NetworkReferences()
+	if err != nil {
+		return nil, err
+	}
+	for name := range g.networks {
+		g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: name}, networkID(name))
 	}
 	contents := make(map[manifestFileKey]string, len(set.Files))
 	for _, file := range set.Files {
@@ -132,6 +140,12 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 					}, Name: device["source"]})
 				}
 			}
+		}
+		if ref := instance.Spec.NetworkRef; ref != nil {
+			instance.Spec.Incus.Devices = ref.NetworkDevices(instance.Spec.Incus.Devices)
+			id := nativeID(n.key)
+			g.route(eventKey{statusType, networkID(ref.Name)}, id)
+			g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: ref.Name}, id)
 		}
 		if err := g.addNode(n, project); err != nil {
 			return nil, err

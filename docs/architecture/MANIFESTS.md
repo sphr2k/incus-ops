@@ -46,7 +46,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
 | Profile | `ProfilesPost`, `ProfilePut` | P1; affects many instances, dependencies tracken |
-| Network | `NetworksPost`, `NetworkPut` | P1 managed bridge, keine physische Host-Netzwerkänderung |
+| Network | `NetworksPost` | Verwaltete Bridges oder Referenzen auf bestehende native Netze |
 | NetworkACL | `NetworkACLsPost`, `NetworkACLPut` | P2 |
 | Project | `ProjectsPost`, `ProjectPut` | Das eine verwaltete Projekt |
 | StoragePool | `StoragePoolsPost`, `StoragePoolPut` | Serverweite verwaltete Pools, zunächst `dir` und Retain |
@@ -72,6 +72,14 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 `Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.
 
 `File.spec.content` enthält genau einen begrenzten UTF-8-Inhalt. Unter `Instance.spec.files` wählt jeder absolute Pfad entweder ein gleichprojektiges `{fileRef: name}` oder einen einzelnen `{secretRef: {name, key}}`. Der Reconciler bereitet `File`-Revisionen in eigenem Storage vor und mountet die einzelne Datei schreibgeschützt. Ein laufender Prozess behält seinen Mount bis zu einem erlaubten Wechsel. Alte Revisionen dürfen erst entfernt werden, wenn keine Instanz oder laufende Operation sie mehr verwendet. [VictoriaMetrics-Beispiel](../../examples/monitoring/gitops/README.md)
+
+### Network und Instance-Attachments
+
+`Network` hat einen global eindeutigen `metadata.name`. Dieser Name wird auch für das native Incus-Netz verwendet. `spec.incus.project` bezeichnet den nativen Scope und fällt auf `default` zurück. `spec.managementPolicy` fällt auf `Managed` zurück und erlaubt eine Bridge in `default`. Dafür gelten die nativen IPv4- und IPv6-Adress-, NAT-, DHCP- und DNS-Einstellungen aus der Allowlist. `auto` lässt Incus das Subnetz bestimmen. `External` prüft ein bereits vorhandenes, von Incus verwaltetes Netz anhand von Typ und Scope. Native Projekte mit `features.networks: true` können ein vorhandenes eigenes OVN-Netz oder explizit geteilte Netze aus `default` verwenden. [Issue #82](https://github.com/sphr2k/incus-ops/issues/82)
+
+`Instance.spec.networkRef` wählt das Netz mit `{kind: Network, name: metrics-net}`. Optionale `ipv4Address` und `ipv6Address` wählen feste Adressen für die NIC. Bei einer verwalteten Bridge erfordern feste Adressen ein angegebenes Subnetz und passende DHCP-Einstellungen. Ohne feste Adresse übernimmt Incus die Zuteilung. Die deklarierte NIC verwendet `eth0`. Bei einem Network-Ref ohne explizite Profile verwendet die Instanz eine leere Profilliste. Profile mit einer kollidierenden NIC blockieren das Attachment.
+
+Bootstrap verlangt je eine Netzreferenz für beide Rollen. Der Reconciler prüft Besitz, deklarierte Netzkonfiguration und effektiven Scope vor abhängigen Writes. Änderungen oder das Entfernen eines vorhandenen Attachments erfordern eine separate Netzumstellung. Ein gelöschtes Network-Manifest lässt das native Netz bestehen.
 
 ## 3. Instance API
 
