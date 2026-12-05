@@ -144,6 +144,17 @@ epoch=$(jq -er .Epoch "$fixture/checkpoint/bootstrap.json")
 incus_project() { incus --project "$project" "$@"; }
 reconciler=incus-ops-reconcile
 broker=incus-ops-broker
+incus_project stop "$broker"
+resume_plan=$(bootstrap_plan)
+jq -e --arg broker "$broker" '
+  ([.resources[] | select(.action != "unchanged")] | length == 1) and
+  ([.resources[] | select(.kind=="Instance" and .name==$broker and .action=="update") |
+    .fields[] | select(.field=="power" and .before=="stopped" and .after=="running")] | length == 1)
+' <<<"$resume_plan" >/dev/null
+"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" \
+  -plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
+  jq -e --arg broker "$broker" '.plan.resources[] | select(.name==$broker and .action=="update")' >/dev/null
+bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
   incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status

@@ -63,18 +63,27 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	projectState := d.writer.ObserveBootstrapProject(ctx, scope, d.state.Owner,
 		api.ProjectPut{Description: project.Description, Config: project.Config}, d.state.Authorized)
 	add("Project", scope, "server", projectState)
+	var rootPoolState string
 	for _, pool := range set.StoragePools {
 		if slices.Contains(plan.Pools, pool.Metadata.Name) {
-			add("StoragePool", pool.Metadata.Name, "server", d.writer.ObserveBootstrapPool(ctx, pool.Metadata.Name,
-				pool.Spec.Incus.Driver, d.state.Owner, cfg.PoolApprovals, d.state.Authorized))
+			observed := d.writer.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, cfg.PoolApprovals, d.state.Authorized)
+			add("StoragePool", pool.Metadata.Name, "server", observed)
+			if pool.Metadata.Name == d.layout.pool {
+				rootPoolState = observed.Action
+			}
 		}
 	}
 	for _, network := range plan.Networks {
-		add("Network", network.Metadata.Name, network.Spec.Project, d.writer.ObserveBootstrapNetwork(ctx, network, d.state.Owner, d.state.Authorized))
+		add("Network", network.Metadata.Name, network.Spec.Project, d.writer.ObserveBootstrapNetwork(ctx, network, d.state.Owner,
+			projectState.Action == "create", d.state.Authorized))
 	}
 	if cfg.Network != "" {
-		add("Network", cfg.Network, scope, d.writer.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
-			projectState.Action == "create" && project.Config["features.networks"] != "true"))
+		effectiveScope := scope
+		if project.Config["features.networks"] != "true" {
+			effectiveScope = api.ProjectDefaultName
+		}
+		add("Network", cfg.Network, effectiveScope, d.writer.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
+			projectState.Action == "create" && effectiveScope == api.ProjectDefaultName))
 	}
 	volumes := make(map[string]bool)
 	for _, name := range controlVolumes {
@@ -99,9 +108,17 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	}
 	slices.Sort(names)
 	for _, name := range names {
+		if projectState.Action == "create" || rootPoolState == "create" {
+			add("StorageVolume", name, scope, incusapi.BootstrapObservation{Action: "create"})
+			continue
+		}
 		add("StorageVolume", name, scope, d.writer.ObserveBootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, d.state.Authorized))
 	}
 	for index, role := range d.layout.roles {
+		if projectState.Action == "create" {
+			add("Instance", role.Name, scope, incusapi.BootstrapObservation{Action: "create"})
+			continue
+		}
 		live, tag, err := d.writer.GetInstance(ctx, role.Name)
 		native := incusapi.BootstrapObservation{Action: "blocked", Blocker: "management instance is unavailable or conflicts with bootstrap", Live: tag}
 		switch {

@@ -27,7 +27,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ko"
           curl -fsSL "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_x86_64.tar.gz" |
             tar -xz -C "$RUNNER_TEMP/ko" ko
-          KO_DOCKER_REPO=ko.local "$RUNNER_TEMP/ko/ko" build --bare --push=false \
+          KO_DOCKER_REPO=registry.invalid/incus-ops "$RUNNER_TEMP/ko/ko" build --bare --push=false \
             --platform=linux/amd64,linux/arm64 --oci-layout-path="$RUNNER_TEMP/layout" ./cmd/incus-ops
           python3 - <<'PY'
           import json, os, tarfile
@@ -47,7 +47,7 @@ jobs:
                   for layer in read(platform)["layers"]:
                       with tarfile.open(blob(layer)) as archive:
                           for member in archive:
-                              if member.name.lstrip("/") == "ko-app/incus-ops":
+                              if member.name.lstrip("./") == "ko-app/incus-ops":
                                   (temp / f"incus-ops-linux-{arch}").write_bytes(archive.extractfile(member).read())
           PY
           python3 scripts/generate-third-party-notices.py \

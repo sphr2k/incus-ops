@@ -85,14 +85,14 @@ func compareBootstrapPool(pool *api.StoragePool, tag, name, driver string, owner
 	return BootstrapObservation{Action: "update", Live: tag}
 }
 
-func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.Network, owner uuid.UUID, handedOff bool) BootstrapObservation {
+func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.Network, owner uuid.UUID, projectMissing, handedOff bool) BootstrapObservation {
 	project := declared.Spec.Project
 	if project != api.ProjectDefaultName && project != w.Project() {
 		return BootstrapObservation{Action: "blocked", Blocker: "network project is out of scope"}
 	}
 	client := w.server.WithContext(ctx).UseProject(project)
 	live, tag, err := client.GetNetwork(declared.Metadata.Name)
-	if api.StatusErrorCheck(err, http.StatusNotFound) && !declared.Spec.Existing && !handedOff {
+	if (api.StatusErrorCheck(err, http.StatusNotFound) || (projectMissing && project == w.Project())) && !declared.Spec.Existing && !handedOff {
 		if (project == api.ProjectDefaultName || client.HasExtension("projects_networks")) &&
 			(declared.Spec.Type != "ovn" || client.HasExtension("network_type_ovn")) {
 			return BootstrapObservation{Action: "create"}
