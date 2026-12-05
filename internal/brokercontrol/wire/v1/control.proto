@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package incusops.brokercontrol.v1;
+
+option go_package = "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpb";
+
+// Management metadata only. Never include secret values or rendered digests.
+service BrokerControl {
+  rpc GetStatus(StatusRequest) returns (BrokerStatus);
+  rpc WatchStatus(StatusRequest) returns (stream BrokerStatus);
+}
+
+message StatusRequest {}
+
+message Revision {
+  string epoch = 1;
+  uint64 generation = 2;
+  string hash = 3;
+}
+
+enum RefreshState {
+  REFRESH_STATE_UNSPECIFIED = 0;
+  REFRESH_STATE_UNCONFIRMED = 1;
+  REFRESH_STATE_UNAVAILABLE = 2;
+  REFRESH_STATE_UNCHANGED = 3;
+  REFRESH_STATE_CHANGED = 4;
+}
+
+message RefreshResult {
+  string startup = 1;
+  string event = 2;
+  RefreshState state = 3;
+  int64 checked_at_unix_nano = 4;
+}
+
+message BrokerStatus {
+  string session = 1;
+  Revision accepted = 2;
+  Revision active = 3;
+  repeated string ready_bindings = 4;
+  map<string, RefreshResult> refresh = 5;
+  int64 observed_at_unix_nano = 6;
+  bool ready = 7;
+}

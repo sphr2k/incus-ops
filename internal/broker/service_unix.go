@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -60,11 +61,22 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		}
 	}
 
+	var hub *brokercontrol.StatusHub
+	if cfg.ControlDir != "" {
+		hub = brokercontrol.NewStatusHub(service.session)
+		closeControl, err := service.startControl(ctx, cfg, hub)
+		if err != nil {
+			return err
+		}
+		defer closeControl()
+	}
+
 	ticker := time.NewTicker(policyPoll)
 	defer ticker.Stop()
 	var previous string
 	for ctx.Err() == nil {
 		err := service.reload()
+		service.publishControl(hub, err)
 		if errors.Is(err, errHighWater) {
 			return errHighWater
 		}
