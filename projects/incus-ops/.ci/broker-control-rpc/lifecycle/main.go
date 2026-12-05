@@ -5,7 +5,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/tls"
-	"fmt"
 	"io"
 	"log"
 	"net"

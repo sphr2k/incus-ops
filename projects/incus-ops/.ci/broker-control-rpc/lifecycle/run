@@ -8,7 +8,7 @@ address=172.29.197.1
 fixture=$(mktemp -d "$RUNNER_TEMP/rpc-lifecycle.XXXXXX")
 origin="https://$address"
 endpoint="$origin:8443"
-root_dir=$(git rev-parse --show-toplevel)
+root_dir=$PWD
 failure() {
   result=$?
   if ((result != 0)); then
