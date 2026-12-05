@@ -10,7 +10,7 @@ Validate the resource set before using it as a Git source.
 incus-ops reconcile validate --project monitoring resources/observability.yaml
 ```
 
-Set the reconciler's Git path to `examples/monitoring/resources` when using this layout. Keep the site-specific copies of `files`, certificates, passwords and endpoint configuration in private deployment storage. Only the files in `resources` use the incus-ops manifest format.
+Set the reconciler's Git path to `projects/incus-ops/examples/monitoring/resources` when using this layout. Keep the site-specific copies of `files`, certificates, passwords and endpoint configuration in private deployment storage. Only the files in `resources` use the incus-ops manifest format.
 
 ## Prepare the monitoring project
 

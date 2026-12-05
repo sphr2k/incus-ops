@@ -2,7 +2,7 @@
 
 ## 1. Hardware und Installationsentscheidung
 
-Debian mit Kairos und Incus direkt auf dem Host ist das Betriebsziel. Die ISO-Anleitung beschreibt den Build und die Anpassung mit privater Cloud-Config. Vor einer Installation vorhandene Daten sichern und den vorgesehenen Datenträger, den Netzwerkadapter und KVM für VM-Workloads prüfen. Auf dem installierten System mit einem Neustart prüfen, dass der persistente Mount für `/var/lib/incus` beim Start verfügbar ist. Erst danach produktive Instanzen anlegen. Storage Driver und Pool gehören zur privaten Host-Konfiguration. [Kairos-Installationsmedium](../../experiments/kairos/README.md) · [ADR-001](../adr/001-incusos.md)
+Debian mit Kairos und Incus direkt auf dem Host ist das Betriebsziel. Die ISO-Anleitung beschreibt den Build und die Anpassung mit privater Cloud-Config. Vor einer Installation vorhandene Daten sichern und den vorgesehenen Datenträger, den Netzwerkadapter und KVM für VM-Workloads prüfen. Auf dem installierten System mit einem Neustart prüfen, dass der persistente Mount für `/var/lib/incus` beim Start verfügbar ist. Erst danach produktive Instanzen anlegen. Storage Driver und Pool gehören zur privaten Host-Konfiguration. [Kairos-Installationsmedium](../../projects/kairos/README.md) · [ADR-001](../adr/001-incusos.md)
 
 Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß dessen Hardware- oder VM-Anforderungen installiert. Validierte Serverversionen, Kernel, Storage Driver und API-Extensions werden pro Plattform erfasst. OS-Wartung erfolgt getrennt vom Upgrade der Managementrollen. [IncusOS-Systemanforderungen](https://linuxcontainers.org/incus-os/docs/main/getting-started/requirements/)
 
@@ -112,7 +112,7 @@ Beide geprüften Incus-Server meldeten `container_disk_shift`, `disk_volume_subp
 
 ## 8. Monitoring and deferred access integrations
 
-[ADR-017](../adr/017-monitoring.md) selects VictoriaMetrics and Grafana. The [reference manifests and provisioning files](../../examples/monitoring/README.md) use the private native metrics endpoint with a metrics-only certificate, separate retained storage and a checked-in dashboard. Verify denial of management API access, measured overhead and physical host metric availability.
+[ADR-017](../adr/017-monitoring.md) selects VictoriaMetrics and Grafana. The [reference manifests and provisioning files](../../projects/incus-ops/examples/monitoring/README.md) use the private native metrics endpoint with a metrics-only certificate, separate retained storage and a checked-in dashboard. Verify denial of management API access, measured overhead and physical host metric availability.
 
 ### Incus-ops metrics
 

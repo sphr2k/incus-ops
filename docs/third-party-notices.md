@@ -1,12 +1,13 @@
 # Third-party notices and sources
 
-incus-ops is distributed under [Apache-2.0](../LICENSE). The [notices archive](../cmd/incus-ops/kodata/third-party-notices.tar.gz) accompanies the reusable OCI image at `/var/run/ko/third-party-notices.tar.gz`. Include it alongside any separately distributed executable. It contains the project license, upstream notices for Go modules, the generated ESO Doppler client and ExternalDNS Cloudflare adapter, and the Go toolchain, exact source links and the SPDX inventories already supplied with each platform of the pinned OCI base image.
+incus-ops is distributed under [Apache-2.0](../LICENSE). The [notices archive](../projects/incus-ops/cmd/incus-ops/kodata/third-party-notices.tar.gz) accompanies the reusable OCI image at `/var/run/ko/third-party-notices.tar.gz`. Include it alongside any separately distributed executable. It contains the project license, upstream notices for Go modules, the generated ESO Doppler client and ExternalDNS Cloudflare adapter, and the Go toolchain, exact source links and the SPDX inventories already supplied with each platform of the pinned OCI base image.
 
 The linked COSI Runtime and Sidero Labs modules use MPL-2.0. Their unmodified corresponding source is available from the exact module ZIP links in `manifest.json`. The base image records the Wolfi baselayout as MIT, the CA bundle as MPL-2.0 and MIT, and tzdata as CC-PDDC. The archive retains the vendor’s SPDX declarations and available source URLs for the base packages.
 
 Regenerate the archive after a linked dependency, Go toolchain or base image change. Build an unpushed OCI layout for both platforms with the pinned `ko` and extract `/ko-app/incus-ops` from each platform image. Pass those executables and their layout to the generator from the repo root.
 
 ```sh
+cd projects/incus-ops
 python3 scripts/generate-third-party-notices.py \
   --binary /path/to/incus-ops-linux-amd64 \
   --binary /path/to/incus-ops-linux-arm64 \

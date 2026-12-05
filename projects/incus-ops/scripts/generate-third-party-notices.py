@@ -254,7 +254,7 @@ def main():
         "platforms": collect_oci(args.oci_layout, binaries, archive),
     }
     archive["manifest.json"] = (json.dumps(inventory, sort_keys=True, indent=2) + "\n").encode()
-    archive["LICENSE"] = Path("LICENSE").read_bytes()
+    archive["LICENSE"] = Path("../../LICENSE").read_bytes()
     archive["README.txt"] = (
         "incus-ops is licensed under Apache-2.0. See LICENSE.\n"
         "go-modules, go-toolchain and generated-sources contain upstream notices.\n"
