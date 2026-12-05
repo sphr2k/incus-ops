@@ -44,7 +44,7 @@ func BrokerToken(ctx context.Context, ackDir string, request policy.DNSCredentia
 	if err != nil {
 		return "", ErrCredentialUnavailable
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", ErrCredentialUnavailable
 	}

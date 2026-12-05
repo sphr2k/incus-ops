@@ -420,11 +420,24 @@ Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Ima
 
 `incus-ops render` zeigt kanonische desired Manifeste; `plan` zeigt create/update/no-op/block/prune mit redacted Diff, niemals secret-bearing Felder oder komplette native GETs ausgeben. Später `import` native Instance/Volume in Manifest (nur lesend; Credentials/volatile/image/restore entfernen; explizite Adoption separat). Optionaler Compose-Importer als Übersetzer, keine Runtime-Abhängigkeit und kein eigener Stack-Kind im MVP. Verzeichnisse als Gruppierung, Source-Pfad explizit. Kustomize später nur ohne ausführbare Plugins.
 
-## Öffentlicher DNS-Hostname einer Instance
+## Öffentliche DNS-Hostnamen einer Instance
 
-Eine Instance aktiviert DNS über `spec.publicDNS.hostname` und `spec.publicDNS.providerRef`. Der Name ist ein kanonischer Hostname unter der Zone des referenzierten `DNSProvider` im selben Projekt. Reconciler und Broker dürfen keine Veröffentlichung deklarieren.
+`Instance.spec.dns` enthält die gewünschten Hostnamen. Jeder Eintrag referenziert einen `DNSProvider` im selben Projekt mit `providerRef.name`. Eine Instance kann mehrere Hostnamen und Provider verwenden. Reconciler und Broker dürfen keine Veröffentlichung deklarieren.
 
-Ein `DNSProvider` mit `spec.type: cloudflare` deklariert in `spec.cloudflare` die Felder `zoneID`, `zone`, `target`, `owner` und `tokenRef`. Der Target-Typ bestimmt A, AAAA oder CNAME. Cloudflare liefert die Records als DNS-only. Routing und TLS liegen beim Ingress.
+```text
+spec:
+  dns:
+    - hostname: "web.apps.example.net"
+      providerRef:
+        name: "edge"
+    - hostname: "charts.apps.example.net"
+      providerRef:
+        name: "edge"
+```
+
+Der Provider deklariert mit `spec.allowedDomains` eine nichtleere Liste erlaubter Domains. Jede Domain erlaubt ihren eigenen Namen und Subdomains an einer Labelgrenze. Alle erlaubten Domains liegen innerhalb der autoritativen Zone. Für `spec.type: cloudflare` enthält `spec.cloudflare` die Felder `zoneID`, `zone`, `target`, `owner` und `tokenRef`.
+
+Der Target-Typ bestimmt A, AAAA oder CNAME. Pro Zone und Hostname können A und AAAA gleichzeitig existieren. Doppelte Ansprüche auf einen Record-Typ sowie ein CNAME neben einem Adress-Record werden bei der Validierung abgelehnt. Cloudflare liefert die Records als DNS-only. Routing und TLS liegen beim Ingress.
 
 `tokenRef: {name: cf-dns, key: token}` wählt den einzelnen Output eines `DNSAuth`-Secrets. Sein SecretProvider muss im Broker freigegeben sein. Der Token braucht Zone Read und DNS Write für diese Zone. Der Reconciler erhält ihn über die bestätigte Broker-Policy und einen Unix-Socket auf dem bestehenden ACK-Volume.
 

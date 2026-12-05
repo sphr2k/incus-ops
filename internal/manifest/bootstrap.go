@@ -73,7 +73,7 @@ func (set Set) validateManagementRoles(images map[MetadataKey]ImageSpec) error {
 		return errors.New("management credentials require project-local storage volumes")
 	}
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
-		if role.Spec.PublicDNS != nil {
+		if len(role.Spec.DNS) != 0 {
 			return errors.New("management roles cannot opt into public DNS")
 		}
 

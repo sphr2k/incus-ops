@@ -2,16 +2,18 @@ package manifest
 
 import (
 	"errors"
-	"github.com/sphr2k/incus-ops/internal/policy"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// PublicDNS explicitly publishes one instance hostname through a separate DNS writer.
-type PublicDNS struct {
-	Hostname    string `json:"hostname"`
-	ProviderRef string `json:"providerRef"`
+// DNSPublication publishes one hostname through a provider in the same project.
+type DNSPublication struct {
+	Hostname    string         `json:"hostname"`
+	ProviderRef NamedReference `json:"providerRef"`
 }
 
 // ValidDNSName accepts canonical ASCII DNS names without wildcards or a trailing dot.
@@ -30,11 +32,17 @@ func ValidDNSName(name string) bool {
 	return true
 }
 
+// DNSNameWithin matches a domain and its subdomains on a DNS label boundary.
+func DNSNameWithin(name, domain string) bool {
+	return name == domain || strings.HasSuffix(name, "."+domain)
+}
+
 type DNSProvider = Object[DNSProviderSpec]
 
 type DNSProviderSpec struct {
-	Type       string             `json:"type"`
-	Cloudflare *CloudflareDNSSpec `json:"cloudflare,omitempty"`
+	Type           string             `json:"type"`
+	AllowedDomains []string           `json:"allowedDomains"`
+	Cloudflare     *CloudflareDNSSpec `json:"cloudflare,omitempty"`
 }
 
 type CloudflareDNSSpec struct {
@@ -53,6 +61,16 @@ func (spec DNSProviderSpec) normalize() error {
 		!ValidDNSName(cf.Zone) || !validName(cf.Owner) || !cf.TokenRef.valid() {
 		return errors.New("invalid Cloudflare DNS provider scope or token reference")
 	}
+	if len(spec.AllowedDomains) == 0 {
+		return errors.New("DNSProvider requires at least one allowed domain")
+	}
+	slices.Sort(spec.AllowedDomains)
+	for index, domain := range spec.AllowedDomains {
+		if !ValidDNSName(domain) || !DNSNameWithin(domain, cf.Zone) ||
+			(index > 0 && spec.AllowedDomains[index-1] == domain) {
+			return errors.New("DNSProvider allowed domains must be unique canonical names in its zone")
+		}
+	}
 	if ip, err := netip.ParseAddr(cf.Target); err == nil {
 		if ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
 			return errors.New("DNS target must be an unscoped public ingress IP or hostname")
@@ -63,11 +81,11 @@ func (spec DNSProviderSpec) normalize() error {
 	return nil
 }
 
-func (set Set) validatePublicDNS() error {
-	providers := make(map[MetadataKey]*CloudflareDNSSpec, len(set.DNSProviders))
+func (set Set) validateDNS() error {
+	providers := make(map[MetadataKey]DNSProviderSpec, len(set.DNSProviders))
 	for _, item := range set.DNSProviders {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
-		if providers[key] != nil || ManagementName(key.Name) {
+		if _, exists := providers[key]; exists || ManagementName(key.Name) {
 			return errors.New("duplicate or reserved DNSProvider identity")
 		}
 		cf := item.Spec.Cloudflare
@@ -84,22 +102,47 @@ func (set Set) validatePublicDNS() error {
 		if !found {
 			return errors.New("DNSProvider token must select a same-project DNSAuth output from a broker provider")
 		}
-		providers[key] = cf
+		providers[key] = item.Spec
 	}
-	seen := make(map[string]bool)
+	type recordName struct{ zone, host string }
+	seen := make(map[recordName]map[string]bool)
 	for _, item := range set.Instances {
-		if spec := item.Spec.PublicDNS; spec != nil {
-			provider := providers[MetadataKey{item.Metadata.Project, spec.ProviderRef}]
-			if provider == nil || ManagementName(item.Metadata.Name) {
-				return errors.New("public DNS requires a same-project DNSProvider and a workload instance")
+		for _, request := range item.Spec.DNS {
+			provider, exists := providers[MetadataKey{item.Metadata.Project, request.ProviderRef.Name}]
+			if !exists || ManagementName(item.Metadata.Name) {
+				return errors.New("DNS publication requires a same-project DNSProvider and a workload instance")
 			}
-			if seen[spec.Hostname] || spec.Hostname == provider.Target || !strings.HasSuffix(spec.Hostname, "."+provider.Zone) {
-				return errors.New("duplicate, out-of-zone or self-targeting public DNS hostname")
+			cf := provider.Cloudflare
+			if request.Hostname == cf.Target || !DNSNameWithin(request.Hostname, cf.Zone) ||
+				!slices.ContainsFunc(provider.AllowedDomains, func(domain string) bool {
+					return DNSNameWithin(request.Hostname, domain)
+				}) {
+				return errors.New("DNS hostname is out of scope or points to itself")
 			}
-			seen[spec.Hostname] = true
+			key := recordName{cf.ZoneID, request.Hostname}
+			kind := dnsTargetType(cf.Target)
+			if seen[key][kind] || seen[key]["CNAME"] || (kind == "CNAME" && len(seen[key]) > 0) {
+				return errors.New("DNS hostname has duplicate or conflicting record types in its zone")
+			}
+			if seen[key] == nil {
+				seen[key] = make(map[string]bool)
+			}
+			seen[key][kind] = true
 		}
 	}
 	return nil
+}
+
+func dnsTargetType(target string) string {
+	address, err := netip.ParseAddr(target)
+	switch {
+	case err != nil:
+		return "CNAME"
+	case address.Is4():
+		return "A"
+	default:
+		return "AAAA"
+	}
 }
 
 // DNSGrants compiles broker-owned token projections from a validated snapshot.
@@ -107,7 +150,7 @@ func (set Set) DNSGrants(project string) (map[string]policy.DNSGrant, error) {
 	if len(set.DNSProviders) == 0 {
 		return nil, nil
 	}
-	if err := set.validatePublicDNS(); err != nil {
+	if err := set.validateDNS(); err != nil {
 		return nil, err
 	}
 	providers, protected, err := set.providerReferences()

@@ -7,6 +7,7 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/resource"
 
+	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -81,13 +82,16 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	}
 	g.dnsPlans = make(map[string]dnsPlan, len(set.DNSProviders))
 	for _, provider := range set.DNSProviders {
-		g.dnsPlans[provider.Metadata.Name] = dnsPlan{config: *provider.Spec.Cloudflare}
+		g.dnsPlans[provider.Metadata.Name] = dnsPlan{config: provider.Spec}
 	}
 	for _, instance := range set.Instances {
-		if request := instance.Spec.PublicDNS; request != nil {
-			plan := g.dnsPlans[request.ProviderRef]
-			plan.desired.Instances = append(plan.desired.Instances, instance)
-			g.dnsPlans[request.ProviderRef] = plan
+		for _, request := range instance.Spec.DNS {
+			name := request.ProviderRef.Name
+			plan := g.dnsPlans[name]
+			plan.publications = append(plan.publications, instancedns.Publication{
+				Hostname: request.Hostname, Project: instance.Metadata.Project, Instance: instance.Metadata.Name,
+			})
+			g.dnsPlans[name] = plan
 		}
 	}
 	images, err := set.ValidateImageReferences()

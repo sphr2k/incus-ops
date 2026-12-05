@@ -10,15 +10,22 @@ import (
 )
 
 type memoryRecords struct {
-	records map[string]Record
-	writes  int
+	records  map[string]Record
+	siblings []Record
+	writes   int
 }
 
 func (m *memoryRecords) List(_ context.Context, name string) ([]Record, error) {
+	var records []Record
 	if record, ok := m.records[name]; ok {
-		return []Record{record}, nil
+		records = append(records, record)
 	}
-	return nil, nil
+	for _, record := range m.siblings {
+		if record.Name == name {
+			records = append(records, record)
+		}
+	}
+	return records, nil
 }
 
 func (m *memoryRecords) Create(_ context.Context, record Record) error {
@@ -36,18 +43,17 @@ func (m *memoryRecords) Update(_ context.Context, id string, record Record) erro
 }
 
 func TestReconcileInstanceDNS(t *testing.T) {
-	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab"}
+	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab", AllowedDomains: []string{"example.net"}}
 	api := &memoryRecords{records: map[string]Record{}}
-	set := manifest.Set{Instances: []manifest.Instance{
+	publications := []Publication{
 		testInstance("web", "web.example.net"),
 		testInstance("grafana", "grafana.example.net"),
-		testInstance("private", ""),
-	}}
-	if changes, err := Sync(t.Context(), cfg, set, api, false); err != nil || len(changes) != 2 || api.writes != 0 {
+	}
+	if changes, err := Sync(t.Context(), cfg, publications, api, false); err != nil || len(changes) != 2 || api.writes != 0 {
 		t.Fatalf("plan did not stay read-only: changes=%v writes=%d error=%v", changes, api.writes, err)
 	}
 	for i := 0; i < 2; i++ {
-		changes, err := Sync(t.Context(), cfg, set, api, true)
+		changes, err := Sync(t.Context(), cfg, publications, api, true)
 		if err != nil || len(changes) != 2 || api.writes != 2 {
 			t.Fatalf("apply %d: changes=%v writes=%d error=%v", i, changes, api.writes, err)
 		}
@@ -58,9 +64,9 @@ func TestReconcileInstanceDNS(t *testing.T) {
 		}
 	}
 	web := api.records["web.example.net"]
-	set.Instances[0].Spec.PublicDNS = nil
+	publications = publications[1:]
 	cfg.Target = "edge.example.org"
-	if _, err := Sync(t.Context(), cfg, set, api, true); err != nil ||
+	if _, err := Sync(t.Context(), cfg, publications, api, true); err != nil ||
 		api.records["web.example.net"] != web || api.records["grafana.example.net"].Content != cfg.Target ||
 		api.records["grafana.example.net"].Type != "CNAME" {
 		t.Fatalf("desired update or opt-out retention failed: %v", err)
@@ -68,12 +74,12 @@ func TestReconcileInstanceDNS(t *testing.T) {
 }
 
 func TestConflictAndOutsideZonePreventAllWrites(t *testing.T) {
-	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab"}
+	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab", AllowedDomains: []string{"example.net"}}
 	foreign := Record{ID: "external", Name: "z.example.net", Type: "A", Content: "203.0.113.9"}
 	api := &memoryRecords{records: map[string]Record{foreign.Name: foreign}}
 	for _, host := range []string{"z.example.net", "z.notexample.net", "a.example.net"} {
-		set := manifest.Set{Instances: []manifest.Instance{testInstance("first", "a.example.net"), testInstance("second", host)}}
-		if _, err := Sync(t.Context(), cfg, set, api, true); err == nil || api.writes != 0 || api.records[foreign.Name] != foreign {
+		publications := []Publication{testInstance("first", "a.example.net"), testInstance("second", host)}
+		if _, err := Sync(t.Context(), cfg, publications, api, true); err == nil || api.writes != 0 || api.records[foreign.Name] != foreign {
 			t.Fatalf("invalid batch wrote records for %q: %v", host, err)
 		}
 	}
@@ -85,8 +91,10 @@ kind: Instance
 metadata:
   name: web
 spec:
-  publicDNS:
-    hostname: "%s"
+  dns:
+    - hostname: "%s"
+      providerRef:
+        name: "unresolved"
   incus:
     type: container
 `
@@ -100,10 +108,23 @@ spec:
 	}
 }
 
-func testInstance(name, host string) manifest.Instance {
-	item := manifest.Instance{Metadata: manifest.Metadata{Name: name, Project: "homelab"}}
-	if host != "" {
-		item.Spec.PublicDNS = &manifest.PublicDNS{Hostname: host}
+func testInstance(name, host string) Publication {
+	return Publication{Instance: name, Hostname: host, Project: "homelab"}
+}
+
+func TestDNSAddressFamiliesCanCoexist(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab", AllowedDomains: []string{"example.net"}}
+	host := "web.example.net"
+	sibling := Record{ID: "existing", Name: host, Type: "AAAA", Content: "2001:db8::8"}
+	api := &memoryRecords{records: map[string]Record{}, siblings: []Record{sibling}}
+	publications := []Publication{testInstance("web", host)}
+	for range 2 {
+		if _, err := Sync(t.Context(), cfg, publications, api, true); err != nil || api.writes != 1 {
+			t.Fatalf("dual-stack reconcile: writes=%d error=%v", api.writes, err)
+		}
 	}
-	return item
+	cfg.Target = "alias.example.org"
+	if _, err := Sync(t.Context(), cfg, publications, api, true); err == nil || api.writes != 1 {
+		t.Fatalf("unsafe CNAME replacement: writes=%d error=%v", api.writes, err)
+	}
 }

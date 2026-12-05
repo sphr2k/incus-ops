@@ -133,7 +133,7 @@ type SecretFileRef struct {
 }
 
 type InstanceSpec struct {
-	PublicDNS      *PublicDNS                 `json:"publicDNS,omitempty"`
+	DNS            []DNSPublication           `json:"dns,omitempty"`
 	PowerState     string                     `json:"powerState"`
 	RootLifecycle  string                     `json:"rootLifecycle"`
 	UpdatePolicy   string                     `json:"updatePolicy"`

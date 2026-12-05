@@ -24,8 +24,8 @@ import (
 const dnsStatusType = "DNSStatuses.incus-ops.io"
 
 type dnsPlan struct {
-	config  manifest.CloudflareDNSSpec
-	desired manifest.Set
+	config       manifest.DNSProviderSpec
+	publications []instancedns.Publication
 }
 type dnsStatus struct{ Revision, Reason string }
 
@@ -106,7 +106,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 		reason := "dns_waiting_for_source"
 		if active.Fresh && !active.graph.managementPending() {
 			reason = "dns_waiting_for_broker"
-			if len(plan.desired.Instances) == 0 {
+			if len(plan.publications) == 0 {
 				reason = "dns_idle"
 			} else if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
 				ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
@@ -121,7 +121,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan dnsPlan, prepared journal.PolicyPublication) string {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	cfg := plan.config
+	cfg := plan.config.Cloudflare
 	token, err := instancedns.BrokerToken(ctx, c.volumes.incoming.Name(), policy.DNSCredentialRequest{
 		Revision: prepared.Revision, Provider: name, ZoneID: cfg.ZoneID,
 	})
@@ -141,7 +141,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 			return write()
 		})
 	}}
-	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner}, plan.desired, guarded, true)
+	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner, AllowedDomains: plan.config.AllowedDomains}, plan.publications, guarded, true)
 	if err != nil {
 		return "dns_reconcile_blocked"
 	}

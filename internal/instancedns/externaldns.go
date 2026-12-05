@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/external-dns/source/annotations"
 )
 
-var errCloudflare = errors.New("Cloudflare DNS operation failed")
+var errCloudflare = errors.New("cloudflare DNS operation failed")
 
 type ExternalDNS struct {
 	client   *cloudflare.Client
@@ -50,7 +50,7 @@ func (c *ExternalDNS) List(ctx context.Context, name string) ([]Record, error) {
 		Name:    cloudflare.F(dns.RecordListParamsName{Exact: cloudflare.F(name)}),
 		PerPage: cloudflare.F(5.0),
 	})
-	if err != nil || page == nil {
+	if err != nil || page == nil || len(page.Result) >= 5 {
 		return nil, errCloudflare
 	}
 	records := make([]Record, 0, len(page.Result))

@@ -16,6 +16,11 @@ import (
 
 type Config struct {
 	Zone, Target, Owner string
+	AllowedDomains      []string
+}
+
+type Publication struct {
+	Hostname, Project, Instance string
 }
 
 type Record struct {
@@ -47,9 +52,14 @@ type planned struct {
 
 var ownerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-func (cfg Config) records(set manifest.Set) ([]Record, error) {
-	if !manifest.ValidDNSName(cfg.Zone) || !ownerName.MatchString(cfg.Owner) {
-		return nil, errors.New("expected a canonical Cloudflare zone and a stable DNS owner name")
+func (cfg Config) records(publications []Publication) ([]Record, error) {
+	if !manifest.ValidDNSName(cfg.Zone) || !ownerName.MatchString(cfg.Owner) || len(cfg.AllowedDomains) == 0 {
+		return nil, errors.New("expected a canonical Cloudflare zone, allowed domains and a stable DNS owner")
+	}
+	for _, domain := range cfg.AllowedDomains {
+		if !manifest.ValidDNSName(domain) || !manifest.DNSNameWithin(domain, cfg.Zone) {
+			return nil, errors.New("allowed DNS domain is outside the configured zone")
+		}
 	}
 	target, kind := cfg.Target, "CNAME"
 	if ip, err := netip.ParseAddr(target); err == nil {
@@ -66,17 +76,17 @@ func (cfg Config) records(set manifest.Set) ([]Record, error) {
 
 	seen := make(map[string]bool)
 	var desired []Record
-	for _, instance := range set.Instances {
-		if instance.Spec.PublicDNS == nil {
-			continue
-		}
-		host := instance.Spec.PublicDNS.Hostname
-		if !strings.HasSuffix(host, "."+cfg.Zone) || host == target || seen[host] {
+	for _, publication := range publications {
+		host := publication.Hostname
+		if !manifest.ValidDNSName(host) || host == target || seen[host] ||
+			!slices.ContainsFunc(cfg.AllowedDomains, func(domain string) bool {
+				return manifest.DNSNameWithin(host, domain)
+			}) {
 			return nil, fmt.Errorf("invalid or duplicate public DNS hostname %q for the configured zone", host)
 		}
 		seen[host] = true
 		desired = append(desired, Record{Type: kind, Name: host, Content: target, TTL: 1,
-			Comment: fmt.Sprintf("incus-ops:%x", sha256.Sum256([]byte(cfg.Owner+"/"+instance.Metadata.Project+"/"+instance.Metadata.Name)))})
+			Comment: fmt.Sprintf("incus-ops:%x", sha256.Sum256([]byte(cfg.Owner+"/"+publication.Project+"/"+publication.Instance)))})
 	}
 	slices.SortFunc(desired, func(a, b Record) int { return strings.Compare(a.Name, b.Name) })
 	return desired, nil
@@ -84,8 +94,8 @@ func (cfg Config) records(set manifest.Set) ([]Record, error) {
 
 // Sync plans the whole batch before writing. Retain records when instances opt
 // out. Apply requires a single DNS writer for the configured owner and names.
-func Sync(ctx context.Context, cfg Config, set manifest.Set, api Records, apply bool) ([]Change, error) {
-	desired, err := cfg.records(set)
+func Sync(ctx context.Context, cfg Config, publications []Publication, api Records, apply bool) ([]Change, error) {
+	desired, err := cfg.records(publications)
 	if err != nil {
 		return nil, err
 	}
@@ -97,20 +107,17 @@ func Sync(ctx context.Context, cfg Config, set manifest.Set, api Records, apply 
 			return nil, err
 		}
 		step := planned{change: Change{Action: "create", Name: record.Name}, after: record}
-		switch len(before) {
-		case 0:
-		case 1:
+		before, err = competingRecords(record, before)
+		if err != nil {
+			return nil, err
+		}
+		if len(before) == 1 {
 			step.before = before[0]
-			if step.before.ID == "" || step.before.Name != record.Name || step.before.Comment != record.Comment {
-				return nil, fmt.Errorf("public DNS record %q is already owned externally", record.Name)
-			}
 			step.change.Action = "update"
 			step.after.ID = step.before.ID
 			if step.before == step.after {
 				step.change.Action = "unchanged"
 			}
-		default:
-			return nil, fmt.Errorf("public DNS record %q has conflicting entries", record.Name)
 		}
 		plan = append(plan, step)
 		changes = append(changes, step.change)
@@ -123,6 +130,10 @@ func Sync(ctx context.Context, cfg Config, set manifest.Set, api Records, apply 
 			continue
 		}
 		live, err := api.List(ctx, step.after.Name)
+		if err != nil {
+			return nil, err
+		}
+		live, err = competingRecords(step.after, live)
 		if err != nil {
 			return nil, err
 		}
@@ -140,4 +151,23 @@ func Sync(ctx context.Context, cfg Config, set manifest.Set, api Records, apply 
 		}
 	}
 	return changes, nil
+}
+
+// The other address family can coexist at this name. A CNAME claims the whole
+// hostname, so type replacement requires a single record owned by this writer.
+func competingRecords(desired Record, live []Record) ([]Record, error) {
+	var matching []Record
+	for _, record := range live {
+		if record.ID == "" || record.Name != desired.Name {
+			return nil, fmt.Errorf("invalid Cloudflare inventory for %q", desired.Name)
+		}
+		if (record.Type == "A" && desired.Type == "AAAA") || (record.Type == "AAAA" && desired.Type == "A") {
+			continue
+		}
+		if len(matching) > 0 || record.Comment != desired.Comment {
+			return nil, fmt.Errorf("public DNS record %q has conflicting or externally owned entries", desired.Name)
+		}
+		matching = append(matching, record)
+	}
+	return matching, nil
 }
