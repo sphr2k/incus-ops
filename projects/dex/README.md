@@ -10,7 +10,9 @@ projects/dex/build.sh -t incus-ops-dex:local
 projects/dex/smoke.sh incus-ops-dex:local
 ```
 
-Dex CI tests the patch and builds and smoke-tests OCI images on native amd64 and arm64 runners. Both builds smoke-test the exported OCI archive that is used for publication. A passing main-branch run publishes the OCI image index at `ghcr.io/sphr2k/incus-ops/dex:<commit>`. Use its index digest when choosing the image for a deployment. Ensure your Incus image importer can read the package.
+The SQLite refresh patch reads the stored connector data before entering the token rotation transaction. Dex uses a single SQLite connection. The regression test exercises a refresh against SQLite itself.
+
+Dex CI tests the patches and builds and smoke-tests OCI images on native amd64 and arm64 runners. Both builds smoke-test the exported OCI archive that is used for publication. A passing main-branch run publishes the OCI image index at `ghcr.io/sphr2k/incus-ops/dex:<commit>`. Use its index digest when choosing the image for a deployment. Ensure your Incus image importer can read the package.
 
 ## Configure a deployment
 

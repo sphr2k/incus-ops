@@ -12,14 +12,17 @@ git -C "$build_dir" checkout -q --detach FETCH_HEAD
 test "$(git -C "$build_dir" rev-parse HEAD)" = "$revision"
 git -C "$build_dir" apply --whitespace=error "$project_dir/incus-access-token.patch"
 
+git -C "$build_dir" apply --whitespace=error "$project_dir/sqlite-refresh.patch"
+
 if [ "${1:-}" = "--test" ]; then
   cd "$build_dir"
-  go test ./server ./server/tokens -run 'TestOAuth2(Code|Device)Flow|TestAccessTokenHash'
+  CGO_ENABLED=1 go test -timeout 2m ./server ./server/tokens \
+    -run 'TestOAuth2(Code|Device)Flow|TestAccessTokenHash|TestRefreshTokenFlow'
 elif [ "${1:-}" = "--oci-archive" ]; then
   output=${2:?OCI archive path required}
   image=${3:?OCI archive image tag required}
-  docker buildx build --tag "$image" --provenance=false --build-arg "VERSION=$version-incus.1" \
+  docker buildx build --tag "$image" --provenance=false --build-arg "VERSION=$version-incus.2" \
     --output "type=oci,dest=$output" "$build_dir"
 else
-  docker build --build-arg "VERSION=$version-incus.1" "$@" "$build_dir"
+  docker build --build-arg "VERSION=$version-incus.2" "$@" "$build_dir"
 fi
