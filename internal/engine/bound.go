@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -24,6 +25,7 @@ type boundLauncher struct {
 	native  *incusapi.Writer
 	volumes *reconcile.LaunchVolumes
 	ack     *os.Root
+	rpc     *brokercontrol.Client
 	control *os.Root
 	epoch   uuid.UUID
 	options reconcile.Options
@@ -96,7 +98,7 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	if err != nil || snapshot.Revision != prepared.Revision {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
-	ack, err := policy.ReadAck(q.launch.ack)
+	ack, err := readBrokerAck(ctx, q.launch.rpc, q.launch.ack, prepared.Revision)
 	if err != nil {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
@@ -145,7 +147,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		if err != nil || snapshot.Revision != prepared.Revision {
 			return errBinding
 		}
-		ack, err := policy.ReadAck(q.launch.ack)
+		ack, err := readBrokerAck(ctx, q.launch.rpc, q.launch.ack, prepared.Revision)
 		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 			return errBinding
 		}
