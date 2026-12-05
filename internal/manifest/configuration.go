@@ -124,9 +124,13 @@ func (set Set) InstanceGrants() (map[Identity]SecretBinding, error) {
 	}
 
 	grants := make(map[Identity]SecretBinding)
+	var brokerProviders []string
+	if set.Management != nil {
+		brokerProviders = set.Management.Spec.BrokerProviders
+	}
 	for _, item := range set.Instances {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
-		grant, err := resolveInstanceGrant(item, files, secrets, providers, protected)
+		grant, err := resolveInstanceGrant(item, files, secrets, providers, protected, brokerProviders)
 		if err != nil {
 			return nil, err
 		}
@@ -150,6 +154,7 @@ type MetadataKey struct{ Project, Name string }
 func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map[MetadataKey]SecretSpec,
 	providers map[MetadataKey]SecretProviderSpec,
 	protected map[providerKey]bool,
+	brokerProviders []string,
 ) (SecretBindingSpec, error) {
 	grant := SecretBindingSpec{
 		InstanceRef: Reference{Kind: InstanceKind, Name: item.Metadata.Name, Project: item.Metadata.Project},
@@ -169,6 +174,9 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 		}
 		if outputUsesProtected(MetadataKey{item.Metadata.Project, secret.Provider}, secret, output, protected) {
 			return "", errors.New("workloads cannot select a protected management credential")
+		}
+		if len(brokerProviders) != 0 && !slices.Contains(brokerProviders, secret.Provider) {
+			return "", errors.New("workload Secret provider must be listed by the ManagementDeployment")
 		}
 		provider := providers[MetadataKey{item.Metadata.Project, secret.Provider}]
 		if provider.Type == "" && output.Key != "" {

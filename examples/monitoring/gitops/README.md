@@ -5,7 +5,7 @@ Dieses Beispiel zeigt die GitOps-Quelle für ein Incus-Projekt. Der veröffentli
 - [project.yaml](project.yaml) deklariert das verwaltete Projekt und seine Incus-Features.
 - [storage.yaml](storage.yaml) deklariert den Pool und das persistente Daten-Volume.
 - [providers.yaml](providers.yaml) trennt die Credentials für Reconciler und Broker. Der Doppler-Provider referenziert den für ihn freigegebenen Service Token aus dem geschützten localFile-Volume.
-- [management.yaml](management.yaml) deklariert den Release und seine Credential-Referenzen. Der Digest ist ein Beispielwert für die Validierung und muss im privaten Deployment durch den verifizierten Release-Digest ersetzt werden.
+- [management.yaml](management.yaml) deklariert den Release und referenziert Pool, Broker-Provider und Credentials. Der Digest ist ein Beispielwert für die Validierung und muss im privaten Deployment durch den verifizierten Release-Digest ersetzt werden.
 - [victoriametrics.yaml](victoriametrics.yaml) enthält das gepinnte Image, die Scrape-Datei, das TLS-Secret sowie die Instanz und ihre Mounts.
 
 ```sh
@@ -14,4 +14,4 @@ incus-ops reconcile validate examples/monitoring/gitops/*.yaml
 
 Der Reconciler stellt die Scrape-Datei schreibgeschützt bereit. Init liefert die drei gewählten TLS-Ausgaben im privaten RAM-Dateisystem aus. Der Incus-Scrape braucht ein Zertifikat mit nativer Metrics-Rolle und einem auf dem Testsystem gültigen Servernamen. Die Beispiel-Hostnamen und das Profil werden im privaten Deployment an dessen Netz angepasst. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
-Die Manifestvalidierung umfasst die vollständige Quelle. Der Bootstrap-CLI kann den verifizierten Stand prüfen und den deklarierten Project-/Pool-Unterbau vorbereiten. Automatisches Starten und Übergeben des Management-Deployments sowie der private OCI- und QCOW2-Import stehen zur Umsetzung aus. [Bootstrap-Vertrag](../../../docs/architecture/OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
+Die Manifestvalidierung umfasst die vollständige Quelle. `incus-ops bootstrap` prüft den verifizierten Snapshot und die erforderlichen Referenzen. Das Einlesen der konfigurierten Doppler-Quellen, die Anwendung der Bootstrap-Ressourcen, der Start und die Übergabe der Managementrollen stehen zur Umsetzung aus. [Bootstrap-Vertrag](../../../docs/architecture/OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)

@@ -10,11 +10,26 @@ Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß desse
 
 ### Zielvertrag für lokalen Bootstrap und Übergabe
 
-`incus-ops bootstrap` läuft einmal lokal gegen eine installierte Incus-API mit vorab bestätigtem Serververtrauen. Aus einem verifizierten Snapshot derselben GitOps-Quelle, die der Reconciler danach liest, bestimmt es das eine verwaltete Projekt, die deklarierten Pools und das Management-Deployment. Letzteres referenziert den gepinnten Release von Reconciler und Broker sowie die dafür nötigen Ressourcen und Credentials. Bootstrap prüft Features, Ownership, erlaubte Übernahme und Storage-Abhängigkeiten vor nativen Änderungen.
+`incus-ops bootstrap` läuft einmal lokal gegen eine installierte Incus-API mit vorab bestätigtem Serververtrauen. Der Sollzustand stammt aus demselben verifizierten Git-Snapshot, den der Reconciler danach liest. Bootstrap und Reconciler verwenden dieselben Ownership- und Übernahmeregeln.
 
-Der erste private Git-Abruf und der API-Zugang verwenden geschützte lokale Dateien. Bootstrap legt die dauerhaften Credential-Referenzen in den dafür vorgesehenen geschützten Volumes an und startet die Managementrollen. Die übernommene Revision und die Bereitschaft des Reconcilers und Brokers werden vor der Writer-Übergabe bestätigt. Ein dauerhafter Checkpoint erlaubt die Fortsetzung nach einem Abbruch. Ein Retry darf keine fremden vorhandenen Ressourcen übernehmen oder einen zweiten Writer starten.
+#### Pflichtmanifeste
 
-Für Doppler kann der lokale Bootstrap mit einer durch `doppler login` authentifizierten CLI genau einen als Secret hinterlegten Service Token aus Projekt, Config und Key abrufen. Er überträgt den Wert ohne Ausgabe in den geschützten `localFile`-Eintrag. Die menschliche CLI-Session bleibt lokal. Nach der Übergabe verwendet der Broker nur den Service Token. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe.
+| Ressource | Voraussetzung |
+|---|---|
+| `Project` | Genau ein verwaltetes Projekt mit nativen Features und Restrictions |
+| `ManagementDeployment` | Genau ein Deployment mit gepinntem Release, `storagePool`, `brokerProviders` und Credential-Referenzen für die beiden Rollen |
+| `StoragePool` | Der in `ManagementDeployment.spec.storagePool` referenzierte Pool ist im selben Snapshot deklariert |
+| `SecretProvider` und `Secret` | Alle Referenzen aus `spec.brokerProviders` und `spec.credentials` lösen im selben Projekt auf. Ein Doppler-Provider zieht den referenzierten Token und dessen `localFile`-Provider als weitere Abhängigkeiten nach. |
+
+Bootstrap bestimmt die Installationsmenge über diese Referenzen. Weitere Pools, Volumes, Images und Workloads dürfen im selben Snapshot stehen und werden nach der Übergabe vom Reconciler angewandt. Die Verzeichnisstruktur dient der Organisation der Dateien.
+
+#### Lokale Credential-Quellen
+
+Der erste private Git-Abruf, die eigene Incus-Identität des Reconcilers und die Runtime-Tokens der benannten Broker-Provider haben lokale, explizite Credential-Quellen. Ein Doppler-Selektor enthält Projekt, Config und Key. Diese Selektoren stehen in der lokalen Bootstrap-Konfiguration und sind unabhängig von der Ziel-Config, die ein `SecretProvider` im GitOps-Repo für den späteren Broker-Abruf deklariert. Für authentifiziertes Git gehört auch die dauerhafte Git-Token-Referenz in die `ManagementDeployment`-Ressource. Das gepinnte Incus-Serverzertifikat ist ein eigener lokaler Vertrauensanker.
+
+Bootstrap verwendet die lokale, mit `doppler login` authentifizierte CLI für die ausdrücklich ausgewählten Schlüssel. Den Git-Zugang braucht es vor dem ersten Abruf. Danach überträgt es die Werte ohne Ausgabe in die vorgesehenen geschützten `localFile`-Einträge und prüft die Zugänge der Rollen. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe. Die menschliche CLI-Session bleibt lokal.
+
+Bootstrap bestätigt die übernommene Revision und die Bereitschaft beider Rollen vor der Writer-Übergabe. Ein dauerhafter Checkpoint erlaubt die Fortsetzung nach einem Abbruch. Ein Retry darf keine fremden vorhandenen Ressourcen übernehmen oder einen zweiten Writer starten.
 
 Nach der Übergabe verwaltet genau ein Reconciler das deklarierte Projekt, seine serverweiten Pools, das Management-Deployment und dessen Workloads. Seine dedizierte Identität hat die dazu nötigen nativen Projekt- und Serverrechte. Broker und Workloads erhalten keinerlei Incus-Admin-Zugang. Auch beim Austausch des Reconcilers bleibt über Checkpoint und Übergabe genau ein Writer aktiv. Rootdisks und Retain-Volumes bleiben bei einer Unterbrechung erhalten. IncusOS verwendet ausschließlich unterstützte native APIs für Storage und Dateiübergabe. [ADR-012](../adr/012-bootstrap-auth.md) · [Implementierung und Abnahme in #75](https://github.com/sphr2k/incus-ops/issues/75)
 

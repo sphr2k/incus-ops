@@ -99,6 +99,15 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 			secret := secrets[MetadataKey{project, ref.Name}]
 			managementVolumes[providers[MetadataKey{project, secret.Provider}].LocalFile.Volume] = true
 		}
+		for _, alias := range set.Management.Spec.BrokerProviders {
+			provider, exists := providers[MetadataKey{project, alias}]
+			if !exists {
+				return nil, nil, errors.New("management broker provider must be declared in the same project")
+			}
+			if provider.LocalFile != nil && managementVolumes[provider.LocalFile.Volume] {
+				return nil, nil, errors.New("a broker provider cannot access a reconciler credential volume")
+			}
+		}
 		for key, provider := range providers {
 			if key.Project != project {
 				continue

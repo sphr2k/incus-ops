@@ -22,6 +22,9 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	if err != nil || set.Count() != 13 {
 		t.Fatalf("VictoriaMetrics example does not validate: %v", err)
 	}
+	if err := set.ValidateBootstrap(true); err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := EncodeSnapshot(set)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +51,55 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	if len(grant.Env) != 0 || len(grant.Files) != 3 || len(grant.Outputs) != 3 ||
 		restored.Project == nil || restored.Management == nil || len(restored.Images) != 1 {
 		t.Fatalf("expected three file-only outputs, got %+v", grant)
+	}
+}
+
+func TestBootstrapRequiresManagedRootsAndGitCredential(t *testing.T) {
+	var inputs []io.Reader
+	for _, file := range []string{"project.yaml", "storage.yaml", "providers.yaml", "management.yaml"} {
+		data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == "management.yaml" {
+			data = bytes.ReplaceAll(data, []byte("    gitToken: {name: reconcile-inputs, key: git-token}\n"), nil)
+		}
+		inputs = append(inputs, bytes.NewReader(data))
+	}
+	set, err := Decode("", inputs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.ValidateBootstrap(false); err != nil {
+		t.Fatalf("bootstrap should not require application workloads or a credential for public Git: %v", err)
+	}
+	if set.ValidateBootstrap(true) == nil {
+		t.Fatal("authenticated source accepted without a runtime Git credential")
+	}
+	set.Management = nil
+	if set.ValidateBootstrap(false) == nil {
+		t.Fatal("bootstrap accepted a snapshot without a ManagementDeployment")
+	}
+}
+
+func TestManagementRejectsMissingOrReconcilerBrokerProvider(t *testing.T) {
+	for _, invalid := range []string{"unknown-provider", "reconcile-files"} {
+		t.Run(invalid, func(t *testing.T) {
+			var inputs []io.Reader
+			for _, file := range []string{"project.yaml", "storage.yaml", "providers.yaml", "management.yaml"} {
+				data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if file == "management.yaml" {
+					data = bytes.ReplaceAll(data, []byte("brokerProviders: [doppler]"), []byte("brokerProviders: ["+invalid+"]"))
+				}
+				inputs = append(inputs, bytes.NewReader(data))
+			}
+			if _, err := Decode("", inputs...); err == nil {
+				t.Fatal("management accepted an unavailable or unauthorized broker provider")
+			}
+		})
 	}
 }
 

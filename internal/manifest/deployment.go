@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,9 +29,10 @@ type ProjectFields struct {
 }
 
 type ManagementDeploymentSpec struct {
-	Release     OCIImageSource        `json:"release"`
-	StoragePool string                `json:"storagePool"`
-	Credentials ManagementCredentials `json:"credentials"`
+	Release         OCIImageSource        `json:"release"`
+	StoragePool     string                `json:"storagePool"`
+	BrokerProviders []string              `json:"brokerProviders"`
+	Credentials     ManagementCredentials `json:"credentials"`
 }
 
 type ManagementCredentials struct {
@@ -117,6 +119,26 @@ func (spec *ManagementDeploymentSpec) normalize() error {
 		!validName(spec.StoragePool) || !spec.Credentials.IncusClientCertificate.valid() ||
 		!spec.Credentials.IncusClientKey.valid() || (spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {
 		return errors.New("management requires a pinned public release, storage pool and Incus client credential references")
+	}
+	if len(spec.BrokerProviders) == 0 || len(spec.BrokerProviders) > 64 {
+		return errors.New("management must declare its broker providers")
+	}
+	slices.Sort(spec.BrokerProviders)
+	for idx, name := range spec.BrokerProviders {
+		if !validName(name) || (idx > 0 && name == spec.BrokerProviders[idx-1]) {
+			return errors.New("invalid or duplicate management broker provider")
+		}
+	}
+	return nil
+}
+
+// ValidateBootstrap adds the entry-point requirements to a decoded Git snapshot.
+func (set Set) ValidateBootstrap(authenticatedGit bool) error {
+	if set.Project == nil || set.Management == nil {
+		return errors.New("bootstrap requires one Project and one ManagementDeployment in the verified snapshot")
+	}
+	if authenticatedGit && set.Management.Spec.Credentials.GitToken == nil {
+		return errors.New("authenticated Git requires a ManagementDeployment Git credential reference")
 	}
 	return nil
 }

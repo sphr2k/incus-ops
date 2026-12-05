@@ -8,6 +8,7 @@ spec:
     repository: sphr2k/incus-ops
     digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   storagePool: metrics
+  brokerProviders: [doppler]
   credentials:
     incusClientCertificate: {name: reconcile-inputs, key: client-cert}
     incusClientKey: {name: reconcile-inputs, key: client-key}
