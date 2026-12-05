@@ -45,3 +45,50 @@ jobs:
       binary: incus-ops
       directory: projects/incus-ops
       target: ./cmd/incus-ops
+
+  promote-management:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    steps:
+      - name: Publish verified AMD64 digest
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest=$(docker buildx imagetools inspect --raw "$candidate" | jq -er '
+            [.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] |
+            if length == 1 then .[0].digest else error("Expected one AMD64 manifest") end')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+            --signer-workflow sphr2k/ci/.github/workflows/go-oci.yml \
+            --signer-digest 0983ac6f5a6f4a8920c542a67e6537a9a26b4f23 \
+            --deny-self-hosted-runners --bundle-from-oci >/dev/null
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha) != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit superseded this candidate."
+            exit 0
+          fi
+          docker buildx imagetools create --prefer-index=false --tag "$image:main-amd64" "$image@$digest"
+          published=$(docker buildx imagetools inspect "$image:main-amd64" --format '{{.Manifest.Digest}}')
+          [[ "$published" == "$digest" ]]
+          echo 'published=true' >> "$GITHUB_OUTPUT"
+      - name: Notify downstream Renovate
+        if: steps.promote.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.MANAGEMENT_UPDATE_TOKEN }}
+          TARGET: ${{ secrets.MANAGEMENT_UPDATE_TARGET }}
+        run: |
+          if [[ -n "$TARGET" ]]; then
+            test -n "$GH_TOKEN"
+            gh workflow run management-promotion.yml --repo "$TARGET" --ref main
+          fi
