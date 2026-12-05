@@ -51,6 +51,7 @@ type fixture struct {
 	projectReads    int
 	failProjectRead int
 	beforeMutation  func(*http.Request)
+	afterPower      func(*http.Request)
 	extraRoute      func(http.ResponseWriter, *http.Request) bool
 }
 
@@ -161,6 +162,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.workload.StatusCode = api.Running
 		}
 		f.changeCount++
+		if f.afterPower != nil {
+			f.afterPower(r)
+		}
 		f.accept(w)
 	case volumePath:
 		payload := decode[api.StorageVolumesPost](f.t, r)
@@ -253,7 +257,7 @@ func (f *fixture) change(edit func(*fixture)) {
 	edit(f)
 }
 
-func testApplier(t *testing.T) (*Applier, *fixture, *journal.Journal, journal.Revision, *atomic.Bool) {
+func testNativeConfig(t *testing.T) (*fixture, incusapi.Config) {
 	t.Helper()
 	f := &fixture{t: t, operations: make(map[string]bool)}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
@@ -267,8 +271,13 @@ func testApplier(t *testing.T) (*Applier, *fixture, *journal.Journal, journal.Re
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	client, err := incusapi.Connect(t.Context(), incusapi.Config{Endpoint: server.URL, Project: project,
-		ServerCertPEM: string(certPEM), ClientCertPEM: string(certPEM), ClientKeyPEM: string(keyPEM)})
+	return f, incusapi.Config{Endpoint: server.URL, Project: project,
+		ServerCertPEM: string(certPEM), ClientCertPEM: string(certPEM), ClientKeyPEM: string(keyPEM)}
+}
+
+func testNativeWriter(t *testing.T, config incusapi.Config) *incusapi.Writer {
+	t.Helper()
+	client, err := incusapi.Connect(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +286,13 @@ func testApplier(t *testing.T) (*Applier, *fixture, *journal.Journal, journal.Re
 	if err != nil {
 		t.Fatal(err)
 	}
+	return writer
+}
+
+func testApplier(t *testing.T) (*Applier, *fixture, *journal.Journal, journal.Revision, *atomic.Bool) {
+	t.Helper()
+	f, config := testNativeConfig(t)
+	writer := testNativeWriter(t, config)
 	store, err := journal.Initialize(t.Context(), filepath.Join(t.TempDir(), "journal.db"), journal.Binding{
 		Controller: uuid.New(), Server: uuid.New(), Source: uuid.New(),
 	})
