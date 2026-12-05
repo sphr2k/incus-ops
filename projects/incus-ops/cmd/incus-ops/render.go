@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 func renderDirectory(path string) ([][]byte, error) {
@@ -44,9 +45,9 @@ func renderDirectory(path string) ([][]byte, error) {
 		if len(files) == manifest.MaxSourceFiles {
 			return errors.New("too many deployment source files")
 		}
-		data, err := readSourceFile(root, name, remaining)
+		data, err := policy.ReadFile(root, name, int64(remaining))
 		if err != nil {
-			return err
+			return fmt.Errorf("unable to read regular deployment source within the size limit: %q", name)
 		}
 		remaining -= len(data)
 		files = append(files, manifest.SourceFile{Name: name, Data: data})
@@ -56,23 +57,6 @@ func renderDirectory(path string) ([][]byte, error) {
 		return nil, err
 	}
 	return manifest.RenderSource(context.Background(), files)
-}
-
-func readSourceFile(root *os.Root, name string, remaining int) ([]byte, error) {
-	file, err := root.Open(name)
-	if err != nil {
-		return nil, fmt.Errorf("unable to read deployment source %q", name)
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(remaining) {
-		return nil, fmt.Errorf("expected a regular deployment source within the size limit: %q", name)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(remaining)+1))
-	if err != nil || len(data) > remaining {
-		return nil, fmt.Errorf("unable to read deployment source within the size limit: %q", name)
-	}
-	return data, nil
 }
 
 // writeRenderPreview combines validated files into one readable YAML stream.
