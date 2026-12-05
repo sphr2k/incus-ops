@@ -32,6 +32,7 @@ type generatedSourceNotice struct {
 	SourceSHA256 string
 	SHA256       string
 	NoticeFiles  []string
+	SourceFiles  map[string]string
 }
 
 func checkDistributionNotices(t *testing.T, binary string) {
@@ -132,34 +133,60 @@ func checkDistributionNotices(t *testing.T, binary string) {
 		}
 		modules[module.Module] = module.Checksum
 	}
-	if len(inventory.GeneratedSources) != 1 {
-		t.Fatal("distribution notices must identify the generated Doppler client")
+	generated := make(map[string]string)
+	for _, item := range inventory.GeneratedSources {
+		for _, name := range item.NoticeFiles {
+			if !files[name] {
+				t.Fatalf("missing generated notice file %s", name)
+			}
+		}
+		switch {
+		case strings.HasPrefix(item.Module, "github.com/external-secrets/"):
+			checkDopplerNotice(t, item, esoNotice, esoLicense)
+			generated[item.Module] = "./third_party/eso-doppler"
+		case item.Module == "sigs.k8s.io/external-dns/incus-ops-cloudflare@v0.0.0":
+			if len(item.SourceFiles) != 5 {
+				t.Fatal("missing ExternalDNS source hashes")
+			}
+			for path, want := range item.SourceFiles {
+				if !strings.HasPrefix(path, "third_party/external-dns-cloudflare/") {
+					t.Fatal("unexpected ExternalDNS source path")
+				}
+				data, err := os.ReadFile("../../" + path)
+				if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+					t.Fatalf("stale ExternalDNS source hash: %s", path)
+				}
+			}
+			generated[item.Module] = "./third_party/external-dns-cloudflare"
+		default:
+			t.Fatalf("unrecognized generated module %s", item.Module)
+		}
+		if _, exists := modules[item.Module]; exists {
+			t.Fatalf("generated module listed twice: %s", item.Module)
+		}
 	}
-	generated := inventory.GeneratedSources[0]
-	checkDopplerNotice(t, generated, esoNotice, esoLicense)
-	if _, exists := modules[generated.Module]; exists {
-		t.Fatalf("generated module listed twice: %s", generated.Module)
+	if len(generated) != 2 {
+		t.Fatal("missing generated module notices")
 	}
-
-	generatedLinked := false
+	generatedLinked := 0
 	for _, dep := range build.Deps {
 		module := dep.Path + "@" + dep.Version
 		if dep.Replace != nil {
-			if module != generated.Module || dep.Replace.Path != "./third_party/eso-doppler" {
+			if generated[module] != dep.Replace.Path {
 				t.Fatalf("distribution notices need to be updated for replaced module %s", module)
 			}
-			generatedLinked = true
+			generatedLinked++
 			continue
 		}
 		if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
 			t.Fatalf("distribution notices need to be updated for %s", module)
 		}
 	}
-	if !generatedLinked {
-		t.Fatal("binary did not link the generated Doppler client")
+	if generatedLinked != len(generated) {
+		t.Fatal("binary did not link both generated Go adapters")
 	}
-	if runtime.GOOS == "linux" && len(modules)+1 != len(build.Deps) {
-		t.Fatalf("notices list %d modules, Linux binary links %d", len(modules)+1, len(build.Deps))
+	if runtime.GOOS == "linux" && len(modules)+len(generated) != len(build.Deps) {
+		t.Fatalf("notices list %d modules, Linux binary links %d", len(modules)+len(generated), len(build.Deps))
 	}
 }
 

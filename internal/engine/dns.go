@@ -38,11 +38,17 @@ func (dnsExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 }
 
 type dnsResource = typed.Resource[dnsStatus, dnsExtension]
+type dnsProviderClient interface {
+	instancedns.Records
+	CheckZone(context.Context, string) error
+}
+
 type dnsController struct {
-	store   *journal.Journal
-	st      state.State
-	volumes *policyVolumes
-	epoch   uuid.UUID
+	store       *journal.Journal
+	st          state.State
+	volumes     *policyVolumes
+	epoch       uuid.UUID
+	newProvider func(string, string, string) dnsProviderClient
 }
 
 func (*dnsController) Name() string { return "DNSController" }
@@ -128,7 +134,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 	if err != nil {
 		return "dns_credential_unavailable"
 	}
-	api := instancedns.NewExternalDNS(cfg.ZoneID, cfg.Zone, token)
+	api := c.newProvider(cfg.ZoneID, cfg.Zone, token)
 	if err := api.CheckZone(ctx, cfg.Zone); err != nil {
 		return "dns_zone_unavailable"
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -191,7 +192,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
-		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch}); err != nil {
+		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch,
+			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
+		}); err != nil {
 			return err
 		}
 	}

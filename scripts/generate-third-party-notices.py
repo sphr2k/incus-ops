@@ -91,6 +91,18 @@ def collect_go(binary_paths, archive):
         raise ValueError("the candidate requires Linux amd64 and arm64")
     if any(arches != set(binaries) for arches in generated_arches.values()):
         raise ValueError("each binary must link both generated Go adapters")
+    result = collect_modules(modules, archive)
+    runtime = toolchain["GOVERSION"]
+    return {
+        "binaries": binaries,
+        "modules": result,
+        "generatedSources": [generated, external_dns],
+        "toolchain": {"version": runtime, "source": f"https://go.dev/dl/{runtime}.src.tar.gz",
+                      "noticeFiles": files(Path(toolchain["GOROOT"]), archive, "go-toolchain/" + runtime)},
+    }
+
+
+def collect_modules(modules, archive):
     fetched = {m["Path"] + "@" + m["Version"]: m for m in json_records(run_go("mod", "download", "-json", *sorted(modules)))}
     result = []
     for name, module in sorted(modules.items()):
@@ -111,14 +123,7 @@ def collect_go(binary_paths, archive):
             raise ValueError(f"missing license text: {name}")
         record["noticeFiles"] = notices
         result.append(record)
-    runtime = toolchain["GOVERSION"]
-    return {
-        "binaries": binaries,
-        "modules": result,
-        "generatedSources": [generated, external_dns],
-        "toolchain": {"version": runtime, "source": f"https://go.dev/dl/{runtime}.src.tar.gz",
-                      "noticeFiles": files(Path(toolchain["GOROOT"]), archive, "go-toolchain/" + runtime)},
-    }
+    return result
 
 
 def collect_generated(archive):
