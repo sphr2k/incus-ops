@@ -65,13 +65,13 @@ func (source LocalSource) Valid() bool {
 
 // Plan checks the narrowly scoped text-template grammar and selects only
 // the provider keys mentioned by this output.
-func (p Projection) Plan() ([]string, *template.Template, error) {
+func (p Projection) Plan() (ProjectionPlan, error) {
 	local := p.Source.LocalFile
 	doppler := p.Source.Doppler
 	if (local != nil && (doppler != nil || !local.Valid())) ||
 		(doppler != nil && (!ValidFileKey(doppler.Project) || !ValidFileKey(doppler.Config) ||
 			!doppler.Token.Valid() || !ValidFileKey(doppler.TokenKey))) {
-		return nil, nil, ErrProjection
+		return ProjectionPlan{}, ErrProjection
 	}
 	validKey := ValidSecretKey
 	if local != nil {
@@ -79,44 +79,55 @@ func (p Projection) Plan() ([]string, *template.Template, error) {
 	}
 	if p.Key != "" {
 		if !validKey(p.Key) || p.Template != "" || len(p.Extract) != 0 {
-			return nil, nil, ErrProjection
+			return ProjectionPlan{}, ErrProjection
 		}
-		return []string{p.Key}, nil, nil
+		return ProjectionPlan{Keys: []string{p.Key}, key: p.Key}, nil
 	}
 	if len(p.Template) == 0 || len(p.Template) > 8192 || len(p.Extract) > 64 {
-		return nil, nil, ErrProjection
+		return ProjectionPlan{}, ErrProjection
 	}
 	t, err := template.New("output").Option("missingkey=error").Parse(p.Template)
 	if err != nil || len(t.Templates()) != 1 {
-		return nil, nil, ErrProjection
+		return ProjectionPlan{}, ErrProjection
 	}
 	selected := make(map[string]bool)
+	extract := make(map[string]string)
 	for _, node := range t.Root.Nodes {
 		switch n := node.(type) {
 		case *parse.TextNode:
 		case *parse.ActionNode:
 			pipe := n.Pipe
 			if len(pipe.Decl) != 0 || len(pipe.Cmds) != 1 || len(pipe.Cmds[0].Args) != 1 {
-				return nil, nil, ErrProjection
+				return ProjectionPlan{}, ErrProjection
 			}
 			fields, ok := pipe.Cmds[0].Args[0].(*parse.FieldNode)
 			if !ok || len(fields.Ident) < 2 || len(fields.Ident) > 16 || !validKey(p.Extract[fields.Ident[0]]) {
-				return nil, nil, ErrProjection
+				return ProjectionPlan{}, ErrProjection
 			}
-			selected[p.Extract[fields.Ident[0]]] = true
+			alias := fields.Ident[0]
+			key := p.Extract[alias]
+			selected[key] = true
+			extract[alias] = key
 		default:
-			return nil, nil, ErrProjection
+			return ProjectionPlan{}, ErrProjection
 		}
 	}
 	if len(selected) == 0 {
-		return nil, nil, ErrProjection
+		return ProjectionPlan{}, ErrProjection
 	}
-	return slices.Sorted(maps.Keys(selected)), t, nil
+	return ProjectionPlan{Keys: slices.Sorted(maps.Keys(selected)), template: t, extract: extract}, nil
 }
 
-func (p Projection) Render(values map[string]string, t *template.Template) (string, error) {
-	if t == nil {
-		value, found := values[p.Key]
+type ProjectionPlan struct {
+	Keys     []string
+	key      string
+	template *template.Template
+	extract  map[string]string
+}
+
+func (plan ProjectionPlan) Render(values map[string]string) (string, error) {
+	if plan.template == nil {
+		value, found := values[plan.key]
 		if !found || len(value) > MaxResolutionBody || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
 			return "", ErrProjection
 		}
@@ -124,10 +135,10 @@ func (p Projection) Render(values map[string]string, t *template.Template) (stri
 	}
 	objects := make(map[string]any)
 	decoded := make(map[string]map[string]any)
-	for alias, key := range p.Extract {
+	for alias, key := range plan.extract {
 		raw, found := values[key]
 		if !found {
-			continue
+			return "", ErrProjection
 		}
 		object, seen := decoded[key]
 		if !seen {
@@ -139,7 +150,7 @@ func (p Projection) Render(values map[string]string, t *template.Template) (stri
 		objects[alias] = object
 	}
 	var result projectionBuffer
-	if t.Execute(&result, objects) != nil || !utf8.Valid(result.data.Bytes()) || bytes.ContainsRune(result.data.Bytes(), 0) {
+	if plan.template.Execute(&result, objects) != nil || !utf8.Valid(result.data.Bytes()) || bytes.ContainsRune(result.data.Bytes(), 0) {
 		return "", ErrProjection
 	}
 	return result.data.String(), nil

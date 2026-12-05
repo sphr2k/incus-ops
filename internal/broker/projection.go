@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"text/template"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -15,12 +14,7 @@ import (
 type selection struct {
 	source  policy.ProviderSource
 	keys    map[string]bool
-	outputs map[string]plannedOutput
-}
-
-type plannedOutput struct {
-	projection policy.Projection
-	template   *template.Template
+	outputs map[string]policy.ProjectionPlan
 }
 
 func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) {
@@ -36,20 +30,20 @@ func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) 
 		if !selected {
 			projection = policy.Projection{Key: id}
 		}
-		keys, t, err := projection.Plan()
+		plan, err := projection.Plan()
 		if err != nil {
 			return nil, ErrProviderResponse
 		}
 		source, _ := json.Marshal(projection.Source)
 		group := groups[string(source)]
 		if group == nil {
-			group = &selection{source: projection.Source, keys: make(map[string]bool), outputs: make(map[string]plannedOutput)}
+			group = &selection{source: projection.Source, keys: make(map[string]bool), outputs: make(map[string]policy.ProjectionPlan)}
 			groups[string(source)] = group
 		}
-		for _, key := range keys {
+		for _, key := range plan.Keys {
 			group.keys[key] = true
 		}
-		group.outputs[id] = plannedOutput{projection, t}
+		group.outputs[id] = plan
 	}
 	values := make(map[string]string, len(b.keys))
 	size := 0
@@ -59,7 +53,7 @@ func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) 
 			return nil, err
 		}
 		for id, output := range group.outputs {
-			value, err := output.projection.Render(raw, output.template)
+			value, err := output.Render(raw)
 			if err != nil {
 				return nil, ErrProviderResponse
 			}

@@ -178,7 +178,7 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 			return output.Key, nil
 		}
 		projection := compileProjection(item.Metadata.Project, provider, secret, output, providers, secrets)
-		if _, _, err := projection.Plan(); err != nil {
+		if _, err := projection.Plan(); err != nil {
 			return "", err
 		}
 		if grant.Outputs == nil {

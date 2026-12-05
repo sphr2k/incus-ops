@@ -129,7 +129,7 @@ func (bundle Bundle) validate() error {
 			if !used[key] || key != projection.Selector() {
 				return ErrMalformed
 			}
-			if _, _, err := projection.Plan(); err != nil {
+			if _, err := projection.Plan(); err != nil {
 				return ErrMalformed
 			}
 		}
