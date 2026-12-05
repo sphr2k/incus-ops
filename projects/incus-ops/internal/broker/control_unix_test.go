@@ -5,13 +5,18 @@ package broker
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -230,5 +235,203 @@ func TestRPCImportPreservesHighWater(t *testing.T) {
 	defer restarted.close()
 	if err := restarted.reloadRPC(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func rpcControlFixture(t *testing.T) ServiceConfig {
+	t.Helper()
+	cfg, _ := brokerFixture(t)
+	cfg.ControlDir = filepath.Join(filepath.Dir(cfg.SocketDir), "c")
+	if err := os.Mkdir(cfg.ControlDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PolicyDir, cfg.AckDir = "", ""
+	return cfg
+}
+
+func TestControlRetryAfterPartialListenerFailure(t *testing.T) {
+	cfg := rpcControlFixture(t)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	s := openBroker(t, cfg, provider)
+	defer s.close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stop, err := s.startControl(ctx, cfg, brokercontrol.NewStatusHub(s.session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	firstSnapshot := make(chan *pb.BrokerStatus, 1)
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- client.Watch(watchCtx, func(status *pb.BrokerStatus) {
+			select {
+			case firstSnapshot <- status:
+				// Stall consumption while the broker applies and retries the policy.
+				<-watchCtx.Done()
+			case <-watchCtx.Done():
+			}
+		})
+	}()
+	select {
+	case initial := <-firstSnapshot:
+		if initial.Ready || initial.Accepted != nil {
+			t.Fatal("watch did not start with the empty policy observation")
+		}
+	case <-ctx.Done():
+		t.Fatal("watch did not deliver an initial snapshot")
+	}
+
+	a, b := testRecord(bindingA, "alpha"), testRecord(bindingB, "beta")
+	blocked := filepath.Join(cfg.SocketDir, b.ID)
+	if err := os.WriteFile(blocked, []byte("unexpected file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, revision := rpcBundle(t, cfg, 1, a, b)
+	if err := client.ApplyPolicy(ctx, data, revision); err != nil {
+		t.Fatalf("durable acceptance failed: %v", err)
+	}
+	if mode := fileInfo(t, filepath.Join(cfg.SocketDir, a.ID, policy.SocketFile)).Mode(); mode&os.ModeSocket == 0 {
+		t.Fatal("expected the first listener to start before the second failed")
+	}
+	status, err := client.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.GetAccepted().GetHash() != revision.Hash || status.Ready || status.Active != nil || len(status.ReadyBindings) != 0 {
+		t.Fatal("partially applied policy did not report acceptance without readiness")
+	}
+	if got, err := os.ReadFile(blocked); err != nil || string(got) != "unexpected file" {
+		t.Fatalf("listener failure changed the blocking file: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ApplyPolicy(ctx, data, revision); err != nil {
+		t.Fatalf("retry of accepted revision failed: %v", err)
+	}
+	status, err = client.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ack, err := brokercontrol.Ack(status, revision, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range []policy.Binding{a, b} {
+		if err := ack.Confirm(revision, binding.ID, now, time.Minute); err != nil {
+			t.Fatalf("binding %s was not ready after retry: %v", binding.ID, err)
+		}
+	}
+	stopWatch()
+	select {
+	case err := <-watchDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("watch cancellation: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stalled watch did not stop")
+	}
+
+	reconnectCtx, stopReconnect := context.WithCancel(ctx)
+	defer stopReconnect()
+	var reconnected *pb.BrokerStatus
+	err = client.Watch(reconnectCtx, func(snapshot *pb.BrokerStatus) {
+		reconnected = snapshot
+		stopReconnect()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("reconnected watch: %v", err)
+	}
+	if reconnected == nil || !reconnected.Ready || reconnected.GetActive().GetHash() != revision.Hash {
+		t.Fatal("reconnected watch did not start with the complete ready revision")
+	}
+
+}
+
+func TestControlRetryAfterLostAcceptanceReceipt(t *testing.T) {
+	cfg := rpcControlFixture(t)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	s := openBroker(t, cfg, provider)
+	defer s.close()
+
+	socket := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := brokercontrol.Handler(&rpcControl{StatusHub: brokercontrol.NewStatusHub(s.session), s: s})
+	var dropReceipt atomic.Bool
+	dropReceipt.Store(true)
+	discarded := make(chan int, 1)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == controlpbconnect.BrokerControlApplyPolicyProcedure && dropReceipt.Swap(false) {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, r)
+			discarded <- recorder.Code
+			// Abort the HTTP connection after dispatch but before sending the receipt.
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	})}
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.Serve(listener) }()
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-serverDone; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, err := brokercontrol.NewClient(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	record := testRecord(bindingA, "alpha")
+	data, revision := rpcBundle(t, cfg, 1, record)
+	if err := client.ApplyPolicy(ctx, data, revision); err == nil {
+		t.Fatal("client received the discarded receipt")
+	}
+	select {
+	case code := <-discarded:
+		if code != http.StatusOK {
+			t.Fatalf("broker rejected the first request before the response was dropped: HTTP %d", code)
+		}
+	case <-ctx.Done():
+		t.Fatal("first request did not reach the broker")
+	}
+	persisted, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ApplyPolicy(ctx, data, revision); err != nil {
+		t.Fatal(err)
+	}
+	got, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
+	if err != nil || string(got) != string(persisted) {
+		t.Fatalf("retry changed durable acceptance: %v", err)
+	}
+	status, err := client.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ack, err := brokercontrol.Ack(status, revision, now, time.Minute)
+	if err != nil || ack.Confirm(revision, record.ID, now, time.Minute) != nil {
+		t.Fatalf("binding was not ready after receipt retry: %v", err)
 	}
 }
