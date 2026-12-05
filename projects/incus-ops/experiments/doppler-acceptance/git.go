@@ -35,6 +35,10 @@ type gitFixture struct {
 }
 
 func startGitFixture(addr, pool string, localFile bool) (gitFixture, error) {
+	return startGitRecoveryFixture(addr, pool, localFile, "")
+}
+
+func startGitRecoveryFixture(addr, pool string, localFile bool, recovery string) (gitFixture, error) {
 	entrypoint := shellquote.Join("/bin/sh", "-ec", fmt.Sprintf(`CHECK=$(printf "%%s" "$APP_KEY" | sha256sum); case "$CHECK" in %x*) ;; *) exit 88;; esac; test "$(cat /run/incus-ops/secrets/proof)" = "$APP_KEY"; test "$(cat /fixture-config.txt)" = "git-projected-config"; umask 077; printf ready > /tmp/fixture-ready; exec sleep 600`, sha256.Sum256([]byte(fixtureValue))))
 	repository, digest, _ := strings.Cut(image, "@")
 	manifest := fmt.Sprintf(`---
@@ -60,6 +64,14 @@ incus: {
 {apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-local"},spec: {
 type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
 `
+	}
+	if recovery != "" {
+		manifest = strings.Replace(manifest, `apiVersion: "incus-ops.io/v1alpha1",kind: "Instance"`, `apiVersion: "incus-ops.io/v1alpha2",kind: "Instance"`, 1)
+		policy := ""
+		if recovery == "opt-out" {
+			policy = "restartOnCrash: false,"
+		}
+		manifest = strings.Replace(manifest, `powerState: "Running",`, policy, 1)
 	}
 	commit, pack, err := fixturePack(manifest)
 	if err != nil {

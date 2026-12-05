@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,6 +16,8 @@ import (
 func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
+		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
+		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
 		(req.BaseImage != "" && (req.Action != Create || req.Key.Kind != manifest.InstanceKind || !req.BaseImage.valid())) {
 		return Intent{}, ErrUnsafe
 	}
@@ -43,8 +46,14 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		if err != nil {
 			return err
 		}
+		if req.RestartOnCrash != nil {
+			if err := admitStart(entry, req.StartAt, *req.RestartOnCrash); err != nil {
+				return err
+			}
+		}
 		intent = Intent{
-			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
+			PowerTarget: req.PowerTarget,
+			ID:          actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
 				Controller: j.binding.Controller, Source: j.binding.Source,
 				Resource: resourceID, Desired: req.DesiredHash,
@@ -248,6 +257,9 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 		if err != nil {
 			return err
 		}
+		if pending.PowerTarget != "" {
+			recordPower(entry, pending.PowerTarget == "Running")
+		}
 		entry.Applied = &Applied{
 			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker,
 			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
@@ -276,6 +288,55 @@ func (j *Journal) Retain(ctx context.Context, key manifest.Identity, revision Re
 		entry.Applied.Retained = true
 		return nil
 	})
+}
+
+// RecordPower records an already observed desired power state for the crash
+// policy. A deliberate Stopped policy re-arms a later one-shot Running policy.
+func (j *Journal) RecordPower(ctx context.Context, key manifest.Identity, rev Revision, marker Marker, running bool) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.checkActive(ctx, rev); err != nil {
+		return err
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Marker != marker {
+			return ErrOwnership
+		}
+		recordPower(entry, running)
+		return nil
+	})
+}
+
+func recordPower(entry *Entry, running bool) {
+	entry.Started = running
+	if !running {
+		entry.LastStart = time.Time{}
+		entry.StartAttempts = 0
+	}
+}
+
+func admitStart(entry *Entry, now time.Time, restart bool) error {
+	if entry.Started && !restart {
+		return ErrRestartDisabled
+	}
+	since := now.Sub(entry.LastStart)
+	if since >= 2*time.Minute {
+		entry.StartAttempts = 0
+	}
+	if entry.StartAttempts > 0 {
+		delay := min(60*time.Second, time.Second<<entry.StartAttempts)
+		// If wall time moved backwards, resume with a bounded delay.
+		if since < 0 {
+			entry.LastStart = now
+			return nil
+		}
+		if since < delay {
+			return ErrRestartBackoff
+		}
+	}
+	entry.StartAttempts = min(entry.StartAttempts+1, 6)
+	entry.LastStart = now
+	return nil
 }
 
 func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit func(*Entry) error) error {

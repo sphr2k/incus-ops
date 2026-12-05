@@ -12,6 +12,7 @@ import (
 )
 
 const Version = "incus-ops.io/v1alpha1"
+const InstanceVersion = "incus-ops.io/v1alpha2"
 
 type Kind string
 
@@ -132,7 +133,15 @@ type SecretFileRef struct {
 	Key  string `json:"key"`
 }
 
+// InstanceHealth describes which observations count as application health.
+type InstanceHealth struct {
+	Mode string `json:"mode"`
+	Port uint16 `json:"port,omitempty"`
+}
+
 type InstanceSpec struct {
+	Health         *InstanceHealth            `json:"health,omitempty"`
+	RestartOnCrash *bool                      `json:"restartOnCrash,omitempty"`
 	DNS            []DNSPublication           `json:"dns,omitempty"`
 	PowerState     string                     `json:"powerState"`
 	RootLifecycle  string                     `json:"rootLifecycle"`

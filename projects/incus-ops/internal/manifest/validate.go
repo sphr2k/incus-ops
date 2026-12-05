@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,6 +26,37 @@ func validName(name string) bool {
 // ManagementName identifies the namespace owned by external bootstrap.
 func ManagementName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "ops-")
+}
+
+func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
+	if version == Version {
+		if spec.Health != nil || spec.RestartOnCrash != nil {
+			return errors.New("instance health and crash policy require v1alpha2")
+		}
+		return nil
+	}
+	spec.PowerState = defaultString(spec.PowerState, "Running")
+	if spec.RestartOnCrash == nil {
+		enabled := true
+		spec.RestartOnCrash = &enabled
+	}
+	if spec.Health == nil {
+		spec.Health = &InstanceHealth{Mode: "Instance"}
+	}
+	switch spec.Health.Mode {
+	case "Instance", "Disabled":
+		if spec.Health.Port != 0 {
+			return errors.New("health port requires TCP mode")
+		}
+	case "TCP":
+		address, err := netip.ParseAddr(spec.IPv4Address)
+		if spec.Health.Port == 0 || err != nil || !address.Is4() || !address.IsPrivate() || spec.NetworkRef == nil {
+			return errors.New("TCP health requires a port and a private static IPv4 address on a managed network")
+		}
+	default:
+		return errors.New("health mode must be Instance, TCP or Disabled")
+	}
+	return nil
 }
 
 func (spec *InstanceSpec) normalize() error {

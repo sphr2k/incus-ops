@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-// StartIncusSocket serves only project metrics. The caller must provision
+// StartIncusSocket serves project metrics and source readiness. The caller must provision
 // the parent directory as an exclusive, read-only mount for the scraper.
-func StartIncusSocket(ctx context.Context, socket string, collect func(context.Context) ([]byte, error), log io.Writer) func() {
+func StartIncusSocket(ctx context.Context, socket string, collect func(context.Context) ([]byte, error), ready func(context.Context) bool, log io.Writer) func() {
 	listener, err := listenIncusSocket(ctx, socket)
 	if err != nil {
 		_, _ = io.WriteString(log, "Incus metrics socket unavailable\n")
@@ -21,13 +21,24 @@ func StartIncusSocket(ctx context.Context, socket string, collect func(context.C
 	}
 	busy := make(chan struct{}, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI != "/metrics" {
+		if r.RequestURI != "/metrics" && r.RequestURI != "/readyz" {
 			http.NotFound(w, r)
 			return
 		}
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.RequestURI == "/readyz" {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			defer cancel()
+			if !ready(ctx) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			_, _ = io.WriteString(w, "incus_ops_source_ready 1\n")
 			return
 		}
 		select {

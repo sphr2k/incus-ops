@@ -3,6 +3,7 @@ package telemetry
 
 import (
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,6 +19,7 @@ type Reconcile struct {
 	operations        *prometheus.HistogramVec
 	sourceFresh       prometheus.Gauge
 	lastVerified      prometheus.Gauge
+	verifiedAt        atomic.Int64
 	observerConnected prometheus.Gauge
 	observerResyncs   *prometheus.CounterVec
 	pendingOperations prometheus.Gauge
@@ -74,8 +76,18 @@ func (r *Reconcile) Source(fresh bool, observedAt time.Time) {
 	}
 	if fresh {
 		r.lastVerified.Set(float64(observedAt.Unix()))
+		r.verifiedAt.Store(observedAt.UnixNano())
 	}
 	r.sourceFresh.Set(truth(fresh))
+}
+
+func (r *Reconcile) SourceRecentlyVerified(now time.Time, maxAge time.Duration) bool {
+	if r == nil {
+		return false
+	}
+	verified := r.verifiedAt.Load()
+	age := now.Sub(time.Unix(0, verified))
+	return verified != 0 && age >= 0 && age <= maxAge
 }
 
 func (r *Reconcile) ObserverConnected(connected bool) {

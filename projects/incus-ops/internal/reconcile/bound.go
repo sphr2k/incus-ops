@@ -83,6 +83,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	}
 	filesChanged := fileDevicesChanged(live.instance, desired.Spec.Incus, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
+	wasRunning := isRunning
 	if isRunning && (!matchesLaunch(live.instance, devices) || filesChanged) {
 		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
 			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
@@ -135,7 +136,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return ErrUnsupported
 	}
 	if desired.Spec.PowerState == "Stopped" {
-		return a.power(ctx, key, rev, "Stopped", nil)
+		return a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, desired.Spec.RestartOnCrash)
 	}
 	if _, err := volumes.read(ctx, a.native, launch); err != nil {
 		return ErrLaunchFile
@@ -144,9 +145,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if refresh != nil {
 		beforeStart = refresh.BeforeStart
 	}
-	return a.powerWithHook(ctx, key, rev, "Running", func(current resourceState) bool {
-		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices)
-	}, beforeStart)
+	restart := desired.Spec.RestartOnCrash
+	if wasRunning && !isRunning {
+		// This is an explicitly allowed configuration restart, not a crash.
+		restart = nil
+	}
+	return a.powerWithPolicy(ctx, key, rev, "Running", func(current resourceState) bool {
+		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices) &&
+			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
+	}, beforeStart, restart)
 }
 
 func OwnedOCIInstance(live *api.Instance) bool {
@@ -194,6 +201,7 @@ func renderLaunch(instance manifest.Instance, reserved api.DevicesMap) manifest.
 	// The controller verifies the current broker ACK before every start. A
 	// daemon reboot must not bypass that gate or use a retired binding.
 	config["boot.autostart"] = "false"
+	config["boot.autorestart"] = "false"
 	instance.Spec.Incus.Config = &config
 	devices := make(map[string]map[string]string)
 	if instance.Spec.Incus.Devices != nil {
@@ -304,12 +312,12 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 		}
 	}
 	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer}
-	config := map[string]string{"boot.autostart": "false", "oci.entrypoint": wrapperCommand}
+	config := map[string]string{"boot.autostart": "false", "boot.autorestart": "false", "oci.entrypoint": wrapperCommand}
 	devices := make(map[string]map[string]string)
 	for _, field := range entry.Applied.OwnedFields {
 		switch field.Kind {
 		case ownership.Config:
-			if value, exists := live.instance.Config[field.Name]; exists && field.Name != "boot.autostart" && field.Name != "oci.entrypoint" {
+			if value, exists := live.instance.Config[field.Name]; exists && field.Name != "boot.autostart" && field.Name != "boot.autorestart" && field.Name != "oci.entrypoint" {
 				config[field.Name] = value
 			}
 		case ownership.Device:

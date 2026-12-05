@@ -185,6 +185,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err := r.engine.RegisterController(s); err != nil {
 		return err
 	}
+	if err := r.engine.RegisterController(&healthController{st: r.st, client: r.client, owner: cfg.ControllerID}); err != nil {
+		return err
+	}
 	if cfg.BrokerPolicy.enabled() && cfg.Apply {
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
@@ -265,9 +268,13 @@ func (r *Runtime) Close() error {
 	return result
 }
 
-// ServeIncusMetrics starts the optional project-only scrape endpoint.
+// ServeIncusMetrics exposes project metrics and source readiness to the designated scraper.
 func (r *Runtime) ServeIncusMetrics(ctx context.Context, log io.Writer) func() {
-	return telemetry.StartIncusSocket(ctx, manifest.IncusMetricsSocket, r.client.ProjectMetrics, log)
+	return telemetry.StartIncusSocket(ctx, manifest.IncusMetricsSocket, r.client.ProjectMetrics, func(ctx context.Context) bool {
+		active, err := readSource(ctx, r.st)
+		return err == nil && active.Fresh && active.Revision.Commit != "" &&
+			r.metrics.SourceRecentlyVerified(time.Now(), 2*r.source.interval)
+	}, log)
 }
 
 // Run starts the COSI runtime. Output contains sanitized source and action
@@ -293,6 +300,7 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	for _, kind := range []resource.Metadata{
 		metadata(sourceType, ""),
 		metadata(statusType, ""),
+		metadata(healthType, ""),
 		metadata(brokerPolicyType, ""),
 		metadata(dnsStatusType, ""),
 		resource.NewMetadata(observer.Namespace, observer.CoverageType, "", resource.VersionUndefined),
@@ -358,6 +366,14 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Fresh     bool
 			Reason    string
 		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason})
+	case *healthResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind   string
+			ID     string
+			Mode   string
+			Status string
+		}{"health", value.Metadata().ID(), current.Mode, current.Status})
 	case *statusResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {

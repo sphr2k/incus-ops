@@ -258,7 +258,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -442,6 +442,12 @@ func statusReason(err error) string {
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
 		return "adoption_unavailable"
+	case errors.Is(err, journal.ErrRestartDisabled):
+		return "crash_restart_disabled"
+	case errors.Is(err, journal.ErrRestartBackoff):
+		return "crash_restart_backoff"
+	case errors.Is(err, reconcile.ErrStartExited):
+		return "instance_exited_after_start"
 	case errors.Is(err, errPaused):
 		return "apply_paused"
 	case errors.Is(err, errBinding):

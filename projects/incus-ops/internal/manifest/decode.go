@@ -139,7 +139,7 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 	if err := decodeStrict(data, &env); err != nil {
 		return fmt.Errorf("invalid manifest envelope: %w", err)
 	}
-	if env.APIVersion != Version {
+	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) {
 		return errors.New("unsupported apiVersion")
 	}
 	if env.Kind == StoragePoolKind || env.Kind == ProjectKind || env.Kind == NetworkKind {
@@ -160,6 +160,9 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 		var spec InstanceSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
 			return fmt.Errorf("invalid Instance spec: %w", err)
+		}
+		if err := spec.normalizeInstancePolicy(env.APIVersion); err != nil {
+			return err
 		}
 		if err := spec.normalize(); err != nil {
 			return err

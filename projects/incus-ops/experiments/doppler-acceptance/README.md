@@ -22,3 +22,14 @@ The default run generates an invalid token and requires Doppler to deny it over 
 For the positive run, add `-token-file /private/path/to/fixture-token` using a `0600` file and a read-only service token scoped to a disposable Doppler config. Set `INCUS_OPS_PROOF_VALUE` to the synthetic value `synthetic-incus-ops-live-proof` in that config and leave `INCUS_OPS_PROOF_ABSENT` undefined. The fixture expects init to start the app with the selected value and the reconciler to repair CPU drift after the reconciler reports the launch settled. The original process, externally set field and retained volume data must survive the correction. Both modes check that the Doppler token, the fixture Git token, and the fixture value are absent from the expanded native config, launch contract, role logs, journal, policy, ACK, and broker high-water state. Revoke the disposable Doppler token when finished.
 
 Capture the tested release binary hash, Incus/kernel version and printed Git revision. The positive run is required for the authorized-secret acceptance. The IncusOS-specific scenarios have a separate acceptance lane in #15.
+
+## Restart policy and health on a disposable VM
+
+In a dedicated VM named `issue17-incus` running standalone Incus 7.7, invoke
+the fixture with `-local-file -recovery restart` and then with
+`-local-file -recovery opt-out`. Both runs use synthetic credentials and
+v1alpha2 manifests. The first run kills fixture processes, exercises the
+crash backoff and broker authorization, and restarts the **entire Incus daemon**
+to check management boot order and workload recovery. Never run this mode
+against a shared or production daemon. The second run proves a one-shot launch
+and a Down health transition after exit with crash recovery disabled.

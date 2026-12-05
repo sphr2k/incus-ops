@@ -188,7 +188,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "management upgrade worker requires bootstrap runtime configuration")
 		return 2
 	}
-	if *metricsAddress != "" {
+	if *metricsAddress != "" || *incusMetrics {
 		cfg.Metrics = telemetry.NewReconcile()
 	}
 	runtime, err := engine.New(ctx, cfg)
@@ -208,7 +208,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if cfg.Metrics != nil {
+	if *metricsAddress != "" {
 		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
 	}
 	stopMetrics := func() {}
