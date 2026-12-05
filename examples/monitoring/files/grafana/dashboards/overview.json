@@ -1,0 +1,61 @@
+{
+  "uid": "incus-ops-overview",
+  "title": "Incus and incus-ops",
+  "editable": false,
+  "schemaVersion": 41,
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Scrape availability",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "incus-victoriametrics"},
+      "targets": [
+        {"refId": "A", "expr": "up{job=~\"incus|incus-ops-.*\"}", "legendFormat": "{{job}}"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Incus instance CPU usage",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "incus-victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (project, name) (rate(incus_cpu_seconds_total{mode!=\"idle\"}[$__rate_interval]))",
+          "legendFormat": "{{project}} / {{name}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Reconcile outcomes per minute",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "incus-victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(incus_ops_reconcile_attempts_total[$__rate_interval])) * 60",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Broker outcomes per minute",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "incus-victoriametrics"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(incus_ops_broker_requests_total[$__rate_interval])) * 60",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    }
+  ]
+}

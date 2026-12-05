@@ -53,7 +53,7 @@ Proposed acceptance thresholds: after valid commit eventually converge without m
 
 ## 8. Monitoring and deferred access integrations
 
-[ADR-017](../adr/017-monitoring.md) selects VictoriaMetrics and Grafana. Use the private native metrics endpoint with a metrics-only certificate, separate retained storage and reproducible dashboard provisioning. Verify denial of management API access, measured overhead and physical host metric availability.
+[ADR-017](../adr/017-monitoring.md) selects VictoriaMetrics and Grafana. The [reference manifests and provisioning files](../../examples/monitoring/README.md) use the private native metrics endpoint with a metrics-only certificate, separate retained storage and a checked-in dashboard. Verify denial of management API access, measured overhead and physical host metric availability.
 
 ### Incus-ops metrics
 
