@@ -34,6 +34,7 @@ func TestVersionedBuild(t *testing.T) {
 	if output := runProjectCommand(t, first, "--version"); output != version+"\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
+	checkDistributionNotices(t, first)
 }
 
 func TestAdminWrapper(t *testing.T) {

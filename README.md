@@ -19,7 +19,7 @@ One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix
 
 VictoriaMetrics/Grafana, native human OIDC and private MCP portal integration are separate optional workloads/integrations, not required for core runtime. OIDC and MCP are deferred. Real deployment manifests, credentials and network details are private.
 
-The source repository is public. License selection remains pending; public visibility alone is not an open-source license.
+incus-ops is licensed under [Apache-2.0](LICENSE). The release image carries [third-party license notices and source references](docs/third-party-notices.md).
 
 ## Local tooling and admin client
 
