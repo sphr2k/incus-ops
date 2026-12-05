@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
 )
 
 var (
@@ -43,7 +44,7 @@ func (w *Writer) ProjectImages(ctx context.Context) (bool, error) {
 	if err != nil || project == nil || project.Name != w.Project() {
 		return false, ErrOCIImage
 	}
-	return project.Config["features.images"] == "true", nil
+	return util.IsTrue(project.Config["features.images"]), nil
 }
 
 // LocalOCIImage identifies an already imported image by its native fingerprint.
@@ -51,7 +52,7 @@ func (w *Writer) ProjectImages(ctx context.Context) (bool, error) {
 // native importer as long as the server supports it. Root replacement also
 // requires a private image without automatic updates.
 func (w *Writer) LocalOCIImage(ctx context.Context, fingerprint, architecture string, replacement bool) error {
-	if !ociFingerprint.MatchString(fingerprint) {
+	if !ociFingerprint.MatchString(fingerprint) || (replacement && architecture == "") {
 		return ErrOCIImage
 	}
 	image, _, err := w.server.WithContext(ctx).GetImage(fingerprint)

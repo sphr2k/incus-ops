@@ -46,7 +46,7 @@ type fixture struct {
 	rejectUpdate    bool
 	loseResponse    bool
 	inherited       bool
-	projectImages   bool
+	projectImages   string
 	createdFrom     api.InstanceSource
 	projectReads    int
 	failProjectRead int
@@ -78,7 +78,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, http.StatusOK, map[string]any{"name": project, "config": map[string]string{
-			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": fmt.Sprint(f.projectImages),
+			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": f.projectImages,
 		}})
 	case "/1.0/instances":
 		payload := decode[api.InstancesPost](f.t, r)
@@ -98,7 +98,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.createdFrom = payload.Source
 		f.workload = &api.Instance{InstancePut: payload.InstancePut, Name: name, Project: project,
 			Type: string(payload.Type), StatusCode: api.Stopped}
-		if f.projectImages && payload.Source.Fingerprint != "" {
+		if f.projectImages != "" && payload.Source.Fingerprint != "" {
 			f.workload.Config["image.type"] = "oci"
 			f.workload.ExpandedConfig = f.workload.Config
 		}

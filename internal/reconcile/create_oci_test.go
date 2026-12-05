@@ -18,12 +18,13 @@ import (
 
 func TestOCIImportFailureLeavesCreateAvailableForCorrectedRevision(t *testing.T) {
 	for _, path := range []struct {
-		name  string
-		apply func(*Applier, context.Context, manifest.Instance, journal.Revision) error
-		power api.StatusCode
+		name           string
+		apply          func(*Applier, context.Context, manifest.Instance, journal.Revision) error
+		power          api.StatusCode
+		featuresImages string
 	}{
-		{name: "unbound", apply: (*Applier).Instance, power: api.Running},
-		{name: "bound provisioning", apply: (*Applier).StageInstance, power: api.Stopped},
+		{name: "unbound", apply: (*Applier).Instance, power: api.Running, featuresImages: "true"},
+		{name: "bound provisioning", apply: (*Applier).StageInstance, power: api.Stopped, featuresImages: "1"},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -33,7 +34,7 @@ func TestOCIImportFailureLeavesCreateAvailableForCorrectedRevision(t *testing.T)
 			have := strings.Repeat("d", 64)
 			imports := map[string]api.Operation{}
 			daemon.change(func(f *fixture) {
-				f.projectImages = true
+				f.projectImages = path.featuresImages
 				f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
 					switch {
 					case r.URL.Path == "/1.0/images" && r.Method == http.MethodPost:
