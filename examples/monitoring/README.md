@@ -24,7 +24,7 @@ Set the reconciler's Git path to `examples/monitoring/resources` when using this
 | `grafana-auth` | `/admin_password` containing the initial administrator password | Mounted read-only in Grafana. Restrict access to Grafana UID 472 |
 | `grafana-data` | A writable `/store` directory | Managed retained volume. Create `/store` with ownership writable by Grafana UID 472 before the first start |
 
-The reconciler creates `grafana-data` and `victoriametrics-data` from the resource manifests. Apply the volumes first, initialize the Grafana directory, and allow power changes only when the file prerequisites are in place. Start from copies of the templates so the Grafana provider directory and dashboard path match the configured mount. Grafana reads `admin_password` when initializing an empty database. Subsequent password changes use Grafana's own account management.
+The reconciler creates `grafana-data` and `victoriametrics-data` from the resource manifests. Apply the volumes first, initialize the Grafana directory, and allow power changes only when the file prerequisites are in place. Start from copies of the templates so the Grafana provider directory and dashboard path match the configured mount. The Grafana entrypoint clears the image-provided path overrides so its data and provisioning paths come from the mounted INI file. Grafana reads `admin_password` when initializing an empty database. Subsequent password changes use Grafana's own account management.
 
 ## Verify persistence
 

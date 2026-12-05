@@ -67,7 +67,7 @@
       profiles: ["monitoring-private"],
       config: {
         boot.autostart: "false",
-        oci.entrypoint: "/usr/share/grafana/bin/grafana server --homepath=/usr/share/grafana --config=/grafana-config/grafana.ini",
+        oci.entrypoint: "/usr/bin/env -u GF_PATHS_DATA -u GF_PATHS_LOGS -u GF_PATHS_PLUGINS -u GF_PATHS_PROVISIONING /usr/share/grafana/bin/grafana server --homepath=/usr/share/grafana --config=/grafana-config/grafana.ini",
       },
       devices: {
         root: {type: "disk", pool: "local", path: "/"},
