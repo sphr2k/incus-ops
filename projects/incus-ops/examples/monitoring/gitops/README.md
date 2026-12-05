@@ -10,12 +10,12 @@ Dieses Beispiel zeigt die GitOps-Quelle für ein Incus-Projekt. Der veröffentli
 - [victoriametrics.yaml](victoriametrics.yaml) enthält das gepinnte Image, die Scrape-Datei, das TLS-Secret sowie die Instanz und ihre Mounts.
 
 ```sh
-incus-ops reconcile validate examples/monitoring/gitops/*.yaml
+incus-ops reconcile validate projects/incus-ops/examples/monitoring/gitops/*.yaml
 ```
 
 Der Reconciler stellt die Scrape-Datei schreibgeschützt bereit. Init liefert die drei gewählten TLS-Ausgaben im privaten RAM-Dateisystem aus. Der Incus-Scrape braucht ein Zertifikat mit nativer Metrics-Rolle und einem auf dem Testsystem gültigen Servernamen. Die Beispiel-Hostnamen und das Profil werden im privaten Deployment an dessen Netz angepasst. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
-Die Manifestvalidierung umfasst die vollständige Quelle. `incus-ops bootstrap` prüft den verifizierten Snapshot und die erforderlichen Referenzen. Mit `-apply` und der bestätigten Revision bereitet der lokale Bootstrap Projekt, Pools und Credential-Volumes vor, startet beide Rollen und übergibt die Schreibfreigabe. Der private Wrapper liest die konfigurierten Doppler-Quellen und übergibt die Werte über geschützte Dateien. [Bootstrap-Vertrag](../../../docs/architecture/OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
+Die Manifestvalidierung umfasst die vollständige Quelle. `incus-ops bootstrap` prüft den verifizierten Snapshot und die erforderlichen Referenzen. Mit `-apply` und der bestätigten Revision bereitet der lokale Bootstrap Projekt, Pools und Credential-Volumes vor, startet beide Rollen und übergibt die Schreibfreigabe. Der private Wrapper liest die konfigurierten Doppler-Quellen und übergibt die Werte über geschützte Dateien. [Bootstrap-Vertrag](../../../../../docs/architecture/OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
 
 
 ### Scrape Incus through a Unix socket

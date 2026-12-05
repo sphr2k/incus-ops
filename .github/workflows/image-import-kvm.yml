@@ -3,7 +3,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/image-import-kvm.yml
-      - experiments/image-import-acceptance/**
+      - projects/incus-ops/experiments/image-import-acceptance/**
+      - projects/incus-ops/go.mod
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -27,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: go.mod
+          go-version-file: projects/incus-ops/go.mod
           cache: false
       - name: Install Incus 7.7 and fixture tools
         run: |
@@ -40,4 +44,4 @@ jobs:
             'incus=1:7.7-ubuntu24.04-202612010031' gnu-efi dosfstools mtools parted qemu-utils
           sudo incus admin waitready --timeout 30
       - name: Boot and restart the tiny QCOW2 fixture
-        run: experiments/image-import-acceptance/run
+        run: projects/incus-ops/experiments/image-import-acceptance/run

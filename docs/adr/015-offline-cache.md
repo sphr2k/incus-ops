@@ -12,7 +12,7 @@ References: https://pkg.go.dev/github.com/cosi-project/runtime/pkg/state/impl/st
 
 ## PoC result
 
-Run `go test -race -count=1 ./experiments/offline-cache ./internal/broker`. The experiment uses synthetic data and runs separately from the broker. The broker tests check the HTTP response classification used by the experiment.
+From `projects/incus-ops`, run `go test -race -count=1 ./experiments/offline-cache ./internal/broker`. The experiment uses synthetic data and runs separately from the broker. The broker tests check the HTTP response classification used by the experiment.
 
 The COSI marshaler encrypted the resource payload and its serialized metadata. A raw bbolt backup exposed the namespace, resource type and opaque database key. The provider scope, binding data, key names, values and encryption key were absent from the raw backup. Use random record IDs and generic namespace and type names. [Pinned COSI bolt implementation](https://github.com/cosi-project/runtime/blob/v1.17.1/pkg/state/impl/store/bolt/bbolt.go)
 
@@ -20,7 +20,7 @@ Reopen and restore succeeded with the matching key. Missing and incorrect keys f
 
 The test gate rejected expired records, a clock earlier than a supplied floor, explicit provider denial for HTTP 401/403/404, missing keys, changed policies, old epochs, stale incarnations and removed opt-ins. After restoring a backup, an independent newer policy rejected the older record. Restoring both the cache and its policy witness within the TTL made the old record usable again. A production design would require a separately protected witness for policy and time. A remote revocation that occurs during an outage can remain invisible until connectivity returns or the cache expires.
 
-The Doppler adapter classifies HTTP 502, 503 and 504 and a transport timeout while the caller remains active as transient. An unclassified provider failure, redirect, TLS trust failure, throttling or caller cancellation leaves the cache ineligible. The broker continues to report its existing workload-facing failures. The experiment requires a supplied clock floor before serving a cached value. [Doppler adapter](../../internal/broker/doppler.go)
+The Doppler adapter classifies HTTP 502, 503 and 504 and a transport timeout while the caller remains active as transient. An unclassified provider failure, redirect, TLS trust failure, throttling or caller cancellation leaves the cache ineligible. The broker continues to report its existing workload-facing failures. The experiment requires a supplied clock floor before serving a cached value. [Doppler adapter](../../projects/incus-ops/internal/broker/doppler.go)
 
 After a known provider authorization denial or missing key, the experiment retires every record in the single-config cache in one bbolt transaction. Bindings can share a provider key, and the adapter reports a missing selection without identifying its key. The PoC records the scope generation before the online request and serializes the cache decision and invalidation under one mutex. The network fetch stays outside the lock. A denial advances the generation, so an older success cannot fill the cache and an older transient failure cannot use a later record. A fetch started after the denial can establish a fresh record on provider success. The test reopens the database and verifies that the retired records remain unavailable.
 
