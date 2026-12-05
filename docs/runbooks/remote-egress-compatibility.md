@@ -11,7 +11,8 @@ The disposable test used IncusOS Stable `202612010438`, Incus `7.7`, Linux `7.3.
 | Native OCI and private networking | The pinned image started through the Incus API. Both instances received private IPv4 addresses through the native bridge. |
 | Application-level forwarding | Authenticated HTTP and SOCKS5 requests to the proxy reached the private test peer. The anonymous HTTP request received a proxy authentication challenge. |
 | File-based setup | The process read its configuration and synthetic credentials from a private file mounted read-only. The Incus volume file API populated it with mode `0600`. |
-| TUN | The standard Incus `/dev/net/tun` device was sufficient for sing-box to create an interface with the requested address in its own network namespace. The fixture used no explicit device or privileged container for this check. |
+| TUN | The standard Incus `/dev/net/tun` device was sufficient for sing-box to create an interface with the requested address in its own network namespace. The default device and unprivileged container mode sufficed. |
+| Namespace-local routing | An HTTP request to a synthetic destination on a route installed inside the application's own network namespace reached the separate private peer through TUN. IPv4 forwarding and NAT on the bridge stayed disabled. |
 
 The tests cover the exercised transports and the stated storage and network setup. Public ingress, WAN forwarding, UDP/QUIC, production DNS and route behavior, external client interoperability, firewall redirection and real credential rotation require their own tests. The proxy config and credentials were disposable and remain outside public Git.
 
