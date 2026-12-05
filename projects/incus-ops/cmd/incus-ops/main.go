@@ -16,7 +16,9 @@ Roles:
   init       Inject workload secrets and execute the application
 
 Setup:
-  bootstrap         Plan or apply the GitOps bootstrap snapshot
+  plan bootstrap    Compare a verified snapshot with the live Incus server
+  apply bootstrap   Apply a reviewed bootstrap plan
+  bootstrap         Validate or resume bootstrap through the legacy command
   bootstrap enroll  Establish first Incus HTTPS access on Kairos
   prepare-disk      Stage a pinned QCOW2 as a split Incus image
 
@@ -59,6 +61,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return prepareOCI(args[1:], stderr)
 	case "prepare-disk":
 		return prepareDisk(args[1:], stdout, stderr)
+	case "plan", "apply":
+		if len(args) > 1 && args[1] == "bootstrap" {
+			return runBootstrapOperation(args[0], args[2:], stdout, stderr)
+		}
 	case "bootstrap":
 		if len(args) > 1 && args[1] == "enroll" {
 			return runEnroll(args[2:], stdout, stderr)

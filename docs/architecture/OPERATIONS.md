@@ -176,3 +176,18 @@ Outcome values are the only application labels. Samples carry no resource identi
 [ADR-018](../adr/018-oidc.md) and [ADR-019](../adr/019-mcp-portal.md) are deferred. Keep the existing certificate-based bootstrap and management recovery operational. Do not expose Incus or an unauthenticated MCP backend publicly. Validate on a disposable environment before any approved cutover.
 
 Public issues cover generic integration and test evidence. Private host installation and actual routing/credentials/cutover belong to private deployment work; do not copy private source manifests into the public repo.
+
+### Review the live bootstrap plan
+
+Use `incus-ops plan bootstrap` with the Git, TLS, credential and checkpoint
+options used for apply. The plan reads the selected Incus origin through the
+pinned connection, initializes a private local checkpoint when needed, and
+reports the verified revision, scoped resources, credential destinations and
+blockers. Credential values stay in the local process. Select `-o json` for
+structured output.
+
+Use `incus-ops apply bootstrap` with the reviewed `-revision` and
+`-plan-digest`. Apply rechecks the verified Git ref and live resources before
+its first Incus write. Replan after any reported mismatch or after supplying a
+new pool adoption approval. Keep the same checkpoint directory for retries so
+ownership and handoff remain bound to the same deployment.

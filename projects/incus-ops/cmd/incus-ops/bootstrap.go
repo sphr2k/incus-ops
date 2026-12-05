@@ -10,12 +10,21 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/sphr2k/charmcli/operation"
+	"github.com/sphr2k/charmcli/output"
+	"github.com/sphr2k/charmcli/render"
+	"github.com/sphr2k/charmcli/ui"
+
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 func runBootstrap(args []string, stdout, stderr io.Writer) int {
+	return runBootstrapOperation("", args, stdout, stderr)
+}
+
+func runBootstrapOperation(verb string, args []string, stdout, stderr io.Writer) int {
 	var config gitsource.Config
 	cfg := bootstrap.Options{BrokerTokens: make(map[string]string)}
 	flags := flag.NewFlagSet("incus-ops bootstrap", flag.ContinueOnError)
@@ -25,7 +34,15 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.Path, "path", ".", "Manifest root relative to the repository")
 	flags.StringVar(&config.TokenFile, "token-file", "", "Absolute path to the read-only Git token")
 	flags.StringVar(&config.CAFile, "ca-file", "", "Absolute path to the Git server CA bundle")
-	apply := flags.Bool("apply", false, "Stage and start management roles, then hand off to the reconciler")
+	apply := flags.Bool("apply", verb == "apply", "Stage and start management roles, then hand off to the reconciler")
+	var format string
+	if verb != "" {
+		flags.StringVar(&format, "output", "human", "Output format: human or json")
+		flags.StringVar(&format, "o", "human", "Output format: human or json")
+	}
+	if verb == "apply" {
+		flags.StringVar(&cfg.ReviewedPlan, "plan-digest", "", "Digest from the reviewed bootstrap plan")
+	}
 	flags.BoolVar(&cfg.BrokerControlRPC, "broker-control-rpc", false, "Use the dedicated broker control socket for a new bootstrap")
 	flags.StringVar(&cfg.Revision, "revision", "", "Exact verified Git revision authorized for bootstrap")
 	flags.StringVar(&cfg.StateDir, "state-dir", "", "Persistent private local bootstrap checkpoint directory")
@@ -60,7 +77,17 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg.Git = config
-	if *apply {
+	if verb != "" {
+		if *apply != (verb == "apply") || (format != "human" && format != "json") {
+			_, _ = fmt.Fprintln(stderr, "invalid bootstrap operation or output format")
+			return 2
+		}
+		if *apply && (!policy.ValidDigest(cfg.ReviewedPlan) || cfg.Revision == "") {
+			_, _ = fmt.Fprintln(stderr, "apply bootstrap requires -revision and -plan-digest from the reviewed plan")
+			return 2
+		}
+		cfg.Progress = func(step string) { _, _ = fmt.Fprintln(stderr, step) }
+	} else if *apply {
 		if err := cfg.Validate(); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 2
@@ -97,10 +124,32 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "the Git snapshot does not match the authorized bootstrap revision")
 		return 1
 	}
-	if *apply {
+	if verb == "plan" {
+		cfg.Revision = result.Snapshot.Revision
+		cfg.Preview = func(review bootstrap.LivePlan) error {
+			return writeBootstrapPlan(stdout, format, review)
+		}
+	}
+	if *apply || cfg.Preview != nil {
+		var reviewed bootstrap.LivePlan
+		if verb == "apply" {
+			cfg.OnReviewed = func(plan bootstrap.LivePlan) { reviewed = plan }
+		}
 		if err := bootstrap.Apply(ctx, cfg, source, result, desired, plan); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
+		}
+		if cfg.Preview != nil {
+			return 0
+		}
+		if format == "json" {
+			result := bootstrap.ApplyResult{Revision: result.Snapshot.Revision, Project: desired.Project.Metadata.Name,
+				Status: "handed-off", Plan: reviewed}
+			if err := output.Write(stdout, output.JSON, result, output.Renderers[bootstrap.ApplyResult]{}); err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
 		}
 		_, _ = fmt.Fprintf(stdout, "Handed off bootstrap revision %s in project %s after broker policy acknowledgment\n",
 			result.Snapshot.Revision, desired.Project.Metadata.Name)
@@ -115,4 +164,39 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, "A management role requires an existing network supplied with -network")
 	}
 	return 0
+}
+
+func writeBootstrapPlan(w io.Writer, format string, review bootstrap.LivePlan) error {
+	return output.Write(w, output.Format(format), review, output.Renderers[bootstrap.LivePlan]{Human: renderBootstrapPlan})
+}
+
+func renderBootstrapPlan(w io.Writer, review bootstrap.LivePlan) error {
+	presentation := operation.Plan{}
+	for _, change := range review.Resources {
+		row := operation.Change{Resource: change.Kind + " " + change.Scope + "/" + change.Name, Action: change.Action}
+		if change.Blocker != "" {
+			row.Details = append(row.Details, change.Blocker)
+		}
+		for _, field := range change.Fields {
+			row.Details = append(row.Details, fmt.Sprintf("%s: %q → %q", field.Field, field.Before, field.After))
+		}
+		if change.Approval != "" {
+			row.Details = append(row.Details, "-approve-pool-adoption "+change.Approval)
+		}
+		presentation.Changes = append(presentation.Changes, row)
+	}
+	styler := render.New(w)
+	operation.PrintPlan(w, styler, presentation, operation.RenderOptions{
+		Title: "Bootstrap plan",
+		Context: []ui.Field{
+			{Label: "target", Value: review.Endpoint},
+			{Label: "server pin", Value: review.ServerPin},
+			{Label: "revision", Value: review.Revision},
+			{Label: "plan digest", Value: review.Digest},
+		},
+	})
+	for _, destination := range review.Credentials {
+		ui.PrintStatusLine(w, styler, ui.StatusLine{Level: ui.EventInfo, Label: "credential input ready", Value: destination})
+	}
+	return nil
 }

@@ -130,7 +130,7 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	first, err := loadCheckpoint(root, "first")
+	first, err := loadCheckpoint(root, "first", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 	if err := saveCheckpoint(root, first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := loadCheckpoint(root, "first")
+	second, err := loadCheckpoint(root, "first", false)
 	if err != nil || first != second {
 		t.Fatal("retry changed bootstrap identities or authorization")
 	}
-	if _, err := loadCheckpoint(root, "other"); err == nil {
+	if _, err := loadCheckpoint(root, "other", false); err == nil {
 		t.Fatal("checkpoint was accepted for a different target")
 	}
 }

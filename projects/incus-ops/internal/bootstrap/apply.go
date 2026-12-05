@@ -27,6 +27,10 @@ import (
 type Options struct {
 	Git                                         gitsource.Config
 	Revision, StateDir, Network                 string
+	ReviewedPlan                                string
+	Preview                                     func(LivePlan) error
+	OnReviewed                                  func(LivePlan)
+	Progress                                    func(string)
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
@@ -37,6 +41,7 @@ type checkpoint struct {
 	Owner, Epoch uuid.UUID
 	Binding      string
 	Authorized   bool
+	PlanOnly     bool `json:",omitempty"`
 }
 
 type deployment struct {
@@ -129,17 +134,53 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
 	d := deployment{writer: writer, layout: l, identity: identity, rpc: cfg.BrokerControlRPC, volumes: make(map[string]incusapi.BootstrapVolume)}
-	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]))
+	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]), cfg.Preview != nil)
 	if err != nil {
 		return err
 	}
+	if cfg.ReviewedPlan != "" {
+		current, err := source.Poll(ctx)
+		if err != nil || !current.Fresh || current.Snapshot.Revision != cfg.Revision {
+			return errors.New("the Git revision changed after the bootstrap plan was reviewed")
+		}
+	}
+	if cfg.Preview != nil || cfg.ReviewedPlan != "" {
+		review := d.livePlan(ctx, cfg, set, plan, pin)
+		if cfg.Preview != nil {
+			return cfg.Preview(review)
+		}
+		if review.Digest != cfg.ReviewedPlan {
+			return errors.New("the reviewed bootstrap plan is stale; run plan bootstrap again")
+		}
+		if review.Blocked() {
+			return errors.New("the reviewed bootstrap plan has blockers")
+		}
+		if cfg.OnReviewed != nil {
+			cfg.OnReviewed(review)
+		}
+		if cfg.Progress != nil {
+			cfg.Progress("Plan verified")
+		}
+	}
+	if d.state.PlanOnly {
+		d.state.PlanOnly = false
+		if err := saveCheckpoint(root, d.state); err != nil {
+			return err
+		}
+	}
 	if err := d.platform(ctx, set, plan, cfg); err != nil {
 		return err
+	}
+	if cfg.Progress != nil {
+		cfg.Progress("Platform ready; staging management roles")
 	}
 	if err := d.stage(ctx, cfg, set, pin); err != nil {
 		return err
 	}
 
+	if cfg.Progress != nil {
+		cfg.Progress("Management roles staged; waiting for handoff")
+	}
 	readyCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	reconcilerMarker := cfg.Revision + "\n" + identity + "\n"
@@ -188,15 +229,24 @@ func openCheckpoint(dir string) (*os.Root, error) {
 
 const checkpointFile = "bootstrap.json"
 
-func loadCheckpoint(root *os.Root, binding string) (checkpoint, error) {
+func loadCheckpoint(root *os.Root, binding string, preview bool) (checkpoint, error) {
 	var state checkpoint
 	raw, err := policy.ReadFile(root, checkpointFile, 1024)
 	if errors.Is(err, os.ErrNotExist) {
-		state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding}
+		state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, PlanOnly: preview}
 		return state, saveCheckpoint(root, state)
 	}
-	if err != nil || policy.DecodeStrict(raw, &state) != nil || state.Binding != binding ||
-		state.Owner == uuid.Nil || state.Epoch == uuid.Nil {
+	if err != nil || policy.DecodeStrict(raw, &state) != nil || state.Owner == uuid.Nil || state.Epoch == uuid.Nil ||
+		(state.PlanOnly && state.Authorized) {
+		return checkpoint{}, errors.New("bootstrap checkpoint is invalid")
+	}
+	if state.Binding != binding {
+		// Planning has reserved identities locally but has created no Incus
+		// resources. A new review can supersede an earlier plan reservation.
+		if preview && state.PlanOnly {
+			state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, PlanOnly: true}
+			return state, saveCheckpoint(root, state)
+		}
 		return checkpoint{}, errors.New("bootstrap checkpoint does not match the authorized target, source and revision")
 	}
 	return state, nil
