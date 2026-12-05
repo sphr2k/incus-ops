@@ -37,8 +37,12 @@ type Set struct {
 // Decode reads KYAML documents without publishing a partial result. The
 // combined size of all readers is bounded.
 func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
+	return decodeWithinLimit(defaultProject, MaxInputBytes, inputs...)
+}
+
+func decodeWithinLimit(defaultProject string, maxBytes int, inputs ...io.Reader) (Set, error) {
 	var set Set
-	remaining := int64(MaxInputBytes)
+	remaining := int64(maxBytes)
 	documents := 0
 	for file, input := range inputs {
 		data, err := io.ReadAll(io.LimitReader(input, remaining+1))
@@ -47,7 +51,7 @@ func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 		}
 		remaining -= int64(len(data))
 		if remaining < 0 {
-			return Set{}, fmt.Errorf("manifest input exceeds %d bytes", MaxInputBytes)
+			return Set{}, fmt.Errorf("manifest input exceeds %d bytes", maxBytes)
 		}
 
 		decoder := yaml.NewDecoder(bytes.NewReader(data))

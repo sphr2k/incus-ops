@@ -39,6 +39,7 @@ type header struct {
 	Active       Revision
 	Retired      []string
 	SnapshotSize int                 `json:",omitempty"`
+	Snapshot     json.RawMessage     `json:",omitempty"`
 	Policy       *PolicyPublication  `json:",omitempty"`
 	Bound        []manifest.Identity `json:",omitempty"`
 	Images       map[Digest]Digest   `json:",omitempty"`
@@ -74,6 +75,7 @@ func (d document) DeepCopy() document {
 	if d.Header != nil {
 		c := *d.Header
 		c.Retired = slices.Clone(c.Retired)
+		c.Snapshot = slices.Clone(c.Snapshot)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
 		if c.Policy != nil {
@@ -230,6 +232,12 @@ func (j *Journal) validate(ctx context.Context) error {
 			return ErrWrongJournal
 		}
 	}
+	if len(meta.Snapshot) != 0 {
+		set, err := manifest.DecodeSnapshot(meta.Snapshot)
+		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
+			return ErrWrongJournal
+		}
+	}
 	if err := validatePolicyHeader(meta); err != nil {
 		return err
 	}
@@ -359,10 +367,25 @@ func (j *Journal) Active(ctx context.Context) (Revision, error) {
 	return h.Active, nil
 }
 
+// ActiveSnapshot reads the revision and its normalized desired state together.
+// A legacy journal can have an active revision without a stored snapshot.
+func (j *Journal) ActiveSnapshot(ctx context.Context) (Revision, json.RawMessage, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return Revision{}, nil, err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return Revision{}, nil, err
+	}
+	return h.Active, slices.Clone(h.Snapshot), nil
+}
+
 // Activate accepts an already validated Git snapshot using compare-and-swap
 // on the previously accepted generation. Git ancestry is checked by the source.
 func (j *Journal) Activate(ctx context.Context, previous Revision, commit string) (Revision, error) {
-	return j.activate(ctx, previous, commit, 0, nil)
+	return j.activate(ctx, previous, commit, 0, nil, nil)
 }
 
 // ActivateSnapshot records the manifest count with the active commit so the
@@ -371,7 +394,7 @@ func (j *Journal) ActivateSnapshot(ctx context.Context, previous Revision, commi
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, nil)
+	return j.activate(ctx, previous, commit, count, nil, nil)
 }
 
 // ActivateSnapshotWithBindings records launch protection in the same commit
@@ -382,10 +405,28 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, bindings)
+	return j.activate(ctx, previous, commit, count, bindings, nil)
 }
 
-func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int, bindings []manifest.Identity) (Revision, error) {
+// ActivateDesiredSnapshot persists the validated desired state with its commit
+// and the launch protection for that revision in one journal transaction.
+func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision, commit string,
+	set manifest.Set, bindings []manifest.Identity,
+) (Revision, error) {
+	count := len(set.Instances) + len(set.StorageVolumes)
+	if count == 0 {
+		return Revision{}, ErrUnsafe
+	}
+	data, err := manifest.EncodeSnapshot(set)
+	if err != nil {
+		return Revision{}, ErrUnsafe
+	}
+	return j.activate(ctx, previous, commit, count, bindings, data)
+}
+
+func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int,
+	bindings []manifest.Identity, snapshot json.RawMessage,
+) (Revision, error) {
 	if !commitPattern.MatchString(commit) {
 		return Revision{}, ErrUnsafe
 	}
@@ -411,6 +452,12 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 			}
 		}
 		if h.Active.Commit == commit {
+			if len(snapshot) > 0 {
+				if len(h.Snapshot) > 0 && !bytes.Equal(h.Snapshot, snapshot) {
+					return ErrWrongJournal
+				}
+				h.Snapshot = snapshot
+			}
 			if count > 0 {
 				if h.SnapshotSize != 0 && h.SnapshotSize != count {
 					return ErrWrongJournal
@@ -431,6 +478,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
+		h.Snapshot = snapshot
 		revision = h.Active
 		return nil
 	})
