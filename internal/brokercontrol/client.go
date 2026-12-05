@@ -10,6 +10,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
@@ -17,7 +19,7 @@ import (
 )
 
 const SocketName = "control.sock"
-const maxMessageBytes = policy.MaxBundleSize
+const maxMessageBytes = policy.MaxBundleSize + 4096
 
 type Client struct {
 	http *http.Client
@@ -62,4 +64,108 @@ func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) erro
 		}
 		receive(status)
 	}
+}
+
+// ApplyPolicy sends the exact durable outbox bytes. A retry of the same
+// revision is idempotent; a transport error is not proof of rejection.
+func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.Revision) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	receipt, err := c.wire.ApplyPolicy(ctx, &pb.PolicyRequest{Revision: Revision(expected), CanonicalBundle: data})
+	if err != nil {
+		return err
+	}
+	if receipt == nil || !proto.Equal(receipt.Accepted, Revision(expected)) {
+		return ErrInvalidStatus
+	}
+	return nil
+}
+
+func (c *Client) ClaimRefresh(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), Event: event.String(), Claim: claim.String()})
+	if err != nil {
+		return false, err
+	}
+	return receipt != nil && receipt.Claimed, nil
+}
+
+func (c *Client) PrepareStartup(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	status, err := c.GetStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := Ack(status, revision, time.Now(), 20*time.Second); err != nil || status.Session != session.String() || status.Refresh[binding] == nil {
+		return ErrInvalidStatus
+	}
+	receipt, err := c.wire.PrepareStartup(ctx, &pb.StartupRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), PreviousStartup: status.Refresh[binding].ArmedStartup})
+	if err != nil {
+		return err
+	}
+	if receipt == nil || receipt.Startup != startup.String() {
+		return ErrInvalidStatus
+	}
+	return nil
+}
+
+// RefreshReport is a typed translation of a current observation. Secret
+// values, candidate payloads and rendered digests are never in this contract.
+func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.RefreshReport, error) {
+	ack, err := Ack(status, expected, now, maxAge)
+	if err != nil {
+		return policy.RefreshReport{}, err
+	}
+	session, err := uuid.Parse(status.Session)
+	if err != nil {
+		return policy.RefreshReport{}, ErrInvalidStatus
+	}
+	report := policy.RefreshReport{Revision: expected, Session: session, RefreshedAt: ack.RefreshedAt, Results: make(map[string]policy.RefreshResult, len(status.Refresh))}
+	for id, r := range status.Refresh {
+		if !policy.ValidBindingID(id) || r == nil {
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
+		var result policy.RefreshResult
+		if r.Startup != "" {
+			result.Startup, err = uuid.Parse(r.Startup)
+			if err != nil || result.Startup == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		}
+		if r.Event != "" {
+			result.Event, err = uuid.Parse(r.Event)
+			if err != nil || result.Event == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		}
+		if r.CheckedAtUnixNano != 0 {
+			result.CheckedAt = time.Unix(0, r.CheckedAtUnixNano)
+		}
+		switch r.State {
+		case pb.RefreshState_REFRESH_STATE_UNCONFIRMED:
+			result.State = policy.RefreshUnconfirmed
+			if result.Startup != uuid.Nil || result.Event != uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		case pb.RefreshState_REFRESH_STATE_UNAVAILABLE, pb.RefreshState_REFRESH_STATE_UNCHANGED:
+			result.State = policy.RefreshUnchanged
+			if r.State == pb.RefreshState_REFRESH_STATE_UNAVAILABLE {
+				result.State = policy.RefreshUnavailable
+			}
+			if result.Startup == uuid.Nil || result.Event != uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		case pb.RefreshState_REFRESH_STATE_CHANGED:
+			result.State = policy.RefreshChanged
+			if result.Startup == uuid.Nil || result.Event == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		default:
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
+		report.Results[id] = result
+	}
+	return report, nil
 }

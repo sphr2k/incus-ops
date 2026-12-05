@@ -38,6 +38,9 @@ func validatePolicyHeader(h *header) error {
 		seen[key] = true
 	}
 	if h.Policy == nil {
+		if len(h.RefreshClaims) != 0 {
+			return ErrWrongJournal
+		}
 		return nil
 	}
 	current, err := policy.DecodeBundle(h.Policy.Data)
@@ -53,8 +56,15 @@ func validatePolicyHeader(h *header) error {
 	if source.Commit != commit {
 		return ErrWrongJournal
 	}
+	active := make(map[string]bool, len(current.Bundle.Bindings))
 	for _, grant := range current.Bundle.Bindings {
+		active[grant.ID] = grant.RefreshInterval > 0
 		if !seen[policyTarget(grant)] {
+			return ErrWrongJournal
+		}
+	}
+	for id, claim := range h.RefreshClaims {
+		if !active[id] || !claim.valid() || claim.Revision.Epoch != h.Policy.Revision.Epoch || claim.Revision.Generation > h.Policy.Revision.Generation || (claim.Revision.Generation == h.Policy.Revision.Generation && claim.Revision != h.Policy.Revision) {
 			return ErrWrongJournal
 		}
 	}
@@ -204,6 +214,15 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 		}
 		result = PolicyPublication{Source: expected, Revision: revision, Data: data}
 		h.Policy = &result
+		active := make(map[string]bool, len(next.Bindings))
+		for _, grant := range next.Bindings {
+			active[grant.ID] = grant.RefreshInterval > 0
+		}
+		for id := range h.RefreshClaims {
+			if !active[id] {
+				delete(h.RefreshClaims, id)
+			}
+		}
 		return nil
 	})
 	result.Data = slices.Clone(result.Data)

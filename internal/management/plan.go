@@ -41,22 +41,24 @@ const (
 )
 
 type Plan struct {
-	Owner          uuid.UUID
-	Bootstrap      string
-	PreviousCommit string
-	Commit         string
-	From           string
-	To             string
-	FromImage      string
-	ToImage        string
-	Architecture   string
-	Reconciler     string
-	Broker         string
-	ReconcilerSpec string
-	BrokerSpec     string
-	Snapshot       json.RawMessage
-	Phase          phase
-	BrokerStopped  time.Time
+	Owner           uuid.UUID
+	Bootstrap       string
+	PreviousCommit  string
+	Commit          string
+	From            string
+	To              string
+	FromImage       string
+	ToImage         string
+	Architecture    string
+	Reconciler      string
+	Broker          string
+	ReconcilerSpec  string
+	BrokerSpec      string
+	Snapshot        json.RawMessage
+	Phase           phase
+	BrokerStopped   time.Time
+	ControlRevision *policy.Revision `json:",omitempty"`
+	ControlSession  *uuid.UUID       `json:",omitempty"`
 }
 
 func (p Plan) valid() bool {
@@ -66,6 +68,9 @@ func (p Plan) valid() bool {
 		!policy.ValidDigest(p.ToImage) || !policy.ValidDigest(p.ReconcilerSpec) || !policy.ValidDigest(p.BrokerSpec) ||
 		p.Architecture == "" || p.Reconciler == "" || p.Broker == "" || p.Reconciler == p.Broker ||
 		p.Reconciler == workerName || p.Broker == workerName || len(p.Snapshot) == 0 {
+		return false
+	}
+	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged)) {
 		return false
 	}
 	switch p.Phase {

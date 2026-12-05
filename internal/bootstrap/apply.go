@@ -30,6 +30,7 @@ type Options struct {
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
+	BrokerControlRPC                            bool
 }
 
 type checkpoint struct {
@@ -44,6 +45,7 @@ type deployment struct {
 	state    checkpoint
 	identity string
 	uid, gid uint32
+	rpc      bool
 	volumes  map[string]incusapi.BootstrapVolume
 }
 
@@ -121,10 +123,12 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		return errors.New("bootstrap checkpoint is already in use or cannot be locked")
 	}
 	defer func() { _ = lock.Close() }()
-	binding := sha256.Sum256([]byte(strings.Join([]string{
-		cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity,
-	}, "\x00")))
-	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
+	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity}
+	if cfg.BrokerControlRPC {
+		bindingParts = append(bindingParts, "broker-control-rpc-v1")
+	}
+	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
+	d := deployment{writer: writer, layout: l, identity: identity, rpc: cfg.BrokerControlRPC, volumes: make(map[string]incusapi.BootstrapVolume)}
 	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]))
 	if err != nil {
 		return err
@@ -296,6 +300,16 @@ func (d deployment) rolesReady(ctx context.Context, marker string) (bool, error)
 }
 
 func (d deployment) policyAcknowledged(ctx context.Context) (bool, error) {
+	if d.rpc {
+		role, err := d.readRole(ctx, d.layout.roles[0])
+		if err != nil {
+			return false, err
+		}
+		if role.StatusCode != api.Running {
+			return false, nil
+		}
+		return d.writer.ProbeBrokerControl(ctx, role.Name, d.uid, d.gid, d.state.Epoch)
+	}
 	raw, err := d.volumes[policyVolume].Read(ctx, "/"+policy.BundleFile, d.uid, d.gid, 0644, policy.MaxBundleSize)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		return false, nil
