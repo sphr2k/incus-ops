@@ -1,8 +1,8 @@
 # ADR-020 — Typisierte Broker-Control-Plane über Unix Domain Sockets
 
-**Status:** Proposed.
+**Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Die Abschaltung des Alttransports folgt nach nachgewiesener Migration.
 
-**Bezug:** [Issue #97](https://github.com/sphr2k/incus-ops/issues/97); ersetzt bei Annahme die dateibasierte IPC-Entscheidung aus ADR-010, nicht deren Sicherheits- und Recovery-Invarianten. ADR-004, ADR-008, ADR-009 und ADR-011 bleiben im Übrigen gültig.
+**Bezug:** [Issue #97](https://github.com/sphr2k/incus-ops/issues/97); ersetzt den dateibasierten IPC-Transport aus ADR-010. Die Sicherheits- und Recovery-Invarianten aus ADR-010 und die Entscheidungen ADR-004, ADR-008, ADR-009 und ADR-011 gelten weiter.
 
 ## Kontext
 
@@ -55,4 +55,4 @@ Migration übernimmt die vorhandene Epoch, Generation, Hash, aktive und widerruf
 
 ## Folgen
 
-Ein enger, typisierter Management-Vertrag ersetzt den Dateiaustausch und lässt sich unabhängig von internen COSI-Ressourcen testen und evolvieren. Persistenz und Sicherheitssemantik verschwinden nicht; sie werden von Transport und Live-Readiness getrennt. Zusätzliche RPC-/Codegen-Abhängigkeiten müssen gegen den tatsächlichen Fabrik-Code und vorhandenes Tooling geprüft werden. Keine pauschale Übernahme von Fabrik-Komplexität. Die konkrete Umsetzung, Kompatibilitätsnachweise, Migration und Acceptance werden ausschließlich in Issue #97 verfolgt. Diese ADR dokumentiert den Zielzustand, nicht bereits implementiertes oder im Zielsystem verifiziertes Verhalten.
+Ein enger, typisierter Management-Vertrag ersetzt den Dateiaustausch und lässt sich unabhängig von internen COSI-Ressourcen testen und evolvieren. Persistenz und Sicherheitssemantik verschwinden nicht; sie werden von Transport und Live-Readiness getrennt. Zusätzliche RPC-/Codegen-Abhängigkeiten müssen gegen den tatsächlichen Fabrik-Code und vorhandenes Tooling geprüft werden. Keine pauschale Übernahme von Fabrik-Komplexität. Die konkrete Umsetzung, Kompatibilitätsnachweise, Migration und Acceptance werden ausschließlich in Issue #97 verfolgt. Die Nachweise für Disposable-Incus, den Migrationspfad und die verbleibende Freigabe zur Entfernung des Alttransports stehen in den verlinkten PRs und im Issue.
