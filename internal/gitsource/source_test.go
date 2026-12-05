@@ -16,10 +16,17 @@ import (
 	"time"
 )
 
-const volume = `apiVersion: incus-ops.io/v1alpha1
-kind: StorageVolume
-metadata: {name: data}
-spec: {pool: local}
+const volume = `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "StorageVolume",
+  metadata: {
+    name: "data",
+  },
+  spec: {
+    pool: "local",
+  },
+}
 `
 
 // A real Git repository served over HTTPS makes polling, ref resolution and
@@ -181,15 +188,20 @@ func TestPollVerifiedSnapshots(t *testing.T) {
 		t.Fatalf("auth failure: %+v, %v", stale, err)
 	}
 
-	badRevision := fixture.commit("manifests/broken.yaml", "incus: [\n")
+	blockYAML := `apiVersion: incus-ops.io/v1alpha1
+kind: StorageVolume
+metadata: {name: other}
+spec: {pool: local}
+`
+	badRevision := fixture.commit("manifests/broken.yaml", blockYAML)
 	fixture.writeToken(fixture.token)
 	rejected, err := source.Poll(t.Context())
-	if err == nil || rejected.Fresh || rejected.FetchedRevision != badRevision ||
+	if err == nil || !strings.Contains(err.Error(), "KYAML") || rejected.Fresh || rejected.FetchedRevision != badRevision ||
 		rejected.Snapshot.Revision != firstRevision {
-		t.Fatalf("malformed revision: %+v, %v", rejected, err)
+		t.Fatalf("block YAML revision: %+v, %v", rejected, err)
 	}
 
-	next := fixture.commit("manifests/broken.yaml", strings.Replace(volume, "name: data", "name: other", 1))
+	next := fixture.commit("manifests/broken.yaml", strings.Replace(volume, `name: "data"`, `name: "other"`, 1))
 	recovered, err := source.Poll(t.Context())
 	if err != nil || !recovered.Fresh || !recovered.Changed || recovered.Snapshot.Revision != next {
 		t.Fatalf("recovered poll: %+v, %v", recovered, err)
@@ -294,7 +306,7 @@ func TestPollPinnedRevisions(t *testing.T) {
 	fixture := newGitFixture(t)
 	first := fixture.git("rev-parse", "HEAD")
 	fixture.git("tag", "-a", "initial", "-m", "pinned", first)
-	fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: other", 1))
+	fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "other"`, 1))
 	for _, ref := range []string{"refs/tags/initial", first} {
 		fixture.config.Ref = ref
 		result, err := fixture.source().Poll(t.Context())
@@ -324,7 +336,7 @@ func TestInvalidConfig(t *testing.T) {
 func TestPollAllowsConfiguredHistoryRewrite(t *testing.T) {
 	fixture := newGitFixture(t)
 	first := fixture.git("rev-parse", "HEAD")
-	fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: other", 1))
+	fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "other"`, 1))
 	fixture.config.AllowNonFastForward = true
 	source := fixture.source()
 	if result, err := source.Poll(t.Context()); err != nil || !result.Changed {
@@ -340,7 +352,7 @@ func TestPollAllowsConfiguredHistoryRewrite(t *testing.T) {
 func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 	fixture := newGitFixture(t)
 	first := fixture.git("rev-parse", "HEAD")
-	accepted := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: accepted", 1))
+	accepted := fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "accepted"`, 1))
 	fixture.config.AcceptedRevision = accepted
 
 	t.Run("unchanged commit reconstructs snapshot", func(t *testing.T) {
@@ -354,7 +366,7 @@ func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 		}
 	})
 	t.Run("advanced commit must descend from anchor", func(t *testing.T) {
-		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: newer", 1))
+		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "newer"`, 1))
 		result, err := fixture.source().Poll(t.Context())
 		if err != nil || !result.Fresh || result.Snapshot.Revision != next {
 			t.Fatalf("verifying descendant: %+v, %v", result, err)
@@ -368,7 +380,7 @@ func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 		}
 	})
 	t.Run("diverged history cannot activate an unverified snapshot", func(t *testing.T) {
-		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, "name: data", "name: diverged", 1))
+		next := fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "diverged"`, 1))
 		result, err := fixture.source().Poll(t.Context())
 		if err == nil || result.Fresh || result.Snapshot.Revision != "" || result.FetchedRevision != next {
 			t.Fatalf("diverged branch accepted after restart: %+v, %v", result, err)

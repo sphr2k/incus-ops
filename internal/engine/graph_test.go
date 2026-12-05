@@ -13,23 +13,38 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
-const sample = `apiVersion: incus-ops.io/v1alpha1
-kind: StorageVolume
-metadata: {name: data}
-spec: {pool: local}
+const sample = `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "StorageVolume",
+  metadata: {
+    name: "data",
+  },
+  spec: {
+    pool: "local",
+  },
+}
 ---
-apiVersion: incus-ops.io/v1alpha1
-kind: Instance
-metadata: {name: workload}
-spec:
-  incus:
-    type: container
-    devices:
-      data:
-        type: disk
-        pool: local
-        path: /data
-        source: data
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {
+    name: "workload",
+  },
+  spec: {
+    incus: {
+      type: "container",
+      devices: {
+        data: {
+          type: "disk",
+          pool: "local",
+          path: "/data",
+          source: "data",
+        },
+      },
+    },
+  },
+}
 `
 
 func TestSnapshotGraphMapsObservedVolumeAndStatusToDependentInstance(t *testing.T) {

@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 	strictjson "sigs.k8s.io/json"
@@ -31,8 +34,8 @@ type Set struct {
 	SecretBindings []SecretBinding
 }
 
-// Decode reads one YAML stream or JSON document without publishing a partial
-// result. The combined size of all readers is bounded.
+// Decode reads KYAML documents without publishing a partial result. The
+// combined size of all readers is bounded.
 func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 	var set Set
 	remaining := int64(MaxInputBytes)
@@ -55,7 +58,7 @@ func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 				break
 			}
 			if err != nil {
-				return Set{}, fmt.Errorf("input %d document %d: invalid YAML or JSON", file+1, document)
+				return Set{}, fmt.Errorf("input %d document %d: invalid KYAML syntax", file+1, document)
 			}
 			documents++
 			if documents > maxDocuments {
@@ -165,11 +168,17 @@ func validateNode(node *yaml.Node, depth int) error {
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
+		if node.Style&yaml.FlowStyle == 0 {
+			return fmt.Errorf("line %d: KYAML requires mappings enclosed in braces", node.Line)
+		}
 		keys := make(map[string]struct{}, len(node.Content)/2)
 		for index := 0; index < len(node.Content); index += 2 {
 			key := node.Content[index]
-			if key.ShortTag() != "!!str" || key.Value == "<<" || key.Anchor != "" || key.Style&yaml.TaggedStyle != 0 {
+			if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || key.Value == "<<" || key.Anchor != "" || key.Style&yaml.TaggedStyle != 0 {
 				return fmt.Errorf("line %d: expected an untagged string key without anchors or merges", key.Line)
+			}
+			if key.Style != yaml.DoubleQuotedStyle && (key.Style != 0 || !plainKYAMLKey(key.Value)) {
+				return fmt.Errorf("line %d: KYAML requires double quotes around this mapping key", key.Line)
 			}
 			if _, duplicate := keys[key.Value]; duplicate {
 				return fmt.Errorf("line %d: duplicate mapping key", key.Line)
@@ -180,6 +189,9 @@ func validateNode(node *yaml.Node, depth int) error {
 			}
 		}
 	case yaml.SequenceNode:
+		if node.Style&yaml.FlowStyle == 0 {
+			return fmt.Errorf("line %d: KYAML requires sequences enclosed in brackets", node.Line)
+		}
 		for _, child := range node.Content {
 			if err := validateNode(child, depth+1); err != nil {
 				return err
@@ -187,7 +199,11 @@ func validateNode(node *yaml.Node, depth int) error {
 		}
 	case yaml.ScalarNode:
 		switch node.ShortTag() {
-		case "!!str", "!!bool", "!!int", "!!float":
+		case "!!str":
+			if node.Style != yaml.DoubleQuotedStyle {
+				return fmt.Errorf("line %d: KYAML requires double-quoted string values", node.Line)
+			}
+		case "!!bool", "!!int", "!!float":
 		default:
 			return fmt.Errorf("line %d: unsupported scalar type, quote strings and omit unset fields", node.Line)
 		}
@@ -195,4 +211,23 @@ func validateNode(node *yaml.Node, depth int) error {
 		return fmt.Errorf("line %d: unsupported YAML node", node.Line)
 	}
 	return nil
+}
+
+// KYAML permits bare keys with letters, numbers and underscores, plus some
+// interior punctuation. The node's tag has already ruled out YAML 1.2 types.
+var kyamlKeyPattern = regexp.MustCompile(`^[\pL\pN_](?:[\pL\pN_./-]*[\pL\pN_])?$`)
+
+func plainKYAMLKey(value string) bool {
+	if !kyamlKeyPattern.MatchString(value) {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "y", "yes", "n", "no", "on", "off", "true", "false", "null":
+		return false
+	}
+	// YAML parsers also differ on bare number-like and special float strings.
+	number := strings.ReplaceAll(value, "_", "")
+	_, intErr := strconv.ParseInt(number, 0, 64)
+	_, floatErr := strconv.ParseFloat(number, 64)
+	return errors.Is(intErr, strconv.ErrSyntax) && errors.Is(floatErr, strconv.ErrSyntax)
 }
