@@ -20,6 +20,15 @@ Options:
   --version   Show the build version
 `
 
+const reconcileUsage = `Usage: incus-ops reconcile <command>
+
+Commands:
+  run           Reconcile Incus resources from Git
+  observe       Read Incus inventory and events
+  validate      Validate local resource manifests
+  validate-git  Validate a Git snapshot
+`
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -61,18 +70,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if len(args) == 2 {
 			switch args[1] {
 			case "-h", "--help":
-				_, _ = fmt.Fprintf(stdout, "Usage: incus-ops %s\n", role)
 				switch role {
 				case "init":
-					_, _ = fmt.Fprintln(stdout, "       incus-ops init -contract <path>")
+					_, _ = fmt.Fprintln(stdout, "Usage: incus-ops init -contract <path>")
 				case "broker":
-					_, _ = fmt.Fprintln(stdout, "       incus-ops broker run [options]")
+					_, _ = fmt.Fprintln(stdout, "Usage: incus-ops broker run [options]")
 				case "reconcile":
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate [-project name] <manifest>...")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile validate-git -url https://host/repo -ref refs/heads/main [options]")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile observe -help")
-					_, _ = fmt.Fprintln(stdout, "       incus-ops reconcile run -help")
-					_, _ = fmt.Fprintln(stdout, "\nRuntime reconciliation and secret handling are still under development.")
+					_, _ = fmt.Fprint(stdout, reconcileUsage)
 				}
 				return 0
 			case "--version":
@@ -88,8 +92,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintln(stderr, "Usage: incus-ops broker run [options]")
 				return 2
 			}
-			_, _ = fmt.Fprintf(stderr, "incus-ops %s: role is not implemented yet\n", role)
-			return 1
+			_, _ = fmt.Fprint(stderr, reconcileUsage)
+			return 2
 		}
 		_, _ = fmt.Fprintf(stderr, "incus-ops %s: unexpected argument %q\n", role, args[1])
 		return 2

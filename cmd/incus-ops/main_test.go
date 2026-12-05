@@ -35,8 +35,9 @@ func TestRoles(t *testing.T) {
 				checkRun(t, []string{role, "run"}, 2, "broker requires absolute paths")
 			case "init":
 				checkRun(t, []string{role}, 2, "Usage: incus-ops init")
-			default:
-				checkRun(t, []string{role}, 1, "role is not implemented")
+			case "reconcile":
+				checkRun(t, []string{role}, 2, "Usage: incus-ops reconcile <command>")
+				checkRun(t, []string{role, "--help"}, 0, "validate-git  Validate a Git snapshot")
 			}
 			checkRun(t, []string{role, "--version"}, 0, "dev\n")
 			checkRun(t, []string{role, "--help"}, 0, "Usage: incus-ops "+role)

@@ -48,6 +48,18 @@ mise exec -- go run ./cmd/incus-ops reconcile observe \
   -server-cert server.crt -client-cert client.crt -client-key client.key
 ```
 
+## Versioned binary
+
+Build the three roles into one binary using the pinned Go toolchain.
+
+```sh
+mise exec -- ./scripts/build v0.0.0-local bin/incus-ops
+bin/incus-ops --version
+bin/incus-ops reconcile --help
+bin/incus-ops broker --help
+bin/incus-ops init --help
+```
+
 ## CI
 
 GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.
