@@ -22,7 +22,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/manifest"
 
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
