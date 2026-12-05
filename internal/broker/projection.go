@@ -17,7 +17,7 @@ type selection struct {
 	outputs map[string]policy.ProjectionPlan
 }
 
-func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) {
+func (b *Binding) resolveValues(ctx context.Context, freshSince time.Time) (map[string]string, error) {
 	if len(b.outputs) == 0 {
 		if b.resolver.provider == nil {
 			return nil, ErrProviderUnavailable
@@ -48,7 +48,7 @@ func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) 
 	values := make(map[string]string, len(b.keys))
 	size := 0
 	for _, group := range groups {
-		raw, err := b.resolver.readSource(ctx, group.source, slices.Sorted(maps.Keys(group.keys)))
+		raw, err := b.resolver.readSourceSince(ctx, group.source, slices.Sorted(maps.Keys(group.keys)), freshSince)
 		if err != nil {
 			return nil, err
 		}
@@ -68,6 +68,10 @@ func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) 
 }
 
 func (r *Resolver) readSource(ctx context.Context, source policy.ProviderSource, keys []string) (map[string]string, error) {
+	return r.readSourceSince(ctx, source, keys, time.Time{})
+}
+
+func (r *Resolver) readSourceSince(ctx context.Context, source policy.ProviderSource, keys []string, freshSince time.Time) (map[string]string, error) {
 	switch {
 	case source.LocalFile != nil:
 		result := make(map[string]string, len(keys))
@@ -101,7 +105,7 @@ func (r *Resolver) readSource(ctx context.Context, source policy.ProviderSource,
 		if config.MaxAge == 0 {
 			return provider.Resolve(ctx, keys)
 		}
-		return r.snapshots.resolve(ctx, *config, provider, keys, time.Time{})
+		return r.snapshots.resolve(ctx, *config, provider, keys, freshSince)
 	case r.provider != nil:
 		return r.provider.Resolve(ctx, keys)
 	default:

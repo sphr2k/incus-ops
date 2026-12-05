@@ -15,7 +15,7 @@ import (
 const (
 	MaxContractBytes = 64 << 10
 	maxSocketPath    = 103
-	maxExecString    = 128 << 10
+	maxExecString    = policy.MaxExecString
 )
 
 var (

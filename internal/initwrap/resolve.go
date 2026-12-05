@@ -21,7 +21,7 @@ const (
 	maxRetryDelay = 2 * time.Second
 )
 
-func resolve(ctx context.Context, contract Contract) (policy.Resolution, error) {
+func startupClient(contract Contract) *http.Client {
 	// Restrict the transport to the mounted socket. The HTTP origin is only a
 	// protocol placeholder. Neither ambient proxies nor redirects are used.
 	dialer := net.Dialer{Timeout: connectBudget}
@@ -33,14 +33,18 @@ func resolve(ctx context.Context, contract Contract) (policy.Resolution, error) 
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: 16 << 10,
 	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
+	return &http.Client{
 		Transport: transport,
 		Timeout:   requestBudget,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func resolve(ctx context.Context, contract Contract) (policy.Resolution, error) {
+	client := startupClient(contract)
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, startupBudget)
 	defer cancel()
 	for delay := 100 * time.Millisecond; ; delay = min(delay*2, maxRetryDelay) {
@@ -98,7 +102,27 @@ func attempt(ctx context.Context, client *http.Client, contract Contract) (polic
 			return policy.Resolution{}, ErrProtocol
 		}
 	}
+	result.StartupReceipt = response.Header.Get(policy.StartupHeader)
 	return result, nil
+}
+
+// A failed confirmation leaves the refresh baseline unknown while the
+// workload may continue with the already validated startup values.
+func confirmStartup(ctx context.Context, contract Contract, receipt string) {
+	if receipt == "" {
+		return
+	}
+	client := startupClient(contract)
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+policy.ConfirmPath, strings.NewReader("{}"))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(policy.StartupHeader, receipt)
+	if response, err := client.Do(req); err == nil {
+		_ = response.Body.Close()
+	}
 }
 
 func classifyFailure(response *http.Response) error {

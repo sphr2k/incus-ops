@@ -42,14 +42,15 @@ type Bundle struct {
 }
 
 type Binding struct {
-	ID         string                `json:"id"`
-	ResourceID uuid.UUID             `json:"resourceId"`
-	Project    string                `json:"project"`
-	Instance   string                `json:"instance"`
-	Provider   string                `json:"provider"`
-	Env        map[string]string     `json:"env"`
-	Files      map[string]string     `json:"files,omitempty"`
-	Outputs    map[string]Projection `json:"outputs,omitempty"`
+	ID              string                `json:"id"`
+	ResourceID      uuid.UUID             `json:"resourceId"`
+	Project         string                `json:"project"`
+	Instance        string                `json:"instance"`
+	Provider        string                `json:"provider"`
+	Env             map[string]string     `json:"env"`
+	Files           map[string]string     `json:"files,omitempty"`
+	Outputs         map[string]Projection `json:"outputs,omitempty"`
+	RefreshInterval time.Duration         `json:"refreshInterval,omitempty"`
 }
 
 type Revision struct {
@@ -85,6 +86,8 @@ func (revision Revision) Valid() bool {
 
 // Fingerprint lets the broker retain binding identity without storing mappings.
 func (binding Binding) Fingerprint() string {
+	// Scheduling changes leave the existing socket capability intact.
+	binding.RefreshInterval = 0
 	data, _ := json.Marshal(binding)
 	return hash(data)
 }
@@ -105,7 +108,7 @@ func (bundle Bundle) validate() error {
 		workload := [2]string{binding.Project, binding.Instance}
 		if !ValidBindingID(binding.ID) || binding.ResourceID == uuid.Nil || !name.MatchString(binding.Project) ||
 			!name.MatchString(binding.Instance) || binding.Provider != Doppler || len(binding.Env)+len(binding.Files) == 0 ||
-			ids[binding.ID] || resources[binding.ResourceID] || workloads[workload] {
+			ids[binding.ID] || resources[binding.ResourceID] || workloads[workload] || binding.RefreshInterval < 0 {
 			return ErrMalformed
 		}
 		for variable, key := range binding.Env {

@@ -15,10 +15,23 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
+// BoundRefresh supplies broker-side startup authorization and a one-time
+// restart decision. Native writes still run through the journal and guard.
+type BoundRefresh struct {
+	BeforeStart    func(context.Context) error
+	ConsumeRestart func(context.Context) (bool, error)
+}
+
+func (refresh *BoundRefresh) restartAllowed(spec manifest.InstanceSpec, running, allowPower bool) bool {
+	return refresh != nil && refresh.ConsumeRestart != nil && running && allowPower &&
+		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart &&
+		spec.SecretRefresh != nil && spec.SecretRefresh.RestartOnChange
+}
+
 // BoundInstance applies the rendered OCI configuration after broker ACK. Its
 // applier guard is specific to the ready binding and runs again at submission.
 func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, rev journal.Revision, volumes *LaunchVolumes,
-	grant policy.Binding, publication policy.Revision,
+	grant policy.Binding, publication policy.Revision, refresh *BoundRefresh,
 ) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: desired.Metadata.Project, Name: desired.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
@@ -83,6 +96,23 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 		isRunning = false
 	}
+	if refresh.restartAllowed(desired.Spec, isRunning, a.options.AllowPower) {
+		if err := a.authorize(ctx, key, rev); err != nil {
+			return err
+		}
+		restart, err := refresh.ConsumeRestart(ctx)
+		if err != nil {
+			return err
+		}
+		if restart {
+			if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
+				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices)
+			}); err != nil {
+				return err
+			}
+			isRunning = false
+		}
+	}
 	if !isRunning {
 		for _, target := range []string{wrapperTarget, contractTarget, socketTarget} {
 			if err := a.authorize(ctx, key, rev); err != nil {
@@ -110,9 +140,13 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if _, err := volumes.read(ctx, a.native, launch); err != nil {
 		return ErrLaunchFile
 	}
-	return a.power(ctx, key, rev, "Running", func(current resourceState) bool {
+	var beforeStart func(context.Context) error
+	if refresh != nil {
+		beforeStart = refresh.BeforeStart
+	}
+	return a.powerWithHook(ctx, key, rev, "Running", func(current resourceState) bool {
 		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices)
-	})
+	}, beforeStart)
 }
 
 func OwnedOCIInstance(live *api.Instance) bool {

@@ -45,6 +45,7 @@ type service struct {
 	current                                highWater
 	resolver                               *Resolver
 	listeners                              map[string]*socketListener
+	session                                uuid.UUID
 }
 
 func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
@@ -87,7 +88,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
 		return nil, errHighWater
 	}
-	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener)}
+	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}
 	s.resolver.metrics = cfg.Metrics
 	if cfg.CredentialsDir != "" {
 		if !filepath.IsAbs(cfg.CredentialsDir) {
@@ -143,7 +144,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.locks = append(s.locks, lock)
 	}
-	if err := policy.RemoveFile(s.ackDir, policy.AckFile); err != nil {
+	if errors.Join(policy.RemoveFile(s.ackDir, policy.AckFile), policy.RemoveFile(s.ackDir, policy.RefreshFile)) != nil {
 		return nil, errAck
 	}
 	if err := s.openState(cfg); err != nil {
@@ -189,6 +190,7 @@ func pathsOverlap(a, b string) bool {
 func (s *service) close() {
 	_ = s.stopAll()
 	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+	_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
 	s.closeFiles()
 }
 
@@ -346,10 +348,15 @@ func (s *service) reload() error {
 			}
 			s.listeners[binding.ID] = live
 		}
+		live.binding.configureRefresh(binding.RefreshInterval, s.session, s.policyDir)
 		if live.generation != next.Generation {
 			live.binding.setGeneration(next.Generation)
 			live.generation = next.Generation
 		}
+	}
+	if err := s.publishRefresh(next.Revision); err != nil {
+		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+		return err
 	}
 	return s.ack(next)
 }
@@ -357,6 +364,7 @@ func (s *service) reload() error {
 func (s *service) reject() error {
 	_ = s.stopAll()
 	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+	_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
 	return errPolicy
 }
 
@@ -388,6 +396,24 @@ func (s *service) ack(next highWater) error {
 	}
 	data, err := json.Marshal(policy.Ack{Version: policy.Version, Revision: next.Revision, Ready: ready, RefreshedAt: now})
 	if err != nil || len(data) > policy.MaxBundleSize || policy.WriteFile(s.ackDir, policy.AckFile, data, 0o644) != nil {
+		return errAck
+	}
+	return nil
+}
+
+func (s *service) publishRefresh(revision policy.Revision) error {
+	round := time.Now()
+	results := make(map[string]policy.RefreshResult)
+	for id, listener := range s.listeners {
+		if result, enabled := listener.binding.refreshRound(round); enabled {
+			results[id] = result
+		}
+	}
+	if len(results) == 0 {
+		return policy.RemoveFile(s.ackDir, policy.RefreshFile)
+	}
+	data, err := json.Marshal(policy.RefreshReport{Revision: revision, Session: s.session, RefreshedAt: round.UTC(), Results: results})
+	if err != nil || len(data) > policy.MaxBundleSize || policy.WriteFile(s.ackDir, policy.RefreshFile, data, 0o644) != nil {
 		return errAck
 	}
 	return nil

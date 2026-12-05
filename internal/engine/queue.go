@@ -232,7 +232,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 		result.Ready = err == nil
 		if err == nil && n.instance != nil && n.instance.Spec.SecretRefresh != nil {
-			result.Reason = "secret_refresh_unavailable"
+			result.Reason = q.refreshReason(ctx, n, active.Revision)
 		}
 	}
 	if err != nil {

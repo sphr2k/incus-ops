@@ -45,8 +45,11 @@ func (c *dopplerSnapshots) resolve(ctx context.Context, source policy.DopplerSou
 			}
 			c.sources[source] = entry
 		}
-		if entry.values != nil && entry.token == token && !entry.fetched.Before(freshSince) &&
-			time.Since(entry.fetched) < source.MaxAge {
+		current := time.Since(entry.fetched) < source.MaxAge
+		if !freshSince.IsZero() {
+			current = !entry.fetched.Before(freshSince)
+		}
+		if current && entry.values != nil && entry.token == token {
 			values := entry.values
 			c.mu.Unlock()
 			return selectSecrets(values, selection)

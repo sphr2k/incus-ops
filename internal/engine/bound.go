@@ -24,6 +24,7 @@ type boundLauncher struct {
 	native  *incusapi.Writer
 	volumes *reconcile.LaunchVolumes
 	ack     *os.Root
+	control *os.Root
 	epoch   uuid.UUID
 	options reconcile.Options
 }
@@ -75,7 +76,15 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err != nil {
 		return err
 	}
-	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication)
+	var refresh *reconcile.BoundRefresh
+	if grant.RefreshInterval > 0 && q.launch.control != nil {
+		manager := secretRefreshControl{ack: q.launch.ack, control: q.launch.control, binding: grant.ID, revision: publication}
+		refresh = &reconcile.BoundRefresh{BeforeStart: manager.prepare}
+		if n.instance.Spec.SecretRefresh != nil && n.instance.Spec.SecretRefresh.RestartOnChange {
+			refresh.ConsumeRestart = manager.consume
+		}
+	}
+	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)
 }
 
 func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {

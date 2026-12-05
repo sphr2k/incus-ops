@@ -66,6 +66,7 @@ type Binding struct {
 
 	mu      sync.Mutex
 	limiter *rate.Limiter
+	refresh *bindingRefresh
 }
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
@@ -128,6 +129,10 @@ func (b *Binding) Revoke() {
 }
 
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == policy.ConfirmPath && r.Method == http.MethodPost && r.URL.RawQuery == "" {
+		b.confirmStartup(w, r)
+		return
+	}
 	outcome := telemetry.BrokerResponseError
 	if b.resolver.metrics != nil {
 		started := time.Now()
@@ -181,7 +186,11 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	result, err := b.resolve(ctx)
+	result, prepared := b.restartValues()
+	var err error
+	if !prepared {
+		result, err = b.resolve(ctx, time.Time{})
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -196,16 +205,32 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	default:
-		result.Version, result.BindingID, result.Generation = policy.Version, b.id, b.generation
-		body, err := json.Marshal(result)
-		if err != nil || len(body) > maxResponseBytes {
+		body, err := b.encodeResolution(result)
+		if err != nil {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
+		receipt := b.startupReceipt(result)
+		if receipt != nil {
+			w.Header().Set(policy.StartupHeader, receipt.receipt.String())
+		}
 		if _, err := w.Write(body); err == nil {
+			if receipt != nil {
+				b.refresh.pending = receipt
+			}
 			outcome = telemetry.BrokerSuccess
 		}
 	}
+}
+
+func (b *Binding) encodeResolution(result policy.Resolution) ([]byte, error) {
+	result.Version, result.BindingID, result.Generation = policy.Version, b.id, b.generation
+	body, err := json.Marshal(result)
+	if err != nil || len(body) > maxResponseBytes {
+		clear(body)
+		return nil, ErrProviderResponse
+	}
+	return body, nil
 }
 
 func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
@@ -231,8 +256,8 @@ func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
-func (b *Binding) resolve(ctx context.Context) (policy.Resolution, error) {
-	values, err := b.resolveValues(ctx)
+func (b *Binding) resolve(ctx context.Context, freshSince time.Time) (policy.Resolution, error) {
+	values, err := b.resolveValues(ctx, freshSince)
 	if err != nil {
 		return policy.Resolution{}, err
 	}
