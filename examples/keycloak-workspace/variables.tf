@@ -6,6 +6,15 @@ variable "keycloak_credentials" {
   })
   sensitive = true
   ephemeral = true
+
+  validation {
+    condition = (
+      can(regex("^https?://[^/?#[:space:]]+(/[^/?#[:space:]]+)*/?$", var.keycloak_credentials.url)) &&
+      can(regex("^[A-Za-z0-9._-]+$", try(split("/realms/", trimsuffix(var.keycloak_credentials.url, "/"))[1], "master"))) &&
+      length(split("/realms/", trimsuffix(var.keycloak_credentials.url, "/"))) <= 2
+    )
+    error_message = "Use a Keycloak base URL or a realm issuer URL ending in /realms/<realm>."
+  }
 }
 
 variable "google_oauth" {

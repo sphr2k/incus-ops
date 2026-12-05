@@ -8,8 +8,13 @@ terraform {
   }
 }
 
+locals {
+  keycloak_login_url = split("/realms/", trimsuffix(var.keycloak_credentials.url, "/"))
+}
+
 provider "keycloak" {
-  url       = var.keycloak_credentials.url
+  url       = local.keycloak_login_url[0]
+  realm     = try(local.keycloak_login_url[1], "master")
   client_id = "admin-cli"
   username  = var.keycloak_credentials.username
   password  = var.keycloak_credentials.password
