@@ -159,7 +159,12 @@ func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
 }
 
 func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, string, error) {
-	return c.server.WithContext(ctx).GetInstance(name)
+	instance, etag, err := c.server.WithContext(ctx).GetInstance(name)
+	// Incus can return EOF if the response ends as the caller cancels.
+	if cause := ctx.Err(); err != nil && cause != nil {
+		return nil, "", cause
+	}
+	return instance, etag, err
 }
 
 func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.StorageVolume, error) {
