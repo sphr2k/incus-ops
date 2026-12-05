@@ -1,6 +1,7 @@
 variable "keycloak_credentials" {
   type = object({
-    url      = string
+    baseUrl  = string
+    realm    = string
     username = string
     password = string
   })
@@ -9,11 +10,11 @@ variable "keycloak_credentials" {
 
   validation {
     condition = (
-      can(regex("^https?://[^/?#[:space:]]+(/[^/?#[:space:]]+)*/?$", var.keycloak_credentials.url)) &&
-      can(regex("^[A-Za-z0-9._-]+$", try(split("/realms/", trimsuffix(var.keycloak_credentials.url, "/"))[1], "master"))) &&
-      length(split("/realms/", trimsuffix(var.keycloak_credentials.url, "/"))) <= 2
+      can(regex("^https?://[^/?#[:space:]]+(/[^/?#[:space:]]+)*$", var.keycloak_credentials.baseUrl)) &&
+      !strcontains(var.keycloak_credentials.baseUrl, "/realms/") &&
+      can(regex("^[A-Za-z0-9._-]+$", var.keycloak_credentials.realm))
     )
-    error_message = "Use a Keycloak base URL or a realm issuer URL ending in /realms/<realm>."
+    error_message = "Set baseUrl to the Keycloak base URL without a realm or trailing slash, and realm to the admin account's login realm."
   }
 }
 

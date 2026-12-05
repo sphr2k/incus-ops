@@ -2,7 +2,8 @@ mock_provider "keycloak" {}
 
 variables {
   keycloak_credentials = {
-    url      = "https://keycloak.example.net"
+    baseUrl  = "https://keycloak.example.net"
+    realm    = "fixture-admin"
     username = "fixture"
     password = "fixture"
   }

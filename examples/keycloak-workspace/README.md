@@ -30,7 +30,7 @@ doppler run -- sh -ec '
 '
 ```
 
-`KEYCLOAK_CREDENTIALS` contains `url`, `username` and `password`. Use a Keycloak base URL for a management account in the master realm or an issuer URL for a management account in that realm. The example creates the dedicated realm when absent. For a pre-existing realm, set `realm` to the realm in the registered Google callback and import it into the private state before planning. `KEYCLOAK_GOOGLE_IDP` is the Google web OAuth client JSON. The service-account JSON is a separate secret mounted into Keycloak.
+`KEYCLOAK_CREDENTIALS` contains `baseUrl`, `realm`, `username` and `password`. Set `baseUrl` to the Keycloak base URL without `/realms/<realm>` and `realm` to the management account’s login realm. The example creates the dedicated realm when absent. For a pre-existing realm, set `realm` to the realm in the registered Google callback and import it into the private state before planning. `KEYCLOAK_GOOGLE_IDP` is the Google web OAuth client JSON. The service-account JSON is a separate secret mounted into Keycloak.
 
 ## Connect applications
 
