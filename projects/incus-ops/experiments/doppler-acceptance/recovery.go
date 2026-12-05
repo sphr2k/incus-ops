@@ -87,6 +87,9 @@ func proveRecovery(ctx context.Context, native nativeFixture, mode string) error
 	if err := power(native, "ops-broker", "stop"); err != nil {
 		return err
 	}
+	if err := enableRoleBoot(native, "ops-broker", "20"); err != nil {
+		return err
+	}
 	timer := time.NewTimer(22 * time.Second)
 	defer timer.Stop()
 	select {
@@ -110,31 +113,14 @@ func proveRecovery(ctx context.Context, native nativeFixture, mode string) error
 		return explain(native, "workload recovery with broker", err)
 	}
 	// The recovery fixture runs only in the explicitly named disposable VM.
-	for _, role := range []struct{ name, priority string }{{"ops-reconcile", "10"}, {"ops-broker", "20"}} {
-		if err := power(native, role.name, "stop"); err != nil {
-			return err
-		}
-		instance, etag, err := native.GetInstance(role.name)
-		if err != nil {
-			return err
-		}
-		config := instance.Writable()
-		argv, err := shellquote.Split(config.Config["oci.entrypoint"])
-		if err != nil {
-			return err
-		}
-		var runtime []string
-		for _, arg := range argv {
-			if !strings.HasPrefix(arg, "-initialize-") {
-				runtime = append(runtime, arg)
-			}
-		}
-		config.Config["oci.entrypoint"] = shellquote.Join(runtime...)
-		config.Config["boot.autostart"], config.Config["boot.autorestart"] = "true", "true"
-		config.Config["boot.autostart.priority"] = role.priority
-		if err := wait(native.UpdateInstance(role.name, config, etag)); err != nil {
-			return err
-		}
+	if err := power(native, "ops-reconcile", "stop"); err != nil {
+		return err
+	}
+	if err := enableRoleBoot(native, "ops-reconcile", "10"); err != nil {
+		return err
+	}
+	if err := power(native, "ops-broker", "stop"); err != nil {
+		return err
 	}
 	if err := power(native, workload, "stop"); err != nil {
 		return err
@@ -161,4 +147,26 @@ func proveRecovery(ctx context.Context, native nativeFixture, mode string) error
 	}
 	fmt.Println("Verified guarded bound crash restarts, repeated-exit backoff, broker denial and recovery, daemon boot and both management crash restarts.")
 	return nil
+}
+
+func enableRoleBoot(native nativeFixture, name, priority string) error {
+	instance, etag, err := native.GetInstance(name)
+	if err != nil {
+		return err
+	}
+	config := instance.Writable()
+	argv, err := shellquote.Split(config.Config["oci.entrypoint"])
+	if err != nil {
+		return err
+	}
+	var runtime []string
+	for _, arg := range argv {
+		if !strings.HasPrefix(arg, "-initialize-") {
+			runtime = append(runtime, arg)
+		}
+	}
+	config.Config["oci.entrypoint"] = shellquote.Join(runtime...)
+	config.Config["boot.autostart"], config.Config["boot.autorestart"] = "true", "true"
+	config.Config["boot.autostart.priority"] = priority
+	return wait(native.UpdateInstance(name, config, etag))
 }
