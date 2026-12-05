@@ -147,7 +147,7 @@ func (bundle Bundle) validate() error {
 		}
 		registryImages[key] = true
 	}
-	return nil
+	return CheckRegistryIsolation(bundle.Registries, bundle.Bindings)
 }
 
 // Encode normalizes binding order so publishing the same bundle is idempotent.

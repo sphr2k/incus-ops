@@ -43,5 +43,13 @@ func (set Set) RegistryGrants() ([]policy.RegistryGrant, error) {
 		}
 		grants = append(grants, grant)
 	}
-	return grants, nil
+	legacy := make([]policy.Binding, 0, len(set.SecretBindings))
+	for _, binding := range set.SecretBindings {
+		env := make(map[string]string, len(binding.Spec.Env))
+		for _, ref := range binding.Spec.Env {
+			env[ref.Name] = ref.Key
+		}
+		legacy = append(legacy, policy.Binding{Project: binding.Metadata.Project, Env: env})
+	}
+	return grants, policy.CheckRegistryIsolation(grants, legacy)
 }
