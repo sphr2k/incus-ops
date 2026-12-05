@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 type ServiceConfig struct {
@@ -14,6 +15,7 @@ type ServiceConfig struct {
 	SocketDir       string
 	Epoch           uuid.UUID
 	InitializeState bool
+	Metrics         *telemetry.Broker
 }
 
 const (

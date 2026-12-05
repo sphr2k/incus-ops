@@ -82,6 +82,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		return nil, errHighWater
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener)}
+	s.resolver.metrics = cfg.Metrics
 	defer func() {
 		if openErr != nil {
 			s.closeFiles()

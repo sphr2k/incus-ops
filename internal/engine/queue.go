@@ -19,6 +19,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 const statusType = "ActionStatuses.incus-ops.io"
@@ -60,6 +61,7 @@ type workQueue struct {
 	retainer *reconcile.Applier
 	apply    bool
 	project  string
+	metrics  *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -123,7 +125,10 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	return mapped, nil
 }
 
-func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.QRuntime, input resource.Pointer) error {
+func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.QRuntime, input resource.Pointer) (resultErr error) {
+	started := time.Now()
+	attempted, ready := false, false
+	defer func() { q.metrics.Attempt(started, ready && resultErr == nil, attempted || resultErr != nil) }()
 	active, err := readSource(ctx, q.st)
 	if state.IsNotFoundError(err) || (err == nil && active.graph == nil) {
 		return nil
@@ -137,8 +142,10 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	if !active.Fresh {
 		result.Reason = "source_unverified"
 	} else if !desired {
+		attempted = true
 		result.Retained, err = q.retain(ctx, id, active.Revision)
 	} else {
+		attempted = true
 		// Identify the COSI observation that triggered this attempt. If
 		// reconciliation races a later event, dependents wait for its pass.
 		if seen, readErr := q.st.Get(ctx, observation(n.key).Pointer()); readErr == nil {
@@ -168,6 +175,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			result.RebuildFrom, result.RebuildTo = approval.From, approval.To
 		}
 	}
+	ready = err == nil
 	if result.Ready || result.Retained || result.Reason != "" {
 		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
 		if publishErr := rt.Modify(ctx, item, func(value resource.Resource) error {

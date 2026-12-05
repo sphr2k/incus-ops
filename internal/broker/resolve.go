@@ -16,6 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 const (
@@ -34,6 +35,7 @@ type Resolver struct {
 	provider Provider
 	slots    chan struct{}
 	limiter  *rate.Limiter
+	metrics  *telemetry.Broker
 }
 
 func NewResolver(provider Provider) *Resolver {
@@ -105,39 +107,48 @@ func (b *Binding) Revoke() {
 }
 
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	outcome := telemetry.BrokerResponseError
+	if b.resolver.metrics != nil {
+		started := time.Now()
+		defer func() { b.resolver.metrics.Request(started, outcome) }()
+	}
+	fail := func(status int, failure string, result telemetry.BrokerOutcome) {
+		outcome = result
+		writeFailure(w, status, failure)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "close")
 	if r.Method != http.MethodPost || r.URL.Path != resolvePath || r.URL.RawQuery != "" {
-		writeFailure(w, http.StatusBadRequest, policy.ProtocolError)
+		fail(http.StatusBadRequest, policy.ProtocolError, telemetry.BrokerInvalidRequest)
 		return
 	}
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
+		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
 	if !acquire(b.slots) {
-		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
+		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 		return
 	}
 	defer func() { <-b.slots }()
 
 	valid := b.readRequest(w, r)
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
+		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
 	if !valid {
-		writeFailure(w, http.StatusBadRequest, policy.ProtocolError)
+		fail(http.StatusBadRequest, policy.ProtocolError, telemetry.BrokerInvalidRequest)
 		return
 	}
 	if !b.limiter.Allow() || !acquire(b.resolver.slots) {
-		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
+		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 		return
 	}
 	defer func() { <-b.resolver.slots }()
 	if !b.resolver.limiter.Allow() {
-		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
+		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 		return
 	}
 
@@ -146,7 +157,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
 	if b.lifetime.Err() != nil {
-		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
+		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
 	env, err := b.resolve(ctx)
@@ -154,22 +165,24 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	switch {
 	case b.lifetime.Err() != nil:
-		writeFailure(w, http.StatusForbidden, policy.BindingRevoked)
+		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 	case ctx.Err() != nil:
-		writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
+		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	case errors.Is(err, ErrSecretMissing):
-		writeFailure(w, http.StatusServiceUnavailable, policy.SecretMissing)
+		fail(http.StatusServiceUnavailable, policy.SecretMissing, telemetry.BrokerSecretMissing)
 	case errors.Is(err, ErrProviderRateLimited):
-		writeFailure(w, http.StatusTooManyRequests, policy.RateLimited)
+		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 	case err != nil:
-		writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
+		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	default:
 		body, err := json.Marshal(policy.Resolution{Version: policy.Version, BindingID: b.id, Generation: b.generation, Env: env})
 		if err != nil || len(body) > maxResponseBytes {
-			writeFailure(w, http.StatusServiceUnavailable, policy.ProviderUnavailable)
+			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
-		_, _ = w.Write(body)
+		if _, err := w.Write(body); err == nil {
+			outcome = telemetry.BrokerSuccess
+		}
 	}
 }
 

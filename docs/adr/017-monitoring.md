@@ -19,7 +19,7 @@ Grafana ---------------------------> VictoriaMetrics query API
 Operator --private management access--> Grafana
 ```
 
-The incus-ops metrics endpoints are proposed application interfaces, not existing implementations. Keep them on the private monitoring network. Expose bounded, low-cardinality counters, gauges and histograms for reconcile success/errors/duration, source freshness, observer connection and resync, pending operations, broker request latency/failures and offline cache use (if implemented). No secret values, secret names, tokens, arbitrary Git URLs, or raw error text as metric labels. Broker instrumentation must not expose policy or credential contents.
+The reconciler and broker expose optional Prometheus-compatible `/metrics` endpoints on the private monitoring network. The [endpoint contract](../architecture/OPERATIONS.md#incus-ops-metrics) defines the exported samples. Incus-ops uses role-specific registries and bounds outcome labels. Broker instrumentation exposes neither policy contents nor credential contents.
 
 ## Deployment defaults (proposed)
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 var (
@@ -35,6 +36,7 @@ type Options struct {
 	// offers no conditional power endpoint.
 	AllowPower       bool
 	RebuildApprovals []journal.Digest
+	Metrics          *telemetry.Reconcile
 }
 
 type Applier struct {
@@ -164,7 +166,11 @@ func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev j
 	return entry, live, nil
 }
 
-func (a *Applier) execute(ctx context.Context, p plan) error {
+func (a *Applier) execute(ctx context.Context, p plan) (result error) {
+	if a.options.Metrics != nil {
+		started := time.Now()
+		defer func() { a.options.Metrics.Operation(started, result == nil) }()
+	}
 	r := p.request
 	intent, err := a.journal.Prepare(ctx, r)
 	if err != nil {

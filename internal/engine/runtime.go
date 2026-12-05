@@ -22,6 +22,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 type Config struct {
@@ -37,16 +38,18 @@ type Config struct {
 	Apply             bool
 	AllowPower        bool
 	RebuildApprovals  []journal.Digest
+	Metrics           *telemetry.Reconcile
 }
 
 type Runtime struct {
-	st     state.State
-	engine *cosi.Runtime
-	client *incusapi.Client
-	git    *gitsource.Source
-	store  *journal.Journal
-	policy *policyVolumes
-	launch *reconcile.LaunchVolumes
+	st      state.State
+	engine  *cosi.Runtime
+	client  *incusapi.Client
+	git     *gitsource.Source
+	store   *journal.Journal
+	policy  *policyVolumes
+	launch  *reconcile.LaunchVolumes
+	metrics *telemetry.Reconcile
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
@@ -65,7 +68,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &Runtime{}
+	result := &Runtime{metrics: cfg.Metrics}
 	if err := result.setup(ctx, cfg, binding); err != nil {
 		_ = result.Close()
 		return nil, err
@@ -100,6 +103,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
+	cfg.Observer.Metrics = cfg.Metrics
 	o, err := observer.New(r.client, cfg.Observer)
 	if err != nil {
 		return err
@@ -127,8 +131,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project}
-	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals}
+	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
+	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
 	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {
 		return err
@@ -137,7 +141,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval}
+	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval, metrics: cfg.Metrics}
 	if err := r.engine.RegisterController(o); err != nil {
 		return err
 	}
@@ -197,6 +201,17 @@ func (r *Runtime) Close() error {
 func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if r.metrics != nil {
+		sampled := make(chan struct{})
+		go func() {
+			defer close(sampled)
+			r.samplePending(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-sampled
+		}()
+	}
 	if output == nil {
 		return r.engine.Run(ctx)
 	}
@@ -218,6 +233,30 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 				cancel()
 				return errors.Join(err, <-stopped)
 			}
+		}
+	}
+}
+
+func (r *Runtime) samplePending(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		query, cancel := context.WithTimeout(ctx, time.Second)
+		entries, err := r.store.List(query)
+		cancel()
+		if err == nil {
+			count := 0
+			for _, entry := range entries {
+				if entry.Pending != nil {
+					count++
+				}
+			}
+			r.metrics.Pending(count)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

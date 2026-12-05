@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 const (
@@ -28,6 +29,7 @@ type Options struct {
 	Pools          []string
 	ResyncInterval time.Duration
 	EventBuffer    int
+	Metrics        *telemetry.Reconcile
 }
 
 // Controller is the exclusive COSI writer of live Incus observations. An
@@ -41,6 +43,7 @@ type Controller struct {
 	queueSize int
 	retryMin  time.Duration
 	retryMax  time.Duration
+	metrics   *telemetry.Reconcile
 }
 
 var _ controller.Controller = (*Controller)(nil)
@@ -54,7 +57,7 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 		return nil, errors.New("invalid Incus observer options")
 	}
 	c := &Controller{
-		client: client, project: project, resync: options.ResyncInterval, queueSize: options.EventBuffer,
+		client: client, project: project, resync: options.ResyncInterval, queueSize: options.EventBuffer, metrics: options.Metrics,
 		retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second,
 		byScope: make(map[Scope]inventoryScope),
 	}
@@ -158,6 +161,8 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 		cancel()
 		return false, "subscribe_failed"
 	}
+	c.metrics.ObserverConnected(true)
+	defer c.metrics.ObserverConnected(false)
 	go func() {
 		select {
 		case <-stream.Done():
@@ -176,7 +181,9 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 	full := true
 	for readCtx.Err() == nil {
 		if full {
-			if err := c.resyncInventory(readCtx, rt, coverage, stream); err != nil {
+			err := c.resyncInventory(readCtx, rt, coverage, stream)
+			c.metrics.ObserverResync(err == nil)
+			if err != nil {
 				return ready, failureReason(stream, err)
 			}
 			ready = true

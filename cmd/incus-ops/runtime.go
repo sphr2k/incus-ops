@@ -14,12 +14,14 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/engine"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 func runReconcile(args []string, stdout, stderr io.Writer) int {
 	var cfg engine.Config
 	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
 	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
@@ -62,6 +64,10 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if err := telemetry.ValidateAddress(*metricsAddress); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	id, err := uuid.Parse(*controllerID)
 	if flags.NArg() != 0 || err != nil || id == uuid.Nil || cfg.JournalPath == "" || cfg.Git.URL == "" || cfg.Git.Ref == "" ||
 		cfg.Incus.Endpoint == "" || cfg.Incus.Project == "" || *serverCert == "" || *clientCert == "" || *clientKey == "" {
@@ -93,10 +99,16 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *metricsAddress != "" {
+		cfg.Metrics = telemetry.NewReconcile()
+	}
 	runtime, err := engine.New(ctx, cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if cfg.Metrics != nil {
+		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
 	}
 	runErr := runtime.Run(ctx, stdout)
 	closeErr := runtime.Close()

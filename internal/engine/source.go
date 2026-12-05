@@ -15,6 +15,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 const sourceType = "ActiveSnapshots.incus-ops.io"
@@ -51,6 +52,7 @@ type sourceController struct {
 	project  string
 	pools    []string
 	interval time.Duration
+	metrics  *telemetry.Reconcile
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -66,6 +68,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		return err
 	}
 	last := sourceSpec{Revision: previous, Reason: "waiting_for_source"}
+	s.metrics.Source(false, time.Time{})
 	// Revoke any in-memory source authority left over from a controller restart.
 	if err := publishSource(ctx, r, last); err != nil {
 		return err
@@ -89,6 +92,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		if err := publishSource(ctx, r, last); err != nil {
 			return err
 		}
+		s.metrics.Source(last.Fresh, time.Now())
 		r.ResetRestartBackoff()
 		select {
 		case <-ctx.Done():

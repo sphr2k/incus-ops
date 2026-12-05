@@ -53,6 +53,22 @@ Proposed acceptance thresholds: after valid commit eventually converge without m
 
 [ADR-017](../adr/017-monitoring.md) selects VictoriaMetrics and Grafana. Use the private native metrics endpoint with a metrics-only certificate, separate retained storage and reproducible dashboard provisioning. Verify denial of management API access, measured overhead and physical host metric availability.
 
+### Incus-ops metrics
+
+Enable the HTTP listener with `--metrics-listen IP:PORT` on either `reconcile run` or `broker run`. The default leaves it disabled. Use an explicit loopback, RFC 1918 IPv4 or unique-local IPv6 address on the private monitoring network. Keep the listener off public ingress. The endpoint accepts `GET /metrics` and uses plain HTTP within that network. A listener bind failure reports a generic diagnostic and the role continues. Scrape failures and scraper downtime do not control readiness or writes.
+
+| Metric suffix after `incus_ops_` | Meaning |
+| --- | --- |
+| `reconcile_attempts_total`, `reconcile_duration_seconds` | Counter and histogram for reconcile passes. Outcomes are `success`, `error` and `skipped`. Unverified source or missing active work is skipped. |
+| `source_fresh`, `source_last_verified_timestamp_seconds` | Freshness flag and Unix time of the last successful Git verification. Time is zero until the first success. |
+| `observer_connected`, `observer_resyncs_total` | Incus event stream connection flag and full inventory resync count by `success` or `error`. |
+| `native_operation_duration_seconds` | Histogram of journaled native apply attempts through postcondition verification, by `success` or `error`. |
+| `pending_operations` | Journal entries with an unsettled operation, sampled at startup and every 15 seconds. The gauge retains its last reading on sample failure. |
+| `broker_requests_total`, `broker_request_duration_seconds` | Counter and histogram for broker resolution, using fixed `success`, `invalid_request`, `revoked`, `rate_limited`, `secret_missing`, `provider_unavailable` and `response_error` outcomes. |
+
+Outcome values are the only application labels. Samples carry no resource identities, endpoints, Git references, revisions, binding IDs, secret names, secret values or raw errors. The scraper can add its own target labels independently.
+
+
 [ADR-018](../adr/018-oidc.md) and [ADR-019](../adr/019-mcp-portal.md) are deferred. Keep the existing certificate-based bootstrap and management recovery operational. Do not expose Incus or an unauthenticated MCP backend publicly. Validate on a disposable environment before any approved cutover.
 
 Public issues cover generic integration and test evidence. Private host installation and actual routing/credentials/cutover belong to private deployment work; do not copy private source manifests into the public repo.

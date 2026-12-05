@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 func runBroker(args []string, stdout, stderr io.Writer) int {
@@ -21,6 +22,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	var epoch, token string
 	flags := flag.NewFlagSet("broker run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&config.PolicyDir, "policy-dir", "", "read-only policy volume")
 	flags.StringVar(&config.AckDir, "ack-dir", "", "writable acknowledgment volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
@@ -32,6 +34,10 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if err := telemetry.ValidateAddress(*metricsAddress); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	for _, path := range []string{config.PolicyDir, config.AckDir, config.StateDir, config.SocketDir, token} {
@@ -53,6 +59,10 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *metricsAddress != "" {
+		config.Metrics = telemetry.NewBroker()
+		defer telemetry.Start(ctx, *metricsAddress, config.Metrics.Handler(), stderr)()
+	}
 	err = broker.Run(ctx, config, provider, func(status string) {
 		_, _ = fmt.Fprintln(stdout, status)
 	})
