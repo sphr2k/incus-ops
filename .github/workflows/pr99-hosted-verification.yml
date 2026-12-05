@@ -1,0 +1,56 @@
+name: PR 99 hosted verification
+on:
+  push:
+    branches: [codex/pr99-hosted-verification]
+permissions:
+  contents: read
+jobs:
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+      - name: Build unpushed OCI images and regenerate notices
+        env:
+          KO_DOCKER_REPO: ko.local
+        run: |
+          ko build --push=false --platform=linux/amd64,linux/arm64 --oci-layout-path "$RUNNER_TEMP/layout" ./cmd/incus-ops
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import io, json, sys, tarfile
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          layout = out / 'layout'
+
+          def blob(descriptor):
+              return (layout / 'blobs' / 'sha256' / descriptor['digest'].split(':')[1]).read_bytes()
+
+          index = json.loads(blob(json.loads((layout / 'index.json').read_bytes())['manifests'][0]))
+          for descriptor in index['manifests']:
+              image = json.loads(blob(descriptor))
+              config = json.loads(blob(image['config']))
+              executable = config['config']['Entrypoint'][0].lstrip('/')
+              for layer in image['layers']:
+                  with tarfile.open(fileobj=io.BytesIO(blob(layer))) as stream:
+                      for member in stream:
+                          if member.name.removeprefix('./').lstrip('/') == executable:
+                              (out / ('incus-ops-linux-' + config['architecture'])).write_bytes(stream.extractfile(member).read())
+          PY
+          python3 scripts/generate-third-party-notices.py \
+            --binary "$RUNNER_TEMP/incus-ops-linux-amd64" \
+            --binary "$RUNNER_TEMP/incus-ops-linux-arm64" \
+            --oci-layout "$RUNNER_TEMP/layout" \
+            --out cmd/incus-ops/kodata/third-party-notices.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr99-notices
+          path: cmd/incus-ops/kodata/third-party-notices.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+      - name: Verify the full candidate
+        run: |
+          go mod tidy -diff
+          go mod verify
+          mise run check
