@@ -14,6 +14,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // StageInstance creates a bound OCI instance with boot disabled. Its separate
@@ -77,7 +78,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
-	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus)
+	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget)
 	if err != nil {
 		return err
 	}
@@ -174,7 +175,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		}
 	}
 	if live.instance == nil {
-		created, err := a.instanceCreate(ctx, request, spec)
+		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
 			return err
 		}
@@ -244,7 +245,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	return a.power(ctx, key, rev, state, nil)
 }
 
-func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields) (plan, error) {
+func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
 	payload, ok := spec.CreatePayload(request.Key.Name)
 	if !ok || !immutableImage(payload.Source) {
 		return plan{}, ErrUnsupported
@@ -264,7 +265,15 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 		return plan{}, err
 	}
 	request.Postcondition = journal.Hash(raw)
-	if payload.Source.Protocol == "oci" {
+	if private != nil {
+		fingerprint, err := a.stagePrivateOCI(ctx, request.Key, request.Revision, payload.Source,
+			request.RootSource, payload.Architecture, *private)
+		if err != nil {
+			return plan{}, err
+		}
+		request.BaseImage = journal.Digest(fingerprint)
+		payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
+	} else if payload.Source.Protocol == "oci" {
 		local, err := a.native.ProjectImages(ctx)
 		if err != nil {
 			return plan{}, err
@@ -288,7 +297,7 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
-	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, intent.Marker)
 		return a.native.CreateInstance(ctx, payload)
 	}}, nil

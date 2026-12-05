@@ -16,9 +16,10 @@ type RegistryTarget struct {
 }
 
 type RegistryGrant struct {
-	Target   RegistryTarget `json:"target"`
-	Username Projection     `json:"username"`
-	Password Projection     `json:"password"`
+	Target        RegistryTarget `json:"target"`
+	AuthorizeOnly bool           `json:"authorizeOnly,omitempty"`
+	Username      Projection     `json:"username"`
+	Password      Projection     `json:"password"`
 }
 
 func (target RegistryTarget) valid() bool {
@@ -58,8 +59,9 @@ func (grant RegistryGrant) Validate() error {
 
 // RegistryRequest is accepted only on the private management socket.
 type RegistryRequest struct {
-	Revision Revision       `json:"revision"`
-	Target   RegistryTarget `json:"target"`
+	Revision      Revision       `json:"revision"`
+	Target        RegistryTarget `json:"target"`
+	AuthorizeOnly bool           `json:"authorizeOnly,omitempty"`
 }
 
 const RegistryPath = "/v1/registry-auth"

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/opencontainers/image-spec/specs-go/v1"
 	runtime "github.com/opencontainers/runtime-spec/specs-go"
@@ -71,7 +72,8 @@ func PrepareSplit(ctx context.Context, layout, staging, architecture string) err
 	if err != nil || writeOCIMetadata(filepath.Join(result, "metadata.tar.gz"), metadata, runtimeConfig) != nil {
 		return ErrPull
 	}
-	root := layer.GenerateInsertLayer(filepath.Join(bundle, "rootfs"), ".", false, nil)
+	epoch := time.Unix(1, 0).UTC()
+	root := layer.GenerateInsertLayer(filepath.Join(bundle, "rootfs"), ".", false, &layer.RepackOptions{SourceDateEpoch: &epoch})
 	defer func() { _ = root.Close() }()
 	if err := writeCompressedRoot(ctx, filepath.Join(result, "rootfs.tar.gz"), root); err != nil {
 		return ErrPull

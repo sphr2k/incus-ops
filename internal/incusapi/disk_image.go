@@ -42,9 +42,17 @@ func (w *Writer) LocalDiskImage(ctx context.Context, fingerprint, architecture s
 // SubmitDiskImage submits a private split VM image. Callers must reserve its
 // computed fingerprint in the journal before calling this method.
 func (w *Writer) SubmitDiskImage(ctx context.Context, metadata, root io.Reader) (uuid.UUID, error) {
+	return w.submitSplitImage(ctx, metadata, root, "rootfs.img", api.InstanceTypeVM)
+}
+
+func (w *Writer) SubmitOCIImage(ctx context.Context, metadata, root io.Reader) (uuid.UUID, error) {
+	return w.submitSplitImage(ctx, metadata, root, "rootfs.tar.gz", api.InstanceTypeContainer)
+}
+
+func (w *Writer) submitSplitImage(ctx context.Context, metadata, root io.Reader, filename string, kind api.InstanceType) (uuid.UUID, error) {
 	return operationID(w.server.WithContext(ctx).CreateImage(api.ImagesPost{}, &incus.ImageCreateArgs{
 		MetaFile: metadata, MetaName: "metadata.tar.gz",
-		RootfsFile: root, RootfsName: "rootfs.img",
-		Type: string(api.InstanceTypeVM),
+		RootfsFile: root, RootfsName: filename,
+		Type: string(kind),
 	}))
 }

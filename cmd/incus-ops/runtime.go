@@ -49,6 +49,17 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.DiskWorker.Origins = append(cfg.DiskWorker.Origins, value)
 		return nil
 	})
+	flags.StringVar(&cfg.PrivateRegistry.SocketDir, "registry-socket-dir", "", "Read-only management socket volume for private registry credentials")
+	flags.StringVar(&cfg.PrivateRegistry.Fingerprint, "oci-worker-fingerprint", "", "Native fingerprint of the pinned local release OCI image")
+	flags.StringVar(&cfg.PrivateRegistry.Pool, "oci-worker-pool", "", "Observed pool for the OCI conversion worker's temporary root volume")
+	flags.Func("registry-token-endpoint", "Exact HTTPS token endpoint allowed for registry auth (repeatable)", func(value string) error {
+		cfg.PrivateRegistry.Network.TokenEndpoints = append(cfg.PrivateRegistry.Network.TokenEndpoints, value)
+		return nil
+	})
+	flags.Func("registry-blob-origin", "HTTPS origin allowed for credential-free blob redirects (repeatable)", func(value string) error {
+		cfg.PrivateRegistry.Network.BlobOrigins = append(cfg.PrivateRegistry.Network.BlobOrigins, value)
+		return nil
+	})
 	flags.StringVar(&cfg.Git.URL, "url", "", "HTTPS Git repository URL")
 	flags.StringVar(&cfg.Git.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
 	flags.StringVar(&cfg.Git.Path, "path", ".", "Manifest directory relative to the repository root")

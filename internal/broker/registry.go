@@ -73,6 +73,10 @@ func (r *Resolver) RegistryHandler(authorize func(policy.RegistryRequest) (polic
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if request.AuthorizeOnly {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !r.limiter.Allow() || !acquire(r.slots) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return

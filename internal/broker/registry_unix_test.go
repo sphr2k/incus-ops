@@ -121,6 +121,10 @@ func TestRegistrySocketScopeAndOnlineRotation(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("denied requests reached Doppler")
 	}
+	requestOnly := policy.RegistryRequest{Revision: revision, Target: grant.Target}
+	if err := policy.CheckRegistryAuthorization(t.Context(), cfg.RegistrySocketDir, requestOnly); err != nil || calls.Load() != 0 {
+		t.Fatal("reuse authorization could not be verified without a provider request")
+	}
 	request(grant.Target, http.StatusOK, "synthetic-1")
 	got, err := policy.ResolveRegistryCredentials(t.Context(), cfg.RegistrySocketDir, policy.RegistryRequest{Revision: revision, Target: grant.Target})
 	if err != nil || got.Username != "fixture" || got.Password != "synthetic-2" {

@@ -79,41 +79,48 @@ func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, ow
 	if err != nil {
 		return "", nil, err
 	}
+	return w.prepareImageWorker(ctx, cfg.Fingerprint, name, put, diskWorkerUID,
+		map[string]int64{"metadata.tar.gz": 1 << 20, "rootfs.img": 8 << 30}, nil, authorize)
+}
+
+func (w *Writer) prepareImageWorker(ctx context.Context, fingerprint, name string, put api.InstancePut, uid uint32,
+	files map[string]int64, setup func(context.Context, string) error, authorize func(context.Context) error,
+) (string, func(), error) {
 	live, _, err := w.GetInstance(ctx, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		if err := authorize(ctx); err != nil {
 			return "", nil, err
 		}
 		id, createErr := w.CreateInstance(ctx, api.InstancesPost{Name: name, Type: api.InstanceTypeContainer,
-			InstancePut: put, Source: api.InstanceSource{Type: "image", Fingerprint: cfg.Fingerprint}})
+			InstancePut: put, Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint}})
 		if createErr != nil || !w.diskWorkerOperation(ctx, id) {
 			return "", nil, fmt.Errorf("%w: worker create operation", ErrDiskImage)
 		}
 		live, _, err = w.GetInstance(ctx, name)
 	}
-	if err != nil || !diskWorkerMatches(live, name, cfg.Fingerprint, put) {
+	if err != nil || !diskWorkerMatches(live, name, fingerprint, put) {
 		return "", nil, fmt.Errorf("%w: worker ownership or configuration", ErrDiskImage)
 	}
 	cleanup := func() {
 		withdraw, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		w.removeDiskWorker(withdraw, name, cfg.Fingerprint, put)
+		w.removeDiskWorker(withdraw, name, fingerprint, put)
 	}
 	if live.StatusCode == api.Stopped {
-		if body, err := w.openDiskWorkerFile(ctx, name, "metadata.tar.gz"); err == nil {
+		if body, err := w.openDiskWorkerFile(ctx, name, "metadata.tar.gz", uid); err == nil {
 			_ = body.Close()
 		} else if api.StatusErrorCheck(err, http.StatusNotFound) {
-			if err := w.startDiskWorker(ctx, name, authorize); err != nil {
+			if err := w.startDiskWorker(ctx, name, uid, setup, authorize); err != nil {
 				return "", cleanup, err
 			}
 		} else {
 			return "", cleanup, fmt.Errorf("%w: worker result probe", ErrDiskImage)
 		}
 	}
-	if err := w.waitDiskWorker(ctx, name, cfg.Fingerprint, put); err != nil {
+	if err := w.waitDiskWorker(ctx, name, fingerprint, put); err != nil {
 		return "", cleanup, err
 	}
-	dir, err := os.MkdirTemp("", "incus-ops-disk-")
+	dir, err := os.MkdirTemp("", "incus-ops-image-")
 	if err != nil {
 		return "", cleanup, ErrDiskImage
 	}
@@ -121,8 +128,8 @@ func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, ow
 		_ = os.RemoveAll(dir)
 		cleanup()
 	}
-	for file, limit := range map[string]int64{"metadata.tar.gz": 1 << 20, "rootfs.img": 8 << 30} {
-		if err := w.copyDiskWorkerFile(ctx, name, dir, file, limit); err != nil {
+	for file, limit := range files {
+		if err := w.copyDiskWorkerFile(ctx, name, dir, file, uid, limit); err != nil {
 			return "", release, fmt.Errorf("%w: worker did not publish %s", ErrDiskImage, file)
 		}
 	}
@@ -203,7 +210,9 @@ func (w *Writer) diskWorkerOperation(ctx context.Context, id uuid.UUID) bool {
 	return err == nil && operation != nil && operation.StatusCode == api.Success
 }
 
-func (w *Writer) startDiskWorker(ctx context.Context, name string, authorize func(context.Context) error) error {
+func (w *Writer) startDiskWorker(ctx context.Context, name string, uid uint32, setup func(context.Context, string) error,
+	authorize func(context.Context) error,
+) error {
 	client := w.server.WithContext(ctx)
 	body, info, err := client.GetInstanceFile(name, diskWorkerStage)
 	if body != nil {
@@ -214,10 +223,10 @@ func (w *Writer) startDiskWorker(ctx context.Context, name string, authorize fun
 			return err
 		}
 		err = client.CreateInstanceFile(name, diskWorkerStage, incus.InstanceFileArgs{
-			Content: strings.NewReader(""), Type: "directory", Mode: 0700, UID: diskWorkerUID, GID: diskWorkerUID,
+			Content: strings.NewReader(""), Type: "directory", Mode: 0700, UID: int64(uid), GID: int64(uid),
 		})
 	} else if err == nil {
-		if !bootstrapAttributes(info, "directory", diskWorkerUID, diskWorkerUID, 0700) {
+		if !bootstrapAttributes(info, "directory", uid, uid, 0700) {
 			return fmt.Errorf("%w: worker staging directory identity", ErrDiskImage)
 		}
 		if len(info.Entries) != 0 {
@@ -231,6 +240,14 @@ func (w *Writer) startDiskWorker(ctx context.Context, name string, authorize fun
 	}
 	if err := authorize(ctx); err != nil {
 		return err
+	}
+	if setup != nil {
+		if err := setup(ctx, name); err != nil {
+			return err
+		}
+		if err := authorize(ctx); err != nil {
+			return err
+		}
 	}
 	id, err := w.ChangePower(ctx, name, "start")
 	if err != nil || !w.diskWorkerOperation(ctx, id) {
@@ -261,9 +278,9 @@ func (w *Writer) waitDiskWorker(ctx context.Context, name, fingerprint string, p
 	}
 }
 
-func (w *Writer) openDiskWorkerFile(ctx context.Context, name, file string) (io.ReadCloser, error) {
+func (w *Writer) openDiskWorkerFile(ctx context.Context, name, file string, uid uint32) (io.ReadCloser, error) {
 	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, diskWorkerStage+"/result/"+file)
-	if err == nil && body != nil && bootstrapAttributes(info, "file", diskWorkerUID, diskWorkerUID, 0600) {
+	if err == nil && body != nil && bootstrapAttributes(info, "file", uid, uid, 0600) {
 		return body, nil
 	}
 	if body != nil {
@@ -272,8 +289,8 @@ func (w *Writer) openDiskWorkerFile(ctx context.Context, name, file string) (io.
 	return nil, errors.Join(ErrDiskImage, err)
 }
 
-func (w *Writer) copyDiskWorkerFile(ctx context.Context, name, dir, file string, limit int64) error {
-	body, err := w.openDiskWorkerFile(ctx, name, file)
+func (w *Writer) copyDiskWorkerFile(ctx context.Context, name, dir, file string, uid uint32, limit int64) error {
+	body, err := w.openDiskWorkerFile(ctx, name, file, uid)
 	if err != nil {
 		return err
 	}

@@ -37,6 +37,7 @@ type Options struct {
 	// offers no conditional power endpoint.
 	AllowPower       bool
 	PrepareDisk      PrepareDisk
+	PrivateOCI       PrivateOCI
 	RemoveDiskWorker func(context.Context, manifest.ImageSpec)
 	RebuildApprovals []journal.Digest
 	Metrics          *telemetry.Reconcile
@@ -84,6 +85,7 @@ func (s resourceState) live() journal.Live {
 type plan struct {
 	request    journal.Request
 	priorPower api.StatusCode
+	preflight  func(context.Context) error
 	check      func(resourceState) bool
 	submit     func(context.Context, journal.Intent) (uuid.UUID, error)
 }
@@ -208,6 +210,12 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 			rejection = err
 			return uuid.Nil, journal.ErrNotSubmitted
 		}
+		if p.preflight != nil {
+			if err := p.preflight(ctx); err != nil {
+				rejection = err
+				return uuid.Nil, journal.ErrNotSubmitted
+			}
+		}
 		op, err := p.submit(ctx, persisted)
 		if op == uuid.Nil {
 			switch {
@@ -270,7 +278,6 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
 	if pending.BaseImage != "" && (live.instance == nil ||
-		live.instance.Type != string(api.InstanceTypeVM) ||
 		live.instance.Config["volatile.base_image"] != string(pending.BaseImage)) {
 		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}

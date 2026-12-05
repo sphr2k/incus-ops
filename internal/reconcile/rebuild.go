@@ -46,7 +46,13 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
 		return entry, live, err
 	}
-	fingerprint, err := a.stageOCIImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, true)
+	var fingerprint string
+	var err error
+	if spec.RegistryTarget != nil {
+		fingerprint, err = a.stagePrivateOCI(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, *spec.RegistryTarget)
+	} else {
+		fingerprint, err = a.stageOCIImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, true)
+	}
 	if err != nil {
 		return entry, live, err
 	}
@@ -211,7 +217,7 @@ func (a *Applier) rebuildPlan(ctx context.Context, desired manifest.Instance, ke
 		DesiredHash: live.marker.Desired, Postcondition: postcondition, RebuildSubject: rebuildSubject(live.instance),
 		RootSource: targetSource, OwnedFields: entry.Applied.OwnedFields, Lifecycle: entry.Applied.Lifecycle,
 	}
-	return plan{request: request, check: func(r resourceState) bool {
+	return plan{request: request, preflight: a.privateOCIAdmission(rev, desired.Spec.RegistryTarget), check: func(r resourceState) bool {
 		return canRebuild(r.instance) && r.instance.StatusCode == api.Stopped && rebuildSubject(r.instance) == request.RebuildSubject
 	}, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.RebuildInstance(ctx, key.Name, fingerprint, updated.Architecture)

@@ -13,17 +13,16 @@ import (
 )
 
 type node struct {
-	imageImportRequired bool
-	diskImage           *manifest.ImageSpec
-	key                 manifest.Identity
-	instance            *manifest.Instance
-	volume              *manifest.StorageVolume
-	binding             *manifest.SecretBinding
-	requires            []observer.Key
-	bound               bool
-	files               []desiredFile
-	filePool            string
-	pools               []string
+	diskImage *manifest.ImageSpec
+	key       manifest.Identity
+	instance  *manifest.Instance
+	volume    *manifest.StorageVolume
+	binding   *manifest.SecretBinding
+	requires  []observer.Key
+	bound     bool
+	files     []desiredFile
+	filePool  string
+	pools     []string
 }
 
 type eventKey struct {
@@ -110,13 +109,19 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		n := node{key: key, instance: &instance}
 		if ref := instance.Spec.ImageRef; ref != nil {
 			image := images[manifest.MetadataKey{Project: key.Project, Name: ref.Name}]
-			if image.Source.OCI != nil && image.Source.OCI.PullSecretRef == nil {
-				instance.Spec.Incus.Source = image.Source.OCI.NativePublicSource()
+			if source := image.Source.OCI; source != nil {
+				native := *source
+				native.PullSecretRef = nil
+				instance.Spec.Incus.Source = native.NativePublicSource()
 				instance.Spec.Incus.Architecture = &image.Architecture
+				if source.PullSecretRef != nil {
+					instance.Spec.RegistryTarget = &policy.RegistryTarget{
+						Project: key.Project, Image: ref.Name, Secret: source.PullSecretRef.Name,
+						Registry: source.Registry, Repository: source.Repository, Digest: source.Digest,
+					}
+				}
 			} else if image.Source.Disk != nil {
 				n.diskImage = &image
-			} else {
-				n.imageImportRequired = true
 			}
 		}
 		if grant, exists := grants[key]; exists {

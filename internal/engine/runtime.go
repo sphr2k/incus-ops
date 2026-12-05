@@ -46,6 +46,7 @@ type Config struct {
 	Apply              bool
 	AllowPower         bool
 	DiskWorker         incusapi.DiskWorkerConfig
+	PrivateRegistry    PrivateRegistryConfig
 	RebuildApprovals   []journal.Digest
 	PlanAdoption       bool
 	AdoptionApprovals  []journal.Digest
@@ -70,6 +71,8 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
 		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
+		(cfg.PrivateRegistry.enabled() && (!cfg.Apply || !cfg.PrivateRegistry.valid() || !cfg.BrokerPolicy.enabled() ||
+			!slices.Contains(cfg.Observer.Pools, cfg.PrivateRegistry.Pool))) ||
 		(cfg.DiskWorker.Enabled() && (!cfg.Apply || !cfg.DiskWorker.Valid() || !slices.Contains(cfg.Observer.Pools, cfg.DiskWorker.Pool))) ||
 		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
@@ -142,6 +145,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
 	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	if cfg.PrivateRegistry.enabled() {
+		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, w, cfg.ControllerID, cfg.BrokerPolicy.Epoch)
+	}
 	if cfg.DiskWorker.Enabled() {
 		options.PrepareDisk = func(ctx context.Context, image manifest.ImageSpec, authorize func(context.Context) error) (string, func(), error) {
 			return w.PrepareDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image, authorize)

@@ -102,6 +102,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.workload.Config["volatile.base_image"] = payload.Source.Fingerprint
 		}
 		if f.projectImages != "" && payload.Type == api.InstanceTypeContainer && payload.Source.Fingerprint != "" {
+			f.workload.Config["volatile.base_image"] = payload.Source.Fingerprint
 			f.workload.Config["image.type"] = "oci"
 			f.workload.ExpandedConfig = f.workload.Config
 		}
