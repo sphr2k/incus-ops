@@ -87,6 +87,10 @@ func (spec *InstanceSpec) normalize() error {
 		for key, value := range *spec.Incus.Config {
 			switch key {
 			case "limits.cpu", "limits.memory", "security.protection.delete":
+			case "security.secureboot":
+				if spec.Incus.Type != api.InstanceTypeVM || !slices.Contains([]string{"true", "false"}, value) {
+					return errors.New("security.secureboot requires a VM and string true or false")
+				}
 			case "boot.autostart":
 				if !slices.Contains([]string{"true", "false"}, value) {
 					return errors.New("boot.autostart must be the string true or false")

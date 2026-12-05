@@ -1,0 +1,52 @@
+#!/bin/bash
+set -euo pipefail
+
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+repo=$(git rev-parse --show-toplevel)
+export KVM_FIXTURE_DIR="$root"
+cd "$repo"
+test -c /dev/kvm
+test "$(sudo incus version | sed -n 's/^Server version: //p')" = 7.7
+
+sudo incus admin init --preseed <<'YAML'
+config:
+  core.https_address: 127.0.0.1:18443
+networks:
+  - name: ops-proof
+    type: bridge
+    config:
+      ipv4.address: 10.77.0.1/24
+      ipv4.nat: "false"
+      ipv6.address: none
+storage_pools:
+  - name: fixture-pool
+    driver: dir
+YAML
+sudo incus project create image-proof -c features.images=true -c features.storage.volumes=true
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -subj /CN=incus-proof-client -keyout "$root/client.key" -out "$root/client.crt" >/dev/null 2>&1
+sudo incus config trust add-certificate "$root/client.crt" --restricted --projects image-proof
+sudo cat /var/lib/incus/server.crt > "$root/server.crt"
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -subj /CN=incus-proof-artifacts -addext subjectAltName=IP:10.77.0.1 \
+    -keyout "$root/https.key" -out "$root/https.crt" >/dev/null 2>&1
+mkdir -p "$root/images" "$root/seed/ko-app" "$root/seed/etc/ssl/certs" "$root/meta"
+experiments/image-import-acceptance/build-fixture 1 "$root/images/first.qcow2"
+experiments/image-import-acceptance/build-fixture 2 "$root/images/next.qcow2"
+xz "$root/images/"*.qcow2
+du -h "$root/images/"*.xz
+CGO_ENABLED=0 go build -trimpath -o "$root/seed/ko-app/incus-ops" ./cmd/incus-ops
+cp "$root/https.crt" "$root/seed/etc/ssl/certs/ca-certificates.crt"
+cat > "$root/meta/metadata.yaml" <<'YAML'
+architecture: x86_64
+creation_date: 1
+properties:
+  type: oci
+YAML
+printf '%s\n' '{"ociVersion":"1.0.2","process":{"args":["/ko-app/incus-ops"],"user":{"uid":65532,"gid":65532},"cwd":"/"},"root":{"path":"rootfs"}}' > "$root/meta/config.json"
+tar -czf "$root/metadata.tar.gz" -C "$root/meta" metadata.yaml config.json
+tar -czf "$root/rootfs.tar.gz" -C "$root/seed" .
+sudo incus --project image-proof image import "$root/metadata.tar.gz" "$root/rootfs.tar.gz"
+cat "$root/metadata.tar.gz" "$root/rootfs.tar.gz" | sha256sum | cut -d' ' -f1 > "$root/worker"
+go test -count=1 -timeout 5m -v ./internal/reconcile -run '^TestKVMImageImport$'
