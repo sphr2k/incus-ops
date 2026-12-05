@@ -45,6 +45,7 @@ run "workspace_contract" {
       keycloak_openid_client.incus.standard_flow_enabled &&
       keycloak_openid_client.incus.pkce_code_challenge_method == "S256" &&
       keycloak_openid_client.incus.oauth2_device_authorization_grant_enabled &&
+      keycloak_openid_client.incus.oauth2_device_polling_interval == "7" &&
       !keycloak_openid_client.incus.direct_access_grants_enabled
     )
     error_message = "Incus must use one public client with both code plus PKCE and device grants."

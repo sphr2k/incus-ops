@@ -136,6 +136,7 @@ resource "keycloak_openid_client" "incus" {
   implicit_flow_enabled                     = false
   pkce_code_challenge_method                = "S256"
   oauth2_device_authorization_grant_enabled = true
+  oauth2_device_polling_interval            = 7
   valid_redirect_uris                       = ["${var.incus_url}/oidc/callback"]
 
   depends_on = [keycloak_authentication_bindings.workspace]
