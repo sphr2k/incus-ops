@@ -13,6 +13,7 @@ func TestValidateCommand(t *testing.T) {
 	}
 	checkRun(t, []string{"reconcile", "validate", "-project", "test", path}, 0, "Validated 1 manifest(s)")
 	checkRun(t, []string{"reconcile", "validate", path}, 1, "requires valid name and project")
+	checkRun(t, []string{"reconcile", "validate", "-project", "test", "-management-identity", path}, 1, "requires one Project and one IncusOps")
 	checkRun(t, []string{"reconcile", "validate", "-project", "test", path, path}, 1, "duplicate StorageVolume identity")
 }
 
