@@ -3,7 +3,6 @@ package management
 import (
 	"context"
 	"fmt"
-	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,9 +13,15 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+type controlStatusReader interface {
+	GetStatus(context.Context) (*pb.BrokerStatus, error)
+}
 
 type upgradeWorker struct {
 	Coordinator
@@ -24,7 +29,7 @@ type upgradeWorker struct {
 	policyDir *os.Root
 	ackDir    *os.Root
 	epoch     uuid.UUID
-	rpc       *brokercontrol.Client
+	rpc       controlStatusReader
 }
 
 // RunWorker continues the checkpoint independently of both management
