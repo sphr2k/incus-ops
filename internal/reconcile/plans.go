@@ -24,6 +24,9 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
+	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
+		return err
+	}
 	if entry.Applied != nil && entry.Applied.Retained {
 		if !HeldOCIInstance(live.instance) ||
 			live.instance.ExpandedDevices["ops-launch"] != nil || live.instance.ExpandedDevices["ops-socket"] != nil {
@@ -116,6 +119,9 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	lifecycle := journal.Persistent
 	if instance.Spec.RootLifecycle == "Disposable" {
 		lifecycle = journal.Disposable
+	}
+	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
+		return err
 	}
 	spec := instance.Spec.Incus
 	if err := a.checkFileTargets(ctx, live.instance, spec, appliedFields(entry)); err != nil {

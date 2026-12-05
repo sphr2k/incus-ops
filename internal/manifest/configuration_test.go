@@ -12,7 +12,7 @@ import (
 
 func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, []byte) []byte) []io.Reader {
 	t.Helper()
-	files := []string{"storage.yaml", "providers.yaml", "management.yaml", "project.yaml"}
+	files := []string{"storage.yaml", "providers.yaml", "management.yaml", "project.yaml", "network.yaml"}
 	if includeWorkload {
 		files = append(files, "victoriametrics.yaml")
 	}
@@ -32,7 +32,7 @@ func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, [
 
 func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	set, err := Decode("", monitoringManifests(t, true, nil)...)
-	if err != nil || set.Count() != 16 {
+	if err != nil || set.Count() != 17 {
 		t.Fatalf("VictoriaMetrics example does not validate: %v", err)
 	}
 	snapshot, err := EncodeSnapshot(set)

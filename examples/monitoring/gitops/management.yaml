@@ -30,6 +30,7 @@ metadata:
   name: incus-ops-reconcile
 spec:
   imageRef: {name: incus-ops-release}
+  networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:
@@ -44,6 +45,7 @@ metadata:
   name: incus-ops-broker
 spec:
   imageRef: {name: incus-ops-release}
+  networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:

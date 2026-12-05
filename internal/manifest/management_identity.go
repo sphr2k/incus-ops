@@ -20,6 +20,7 @@ func (set Set) ManagementIdentity() (string, error) {
 		Images    map[string]ImageSpec
 		Providers map[string]SecretProviderSpec
 		Secrets   map[string]SecretSpec
+		Networks  map[string]NetworkSpec `json:",omitempty"`
 	}{
 		Metadata: identityMetadata(set.IncusOps.Metadata), Spec: set.IncusOps.Spec,
 		Roles: make(map[string]InstanceSpec), Images: make(map[string]ImageSpec),
@@ -33,6 +34,12 @@ func (set Set) ManagementIdentity() (string, error) {
 				config.Images[image.Metadata.Name] = image.Spec
 			}
 		}
+	}
+	for _, network := range set.managementNetworks(roles) {
+		if config.Networks == nil {
+			config.Networks = make(map[string]NetworkSpec)
+		}
+		config.Networks[network.Metadata.Name] = network.Spec
 	}
 	includeSecret := func(ref SecretReference) {
 		for _, secret := range set.Secrets {

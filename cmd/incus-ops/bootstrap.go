@@ -32,7 +32,7 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.ServerCert, "server-cert", "", "Pinned Incus server certificate file")
 	flags.StringVar(&cfg.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
 	flags.StringVar(&cfg.ClientKey, "client-key", "", "Private Incus operator key file")
-	flags.StringVar(&cfg.Network, "network", "", "Existing managed Incus network used by both roles")
+	flags.StringVar(&cfg.Network, "network", "", "Existing network fallback for roles without networkRef")
 	flags.Func("broker-token-file", "Doppler provider name and private token file as provider=/path (repeatable)", func(value string) error {
 		provider, file, ok := strings.Cut(value, "=")
 		if !ok || provider == "" || file == "" || cfg.BrokerTokens[provider] != "" {
@@ -107,5 +107,11 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, reconciler %s, broker %s and required pools %s\n",
 		result.Snapshot.Revision, desired.Project.Metadata.Name, plan.Reconciler.Metadata.Name, plan.Broker.Metadata.Name, strings.Join(plan.Pools, ", "))
+	for _, network := range plan.Networks {
+		_, _ = fmt.Fprintf(stdout, "Required network %s (%s in %s)\n", network.Metadata.Name, network.Spec.Type, network.Spec.Project)
+	}
+	if plan.Reconciler.Spec.NetworkRef == nil || plan.Broker.Spec.NetworkRef == nil {
+		_, _ = fmt.Fprintln(stdout, "A management role requires an existing network supplied with -network")
+	}
 	return 0
 }

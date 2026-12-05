@@ -26,6 +26,7 @@ const (
 	SecretProviderKind Kind = "SecretProvider"
 	IncusOpsKind       Kind = "IncusOps"
 	ImageKind          Kind = "Image"
+	NetworkKind        Kind = "Network"
 )
 
 type Metadata struct {
@@ -143,6 +144,9 @@ type InstanceSpec struct {
 	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
 	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
 	ImageRef       *NamedReference            `json:"imageRef,omitempty"`
+	NetworkRef     *NetworkReference          `json:"networkRef,omitempty"`
+	IPv4Address    string                     `json:"ipv4Address,omitempty"`
+	IPv6Address    string                     `json:"ipv6Address,omitempty"`
 	Incus          InstanceFields             `json:"incus"`
 }
 

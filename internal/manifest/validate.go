@@ -28,6 +28,9 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalize() error {
+	if err := spec.validateNetworkAttachment(); err != nil {
+		return err
+	}
 	if err := spec.normalizeMounts(); err != nil {
 		return err
 	}
@@ -221,6 +224,9 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate() error {
+	if err := set.validateNetworks(); err != nil {
+		return err
+	}
 	if _, err := set.InstanceGrants(); err != nil {
 		return err
 	}
