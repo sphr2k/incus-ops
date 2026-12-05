@@ -79,8 +79,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		return err
 	}
 	var refresh *reconcile.BoundRefresh
-	if grant.RefreshInterval > 0 && q.launch.control != nil {
-		manager := secretRefreshControl{ack: q.launch.ack, control: q.launch.control, binding: grant.ID, revision: publication}
+	if grant.RefreshInterval > 0 && (q.launch.control != nil || q.launch.rpc != nil) {
+		manager := secretRefreshControl{ack: q.launch.ack, control: q.launch.control, rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
 		refresh = &reconcile.BoundRefresh{BeforeStart: manager.prepare}
 		if n.instance.Spec.SecretRefresh != nil && n.instance.Spec.SecretRefresh.RestartOnChange {
 			refresh.ConsumeRestart = manager.consume

@@ -3,8 +3,10 @@ package management
 import (
 	"context"
 	"fmt"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,16 +24,31 @@ type upgradeWorker struct {
 	policyDir *os.Root
 	ackDir    *os.Root
 	epoch     uuid.UUID
+	rpc       *brokercontrol.Client
 }
 
 // RunWorker continues the checkpoint independently of both management
 // containers. It keeps polling through transient API and readiness failures.
-func (c Coordinator) RunWorker(ctx context.Context, policyDir, ackDir string, epoch uuid.UUID, output io.Writer) error {
+func (c Coordinator) RunWorker(ctx context.Context, policyDir, ackDir, controlDir string, epoch uuid.UUID, output io.Writer) error {
 	worker := upgradeWorker{Coordinator: c, epoch: epoch}
+	if controlDir != "" {
+		if policyDir != "" || ackDir != "" {
+			return errUpgrade
+		}
+		client, err := brokercontrol.NewClient(filepath.Join(controlDir, brokercontrol.SocketName))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		worker.rpc = client
+	}
 	for _, item := range []struct {
 		path string
 		root **os.Root
 	}{{c.Dir, &worker.root}, {policyDir, &worker.policyDir}, {ackDir, &worker.ackDir}} {
+		if item.root != &worker.root && worker.rpc != nil {
+			continue
+		}
 		root, err := os.OpenRoot(item.path)
 		if err != nil {
 			return errUpgrade
@@ -67,11 +84,14 @@ func (c Coordinator) RunWorker(ctx context.Context, policyDir, ackDir string, ep
 			_, _ = fmt.Fprintln(output, "management upgrade", message)
 			last = message
 		}
-		if err == nil && next != p.Phase {
-			p, err = ReadPlan(worker.root)
-			if err != nil {
-				return err
-			}
+		changed := err == nil && next != p.Phase
+		// A fenced RPC worker can persist the pre-stop broker revision
+		// without changing phase. Always recover the latest checkpoint.
+		p, err = ReadPlan(worker.root)
+		if err != nil {
+			return err
+		}
+		if changed {
 			continue
 		}
 		if p.Phase == complete {
@@ -109,13 +129,30 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		}
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
-		bundle, err := policy.ReadBundle(w.policyDir)
-		if err != nil || bundle.Revision.Epoch != w.epoch {
-			return p.Phase, errUpgrade
+		if w.rpc != nil {
+			if _, _, err := w.current(ctx); err != nil {
+				return p.Phase, errUpgrade
+			}
+		} else {
+			bundle, err := policy.ReadBundle(w.policyDir)
+			if err != nil || bundle.Revision.Epoch != w.epoch {
+				return p.Phase, errUpgrade
+			}
 		}
 		return save(fenced)
 	case fenced:
-		for _, r := range p.roles() {
+		for i, r := range p.roles() {
+			if i == 1 && w.rpc != nil && p.ControlRevision == nil {
+				ack, session, err := w.current(ctx)
+				if err != nil {
+					return p.Phase, errUpgrade
+				}
+				p.ControlRevision = &ack.Revision
+				p.ControlSession = &session
+				if err := writePlan(w.root, p); err != nil {
+					return p.Phase, err
+				}
+			}
 			live, _, err := readRole(ctx, w.Writer, p, r)
 			if err != nil {
 				return p.Phase, err
@@ -143,7 +180,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if err := power(ctx, w.Writer, live, api.Running, "start"); err != nil {
 			return p.Phase, err
 		}
-		if !w.acknowledged(p) {
+		if !w.acknowledged(ctx, p) {
 			return p.Phase, errUpgrade
 		}
 		if _, err := w.replaceRoot(ctx, p, p.roles()[0]); err != nil {
@@ -158,7 +195,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if err != nil || b.Config[incusapi.BootstrapIdentityKey] != p.To {
 			return p.Phase, errUpgrade
 		}
-		if err := power(ctx, w.Writer, b, api.Running, "start"); err != nil || !w.acknowledged(p) {
+		if err := power(ctx, w.Writer, b, api.Running, "start"); err != nil || !w.acknowledged(ctx, p) {
 			return p.Phase, errUpgrade
 		}
 		r, _, err := readRole(ctx, w.Writer, p, p.roles()[0])
@@ -235,7 +272,33 @@ func validBootstrapMarker(root *os.Root, p Plan, identity string) bool {
 	return err == nil && string(raw) == string(marker(p, identity))
 }
 
-func (w upgradeWorker) acknowledged(p Plan) bool {
+func (w upgradeWorker) current(ctx context.Context) (policy.Ack, uuid.UUID, error) {
+	status, err := w.rpc.GetStatus(ctx)
+	if err != nil {
+		return policy.Ack{}, uuid.Nil, err
+	}
+	return brokercontrol.Current(status, w.epoch, time.Now(), 20*time.Second)
+}
+
+func (w upgradeWorker) acknowledged(ctx context.Context, p Plan) bool {
+	if w.rpc != nil {
+		if p.ControlRevision == nil || p.ControlSession == nil {
+			return false
+		}
+		ack, session, err := w.current(ctx)
+		if err != nil || session == *p.ControlSession || !ack.RefreshedAt.After(p.BrokerStopped) {
+			return false
+		}
+		if ack.Revision == *p.ControlRevision {
+			return true
+		}
+		// Only the released successor can advance the policy beyond the fence.
+		return p.Phase == released && ack.Epoch == p.ControlRevision.Epoch && ack.Generation > p.ControlRevision.Generation
+	}
+	if p.ControlRevision != nil {
+		return false
+	}
+
 	current, err := policy.ReadBundle(w.policyDir)
 	if err != nil || current.Revision.Epoch != w.epoch {
 		return false

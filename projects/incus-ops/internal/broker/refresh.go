@@ -17,6 +17,8 @@ type bindingRefresh struct {
 	interval  time.Duration
 	session   uuid.UUID
 	control   *os.Root
+	intent    policy.StartupIntent
+	claim     uuid.UUID
 	created   time.Time
 	pending   *startupReceipt
 	startup   uuid.UUID
@@ -56,7 +58,7 @@ func (b *Binding) startupReceipt(values policy.Resolution) *startupReceipt {
 	if f == nil {
 		return nil
 	}
-	intent, err := policy.ReadStartup(f.control, b.id)
+	intent, err := f.readIntent(b.id)
 	if err != nil || !intent.Active(f.session, time.Now()) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup {
 		return nil
 	}
@@ -73,7 +75,7 @@ func (b *Binding) restartValues() (policy.Resolution, bool) {
 	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Fresh(now) {
 		return policy.Resolution{}, false
 	}
-	intent, err := policy.ReadStartup(f.control, b.id)
+	intent, err := f.readIntent(b.id)
 	if err != nil || !intent.Active(f.session, now) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup || intent.Consumed != f.result.Event {
 		return policy.Resolution{}, false
 	}
@@ -94,7 +96,7 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	intent, err := policy.ReadStartup(f.control, b.id)
+	intent, err := f.readIntent(b.id)
 	if err != nil || !intent.Active(f.session, now) || intent.ID != f.pending.startup {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -124,7 +126,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	if f.result.State == policy.RefreshChanged && !f.result.Fresh(round) {
 		f.candidate = policy.Resolution{}
 	}
-	intent, err := policy.ReadStartup(f.control, b.id)
+	intent, err := f.readIntent(b.id)
 	if f.startup == uuid.Nil || err != nil || intent.Session != f.session || intent.ID != f.startup {
 		return policy.RefreshResult{State: policy.RefreshUnconfirmed}, true
 	}
@@ -156,7 +158,7 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 	}
 	now := time.Now()
 	if f.result.State == policy.RefreshChanged && f.result.Fresh(now) {
-		intent, err := policy.ReadStartup(f.control, b.id)
+		intent, err := f.readIntent(b.id)
 		if err == nil && intent.Session == f.session && intent.Consumed == f.result.Event {
 			// A concurrent round may already be fetching when the
 			// reconciler claims a change. Keep that event's startup payload.
@@ -189,4 +191,57 @@ func (b *Binding) canStartWith(values policy.Resolution) bool {
 	body, err := b.encodeResolution(values)
 	clear(body)
 	return err == nil
+}
+
+func (f *bindingRefresh) readIntent(id string) (policy.StartupIntent, error) {
+	if f.control != nil {
+		return policy.ReadStartup(f.control, id)
+	}
+	if f.intent.ID == uuid.Nil {
+		return policy.StartupIntent{}, policy.ErrMalformed
+	}
+	return f.intent, nil
+}
+
+func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f := b.refresh
+	if f == nil || f.control != nil || b.lifetime.Err() != nil || startup == uuid.Nil || event == uuid.Nil || claim == uuid.Nil ||
+		f.intent.Session != f.session || f.intent.ID != startup || f.startup != startup ||
+		f.result.Startup != startup || f.result.State != policy.RefreshChanged || f.result.Event != event || !f.result.Fresh(now) {
+		return false
+	}
+	if f.intent.Consumed == event {
+		return f.claim == claim
+	}
+	f.intent.Consumed = event
+	f.claim = claim
+	return true
+}
+
+func (b *Binding) armStartup(previous, startup uuid.UUID, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f := b.refresh
+	if f == nil || f.control != nil || b.lifetime.Err() != nil || startup == uuid.Nil {
+		return false
+	}
+	if f.intent.ID == startup {
+		return f.intent.Active(f.session, now)
+	}
+	if f.intent.ID != previous {
+		return false
+	}
+	f.intent = policy.StartupIntent{Session: f.session, ID: startup, IssuedAt: now.UTC(), Consumed: f.intent.Consumed}
+	return true
+}
+
+func (b *Binding) armedStartup() uuid.UUID {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.refresh == nil {
+		return uuid.Nil
+	}
+	return b.refresh.intent.ID
 }
