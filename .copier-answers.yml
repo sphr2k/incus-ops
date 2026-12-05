@@ -1,7 +1,7 @@
-_commit: bbd12c8
+_commit: 61e582f
 _src_path: gh:sphr2k/ci
-ci_ref: bbd12c878271c0c614f239f89e4ef0f8692737e4
+ci_ref: 61e582f7be92470f829a4176c557cd8127ad11f0
 language: go
 module: github.com/sphr2k/incus-ops
-profile: image
+profile: cli
 target: ./cmd/incus-ops

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
 
+    tags: ['v*']
+
 concurrency:
   group: ci-caller-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
@@ -11,12 +13,14 @@ permissions: {}
 jobs:
   go:
     permissions:
-      contents: read
+      contents: write
       packages: write
       id-token: write
       attestations: write
 
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@bbd12c878271c0c614f239f89e4ef0f8692737e4
-
+    uses: sphr2k/ci/.github/workflows/go-cli.yml@61e582f7be92470f829a4176c557cd8127ad11f0
     with:
+      binary: incus-ops
+      publish-release: false
+
       target: ./cmd/incus-ops
