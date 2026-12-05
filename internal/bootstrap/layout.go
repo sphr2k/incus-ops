@@ -64,13 +64,8 @@ type layout struct {
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
 	var l layout
-	images, err := set.ValidateImageReferences()
-	if err != nil {
-		return l, err
-	}
-	project := set.Project.Metadata.Name
 	for i, instance := range []manifest.Instance{plan.Reconciler, plan.Broker} {
-		image := images[manifest.MetadataKey{Project: project, Name: instance.Spec.ImageRef.Name}]
+		image, _ := instance.Spec.ImportImage()
 		oci := image.Source.OCI
 		if oci == nil || oci.PullSecretRef != nil || oci.Digest == "sha256:"+strings.Repeat("0", 64) {
 			return l, errors.New("bootstrap requires a published, digest-pinned public management image")

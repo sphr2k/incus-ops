@@ -27,10 +27,8 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 		t.Fatalf("placeholder must be rejected, got %v", err)
 	}
 
-	for _, image := range set.Images {
-		if image.Metadata.Name == plan.Broker.Spec.ImageRef.Name {
-			image.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
-		}
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {

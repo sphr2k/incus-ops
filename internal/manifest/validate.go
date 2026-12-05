@@ -45,10 +45,19 @@ func (spec *InstanceSpec) normalize() error {
 		return errors.New("instance type must be container or virtual-machine")
 	}
 	source := spec.Incus.Source
-	if spec.ImageRef != nil && (!validName(spec.ImageRef.Name) || source != nil) {
-		return errors.New("instance imageRef names an Image and excludes incus.source")
+	if spec.Source != nil {
+		importImage, ok := spec.ImportImage()
+		if !ok || source != nil {
+			return errors.New("inline source requires incus.architecture and excludes incus.source")
+		}
+		if err := importImage.normalize(); err != nil {
+			return err
+		}
+		if spec.Source.Disk != nil && spec.Incus.Type != api.InstanceTypeVM {
+			return errors.New("a disk source requires a VM")
+		}
 	}
-	oci := (source != nil && source.Protocol == "oci") || (spec.ImageRef != nil && spec.Incus.Type == api.InstanceTypeContainer)
+	oci := (source != nil && source.Protocol == "oci") || (spec.Source != nil && spec.Source.OCI != nil)
 	if spec.SecretRefresh != nil {
 		if err := spec.SecretRefresh.normalize(); err != nil {
 			return err

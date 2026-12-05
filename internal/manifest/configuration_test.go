@@ -33,7 +33,7 @@ func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, [
 
 func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	set, err := Decode("", monitoringManifests(t, true, nil)...)
-	if err != nil || set.Count() != 17 {
+	if err != nil || set.Count() != 15 {
 		t.Fatalf("VictoriaMetrics example does not validate: %v", err)
 	}
 	snapshot, err := EncodeSnapshot(set)
@@ -53,8 +53,8 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plan.Reconciler.Metadata.Name != "incus-ops-reconcile" || plan.Broker.Metadata.Name != "incus-ops-broker" ||
-		plan.Reconciler.Spec.ImageRef == nil || plan.Broker.Spec.ImageRef == nil ||
-		*plan.Reconciler.Spec.ImageRef != *plan.Broker.Spec.ImageRef || !slices.Equal(plan.Pools, []string{"metrics"}) {
+		plan.Reconciler.Spec.Source.OCI == nil || plan.Broker.Spec.Source.OCI == nil ||
+		*plan.Reconciler.Spec.Source.OCI != *plan.Broker.Spec.Source.OCI || !slices.Equal(plan.Pools, []string{"metrics"}) {
 		t.Fatalf("incorrect management Instance references or required pools")
 	}
 	var devices map[string]map[string]string
@@ -73,7 +73,7 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	id := Identity{Kind: InstanceKind, Project: "monitoring", Name: "victoriametrics"}
 	grant := grants[id].Spec
 	if len(grant.Env) != 0 || len(grant.Files) != 3 || len(grant.Outputs) != 3 ||
-		restored.Project == nil || restored.IncusOps == nil || len(restored.Images) != 2 {
+		restored.Project == nil || restored.IncusOps == nil {
 		t.Fatalf("expected three file-only outputs, got %+v", grant)
 	}
 }
@@ -126,7 +126,7 @@ func TestIncusOpsRejectsInvalidRoleAndProviderReferences(t *testing.T) {
 		{"missing-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: missing}"},
 		{"same-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: incus-ops-reconcile}"},
 		{"foreign-role", "  name: incus-ops-broker\n", "  name: incus-ops-broker\n  project: foreign\n"},
-		{"missing-image", "imageRef: {name: incus-ops-release}", "imageRef: {name: unknown-image}"},
+		{"missing-source-architecture", "architecture: x86_64", "architecture: unknown"},
 		{"missing-pool", "storagePool: metrics", "storagePool: missing"},
 		{"broker-dependent-credential", "storagePool: metrics", "storagePool: metrics\n  secretEnv: {TOKEN: {name: victoriametrics-tls, key: metrics.crt}}"},
 		{"old-envelope", "kind: IncusOps", "kind: ManagementDeployment"},

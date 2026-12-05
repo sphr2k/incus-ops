@@ -42,10 +42,6 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
-	for _, item := range set.Images {
-		item.Metadata = identityMetadata(item.Metadata)
-		resources = append(resources, item)
-	}
 	for _, item := range set.Instances {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
@@ -91,6 +87,10 @@ func DecodeSnapshot(data []byte) (Set, error) {
 	if len(data) > maxSnapshotBytes || decodeStrict(data, &resources) != nil ||
 		len(resources) == 0 || len(resources) > maxDocuments {
 		return Set{}, errInvalidSnapshot
+	}
+	resources, err := translateSnapshotImages(resources)
+	if err != nil {
+		return Set{}, err
 	}
 	inputs := make([]io.Reader, 0, len(resources))
 	for _, item := range resources {

@@ -7,9 +7,9 @@ import (
 )
 
 // RegistryGrants compiles only the two outputs of a same-project RegistryAuth
-// reference whose origin and repository match the current pinned Image.
+// reference whose origin and repository match the current pinned Instance source.
 func (set Set) RegistryGrants() ([]policy.RegistryGrant, error) {
-	if _, err := set.ValidateImageReferences(); err != nil {
+	if err := set.validateSourceSecrets(); err != nil {
 		return nil, err
 	}
 	providers, _, err := set.providerReferences()
@@ -21,19 +21,22 @@ func (set Set) RegistryGrants() ([]policy.RegistryGrant, error) {
 		secrets[MetadataKey{item.Metadata.Project, item.Metadata.Name}] = item.Spec
 	}
 	var grants []policy.RegistryGrant
-	for _, image := range set.Images {
-		source := image.Spec.Source.OCI
+	for _, instance := range set.Instances {
+		if instance.Spec.Source == nil {
+			continue
+		}
+		source := instance.Spec.Source.OCI
 		if source == nil || source.PullSecretRef == nil {
 			continue
 		}
-		project := image.Metadata.Project
+		project := instance.Metadata.Project
 		secret := secrets[MetadataKey{project, source.PullSecretRef.Name}]
 		provider := providers[MetadataKey{project, secret.Provider}]
 		if provider.Type == "" {
 			return nil, errors.New("RegistryAuth requires a declared same-project provider")
 		}
 		grant := policy.RegistryGrant{
-			Target: policy.RegistryTarget{Project: project, Image: image.Metadata.Name, Secret: source.PullSecretRef.Name,
+			Target: policy.RegistryTarget{Project: project, Image: instance.Metadata.Name, Secret: source.PullSecretRef.Name,
 				Registry: source.Registry, Repository: source.Repository, Digest: source.Digest},
 			Username: compileProjection(project, provider, secret, secret.Keys["username"], providers, secrets),
 			Password: compileProjection(project, provider, secret, secret.Keys["password"], providers, secrets),

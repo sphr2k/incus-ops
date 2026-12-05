@@ -38,14 +38,13 @@ type Set struct {
 	Project        *Project
 	IncusOps       *IncusOps
 	Providers      []SecretProvider
-	Images         []Image
 	Networks       []Network
 	DNSProviders   []DNSProvider
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images) + len(set.Networks) + len(set.DNSProviders)
+		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders)
 	if set.Project != nil {
 		count++
 	}
@@ -239,12 +238,6 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 			return err
 		}
 		set.Networks = append(set.Networks, Network{env.APIVersion, env.Kind, env.Metadata, spec})
-	case ImageKind:
-		var spec ImageSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("invalid Image source or architecture")
-		}
-		set.Images = append(set.Images, Image{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
 		return errors.New("unsupported manifest kind")
 	}

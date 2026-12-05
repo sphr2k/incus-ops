@@ -8,11 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/lxc/incus/v7/shared/api"
 )
-
-type Image = Object[ImageSpec]
 
 type ImageSpec struct {
 	Architecture string          `json:"architecture"`
@@ -106,7 +102,7 @@ func (source OCIImageSource) NativePublicSource() *ImageSource {
 func (spec ImageSpec) normalize() error {
 	if !slices.Contains([]string{"x86_64", "aarch64", "armv7l", "i686", "ppc64le", "riscv64", "s390x"}, spec.Architecture) ||
 		(spec.Source.OCI == nil) == (spec.Source.Disk == nil) {
-		return errors.New("expected a native architecture and exactly one Image source")
+		return errors.New("expected a native architecture and exactly one inline source")
 	}
 	if spec.Source.OCI != nil {
 		return spec.Source.OCI.normalize()
@@ -120,45 +116,35 @@ func (spec ImageSpec) normalize() error {
 	return nil
 }
 
-func (set Set) ValidateImageReferences() (map[MetadataKey]ImageSpec, error) {
-	images := make(map[MetadataKey]ImageSpec, len(set.Images))
+// ImportImage derives the import inputs from a validated inline source.
+func (spec InstanceSpec) ImportImage() (ImageSpec, bool) {
+	if spec.Source == nil || spec.Incus.Architecture == nil {
+		return ImageSpec{}, false
+	}
+	return ImageSpec{Architecture: *spec.Incus.Architecture, Source: *spec.Source}, true
+}
+
+func (set Set) validateSourceSecrets() error {
 	secrets := make(map[MetadataKey]SecretSpec, len(set.Secrets))
 	for _, item := range set.Secrets {
 		secrets[MetadataKey{item.Metadata.Project, item.Metadata.Name}] = item.Spec
 	}
-	for _, item := range set.Images {
-		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
-		if _, exists := images[key]; exists || ManagementName(key.Name) {
-			return nil, errors.New("duplicate or reserved Image identity")
-		}
-		if source := item.Spec.Source.OCI; source != nil && source.PullSecretRef != nil {
-			secret := secrets[MetadataKey{key.Project, source.PullSecretRef.Name}]
-			if secret.Type != "RegistryAuth" || secret.Scope == nil || secret.Scope.Registry != source.Registry ||
-				!slices.Contains(secret.Scope.Repositories, source.Repository) {
-				return nil, errors.New("OCI pull must reference a RegistryAuth Secret in scope")
-			}
-			if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, secret.Provider) {
-				return nil, errors.New("RegistryAuth Secret provider must be listed by the IncusOps")
-			}
-		}
-		images[key] = item.Spec
-	}
 	for _, item := range set.Instances {
-		if item.Spec.ImageRef == nil {
+		if item.Spec.Source == nil {
 			continue
 		}
-		image, present := images[MetadataKey{item.Metadata.Project, item.Spec.ImageRef.Name}]
-		if !present || (item.Spec.Incus.Architecture != nil && *item.Spec.Incus.Architecture != image.Architecture) {
-			return nil, errors.New("imageRef requires a same-project Image with matching architecture")
+		source := item.Spec.Source.OCI
+		if source == nil || source.PullSecretRef == nil {
+			continue
 		}
-		if image.Source.Disk != nil {
-			if item.Spec.Incus.Type != api.InstanceTypeVM || item.Spec.RootLifecycle != "Persistent" ||
-				item.Spec.UpdatePolicy != "Manual" || item.Spec.Incus.Architecture == nil {
-				return nil, errors.New("a disk Image requires a persistent, manual-update VM with explicit architecture")
-			}
-		} else if item.Spec.Incus.Type != api.InstanceTypeContainer {
-			return nil, errors.New("an OCI Image requires a container")
+		secret := secrets[MetadataKey{item.Metadata.Project, source.PullSecretRef.Name}]
+		if secret.Type != "RegistryAuth" || secret.Scope == nil || secret.Scope.Registry != source.Registry ||
+			!slices.Contains(secret.Scope.Repositories, source.Repository) {
+			return errors.New("OCI pull must reference a RegistryAuth Secret in scope")
+		}
+		if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, secret.Provider) {
+			return errors.New("RegistryAuth Secret provider must be listed by the IncusOps")
 		}
 	}
-	return images, nil
+	return nil
 }

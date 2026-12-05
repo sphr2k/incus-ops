@@ -45,3 +45,25 @@ func TestSnapshotRejectsInvalidOrSecretBearingFields(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotTranslatesLegacyImageReference(t *testing.T) {
+	const image = `{"apiVersion":"incus-ops.io/v1alpha1","kind":"Image","metadata":{"name":"base","project":"sandbox"},"spec":{"architecture":"x86_64","source":{"disk":{"url":"https://images.example.org/vm.qcow2","format":"qcow2","compression":"none","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}}`
+	const instance = `{"apiVersion":"incus-ops.io/v1alpha1","kind":"Instance","metadata":{"name":"demo","project":"sandbox"},"spec":{"imageRef":{"name":"base"},"incus":{"type":"virtual-machine"}}}`
+	set, err := DecodeSnapshot([]byte("[" + instance + "," + image + "]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, ok := set.Instances[0].Spec.ImportImage()
+	if !ok || spec.Architecture != "x86_64" || spec.Source.Disk == nil {
+		t.Fatal("snapshot did not recover the pinned disk source")
+	}
+	normalized, err := EncodeSnapshot(set)
+	if err != nil || bytes.Contains(normalized, []byte(`"imageRef"`)) || bytes.Contains(normalized, []byte(`"kind":"Image"`)) {
+		t.Fatalf("new journal snapshot still uses legacy resources: %v", err)
+	}
+	for _, old := range []string{image, instance} {
+		if _, err := Decode("sandbox", strings.NewReader(old)); err == nil {
+			t.Fatal("Git accepted the legacy image API")
+		}
+	}
+}

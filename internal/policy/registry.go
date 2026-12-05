@@ -8,7 +8,8 @@ import (
 
 // RegistryTarget identifies one authorized pull in the active Git snapshot.
 type RegistryTarget struct {
-	Project    string `json:"project"`
+	Project string `json:"project"`
+	// Image is the Instance name for inline sources. The wire key is kept for existing broker state.
 	Image      string `json:"image"`
 	Secret     string `json:"secret"`
 	Registry   string `json:"registry"`

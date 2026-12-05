@@ -23,6 +23,7 @@ This repository owns the public incus-ops implementation, resource/API contracts
 
 ## Guardrails
 
+- Run Go builds and tests remotely. For ad hoc checks, reuse the Fly Sprite `homelab-ops` via `sprite exec -s homelab-ops -- <command>` and keep its Go build and module caches between runs. Local execution is prohibited, including via Docker or OrbStack.
 - IncusOS remains immutable; use supported API operations, no host hooks, SSH hacks, host packages or privileged bypass.
 - Preserve persistent data. Obtain explicit approval before destructive or production-impacting operations, including rebuild/restore, pruning, credential or networking cutover. No skill or merge permission overrides this.
 - Preserve the three-role architecture, native API semantics and single-writer ownership. Verify capability gates against the pinned server. Do not claim source inspection as runtime validation.

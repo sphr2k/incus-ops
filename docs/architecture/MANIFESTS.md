@@ -42,7 +42,6 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
 | StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Retain |
 | IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
-| Image | Nativer Image-Fingerprint als Ergebnis | Projektgebundene OCI- und QCOW2-Quellen |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
 | Profile | `ProfilesPost`, `ProfilePut` | P1; affects many instances, dependencies tracken |
@@ -58,7 +57,7 @@ Die Typnamen der Volume/Profile/Network-Kandidaten basieren auf dem bisherigen A
 
 Genau ein `Project`-Manifest legt Identität, Features und Restrictions des verwalteten Incus-Projekts fest. Dieselbe verifizierte Git-Quelle enthält Project, serverweite Pools, das Management-Deployment und Workloads. Projektgebundene Ressourcen übernehmen den Projektnamen aus `Project`. Ein zweites Project, ein abweichendes `metadata.project` oder eine projektübergreifende Referenz blockiert den Snapshot.
 
-`Instance`, `File`, `Secret`, `SecretProvider` und das deklarative `Image` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
+`Instance`, `File`, `Secret` und `SecretProvider` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
 Ein globales `Network` hat kein `metadata.project`. `spec.type` wählt den Incus-Netztyp und dessen unterstützte Optionen. `spec.project` gibt den nativen Projekt-Scope an und fällt auf `default` zurück. Eine verwaltete Bridge lebt in `default`. Ein Projekt kann sie erben oder explizit über `restricted.networks.access` freigeben. Ein projektlokales verwaltetes Netz verwendet OVN und referenziert einen passenden Uplink. Extern verwaltete Netze können über `existing: true` referenziert werden.
 
@@ -68,7 +67,7 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 ### IncusOps und Management-Instanzen
 
-`IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Sie benötigen ein `imageRef` auf ein gepinntes, öffentlich abrufbares OCI-Image. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
+`IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Beide benötigen dieselbe gepinnte, öffentlich abrufbare OCI-Quelle in `spec.source.oci`. Die Pins lassen sich gemeinsam durch Renovate oder einen Renderer wie Helmfile pflegen. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
 
 `IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die Provider des Brokers und deren Credential-Abhängigkeiten. Bootstrap stellt diese Zugänge in der jeweiligen Rolle bereit. Secret-Env und Secret-Dateien für Workloads nutzen den Broker-Pfad, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../examples/monitoring/gitops/management.yaml)
 
@@ -139,31 +138,11 @@ Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-
 
 `rootLifecycle`: `Persistent` (default) oder `Disposable`; `updatePolicy`: `Manual` (default), `RecreateRoot` nur für ausdrücklich disposable OCI, nicht VM/Systemcontainer. Native `incus.source` ist Create-/Image-Intent, keine wiederholt auszuführende Aktion. Für Adoption existierender Instanzen darf source fehlen; keine Erstellung ohne Quelle bzw. explizite Empty-Policy. Zulässige Source-Varianten im MVP: image/local fingerprint und OCI registry; `migration`, `copy`, Snapshot-Restore/Backup-Import etc. nur außerhalb kontinuierlicher Reconciliation. VM-/Systemcontainer-OS-Updates innerhalb des Guests, Image-Manifest nicht als Update-Anweisung. Native `ephemeral: true`, `restore`, `disk_only`, `start` als User-Spec, `volatile.*`, `image.*` und `stateful`-Operationen ablehnen. `architecture`, `type`, Root-Pool/Source und nicht live-updatable Konfigurationsfelder getrennt klassifizieren; bei Unsicherheit blockieren statt neu erstellen. `incus.config`/`devices` standardmäßig explizite verwaltete Felder, nicht volle PUT-Replacement-Semantik; siehe Reconciliation.
 
-### Neue VM aus einem Bootstrap-Image (Entwurf)
+### Neue VM aus einem Bootstrap-Image
 
-Zur Erstanlage referenziert die VM eine [Image-Ressource](#gemeinsame-image-ressource-entwurf) mit einer XZ-komprimierten QCOW2. Der Entwurf verlangt eine HTTPS-URL aus einem freigegebenen Ursprung und den SHA-256 der komprimierten Datei. Architektur und Projekt müssen bei Image und Instanz übereinstimmen.
+Zur Erstanlage deklariert die VM eine [Inline-Quelle](#inline-image-quellen) mit einer XZ-komprimierten QCOW2. Sie gibt eine HTTPS-URL aus einem freigegebenen Ursprung, den SHA-256 der komprimierten Datei und die native Architektur an.
 
 ```kyaml
-{
-  apiVersion: "incus-ops.io/v1alpha1",
-  kind: "Image",
-  metadata: {
-    name: "example-vm-image",
-    project: "home",
-  },
-  spec: {
-    architecture: "x86_64",
-    source: {
-      disk: {
-        url: "https://images.example.org/vms/example-x86_64.qcow2.xz",
-        format: "qcow2",
-        compression: "xz",
-        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      },
-    },
-  },
-}
----
 {
   apiVersion: "incus-ops.io/v1alpha1",
   kind: "Instance",
@@ -176,7 +155,14 @@ Zur Erstanlage referenziert die VM eine [Image-Ressource](#gemeinsame-image-ress
     rootLifecycle: "Persistent",
     updatePolicy: "Manual",
     deletionPolicy: "Retain",
-    imageRef: { name: "example-vm-image" },
+    source: {
+      disk: {
+        url: "https://images.example.org/vms/example-x86_64.qcow2.xz",
+        format: "qcow2",
+        compression: "xz",
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      },
+    },
     incus: {
       type: "virtual-machine",
       architecture: "x86_64",
@@ -225,12 +211,9 @@ Aus dem geprüften Download entsteht per Import ein nativer Incus-Fingerprint f�
 
 Erfordert manuelles Erstellen/Import der HAOS-VM und explizite Adoption. `devices` bleiben unowned, solange nicht angegeben; USB und Bridge bewusst erst nach Funktionsprüfung deklarieren. HAOS Secure-Boot-Einstellung der Gast-VM nicht mit Secure Boot des IncusOS-Hosts verwechseln. VM nicht über init-Wrapper verwalten.
 
-### Gemeinsame Image-Ressource (Entwurf)
+### Inline-Image-Quellen
 
-`Instance.spec.imageRef` verweist über `name` auf genau ein `Image` im selben Manifestprojekt. Mehrere Instanzen können dieselbe Ressource referenzieren. Für die Erstanlage ist genau eine Quelle zulässig, entweder `imageRef` oder das bestehende `incus.source`. Bei Adoption kann die Quelle wie bisher fehlen. Der Reconciler setzt für `imageRef` den bestätigten nativen Incus-Fingerprint als Image-Quelle ein.
-
-`Image.spec.architecture` ist die native Zielarchitektur. `Image.spec.source` enthält genau eine Variante.
-
+`Instance.spec.source` enthält genau eine Variante und setzt `spec.incus.architecture` voraus. Für die Erstanlage kann alternativ die native `spec.incus.source` gesetzt werden. Bei Adoption darf die Quelle fehlen. Der Reconciler bereitet die Inline-Quelle bei Bedarf vor und verwendet den bestätigten nativen Incus-Fingerprint.
 | Variante | Vertrag |
 |---|---|
 | `oci` | `registry` ist ein HTTPS-Ursprung ohne Benutzerinfo, Pfad, Query oder Fragment. `repository` ist der OCI-Repository-Pfad ohne Tag oder Digest. `digest` ist `sha256:` gefolgt von 64 kleingeschriebenen Hexzeichen. Der optionale `pullSecretRef.name` verweist im selben Projekt auf ein [RegistryAuth-Secret](#registryauth-secret-entwurf). OCI-Images sind Quellen für `incus.type: container`. |
@@ -239,10 +222,10 @@ Erfordert manuelles Erstellen/Import der HAOS-VM und explizite Adoption. `device
 ```kyaml
 {
   "apiVersion": "incus-ops.io/v1alpha1",
-  "kind": "Image",
-  "metadata": { "name": "app-image", "project": "demo" },
+  "kind": "Instance",
+  "metadata": { "name": "app", "project": "demo" },
   "spec": {
-    "architecture": "x86_64",
+    "powerState": "Running",
     "source": {
       "oci": {
         "registry": "https://ghcr.io",
@@ -250,54 +233,13 @@ Erfordert manuelles Erstellen/Import der HAOS-VM und explizite Adoption. `device
         "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "pullSecretRef": { "name": "ghcr-read" }
       }
-    }
-  }
-}
----
-{
-  "apiVersion": "incus-ops.io/v1alpha1",
-  "kind": "Instance",
-  "metadata": { "name": "app", "project": "demo" },
-  "spec": {
-    "powerState": "Running",
-    "imageRef": { "name": "app-image" },
+    },
     "incus": { "type": "container", "architecture": "x86_64" }
-  }
-}
----
-{
-  "apiVersion": "incus-ops.io/v1alpha1",
-  "kind": "Image",
-  "metadata": { "name": "haos-image", "project": "demo" },
-  "spec": {
-    "architecture": "x86_64",
-    "source": {
-      "disk": {
-        "url": "https://images.example.org/vms/haos-x86_64.qcow2.xz",
-        "format": "qcow2",
-        "compression": "xz",
-        "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-      }
-    }
-  }
-}
----
-{
-  "apiVersion": "incus-ops.io/v1alpha1",
-  "kind": "Instance",
-  "metadata": { "name": "haos", "project": "demo" },
-  "spec": {
-    "powerState": "Running",
-    "rootLifecycle": "Persistent",
-    "updatePolicy": "Manual",
-    "deletionPolicy": "Retain",
-    "imageRef": { "name": "haos-image" },
-    "incus": { "type": "virtual-machine", "architecture": "x86_64" }
   }
 }
 ```
 
-Der validierte Snapshot enthält die Abhängigkeiten `Instance → Image → Secret`. Fehlende oder typfalsche Ziele und Architekturmismatches verhindern die Aktivierung der Revision. Der Server-Preflight prüft das effektive native Image-Projekt. Private OCI-Imports erfordern einen projektlokalen nativen Image-Speicher mit `features.images=true`. Änderungen an einer Image-Quelle folgen den Lifecycle-Regeln jeder referenzierenden Instanz. Ein neuer QCOW2-Digest an einer bestehenden persistenten VM meldet `ImageUpdatePending` und erhält ihre Rootdisk. [Import und Wiederanlauf](RECONCILIATION.md#deklarativer-image-import-entwurf) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
+Der Snapshot validiert die Referenz auf das `RegistryAuth`-Secret im Projekt der Instanz. Private OCI-Imports erfordern einen projektlokalen nativen Image-Speicher mit `features.images=true`. Gleichwertige Quellen können denselben bestätigten nativen Import verwenden. Ein neuer QCOW2-Digest an einer bestehenden persistenten VM meldet `ImageUpdatePending` und erhält ihre Rootdisk. [Import und Wiederanlauf](RECONCILIATION.md#deklarativer-image-import) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
 
 ## 4. Volume API
 
