@@ -44,6 +44,14 @@ func TestExternalDNSRecordContract(t *testing.T) {
 				t.Error("missing exact name filter")
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []Record{owns}})
+		case r.Method == http.MethodPost && r.URL.Path == recordPath:
+			var record Record
+			if err := json.NewDecoder(r.Body).Decode(&record); err != nil ||
+				record.Name != hostname || record.Type != "A" || record.Content != owns.Content ||
+				record.Comment != owns.Comment || record.Proxied {
+				t.Error("invalid DNS-only record creation")
+			}
+			_, _ = fmt.Fprint(w, `{"success":true,"result":{"id":"owned"}}`)
 		case r.Method == http.MethodPut && r.URL.Path == recordPath+"/owned":
 			var record Record
 			if err := json.NewDecoder(r.Body).Decode(&record); err != nil ||
@@ -63,6 +71,9 @@ func TestExternalDNSRecordContract(t *testing.T) {
 	got, err := adapter.List(t.Context(), hostname)
 	if err != nil || len(got) != 1 || got[0] != owns {
 		t.Fatalf("unexpected raw record inventory: %v", err)
+	}
+	if err := adapter.Create(t.Context(), owns); err != nil {
+		t.Fatal(err)
 	}
 	desired := owns
 	desired.Type, desired.Content = "CNAME", "ingress.example.net"
