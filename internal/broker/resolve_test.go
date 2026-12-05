@@ -109,6 +109,7 @@ func TestResolveBoundsAndSanitizesFailures(t *testing.T) {
 		code   string
 	}{
 		{"provider diagnostic", errors.New(privateMarker), nil, 503, "PROVIDER_UNAVAILABLE"},
+		{"transient provider outage", ErrProviderTransient, nil, 503, "PROVIDER_UNAVAILABLE"},
 		{"rate limit", ErrProviderRateLimited, nil, 429, "RATE_LIMITED"},
 		{"missing key", nil, map[string]string{"UNBOUND": privateMarker}, 503, "SECRET_MISSING"},
 		{"injection larger than response budget", nil, map[string]string{"ALPHA": strings.Repeat("<", maxResponseBytes)}, 503, "PROVIDER_UNAVAILABLE"},

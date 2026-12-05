@@ -2,6 +2,8 @@ package broker
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -53,7 +55,11 @@ func TestDopplerFailsClosed(t *testing.T) {
 		{"forbidden", 403, privateMarker, ErrProviderDenied},
 		{"not found", 404, privateMarker, ErrProviderDenied},
 		{"rate limit", 429, privateMarker, ErrProviderRateLimited},
-		{"outage", 503, privateMarker, ErrProviderUnavailable},
+		{"bad gateway", 502, privateMarker, ErrProviderTransient},
+		{"outage", 503, privateMarker, ErrProviderTransient},
+		{"gateway timeout", 504, privateMarker, ErrProviderTransient},
+		{"client error", 400, privateMarker, ErrProviderUnavailable},
+		{"unclassified server error", 500, privateMarker, ErrProviderUnavailable},
 		{"malformed", 200, privateMarker, ErrProviderResponse},
 		{"duplicate", 200, `{"KEY":"synthetic","KEY":"other"}`, ErrProviderResponse},
 		{"oversized", 200, strings.Repeat("x", maxResponseBytes+1), ErrProviderResponse},
@@ -73,6 +79,9 @@ func TestDopplerFailsClosed(t *testing.T) {
 			if values != nil || !errors.Is(err, test.want) || strings.Contains(err.Error(), privateMarker) {
 				t.Fatal("provider failure escaped its sanitized classification")
 			}
+			if errors.Is(err, ErrProviderTransient) != (test.want == ErrProviderTransient) {
+				t.Fatal("provider failure has incorrect transient classification")
+			}
 		})
 	}
 }
@@ -87,7 +96,7 @@ func TestDopplerDoesNotFollowRedirect(t *testing.T) {
 	}))
 	defer server.Close()
 	doppler := newDoppler(server.URL, "synthetic-token", server.Client().Transport)
-	if values, err := doppler.Resolve(t.Context(), []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) {
+	if values, err := doppler.Resolve(t.Context(), []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
 		t.Fatal("redirect was accepted")
 	}
 }
@@ -104,7 +113,7 @@ func TestDopplerHonorsDeadline(t *testing.T) {
 	doppler := newDoppler(server.URL, "synthetic-token", server.Client().Transport)
 	doppler.client.Timeout = 500 * time.Millisecond
 	values, err := doppler.Resolve(t.Context(), []string{"KEY"})
-	if values != nil || !errors.Is(err, ErrProviderUnavailable) {
+	if values != nil || !errors.Is(err, ErrProviderTransient) || !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatal("deadline failed to block resolution")
 	}
 	select {
@@ -121,8 +130,25 @@ func TestDopplerHonorsDeadline(t *testing.T) {
 	server.Close()
 	var dialer net.Dialer
 	doppler.client.Transport = &http.Transport{DialContext: dialer.DialContext}
-	if values, err := doppler.Resolve(context.Background(), []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) {
+	if values, err := doppler.Resolve(context.Background(), []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
 		t.Fatal("connection failure escaped its sanitized classification")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if values, err := doppler.Resolve(ctx, []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
+		t.Fatal("caller cancellation was treated as a provider outage")
+	}
+}
+
+func TestDopplerRejectsUntrustedTLSWithoutTransientClassification(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("request reached an untrusted provider")
+	}))
+	defer server.Close()
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}}
+	doppler := newDoppler(server.URL, "synthetic-token", transport)
+	if values, err := doppler.Resolve(t.Context(), []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
+		t.Fatal("TLS trust failure was treated as a provider outage")
 	}
 }
 
