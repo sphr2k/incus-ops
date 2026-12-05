@@ -9,10 +9,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
       - name: Build unpushed OCI images and regenerate notices
         env:
           KO_DOCKER_REPO: ko.local
@@ -43,7 +43,7 @@ jobs:
             --binary "$RUNNER_TEMP/incus-ops-linux-arm64" \
             --oci-layout "$RUNNER_TEMP/layout" \
             --out cmd/incus-ops/kodata/third-party-notices.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: pr99-notices
           path: cmd/incus-ops/kodata/third-party-notices.tar.gz
