@@ -104,6 +104,11 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	}
 	var layer bytes.Buffer
 	archive := tar.NewWriter(&layer)
+	for _, directory := range []string{"ko-app", "etc", "etc/ssl", "etc/ssl/certs"} {
+		if err := archive.WriteHeader(&tar.Header{Name: directory + "/", Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
+			return nil, err
+		}
+	}
 	for _, file := range []struct {
 		name string
 		mode int64

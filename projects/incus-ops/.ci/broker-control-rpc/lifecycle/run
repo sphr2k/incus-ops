@@ -13,6 +13,9 @@ failure() {
   result=$?
   if ((result != 0)); then
     incus list --project "$project" || true
+    if incus file pull --project "$project" incus-ops-reconcile/ko-app/incus-ops "$fixture/staged-binary"; then
+      stat -c "Staged binary mode=%a and size=%s" "$fixture/staged-binary"
+    fi
     for role in incus-ops-broker incus-ops-reconcile ops-management-upgrade; do
       incus info "$role" --project "$project" --show-log 2>/dev/null | tail -45 || true
       incus console "$role" --project "$project" --show-log 2>/dev/null | tail -35 || true
@@ -44,6 +47,7 @@ incus config trust add-certificate "$fixture/client.crt"
 
 printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
 chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
+stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
 cp "$RUNNER_TEMP/incus-ops" "$fixture/incus-ops"
 mkdir "$fixture/repos"
 git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
