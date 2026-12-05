@@ -15,9 +15,9 @@ jobs:
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
       - name: Build unpushed OCI images and regenerate notices
         env:
-          KO_DOCKER_REPO: ko.local
+          KO_DOCKER_REPO: example.invalid/incus-ops
         run: |
-          ko build --push=false --platform=linux/amd64,linux/arm64 --oci-layout-path "$RUNNER_TEMP/layout" ./cmd/incus-ops
+          ko build --local=false --push=false --platform=linux/amd64,linux/arm64 --oci-layout-path "$RUNNER_TEMP/layout" ./cmd/incus-ops
           python3 - "$RUNNER_TEMP" <<'PY'
           import io, json, sys, tarfile
           from pathlib import Path
