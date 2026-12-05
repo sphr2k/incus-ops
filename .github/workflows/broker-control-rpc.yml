@@ -1,0 +1,32 @@
+name: Broker RPC on Incus
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  broker-rpc:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build candidate and runtime test helpers
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/incus-ops" ./cmd/incus-ops
+          go build -trimpath -o "$RUNNER_TEMP/apply-policy" .github/fixtures/broker-control-rpc/apply.go
+          go build -trimpath -o "$RUNNER_TEMP/probe-broker" .github/fixtures/broker-control-rpc/probe.go
+      - name: Run Unix socket checks on Incus 7.7
+        run: bash .github/fixtures/broker-control-rpc/shifted-volume.sh
+      - name: Verify legacy policy migration and rollback refusal
+        run: bash .github/fixtures/broker-control-rpc/migrate.sh
