@@ -63,7 +63,7 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer volumes.close()
+	defer func() { _ = volumes.close() }()
 	store := newPolicyJournal(t)
 	revision, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, nil)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 		}
 		_, _ = w.Write([]byte("fixture-token"))
 	})}
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	go func() { _ = server.Serve(listener) }()
 	check("dns_credential_unavailable", 0)
 	available.Store(true)
