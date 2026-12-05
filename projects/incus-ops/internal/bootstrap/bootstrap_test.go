@@ -147,6 +147,32 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 	}
 }
 
+func TestBootstrapPreviewCheckpointCanReplanBeforeWrites(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	first, err := loadCheckpoint(root, "first", true)
+	if err != nil || !first.PlanOnly {
+		t.Fatalf("reserve initial plan: %v", err)
+	}
+	second, err := loadCheckpoint(root, "second", true)
+	if err != nil || !second.PlanOnly || second.Owner == first.Owner {
+		t.Fatalf("replan before apply: %v", err)
+	}
+	if _, err := loadCheckpoint(root, "first", false); err == nil {
+		t.Fatal("apply accepted the plan replaced by a later review")
+	}
+	second.PlanOnly = false
+	if err := saveCheckpoint(root, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCheckpoint(root, "third", true); err == nil {
+		t.Fatal("a new plan replaced a checkpoint already in use for apply")
+	}
+}
+
 func TestHandoffRequiresExactAuthorization(t *testing.T) {
 	const wait = 5 * time.Second
 	dir := t.TempDir()

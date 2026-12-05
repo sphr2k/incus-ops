@@ -52,11 +52,21 @@ func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string, owner
 }
 
 func (w *Writer) ObserveBootstrapPool(ctx context.Context, name, driver string, owner uuid.UUID, approvals []string, handedOff bool) BootstrapObservation {
+	if !handedOff && driver != "dir" {
+		return BootstrapObservation{Action: "blocked", Blocker: "bootstrap requires a dir pool"}
+	}
 	pool, tag, err := w.GetPool(ctx, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) && !handedOff {
 		return BootstrapObservation{Action: "create"}
 	}
-	if err != nil || pool == nil || pool.Name != name || pool.Driver != driver || pool.Status != api.StoragePoolStatusCreated || !ExactETag(tag) {
+	if err != nil {
+		return BootstrapObservation{Action: "blocked", Blocker: "pool is unavailable"}
+	}
+	return compareBootstrapPool(pool, tag, name, driver, owner, approvals, handedOff)
+}
+
+func compareBootstrapPool(pool *api.StoragePool, tag, name, driver string, owner uuid.UUID, approvals []string, handedOff bool) BootstrapObservation {
+	if pool == nil || pool.Name != name || pool.Driver != driver || pool.Status != api.StoragePoolStatusCreated || !ExactETag(tag) {
 		return BootstrapObservation{Action: "blocked", Blocker: "pool is unavailable or has an incompatible driver", Live: tag}
 	}
 	if PoolManaged(pool, owner, name, driver) || handedOff {
