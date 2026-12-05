@@ -10,6 +10,12 @@ The external admin client installs and updates the management roles through the 
 4. Save the controller UUID and broker epoch with the private deployment configuration. On fresh volumes use `reconcile run --initialize-journal` and `broker run --initialize-state` once. Remove both initialization flags from subsequent starts, including restart after a successful setup. A missing journal or high-water state during restart is a recovery incident.
 5. Start the broker, then start the reconciler in read-only mode to validate source and observation. The broker can wait for the first policy. Enable apply after checking the project and source, then verify policy acknowledgment and a disposable workload. Enable power changes only within the intended single-writer project. Manage the roles from the external admin client.
 
+## Recover from a management process exit
+
+Set `boot.autorestart=true` on both persistent management OCI instances after removing the one-time initialization flags. Run each role as the OCI entrypoint or make its entrypoint wrapper exit when the role exits. Incus 7.7 retries an unexpected instance exit up to ten times in one minute. An explicit Incus stop holds the instance stopped while the daemon stays up. Host startup is a separate setting controlled by `boot.autostart` and `boot.autostart.priority`. [Pinned Incus boot option definitions](https://github.com/lxc/incus/blob/v7.7.0/internal/instance/config.go#L97-L128)
+
+After a broker restart, verify a fresh acknowledgment for the expected epoch, generation, digest and bindings. After a reconciler restart, verify the expected journal scope and current Git revision. If restart attempts stop or state cannot be reopened, inspect the stopped role and use the recovery steps below. Keep the existing journal and broker state during that recovery.
+
 ## Capture a coordinated checkpoint
 
 1. Pause the reconciler and settle any pending native operation before taking a restorable checkpoint. If disposition is uncertain, preserve the current files and inventory while investigating ownership and the live postcondition.

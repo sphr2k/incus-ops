@@ -46,7 +46,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
 		return entry, live, err
 	}
-	fingerprint, err := a.stageRebuildImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture)
+	fingerprint, err := a.stageOCIImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, true)
 	if err != nil {
 		return entry, live, err
 	}
@@ -130,8 +130,8 @@ func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFie
 	return nil
 }
 
-func (a *Applier) stageRebuildImage(ctx context.Context, key manifest.Identity, rev journal.Revision, source api.InstanceSource,
-	targetSource journal.Digest, architecture string,
+func (a *Applier) stageOCIImage(ctx context.Context, key manifest.Identity, rev journal.Revision, source api.InstanceSource,
+	targetSource journal.Digest, architecture string, replacement bool,
 ) (string, error) {
 	imageKey, err := digest([]string{string(targetSource), architecture})
 	if err != nil {
@@ -142,7 +142,7 @@ func (a *Applier) stageRebuildImage(ctx context.Context, key manifest.Identity, 
 		return "", err
 	}
 	if current != "" {
-		err := a.native.LocalOCIImage(ctx, string(current), architecture)
+		err := a.native.LocalOCIImage(ctx, string(current), architecture, replacement)
 		if err == nil {
 			return string(current), nil
 		}
@@ -153,7 +153,7 @@ func (a *Applier) stageRebuildImage(ctx context.Context, key manifest.Identity, 
 	if err := a.authorize(ctx, key, rev); err != nil {
 		return "", err
 	}
-	fingerprint, err := a.native.ImportOCIImage(ctx, source, architecture)
+	fingerprint, err := a.native.ImportOCIImage(ctx, source, architecture, replacement)
 	if err != nil {
 		return "", err
 	}

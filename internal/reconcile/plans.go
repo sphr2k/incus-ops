@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/osarch"
 	"github.com/lxc/incus/v7/shared/units"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
@@ -73,7 +74,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
-	created, err := instanceCreate(request, instance.Spec.Incus, a)
+	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus)
 	if err != nil {
 		return err
 	}
@@ -129,7 +130,7 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 		}
 	}
 	if live.instance == nil {
-		created, err := instanceCreate(request, spec, a)
+		created, err := a.instanceCreate(ctx, request, spec)
 		if err != nil {
 			return err
 		}
@@ -179,7 +180,7 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	return a.power(ctx, key, rev, state, nil)
 }
 
-func instanceCreate(request journal.Request, spec manifest.InstanceFields, a *Applier) (plan, error) {
+func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields) (plan, error) {
 	payload, ok := spec.CreatePayload(request.Key.Name)
 	if !ok || !immutableImage(payload.Source) {
 		return plan{}, ErrUnsupported
@@ -199,6 +200,30 @@ func instanceCreate(request journal.Request, spec manifest.InstanceFields, a *Ap
 		return plan{}, err
 	}
 	request.Postcondition = journal.Hash(raw)
+	if payload.Source.Protocol == "oci" {
+		local, err := a.native.ProjectImages(ctx)
+		if err != nil {
+			return plan{}, err
+		}
+		if local {
+			architecture := payload.Architecture
+			if architecture != "" {
+				id, err := osarch.ArchitectureID(architecture)
+				if err != nil {
+					return plan{}, ErrUnsupported
+				}
+				architecture, err = osarch.ArchitectureName(id)
+				if err != nil {
+					return plan{}, ErrUnsupported
+				}
+			}
+			fingerprint, err := a.stageOCIImage(ctx, request.Key, request.Revision, payload.Source, request.RootSource, architecture, false)
+			if err != nil {
+				return plan{}, err
+			}
+			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
+		}
+	}
 	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, intent.Marker)
 		return a.native.CreateInstance(ctx, payload)

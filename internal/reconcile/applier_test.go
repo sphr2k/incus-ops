@@ -46,6 +46,8 @@ type fixture struct {
 	rejectUpdate    bool
 	loseResponse    bool
 	inherited       bool
+	projectImages   string
+	createdFrom     api.InstanceSource
 	projectReads    int
 	failProjectRead int
 	beforeMutation  func(*http.Request)
@@ -60,12 +62,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.Method != http.MethodGet && f.beforeMutation != nil {
+	if r.Method != http.MethodGet && r.URL.Path != "/1.0/images" && f.beforeMutation != nil {
 		f.beforeMutation(r)
 	}
 	switch r.URL.Path {
 	case "/1.0":
-		reply(w, http.StatusOK, map[string]any{"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"}})
+		reply(w, http.StatusOK, map[string]any{
+			"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"},
+			"environment": map[string]any{"architectures": []string{"x86_64"}},
+		})
 	case "/1.0/projects/" + project:
 		f.projectReads++
 		if f.projectReads == f.failProjectRead {
@@ -73,7 +78,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, http.StatusOK, map[string]any{"name": project, "config": map[string]string{
-			"features.storage.volumes": fmt.Sprint(!f.inherited),
+			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": f.projectImages,
 		}})
 	case "/1.0/instances":
 		payload := decode[api.InstancesPost](f.t, r)
@@ -90,8 +95,13 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusConflict)
 			return
 		}
+		f.createdFrom = payload.Source
 		f.workload = &api.Instance{InstancePut: payload.InstancePut, Name: name, Project: project,
 			Type: string(payload.Type), StatusCode: api.Stopped}
+		if f.projectImages != "" && payload.Source.Fingerprint != "" {
+			f.workload.Config["image.type"] = "oci"
+			f.workload.ExpandedConfig = f.workload.Config
+		}
 		f.etag++
 		f.changeCount++
 		f.accept(w)
@@ -368,6 +378,45 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	}
 }
 
+func TestFailedNativeOperationReportsPendingIntentWithoutNativeError(t *testing.T) {
+	a, daemon, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	const untrusted = "native operation failure with fixture-sentinel"
+	daemon.change(func(f *fixture) {
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/")
+			if !ok || !f.operations[id] {
+				return false
+			}
+			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Failure, Err: untrusted})
+			return true
+		}
+	})
+	err := a.Instance(ctx, instance, rev)
+	var recovery *RecoveryError
+	if !errors.Is(err, ErrOperation) || !errors.As(err, &recovery) || strings.Contains(err.Error(), untrusted) {
+		t.Fatalf("missing sanitized native operation failure: %v", err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Pending == nil || entry.Applied != nil {
+		t.Fatalf("failed create must remain unsettled: %+v, %v", entry, err)
+	}
+	info := recovery.Status()
+	if info.Action != journal.Create || info.Phase != journal.Submitted || info.Intent != entry.Pending.ID ||
+		info.Operation == uuid.Nil || info.Operation != entry.Pending.Operation || info.Revision != rev.Commit || info.Reason != "native_operation_failed" {
+		t.Fatalf("unexpected recovery details: %+v", info)
+	}
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrOperation) {
+		t.Fatalf("failed create allowed another write: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 1 {
+			t.Fatalf("failed create was repeated: %d writes", f.changeCount)
+		}
+	})
+}
+
 func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -417,8 +466,13 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.blocked {
-				if !errors.Is(applyErr, ErrRecovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
+				var recovery *RecoveryError
+				if !errors.Is(applyErr, ErrRecovery) || !errors.As(applyErr, &recovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
 					t.Fatalf("start condition mismatch must leave the power intent pending, got %v", applyErr)
+				}
+				info := recovery.Status()
+				if info.Reason != "native_postcondition_mismatch" || info.Intent != entry.Pending.ID || info.Operation != entry.Pending.Operation {
+					t.Fatalf("missing power recovery details: %+v", info)
 				}
 				return
 			}

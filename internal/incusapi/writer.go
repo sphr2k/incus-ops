@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	incus "github.com/lxc/incus/v7/client"
@@ -95,6 +96,29 @@ func (w *Writer) Operation(ctx context.Context, id uuid.UUID) (*api.Operation, e
 	}
 	op, _, err := w.server.WithContext(ctx).GetOperation(id.String())
 	return op, err
+}
+
+// WaitOperation polls the scoped API until a final result or cancellation.
+func (w *Writer) WaitOperation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		op, err := w.Operation(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if op == nil || op.ID != id.String() {
+			return nil, errors.New("native operation identity does not match")
+		}
+		if op.StatusCode.IsFinal() {
+			return op, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func ExactETag(etag string) bool {

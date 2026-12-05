@@ -243,15 +243,21 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	}
 	if pending.Operation != uuid.Nil {
 		if err := a.waitOperation(ctx, pending.Operation); err != nil {
-			return err
+			if errors.Is(err, ErrOperation) {
+				return pendingRecovery(pending, "native_operation_failed", err)
+			}
+			return pendingRecovery(pending, "native_operation_unavailable", err)
 		}
 	}
 	live, err := a.read(ctx, entry.Key)
 	if err != nil {
-		return errors.Join(ErrRecovery, err)
+		return pendingRecovery(pending, "native_read_failed", errors.Join(ErrRecovery, err))
 	}
-	if !live.present() || live.marker != pending.Marker {
-		return ErrRecovery
+	if !live.present() {
+		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
+	}
+	if live.marker != pending.Marker {
+		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
 	fields := ownership.ProjectionFields(appliedFields(entry), pending.OwnedFields)
 	actual, err := live.project(fields, pending.Action)
@@ -260,7 +266,7 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 		actual, err = powerProjection(live.instance, fields, live.instance.StatusCode)
 	}
 	if err != nil || actual != pending.Postcondition {
-		return ErrRecovery
+		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}
 	if err := a.journal.Verify(ctx, entry.Key, pending.ID, live.marker, actual); err != nil {
 		return err
@@ -271,30 +277,19 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		op, err := a.native.Operation(ctx, id)
-		if api.StatusErrorCheck(err, http.StatusNotFound) {
-			// Incus expires operation records. Recovery requires the exact
-			// live marker and expected postcondition in that case.
-			return nil
-		}
-		if err != nil || op == nil || op.ID != id.String() {
-			return ErrRecovery
-		}
-		if op.StatusCode == api.Success {
-			return nil
-		}
-		if op.StatusCode.IsFinal() {
-			return ErrOperation
-		}
-		select {
-		case <-ctx.Done():
-			return errors.Join(ErrRecovery, ctx.Err())
-		case <-ticker.C:
-		}
+	op, err := a.native.WaitOperation(ctx, id)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		// Incus expires operation records. Recovery requires the exact
+		// live marker and expected postcondition in that case.
+		return nil
 	}
+	if err != nil {
+		return errors.Join(ErrRecovery, ctx.Err())
+	}
+	if op.StatusCode != api.Success {
+		return ErrOperation
+	}
+	return nil
 }
 
 func appliedFields(entry journal.Entry) []ownership.Field {
