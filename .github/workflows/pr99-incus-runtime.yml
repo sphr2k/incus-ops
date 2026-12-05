@@ -22,6 +22,7 @@ jobs:
         run: |
           go build -trimpath -o "$RUNNER_TEMP/incus-ops" ./cmd/incus-ops
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .github/fixtures/pr99/apply.go
+          go build -trimpath -o "$RUNNER_TEMP/probe-broker" .github/fixtures/pr99/probe.go
       - name: Run Unix socket checks on Incus 7.7
         run: bash .github/fixtures/pr99/shifted-volume.sh
       - name: Verify legacy state migration without a container rebuild
