@@ -215,6 +215,40 @@ spec: {pool: local}
 	}
 }
 
+func TestPollIncludesKYAMLFiles(t *testing.T) {
+	fixture := newGitFixture(t)
+	source := fixture.source()
+	const filename = "manifests/apps/fixture.kyaml"
+	const instance = `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {name: "app"},
+  spec: {incus: {type: "container"}, allowRestart: false},
+}
+`
+	acceptedRevision := fixture.commit(filename, instance)
+	accepted, err := source.Poll(t.Context())
+	if err != nil || !accepted.Fresh || accepted.Snapshot.Revision != acceptedRevision {
+		t.Fatalf("valid KYAML snapshot: %+v, %v", accepted, err)
+	}
+	set, err := accepted.Snapshot.Manifests()
+	if err != nil || len(set.StorageVolumes) != 1 || len(set.Instances) != 1 {
+		t.Fatalf("Git did not include both manifest files: %+v, %v", set, err)
+	}
+	allowRestart := set.Instances[0].Spec.AllowRestart
+	if allowRestart == nil || *allowRestart {
+		t.Fatalf("expected the explicit false restart policy, got %+v", set.Instances[0].Spec)
+	}
+
+	rejectedRevision := fixture.commit(filename, strings.Replace(instance, "allowRestart: false", "allowRestart: False", 1))
+	rejected, err := source.Poll(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "KYAML requires lowercase booleans") ||
+		rejected.Fresh || rejected.FetchedRevision != rejectedRevision || rejected.Snapshot.Revision != acceptedRevision {
+		t.Fatalf("invalid KYAML snapshot: %+v, %v", rejected, err)
+	}
+}
+
 func TestPollCancellationAndRetry(t *testing.T) {
 	fixture := newGitFixture(t)
 	source := fixture.source()
@@ -386,4 +420,47 @@ func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 			t.Fatalf("diverged branch accepted after restart: %+v, %v", result, err)
 		}
 	})
+}
+
+func TestPollUsesAcceptedHistoryAfterRejectedCandidate(t *testing.T) {
+	ctx := t.Context()
+	fixture := newGitFixture(t)
+	source := fixture.source()
+	active := fixture.git("rev-parse", "HEAD")
+	first, err := source.PollFromAccepted(ctx, "")
+	if err != nil || !first.Fresh || first.Snapshot.Revision != active {
+		t.Fatalf("initial poll: %+v, %v", first, err)
+	}
+
+	// This is valid KYAML but its storage pool is outside the runtime's scope.
+	rejected := fixture.commit("manifests/data.yaml", strings.Replace(volume, `pool: "local"`, `pool: "other"`, 1))
+	candidate, err := source.PollFromAccepted(ctx, active)
+	if err != nil || !candidate.Fresh || candidate.Snapshot.Revision != rejected {
+		t.Fatalf("statically verified candidate: %+v, %v", candidate, err)
+	}
+
+	// Replace the rejected branch tip without rewriting active history.
+	fixture.git("reset", "--hard", active)
+	corrected := fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "corrected"`, 1))
+	next, err := source.PollFromAccepted(ctx, active)
+	if err != nil || !next.Fresh || !next.Changed || next.Snapshot.Revision != corrected {
+		t.Fatalf("corrected revision descending from active history: %+v, %v", next, err)
+	}
+
+	// The same advertised hash still needs a history check when the anchor
+	// changes to one the cached verification never established.
+	diverged, err := source.PollFromAccepted(ctx, rejected)
+	if err == nil || diverged.Fresh || diverged.FetchedRevision != corrected {
+		t.Fatalf("cached revision accepted against a diverged anchor: %+v, %v", diverged, err)
+	}
+	unchanged, err := source.PollFromAccepted(ctx, corrected)
+	if err != nil || !unchanged.Fresh || unchanged.Changed || unchanged.Snapshot.Revision != corrected {
+		t.Fatalf("unchanged active revision: %+v, %v", unchanged, err)
+	}
+
+	fixture.git("reset", "--hard", active)
+	rewound, err := source.PollFromAccepted(ctx, corrected)
+	if err == nil || rewound.Fresh || rewound.FetchedRevision != active || rewound.Snapshot.Revision != corrected {
+		t.Fatalf("rewind of active history accepted: %+v, %v", rewound, err)
+	}
 }

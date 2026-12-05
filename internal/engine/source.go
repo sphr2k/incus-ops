@@ -14,6 +14,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -65,11 +66,11 @@ func (s *sourceController) Outputs() []controller.Output {
 }
 
 func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
-	previous, err := s.store.Active(ctx)
+	last, err := s.restore(ctx)
 	if err != nil {
 		return err
 	}
-	last := sourceSpec{Revision: previous, Reason: "waiting_for_source"}
+	var verifiedCommit string
 	s.metrics.Source(false, time.Time{})
 	// Revoke any in-memory source authority left over from a controller restart.
 	if err := publishSource(ctx, r, last); err != nil {
@@ -78,7 +79,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
-		result, err := s.git.Poll(ctx)
+		result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -86,10 +87,13 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		switch {
 		case err != nil || !result.Fresh:
 			last.Fresh, last.Reason = false, "source_unverified"
-		case last.graph != nil && last.Revision.Commit == result.Snapshot.Revision:
+		case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
 			last.Fresh, last.Reason = true, ""
 		default:
 			last = s.accept(ctx, last, result.Snapshot)
+		}
+		if last.Fresh {
+			verifiedCommit = last.Revision.Commit
 		}
 		if err := publishSource(ctx, r, last); err != nil {
 			return err
@@ -104,6 +108,26 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	}
 }
 
+func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
+	revision, data, err := s.store.ActiveSnapshot(ctx)
+	if err != nil {
+		return sourceSpec{}, err
+	}
+	active := sourceSpec{Revision: revision, Reason: "waiting_for_source"}
+	if len(data) == 0 {
+		return active, nil
+	}
+	set, err := manifest.DecodeSnapshot(data)
+	if err != nil {
+		return sourceSpec{}, journal.ErrWrongJournal
+	}
+	active.graph, err = compileGraph(set, s.project, s.pools, s.launch)
+	if err != nil {
+		active.Reason = "stored_snapshot_out_of_scope"
+	}
+	return active, nil
+}
+
 func (s *sourceController) accept(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) sourceSpec {
 	active.Fresh, active.Reason = false, "candidate_invalid"
 	set, err := candidate.Manifests()
@@ -114,7 +138,7 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active
 	}
-	revision, err := s.store.ActivateSnapshotWithBindings(ctx, active.Revision, candidate.Revision, len(g.nodes), g.bindingTargets())
+	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
 		active.Reason = "candidate_rejected"
 		return active

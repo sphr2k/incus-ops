@@ -128,6 +128,8 @@ func TestRejectInvalidManifest(t *testing.T) {
 		{"merge", instanceFixture(`<<: {}`, ""), "merges"},
 		{"custom tag", instanceFixture(`description: !value "example"`, ""), "explicit tags"},
 		{"nonstring key", instanceFixture(`config: {42: "a"}`, ""), "string key"},
+		{"uppercase boolean", instanceFixture("", "allowRestart: TRUE"), "KYAML requires lowercase booleans"},
+		{"mixed-case boolean", instanceFixture("", "allowRestart: False"), "KYAML requires lowercase booleans"},
 		{"explicit null", instanceFixture(`config: null`, ""), "unsupported scalar"},
 		{"wrong map type", instanceFixture(`config: {limits.cpu: 1}`, ""), "unexpected field type"},
 		{"wrong device type", instanceFixture(`devices: {data: {readonly: true}}`, ""), "unexpected field type"},

@@ -11,6 +11,7 @@ One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix
 - [Reconciliation](docs/architecture/RECONCILIATION.md)
 - [Secrets](docs/architecture/SECRETS.md)
 - [Operations and verification](docs/architecture/OPERATIONS.md)
+- [Tested platform compatibility](docs/architecture/OPERATIONS.md#beobachtete-kompatibilit%C3%A4t)
 - [Sources and evidence](docs/architecture/SOURCES.md)
 - [Decision records](docs/adr/README.md)
 - [Agent workflow](AGENTS.md)

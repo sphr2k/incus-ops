@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,8 +31,13 @@ import (
 
 const namespace = "offline-proof"
 const resourceType = "OfflineCacheProofs.incus-ops.io"
+const pendingFetchBucket = "offline-proof-fetch-in-progress"
 
-var errUnavailable = errors.New("offline resolution refused")
+var (
+	errUnavailable  = errors.New("offline resolution refused")
+	errInvalidation = errors.New("offline cache invalidation failed")
+	errFetchFence   = errors.New("offline cache fetch state is unavailable")
+)
 
 type authority struct {
 	Scope, Binding, PolicyHash, KeySetHash string
@@ -82,24 +87,75 @@ func init() {
 	}
 }
 
-func open(path string, key []byte) (*bolt.BackingStore, error) {
+type cacheStore struct {
+	*bolt.BackingStore
+	db *bbolt.DB
+
+	mu               sync.Mutex
+	generation       uint64
+	pendingFetches   uint64
+	durabilityFailed bool
+}
+
+func open(path string, key []byte, readOnly bool) (*cacheStore, error) {
 	cipher := encryption.NewCipher(encryption.KeyProviderFunc(func() ([]byte, error) {
 		if key == nil {
 			return nil, errUnavailable
 		}
 		return key, nil
 	}))
-	return bolt.NewBackingStore(func() (*bbolt.DB, error) {
-		return bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second})
+	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second, ReadOnly: readOnly})
+	if err != nil {
+		return nil, err
+	}
+	backing, err := bolt.NewBackingStore(func() (*bbolt.DB, error) {
+		return db, nil
 	}, encryption.NewMarshaler(store.ProtobufMarshaler{}, cipher))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	cache := &cacheStore{BackingStore: backing, db: db}
+	if err := cache.recoverInterruptedFetch(); err != nil {
+		_ = cache.Close()
+		return nil, errors.Join(errUnavailable, errFetchFence, err)
+	}
+	return cache, nil
 }
 
-func put(ctx context.Context, db *bolt.BackingStore, id string, value record) error {
+func (db *cacheStore) recoverInterruptedFetch() error {
+	var interrupted bool
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		interrupted = tx.Bucket([]byte(pendingFetchBucket)) != nil
+		return nil
+	})
+	if err != nil || !interrupted {
+		return err
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		if err := retireScope(tx); err != nil {
+			return err
+		}
+		return tx.DeleteBucket([]byte(pendingFetchBucket))
+	})
+}
+
+// All encrypted records here share one provider config. Recovery can retire
+// the COSI type bucket and clear the empty pending-fetch bucket atomically.
+func retireScope(tx *bbolt.Tx) error {
+	ns := tx.Bucket([]byte(namespace))
+	if ns == nil || ns.Bucket([]byte(resourceType)) == nil {
+		return nil
+	}
+	return ns.DeleteBucket([]byte(resourceType))
+}
+
+func put(ctx context.Context, db *cacheStore, id string, value record) error {
 	md := resource.NewMetadata(namespace, resourceType, id, resource.VersionUndefined)
 	return db.Put(ctx, namespace, resourceType, typed.NewResource[record, extension](md, value))
 }
 
-func load(ctx context.Context, db *bolt.BackingStore, id string) (record, error) {
+func load(ctx context.Context, db *cacheStore, id string) (record, error) {
 	var value record
 	found := false
 	err := db.Load(ctx, func(ns resource.Namespace, typ resource.Type, res resource.Resource) error {
@@ -115,18 +171,100 @@ func load(ctx context.Context, db *bolt.BackingStore, id string) (record, error)
 	return value, nil
 }
 
-// fallback is called only after an online fetch fails. The acceptance of
-// current local policy and the protection of the supplied clock floor are
-// outside this storage experiment.
-func fallback(ctx context.Context, db *bolt.BackingStore, id string, desired authority, now, clockFloor time.Time,
+type fetch struct {
+	cache      *cacheStore
+	generation uint64
+	finished   bool
+}
+
+// Begin before calling the provider. A durable, empty bucket records that
+// some response may not yet be reflected in the cache. Overlapping fetches
+// share the marker, and only the last completion can clear it.
+func (db *cacheStore) beginFetch() (*fetch, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.durabilityFailed {
+		return nil, errors.Join(errUnavailable, errFetchFence)
+	}
+	if db.pendingFetches == 0 {
+		err := db.db.Update(func(tx *bbolt.Tx) error {
+			_, err := tx.CreateBucket([]byte(pendingFetchBucket))
+			return err
+		})
+		if err != nil {
+			db.durabilityFailed = true
+			return nil, errors.Join(errUnavailable, errFetchFence, err)
+		}
+	}
+	db.pendingFetches++
+	return &fetch{cache: db, generation: db.generation}, nil
+}
+
+// finish runs with the cache lock held after the provider outcome is handled.
+func (attempt *fetch) finish() error {
+	db := attempt.cache
+	attempt.finished = true
+	db.pendingFetches--
+	if db.pendingFetches != 0 || db.durabilityFailed {
+		return nil
+	}
+	err := db.db.Update(func(tx *bbolt.Tx) error {
+		return tx.DeleteBucket([]byte(pendingFetchBucket))
+	})
+	if err != nil {
+		db.durabilityFailed = true
+		return errors.Join(errUnavailable, errFetchFence, err)
+	}
+	return nil
+}
+
+func (attempt *fetch) store(ctx context.Context, id string, value record) (result error) {
+	db := attempt.cache
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if attempt.finished {
+		return errUnavailable
+	}
+	defer func() { result = errors.Join(result, attempt.finish()) }()
+	if attempt.generation != db.generation || db.durabilityFailed || ctx.Err() != nil {
+		return errUnavailable
+	}
+	return put(ctx, db, id, value)
+}
+
+// fallback is called after an online fetch fails. An authorization denial or
+// missing key retires all records in the config and fences outstanding fetches.
+// Policy and time witnesses live outside the store.
+func (attempt *fetch) fallback(ctx context.Context, id string, desired authority, now, clockFloor time.Time,
 	ttl time.Duration, optedIn, policyCurrent bool, providerErr error,
-) (map[string]string, error) {
-	if !optedIn || !policyCurrent || !errors.Is(providerErr, broker.ErrProviderUnavailable) ||
-		ttl <= 0 || now.Before(clockFloor) {
+) (values map[string]string, result error) {
+	db := attempt.cache
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if attempt.finished {
+		return nil, errUnavailable
+	}
+	defer func() {
+		if err := attempt.finish(); err != nil {
+			values = nil
+			result = errors.Join(result, err)
+		}
+	}()
+	if errors.Is(providerErr, broker.ErrProviderDenied) || errors.Is(providerErr, broker.ErrSecretMissing) {
+		db.generation++
+		db.durabilityFailed = db.db.Update(retireScope) != nil
+		if db.durabilityFailed {
+			return nil, errors.Join(errUnavailable, errInvalidation)
+		}
+		return nil, errUnavailable
+	}
+	if attempt.generation != db.generation || db.durabilityFailed ||
+		!optedIn || !policyCurrent || !errors.Is(providerErr, broker.ErrProviderTransient) ||
+		ttl <= 0 || clockFloor.IsZero() || now.Before(clockFloor) || ctx.Err() != nil {
 		return nil, errUnavailable
 	}
 	value, err := load(ctx, db, id)
-	if err != nil || value.Authority != desired || now.Before(value.FetchedAt) || !now.Before(value.ExpiresAt) ||
+	if err != nil || ctx.Err() != nil || value.Authority != desired || now.Before(value.FetchedAt) || !now.Before(value.ExpiresAt) ||
 		now.Sub(value.FetchedAt) >= ttl || len(value.Values) == 0 {
 		return nil, errUnavailable
 	}
@@ -153,14 +291,23 @@ func resourceFixture() (string, record) {
 	}
 }
 
-func openFixture(t *testing.T, path string, key []byte) *bolt.BackingStore {
+func openFixture(t *testing.T, path string, key []byte) *cacheStore {
 	t.Helper()
-	db, err := open(path, key)
+	db, err := open(path, key, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func beginFixtureFetch(t *testing.T, db *cacheStore) *fetch {
+	t.Helper()
+	attempt, err := db.beginFetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return attempt
 }
 
 func TestEncryptedCacheMetadataRestoreAndKeyRotation(t *testing.T) {
@@ -252,7 +399,7 @@ func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
 	now := value.FetchedAt.Add(15 * time.Second)
 	ttl := time.Minute
 	clockFloor := value.FetchedAt.Add(5 * time.Second)
-	if got, err := fallback(ctx, db, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderUnavailable); err != nil || !maps.Equal(got, value.Values) {
+	if got, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderTransient); err != nil || !maps.Equal(got, value.Values) {
 		t.Fatal("well-scoped transient outage failed to resolve")
 	}
 	changedPolicy := value.Authority
@@ -271,33 +418,74 @@ func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
 		current   bool
 		provider  error
 	}{
-		{"expired", value.Authority, value.ExpiresAt, ttl, true, true, broker.ErrProviderUnavailable},
-		{"shortened TTL", value.Authority, now, time.Second, true, true, broker.ErrProviderUnavailable},
-		{"clock rollback", value.Authority, clockFloor.Add(-time.Second), ttl, true, true, broker.ErrProviderUnavailable},
-		{"restored database with old policy", changedPolicy, now, ttl, true, true, broker.ErrProviderUnavailable},
-		{"old policy epoch", changedEpoch, now, ttl, true, true, broker.ErrProviderUnavailable},
-		{"stale instance incarnation", changedIncarnation, now, ttl, true, true, broker.ErrProviderUnavailable},
-		{"revocation", value.Authority, now, ttl, true, false, broker.ErrProviderUnavailable},
-		{"online default", value.Authority, now, ttl, false, true, broker.ErrProviderUnavailable},
-		{"missing key", value.Authority, now, ttl, true, true, broker.ErrSecretMissing},
+		{"expired", value.Authority, value.ExpiresAt, ttl, true, true, broker.ErrProviderTransient},
+		{"shortened TTL", value.Authority, now, time.Second, true, true, broker.ErrProviderTransient},
+		{"clock rollback", value.Authority, clockFloor.Add(-time.Second), ttl, true, true, broker.ErrProviderTransient},
+		{"restored database with old policy", changedPolicy, now, ttl, true, true, broker.ErrProviderTransient},
+		{"old policy epoch", changedEpoch, now, ttl, true, true, broker.ErrProviderTransient},
+		{"stale instance incarnation", changedIncarnation, now, ttl, true, true, broker.ErrProviderTransient},
+		{"revocation", value.Authority, now, ttl, true, false, broker.ErrProviderTransient},
+		{"online default", value.Authority, now, ttl, false, true, broker.ErrProviderTransient},
 		{"provider throttled", value.Authority, now, ttl, true, true, broker.ErrProviderRateLimited},
+		{"unclassified provider error", value.Authority, now, ttl, true, true, broker.ErrProviderUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			values, err := fallback(ctx, db, id, test.authority, test.now, clockFloor, test.ttl, test.optedIn, test.current, test.provider)
+			values, err := beginFixtureFetch(t, db).fallback(ctx, id, test.authority, test.now, clockFloor, test.ttl, test.optedIn, test.current, test.provider)
 			if !errors.Is(err, errUnavailable) || values != nil {
 				t.Fatal("offline policy exposed a cached response")
 			}
 		})
 	}
-	// The Doppler adapter classifies these three responses as denied. The
-	// production adapter's HTTP fixtures assert that mapping separately.
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			values, err := fallback(ctx, db, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderDenied)
-			if !errors.Is(err, errUnavailable) || values != nil {
-				t.Fatal("an explicit provider denial exposed a cached response")
+	if values, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, time.Time{}, ttl, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+		t.Fatal("a missing clock witness exposed a cached response")
+	}
+}
+
+func TestObservedProviderDenialRetiresCacheBeforeLaterOutage(t *testing.T) {
+	for _, denial := range []error{broker.ErrProviderDenied, broker.ErrSecretMissing} {
+		t.Run(denial.Error(), func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "cache.db")
+			key := randomKey(t)
+			id, value := resourceFixture()
+			otherID, other := resourceFixture()
+			other.Authority = value.Authority
+			other.Authority.Binding = "second-synthetic-binding"
+			now := value.FetchedAt.Add(15 * time.Second)
+			db := openFixture(t, path, key)
+			if err := put(ctx, db, id, value); err != nil {
+				t.Fatal(err)
+			}
+			if err := put(ctx, db, otherID, other); err != nil {
+				t.Fatal(err)
+			}
+			if values, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, denial); !errors.Is(err, errUnavailable) || errors.Is(err, errInvalidation) || values != nil {
+				t.Fatal("offline cache responded to an explicit denial")
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := openFixture(t, path, key)
+			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, id, value.Authority, now.Add(time.Second), value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+				t.Fatal("a later outage revived a previously denied cache record")
+			}
+			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, otherID, other.Authority, now.Add(time.Second), other.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+				t.Fatal("a provider denial or missing key left a binding with shared keys usable")
 			}
 		})
+	}
+}
+
+func TestCacheInvalidationFailureIsReportedWithoutValues(t *testing.T) {
+	db := openFixture(t, filepath.Join(t.TempDir(), "cache.db"), randomKey(t))
+	id, value := resourceFixture()
+	attempt := beginFixtureFetch(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	values, err := attempt.fallback(t.Context(), id, value.Authority, value.FetchedAt, value.FetchedAt, time.Minute, true, true, broker.ErrProviderDenied)
+	if !errors.Is(err, errUnavailable) || !errors.Is(err, errInvalidation) || values != nil {
+		t.Fatal("an invalidation failure was not reported as a cache refusal")
 	}
 }
 
@@ -336,12 +524,12 @@ func TestRestoredCacheCannotOverrideIndependentPolicy(t *testing.T) {
 	now := value.FetchedAt.Add(15 * time.Second)
 	replacement := value.Authority
 	replacement.Generation++
-	if values, err := fallback(ctx, restored, id, replacement, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderUnavailable); !errors.Is(err, errUnavailable) || values != nil {
+	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, replacement, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
 		t.Fatal("restoring the encrypted database revived retired authority")
 	}
 	// The same ciphertext is still acceptable if the policy witness is also
 	// rolled back within the TTL. Encryption alone provides no rollback proof.
-	if values, err := fallback(ctx, restored, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderUnavailable); err != nil || !maps.Equal(values, value.Values) {
+	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); err != nil || !maps.Equal(values, value.Values) {
 		t.Fatal("fixture did not demonstrate the joint-rollback limitation")
 	}
 }

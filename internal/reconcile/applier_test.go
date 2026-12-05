@@ -77,7 +77,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}})
 	case "/1.0/instances":
 		payload := decode[api.InstancesPost](f.t, r)
-		if r.Method != http.MethodPost || payload.Name != name || payload.Start || payload.Source.Mode != "pull" {
+		wantMode := ""
+		if payload.Source.Protocol == "oci" {
+			wantMode = "pull"
+		}
+		if r.Method != http.MethodPost || payload.Name != name || payload.Start || payload.Source.Mode != wantMode {
 			f.t.Errorf("unexpected instance create request: %s", r.Method)
 			replyError(w, http.StatusBadRequest)
 			return
@@ -361,6 +365,111 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	instance.Spec.Incus.Source.Alias = "demo:mutable"
 	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrImageChanged) {
 		t.Fatalf("image replacement bypassed lifecycle: %v", err)
+	}
+}
+
+func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mutate  func(*api.Instance)
+		vm      bool
+		blocked bool
+	}{
+		{name: "container resource limits", mutate: func(i *api.Instance) {
+			i.Config["limits.cpu"] = "2"
+			i.Config["limits.memory"] = "512MiB"
+		}},
+		{name: "VM resource limit", vm: true, blocked: true, mutate: func(i *api.Instance) {
+			i.Config["limits.cpu"] = "2"
+		}},
+		{name: "startup configuration", blocked: true, mutate: func(i *api.Instance) {
+			i.Config["environment.MODE"] = "external"
+		}},
+		{name: "unexpected stop", blocked: true, mutate: func(i *api.Instance) {
+			i.StatusCode = api.Stopped
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, f, store, rev, _ := testApplier(t)
+			ctx := t.Context()
+			instance := desiredInstance()
+			(*instance.Spec.Incus.Config)["limits.memory"] = "256MiB"
+			(*instance.Spec.Incus.Config)["environment.MODE"] = "desired"
+			if test.vm {
+				instance.Spec.Incus.Type = api.InstanceTypeVM
+				instance.Spec.Incus.Source = &manifest.ImageSource{Type: "image", Fingerprint: strings.Repeat("a", 64)}
+			}
+			f.change(func(s *fixture) {
+				s.extraRoute = func(_ http.ResponseWriter, r *http.Request) bool {
+					if strings.HasPrefix(r.URL.Path, "/1.0/operations/") && s.workload.StatusCode == api.Running {
+						// Incus has applied the power request, while the journal has not verified it yet.
+						test.mutate(s.workload)
+						s.workload.Config["user.foreign"] = "preserve"
+						s.etag++
+						s.extraRoute = nil
+					}
+					return false
+				}
+			})
+			applyErr := a.Instance(ctx, instance, rev)
+			entry, err := store.Get(ctx, instanceKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.blocked {
+				if !errors.Is(applyErr, ErrRecovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
+					t.Fatalf("start condition mismatch must leave the power intent pending, got %v", applyErr)
+				}
+				return
+			}
+			if applyErr != nil || entry.Pending != nil {
+				t.Fatalf("resource-limit drift must allow the successful start to settle: %v", applyErr)
+			}
+			if err := a.Instance(ctx, instance, rev); err != nil {
+				t.Fatal(err)
+			}
+			f.change(func(s *fixture) {
+				if s.changeCount != 3 || s.workload.StatusCode != api.Running || s.workload.Config["limits.cpu"] != "1" ||
+					s.workload.Config["limits.memory"] != "256MiB" || s.workload.Config["user.foreign"] != "preserve" {
+					t.Fatal("hot drift should require one update while preserving power and the foreign key")
+				}
+			})
+		})
+	}
+}
+
+func TestRecoverLegacyPowerIntent(t *testing.T) {
+	a, _, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	instance.Spec.PowerState = "Stopped"
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	entry, live, err := a.entryAndRead(ctx, instanceKey, rev)
+	if err != nil || entry.Applied == nil {
+		t.Fatalf("load stopped instance: %v", err)
+	}
+	full, err := instanceProjection(live.instance.Writable(), entry.Applied.OwnedFields, api.Running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.Prepare(ctx, journal.Request{
+		Key: instanceKey, Revision: rev, Live: live.live(), Action: journal.Power,
+		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
+		Postcondition: full, OwnedFields: entry.Applied.OwnedFields, RootSource: entry.Applied.RootSource,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Submit(ctx, instanceKey, intent.ID, func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+		return a.native.ChangePower(ctx, name, "start")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := a.Recover(ctx, instanceKey, rev)
+	if err != nil || settled.Pending != nil || settled.Applied == nil || settled.Applied.ID != intent.ID {
+		t.Fatalf("persisted full-projection intent did not settle: %v", err)
 	}
 }
 

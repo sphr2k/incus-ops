@@ -1,0 +1,458 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/initwrap"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const workload = "proof-oci"
+const image = "library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
+const sourceRef = "refs/heads/main"
+const fixtureKey = "INCUS_OPS_PROOF_VALUE"
+const fixtureValue = "synthetic-incus-ops-live-proof"
+const missingKey = "INCUS_OPS_PROOF_ABSENT"
+
+func main() {
+	if len(os.Args) == 3 {
+		switch os.Args[1] {
+		case "probe-provider":
+			check(probeProvider(os.Args[2]))
+			return
+		case "probe-metrics":
+			check(probeMetrics(os.Args[2]))
+			return
+		}
+	}
+	endpoint := flag.String("endpoint", "", "existing private HTTPS endpoint of the local test host")
+	binary := flag.String("binary", "", "Linux/amd64 release binary to run as each role")
+	tokenFile := flag.String("token-file", "", "private, read-only service token file for a disposable Doppler config")
+	flag.Parse()
+	target, err := url.Parse(*endpoint)
+	if flag.NArg() != 0 || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" {
+		flag.Usage()
+		os.Exit(2)
+	}
+	check(run(target.String(), *binary, *tokenFile))
+}
+
+func check(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func probeProvider(mode string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	provider, err := broker.OpenDoppler("/ops-provider/token")
+	if err != nil {
+		return err
+	}
+	values, err := provider.Resolve(ctx, []string{fixtureKey})
+	if mode == "deny" {
+		if !errors.Is(err, broker.ErrProviderDenied) || len(values) != 0 {
+			return errors.New("expected authorization denial from provider")
+		}
+		return nil
+	}
+	if err != nil || len(values) != 1 || values[fixtureKey] != fixtureValue {
+		return errors.New("selected fixture mapping was not returned")
+	}
+	values, err = provider.Resolve(ctx, []string{missingKey})
+	if !errors.Is(err, broker.ErrSecretMissing) || len(values) != 0 {
+		return errors.New("expected configured fixture key to be absent")
+	}
+	return nil
+}
+
+func run(endpoint, binaryPath, tokenFile string) (result error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	positive := tokenFile != ""
+	credential := []byte("dp.st." + strings.ReplaceAll(uuid.NewString(), "-", "") + "deadbeef")
+	if positive {
+		if _, err := broker.OpenDoppler(tokenFile); err != nil {
+			return err
+		}
+		contents, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return errors.New("cannot reopen private fixture credential")
+		}
+		credential = bytes.TrimSpace(contents)
+	}
+	defer clear(credential)
+	admin, err := incus.ConnectIncusUnix("", nil)
+	if err != nil {
+		return err
+	}
+	defer admin.Disconnect()
+	server, _, err := admin.GetServer()
+	if err != nil {
+		return err
+	}
+	if server.Environment.ServerVersion != "7.7" || server.Environment.OSVersion != "13" ||
+		!strings.Contains(server.Environment.OSName, "Debian") || server.Environment.ServerClustered {
+		return errors.New("expected standalone Incus 7.7 on Debian 13")
+	}
+	fmt.Printf("Native Incus %s on Debian 13, Linux %s (%s), dir storage.\n",
+		server.Environment.ServerVersion, server.Environment.KernelVersion, server.Environment.KernelArchitecture)
+	pin, err := os.ReadFile("/var/lib/incus/server.crt")
+	if err != nil {
+		return err
+	}
+	caBundle, err := os.ReadFile("/etc/ssl/certs/ca-certificates.crt")
+	if err != nil {
+		return err
+	}
+
+	id := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	project := "ops-provider-" + id
+	pool := project
+	if err := admin.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "dir"}); err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, admin.DeleteStoragePool(pool)) }()
+	if err := admin.CreateProject(api.ProjectsPost{Name: project, ProjectPut: api.ProjectPut{Config: map[string]string{
+		"features.profiles": "true", "features.images": "true", "features.storage.volumes": "true",
+	}}}); err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, admin.DeleteProject(project)) }()
+	native := nativeFixture{InstanceServer: admin.UseProject(project), pool: pool}
+	network := "dop" + id
+	if err := admin.CreateNetwork(api.NetworksPost{Name: network, Type: "bridge", NetworkPut: api.NetworkPut{
+		Config: map[string]string{"ipv4.address": "auto", "ipv4.nat": "true", "ipv6.address": "none"},
+	}}); err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, admin.DeleteNetwork(network)) }()
+	bridge, _, err := admin.GetNetwork(network)
+	if err != nil {
+		return err
+	}
+	subnet, err := netip.ParsePrefix(bridge.Config["ipv4.address"])
+	if err != nil {
+		return err
+	}
+	ctl, epoch := uuid.New(), uuid.New()
+	cert, key, fingerprint, err := clientIdentity(admin, project)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, admin.DeleteCertificate(fingerprint)) }()
+	volumes := []string{"ops-bins", "ops-journal", "ops-reconcile-keys", "ops-broker-keys", "ops-policy", "ops-broker-state", "ops-sockets", "ops-broker-ack", "ops-launch-contracts", "ops-launch-wrapper"}
+	for _, name := range volumes {
+		if err := native.createVolume(name); err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, native.deleteVolume(name)) }()
+	}
+	defer func() { result = errors.Join(result, native.deleteVolume("app-data")) }()
+	defer func() {
+		imgs, err := native.GetImages()
+		result = errors.Join(result, err)
+		for _, img := range imgs {
+			result = errors.Join(result, wait(native.DeleteImage(img.Fingerprint)))
+		}
+	}()
+	defer func() {
+		for _, name := range []string{"ops-reconcile", "ops-broker", workload} {
+			value, _, err := native.GetInstance(name)
+			if api.StatusErrorCheck(err, http.StatusNotFound) {
+				continue
+			}
+			if err != nil {
+				result = errors.Join(result, err)
+				continue
+			}
+			if value.StatusCode != api.Stopped {
+				result = errors.Join(result, wait(native.UpdateInstanceState(name, api.InstanceStatePut{Action: "stop", Force: true, Timeout: 5}, "")))
+			}
+			result = errors.Join(result, wait(native.DeleteInstance(name)))
+		}
+	}()
+	source, err := startGitFixture(subnet.Addr().String(), pool)
+	if err != nil {
+		return err
+	}
+	defer source.close()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for _, file := range []struct{ path, volume, destination string }{
+		{binaryPath, "ops-bins", "/candidate"}, {self, "ops-bins", "/probe"}, {binaryPath, "ops-launch-wrapper", "/incus-ops"},
+	} {
+		f, err := os.Open(file.path)
+		if err != nil {
+			return err
+		}
+		err = native.CreateStorageVolumeFile(pool, "custom", file.volume, file.destination, incus.InstanceFileArgs{Content: f, Type: "file", Mode: 0755})
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	for name, data := range map[string][]byte{"server.crt": pin, "client.crt": cert, "client.key": key, "git-ca.crt": source.ca, "git-token": []byte(source.token)} {
+		if err := native.writeVolume("ops-reconcile-keys", name, data, 0600, "file"); err != nil {
+			return err
+		}
+	}
+	if err := native.writeVolume("ops-broker-keys", "token", credential, 0600, "file"); err != nil {
+		return err
+	}
+	if err := native.writeVolume("ops-broker-keys", "ca.crt", caBundle, 0644, "file"); err != nil {
+		return fmt.Errorf("install fixture TLS roots: %w", err)
+	}
+	if err := native.writeVolume("ops-broker-state", "private", nil, 0700, "directory"); err != nil {
+		return err
+	}
+	role := managementRoles{native: native, project: project, network: network, endpoint: endpoint, gitURL: source.url, controller: ctl, epoch: epoch}
+
+	if err := role.start("reconcile"); err != nil {
+		return err
+	}
+	if err := await(ctx, 40*time.Second, func() bool {
+		value, _, err := native.GetInstance(workload)
+		return err == nil && value.StatusCode == api.Stopped && value.Config["boot.autostart"] == "false" && value.ExpandedDevices["ops-socket"] == nil
+	}); err != nil {
+		return explain(native, "initial stopped staging", err)
+	}
+	fmt.Println("A real authenticated Git revision staged the native OCI instance with boot disabled and no binding mount.")
+	if err := role.start("broker"); err != nil {
+		return fmt.Errorf("real broker bootstrap: %w", err)
+	}
+	if err := await(ctx, 45*time.Second, func() bool {
+		value, _, err := native.GetInstance(workload)
+		return err == nil && value.StatusCode == api.Running && value.ExpandedDevices["ops-socket"]["readonly"] == "true" &&
+			strings.HasPrefix(value.ExpandedDevices["ops-socket"]["source"], "ops-sockets/") &&
+			strings.Contains(value.ExpandedConfig["oci.entrypoint"], "incus-ops init")
+	}); err != nil {
+		return explain(native, "acknowledged binding attachment", err)
+	}
+	contract, err := verifyBoundLaunch(native, project, epoch)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Verified exact broker ACK, launch contract and isolated read-only socket for the staged binding.")
+
+	mode, outcome := "deny", "provider_unavailable"
+	if positive {
+		mode, outcome = "allow", "success"
+	}
+	if err := runGuest(native, "ops-broker", []string{"/ops-bins/probe", "probe-provider", mode}); err != nil {
+		return explain(native, "direct provider result in the broker container", err)
+	}
+	if err := await(ctx, 20*time.Second, func() bool {
+		return runGuest(native, "ops-broker", []string{"/ops-bins/probe", "probe-metrics", outcome}) == nil
+	}); err != nil {
+		return explain(native, "wrapper requests observed by the release broker", err)
+	}
+
+	if positive {
+		if err := await(ctx, 20*time.Second, func() bool { return instanceFileMatches(native, workload, "/tmp/fixture-ready", "ready") }); err != nil {
+			return explain(native, "application injection", err)
+		}
+		if err := proveDrift(ctx, native, source.revision); err != nil {
+			return err
+		}
+		fmt.Println("The live binding supplied the expected mapping. Init launched the app and drift correction preserved foreign config and retained data.")
+	} else {
+		_, err := instanceFile(native, workload, "/tmp/fixture-ready")
+		if !api.StatusErrorCheck(err, http.StatusNotFound) {
+			return errors.New("application marker present or unreadable despite provider denial")
+		}
+		fmt.Println("Real Doppler denied the invalid fixture token over TLS. The release broker recorded provider_unavailable for wrapper requests and the application did not execute.")
+	}
+	value, _, err := native.GetInstance(workload)
+	if err != nil {
+		return err
+	}
+	nativeConfig, err := json.Marshal(value.ExpandedConfig)
+	if err != nil {
+		return err
+	}
+	data := [][]byte{nativeConfig, contract}
+	for _, name := range []string{"ops-reconcile", "ops-broker"} {
+		log, err := instanceFile(native, name, "/tmp/proof-status.log")
+		if err != nil {
+			return err
+		}
+		data = append(data, log)
+	}
+
+	for _, file := range [][2]string{{"ops-journal", "journal.db"}, {"ops-policy", "policy.json"}, {"ops-broker-ack", "ack.json"}, {"ops-broker-state", "private/high-water.json"}} {
+		value, err := native.readVolume(file[0], file[1], 16<<20)
+		if err != nil {
+			return err
+		}
+		data = append(data, value)
+	}
+	for _, part := range data {
+		if bytes.Contains(part, credential) || bytes.Contains(part, []byte(fixtureValue)) || bytes.Contains(part, []byte(source.token)) {
+			return errors.New("test value or credential present in a checked non-credential artifact")
+		}
+	}
+	fmt.Printf("Checked native config, contract, role logs, journal, policy, acknowledgment and broker state for leakage. Git fixture revision %s.\n", source.revision)
+	return nil
+}
+
+func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([]byte, error) {
+	policyBytes, err := native.readVolume("ops-policy", policy.BundleFile, policy.MaxBundleSize)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := policy.DecodeBundle(policyBytes)
+	if err != nil || len(snapshot.Bundle.Bindings) != 1 || snapshot.Revision.Epoch != epoch {
+		return nil, errors.New("expected exactly one current launch binding")
+	}
+	binding := snapshot.Bundle.Bindings[0]
+	if binding.Project != project || binding.Instance != workload || binding.Provider != policy.Doppler ||
+		len(binding.Env) != 1 || binding.Env["APP_KEY"] != fixtureKey {
+		return nil, errors.New("published policy does not match the fixture mapping")
+	}
+	ackBytes, err := native.readVolume("ops-broker-ack", policy.AckFile, policy.MaxBundleSize)
+	if err != nil {
+		return nil, err
+	}
+	var ack policy.Ack
+	if err := policy.DecodeStrict(ackBytes, &ack); err != nil || len(ack.Ready) != 1 ||
+		ack.Confirm(snapshot.Revision, binding.ID, time.Now(), 20*time.Second) != nil {
+		return nil, errors.New("real broker did not acknowledge the exact published binding")
+	}
+	instance, _, err := native.GetInstance(workload)
+	if err != nil {
+		return nil, err
+	}
+	devices := instance.ExpandedDevices
+	socket := devices["ops-socket"]
+	if len(devices) != 5 || devices["root"]["path"] != "/" || devices["data"]["source"] != "app-data" ||
+		devices["ops-init"]["source"] != "ops-launch-wrapper" || devices["ops-init"]["readonly"] != "true" ||
+		devices["ops-launch"]["readonly"] != "true" || socket["type"] != "disk" ||
+		socket["source"] != "ops-sockets/"+binding.ID || socket["pool"] != native.pool || socket["readonly"] != "true" {
+		return nil, errors.New("workload mounts do not isolate the acknowledged launch binding")
+	}
+	contractBytes, err := native.launchContract(instance)
+	if err != nil {
+		return nil, err
+	}
+	contract, err := initwrap.DecodeContract(contractBytes)
+	if err != nil || contract.BindingID != binding.ID || contract.MinGeneration != snapshot.Revision.Generation ||
+		contract.Socket != socket["path"]+"/"+policy.SocketFile || len(contract.ExpectedEnv) != 1 ||
+		contract.ExpectedEnv[0] != "APP_KEY" {
+		return nil, errors.New("launch contract does not match the acknowledged policy and socket")
+	}
+	return contractBytes, nil
+}
+
+func proveDrift(ctx context.Context, native nativeFixture, revision string) error {
+	if err := await(ctx, 20*time.Second, func() bool {
+		raw, err := instanceFile(native, "ops-reconcile", "/tmp/proof-status.log")
+		if err != nil {
+			return false
+		}
+		var ready bool
+		for line := range bytes.SplitSeq(raw, []byte("\n")) {
+			var status struct {
+				Kind, ID, Revision string
+				Ready              bool
+			}
+			if json.Unmarshal(line, &status) == nil && status.Kind == "action" && strings.HasSuffix(status.ID, "/"+workload) {
+				ready = status.Revision == revision && status.Ready
+			}
+		}
+		return ready
+	}); err != nil {
+		return explain(native, "wait for settled launch before testing drift", err)
+	}
+	if err := native.writeVolume("app-data", "sentinel", []byte("retained-test-data"), 0644, "file"); err != nil {
+		return err
+	}
+	current, tag, err := native.GetInstance(workload)
+	if err != nil {
+		return err
+	}
+	state, _, err := native.GetInstanceState(workload)
+	if err != nil || state.Pid < 1 {
+		return errors.New("expected a running workload before testing drift")
+	}
+	put := current.Writable()
+	put.Config["limits.cpu"] = "2"
+	put.Config["user.foreign"] = "external-test-value"
+	if err := wait(native.UpdateInstance(workload, put, tag)); err != nil {
+		return err
+	}
+	if err := await(ctx, 20*time.Second, func() bool {
+		value, _, err := native.GetInstance(workload)
+		return err == nil && value.Config["limits.cpu"] == "1" && value.Config["user.foreign"] == "external-test-value" &&
+			instanceFileMatches(native, workload, "/keep/sentinel", "retained-test-data")
+	}); err != nil {
+		return explain(native, "reconcile managed drift with retained data", err)
+	}
+	after, _, err := native.GetInstanceState(workload)
+	if err != nil || after.Pid != state.Pid {
+		return errors.New("workload process changed during drift correction")
+	}
+	return nil
+}
+
+func runGuest(native incus.InstanceServer, name string, command []string) error {
+	op, err := native.ExecInstance(name, api.InstanceExecPost{Command: command, Cwd: "/", Environment: map[string]string{"SSL_CERT_FILE": "/ops-provider/ca.crt"}}, nil)
+	if err := wait(op, err); err != nil {
+		return err
+	}
+	if status, ok := op.Get().Metadata["return"].(float64); !ok || status != 0 {
+		code, _ := op.Get().Metadata["return"]
+		return fmt.Errorf("guest check exited with status %v", code)
+	}
+	return nil
+}
+
+func probeMetrics(outcome string) error {
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Get("http://127.0.0.1:19090/metrics")
+	if err != nil {
+		return errors.New("fixture broker metrics unavailable")
+	}
+	data, err := readFixtureFile(response.Body, 65536)
+	if err != nil || response.StatusCode != http.StatusOK {
+		return errors.New("fixture broker metrics unreadable")
+	}
+	prefix := `incus_ops_broker_requests_total{outcome="` + outcome + `"} `
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok && value != "0" {
+			return nil
+		}
+	}
+	return errors.New("fixture broker outcome has not been observed")
+}
+
+func explain(native incus.InstanceServer, stage string, cause error) error {
+	raw, _ := instanceFile(native, "ops-reconcile", "/tmp/proof-status.log")
+	var reason string
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var status struct{ Reason string }
+		if json.Unmarshal(line, &status) == nil && status.Reason != "" {
+			reason = status.Reason
+		}
+	}
+	return fmt.Errorf("%s (last reconciler reason %s): %w", stage, reason, cause)
+}

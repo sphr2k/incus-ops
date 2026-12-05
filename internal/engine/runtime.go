@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
+	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
@@ -119,11 +120,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	active, err := r.store.Active(ctx)
-	if err != nil {
-		return err
-	}
-	cfg.Git.AcceptedRevision = active.Commit
 	r.git, err = gitsource.New(ctx, cfg.Git)
 	if err != nil {
 		return err
@@ -226,8 +222,13 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 		return r.engine.Run(ctx)
 	}
 	updates := make(chan state.Event)
-	for _, kind := range []string{sourceType, statusType, brokerPolicyType} {
-		if err := r.st.WatchKind(ctx, metadata(kind, ""), updates); err != nil {
+	for _, kind := range []resource.Metadata{
+		metadata(sourceType, ""),
+		metadata(statusType, ""),
+		metadata(brokerPolicyType, ""),
+		resource.NewMetadata(observer.Namespace, observer.CoverageType, "", resource.VersionUndefined),
+	} {
+		if err := r.st.WatchKind(ctx, kind, updates); err != nil {
 			return err
 		}
 	}
@@ -303,6 +304,11 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			RebuildTo        string         `json:",omitempty"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
 			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
+	case *observer.Coverage:
+		return encoder.Encode(struct {
+			Kind     string
+			Coverage observer.CoverageSpec
+		}{"coverage", *value.TypedSpec()})
 	case *policyResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {

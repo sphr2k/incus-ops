@@ -3,7 +3,9 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,6 +34,7 @@ var (
 
 	ErrProviderDenied      = errors.New("provider denied the request")
 	ErrProviderUnavailable = errors.New("provider unavailable")
+	ErrProviderTransient   = fmt.Errorf("transient provider outage: %w", ErrProviderUnavailable)
 	ErrProviderRateLimited = errors.New("provider rate limited the request")
 	ErrProviderResponse    = errors.New("invalid provider response")
 	ErrSecretMissing       = errors.New("required secret missing")
@@ -127,6 +130,10 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 	request.Header.Set("Authorization", "Bearer "+d.token)
 	response, err := d.client.Do(request)
 	if err != nil {
+		var networkError net.Error
+		if ctx.Err() == nil && errors.As(err, &networkError) && networkError.Timeout() {
+			return nil, ErrProviderTransient
+		}
 		return nil, ErrProviderUnavailable
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -137,6 +144,8 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 		return nil, ErrProviderDenied
 	case http.StatusTooManyRequests:
 		return nil, ErrProviderRateLimited
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return nil, ErrProviderTransient
 	default:
 		return nil, ErrProviderUnavailable
 	}

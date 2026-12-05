@@ -123,7 +123,7 @@ func (collect *treeCollector) walk(ctx context.Context, tree *object.Tree, direc
 			}
 		case filemode.Regular, filemode.Executable:
 			switch path.Ext(name) {
-			case ".yaml", ".yml", ".json":
+			case ".kyaml", ".yaml", ".yml", ".json":
 				collect.blobs = append(collect.blobs, manifestBlob{name, entry.Hash})
 				if len(collect.blobs) > 128 {
 					return errors.New("configured Git manifest tree exceeds 128 files")
