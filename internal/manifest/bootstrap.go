@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
 )
@@ -94,8 +95,38 @@ func (set Set) validateManagementRoles(images map[MetadataKey]ImageSpec) error {
 			}
 		}
 	}
+	if ref := set.IncusOps.Spec.MetricsConsumer; ref != nil {
+		if err := set.validateMetricsConsumer(ref.Name); err != nil {
+			return err
+		}
+	}
 	_, err = set.managementPools(plan)
 	return err
+}
+
+func (set Set) validateMetricsConsumer(name string) error {
+	for _, instance := range set.Instances {
+		if instance.Metadata.Name != name || instance.Metadata.Project != set.IncusOps.Metadata.Project {
+			continue
+		}
+		if instance.Spec.Incus.Type != api.InstanceTypeContainer {
+			return errors.New("metrics consumer must be a container Instance")
+		}
+		if instance.Spec.Incus.Devices != nil {
+			for _, device := range *instance.Spec.Incus.Devices {
+				if path := device["path"]; path == IncusMetricsMount || strings.HasPrefix(path, IncusMetricsMount+"/") {
+					return errors.New("metrics mount conflicts with an Instance disk")
+				}
+			}
+		}
+		for path := range instance.Spec.Files {
+			if path == IncusMetricsMount || strings.HasPrefix(path, IncusMetricsMount+"/") {
+				return errors.New("metrics mount conflicts with an Instance file")
+			}
+		}
+		return nil
+	}
+	return errors.New("metrics consumer reference must select a declared same-project Instance")
 }
 
 func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {

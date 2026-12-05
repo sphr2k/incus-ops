@@ -127,3 +127,55 @@ func TestGraphProtectsConfiguredLaunchVolumesAndProfileMounts(t *testing.T) {
 		t.Fatal("launch volume alias incorrectly reserved in a different pool")
 	}
 }
+
+func TestGraphMountsIncusMetricsOnlyOnSelectedContainer(t *testing.T) {
+	set, err := manifest.Decode("test", strings.NewReader(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.IncusOps = &manifest.IncusOps{
+		Metadata: manifest.Metadata{Project: "test"},
+		Spec: manifest.IncusOpsSpec{
+			MetricsConsumer: &manifest.NamedReference{Name: "workload"},
+			Credentials: manifest.ManagementCredentials{
+				IncusClientCertificate: manifest.SecretReference{Name: "client", Key: "certificate"},
+				IncusClientKey:         manifest.SecretReference{Name: "client", Key: "key"},
+			},
+		},
+	}
+	set.Providers = []manifest.SecretProvider{{
+		Metadata: manifest.Metadata{Project: "test", Name: "local"},
+		Spec: manifest.SecretProviderSpec{
+			Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-credentials", Directory: "private"},
+		},
+	}}
+	set.Secrets = []manifest.Secret{{
+		Metadata: manifest.Metadata{Project: "test", Name: "client"},
+		Spec: manifest.SecretSpec{Type: "Workload", Provider: "local", Keys: map[string]manifest.SecretOutput{
+			"certificate": {Key: "client.crt"}, "key": {Key: "client.key"},
+		}},
+	}}
+	other := set.Instances[0]
+	other.Metadata.Name = "other"
+	set.Instances = append(set.Instances, other)
+	graph, err := compileGraph(set, "test", []string{"local"}, reconcile.LaunchConfig{Pool: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedVolume := observer.Key{Scope: observer.Scope{
+		Kind: observer.VolumeType, Project: "test", Pool: "local",
+	}, Name: manifest.IncusMetricsVolume("workload")}
+	for _, name := range []string{"workload", "other"} {
+		id := nativeID(manifest.Identity{Kind: manifest.InstanceKind, Project: "test", Name: name})
+		workload := graph.nodes[id]
+		disk := (*workload.instance.Spec.Incus.Devices)["ops-incus-metrics"]
+		if name == "workload" {
+			if disk["readonly"] != "true" || disk["source"] != observedVolume.Name ||
+				disk["path"] != manifest.IncusMetricsMount || !slices.Contains(workload.requires, observedVolume) {
+				t.Fatalf("invalid consumer mount: %v", disk)
+			}
+		} else if disk != nil || slices.Contains(workload.requires, observedVolume) {
+			t.Fatalf("other container received metrics access: %v", disk)
+		}
+	}
+}

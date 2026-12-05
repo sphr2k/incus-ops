@@ -22,6 +22,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	var cfg engine.Config
 	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	incusMetrics := flags.Bool("incus-metrics", false, "Serve project metrics on the dedicated consumer socket")
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
@@ -158,7 +159,12 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	if cfg.Metrics != nil {
 		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
 	}
+	stopMetrics := func() {}
+	if *incusMetrics {
+		stopMetrics = runtime.ServeIncusMetrics(ctx, stderr)
+	}
 	runErr := runtime.Run(ctx, stdout)
+	stopMetrics()
 	closeErr := runtime.Close()
 	if runErr != nil || closeErr != nil {
 		_, _ = fmt.Fprintln(stderr, "reconcile runtime stopped with an error")

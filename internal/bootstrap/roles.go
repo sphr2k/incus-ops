@@ -40,7 +40,7 @@ func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, p
 			}
 		}
 	}
-	if err := d.prepareVolumes(ctx, cfg, pin); err != nil {
+	if err := d.prepareVolumes(ctx, cfg, pin, set.IncusOps.Spec.MetricsConsumer); err != nil {
 		return err
 	}
 	d.commands(cfg, set, fingerprint)
@@ -91,7 +91,7 @@ func (d deployment) releaseFingerprint(ctx context.Context) (string, error) {
 	return fingerprint, nil
 }
 
-func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte) error {
+func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte, metricsConsumer *manifest.NamedReference) error {
 	openVolume := func(name string, uid, gid uint32, mode int) (incusapi.BootstrapVolume, error) {
 		volume, err := d.writer.BootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, !d.state.Authorized)
 		if err == nil && !d.state.Authorized {
@@ -109,6 +109,11 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte)
 			uid, gid, mode = 0, 0, 0755
 		}
 		if _, err := openVolume(name, uid, gid, mode); err != nil {
+			return err
+		}
+	}
+	if metricsConsumer != nil {
+		if _, err := openVolume(manifest.IncusMetricsVolume(metricsConsumer.Name), d.uid, d.gid, 0755); err != nil {
 			return err
 		}
 	}
@@ -202,6 +207,10 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
 		"-bootstrap-state-dir", "/ops-handoff", "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
+	}
+	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {
+		d.mount(reconciler, manifest.IncusMetricsVolume(consumer.Name), manifest.IncusMetricsMount, "false")
+		args = append(args, "-incus-metrics")
 	}
 	if spec.GitToken != nil {
 		git, _ := findCredential(set, *spec.GitToken)

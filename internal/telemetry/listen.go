@@ -38,9 +38,13 @@ func Start(ctx context.Context, address string, handler http.Handler, log io.Wri
 		_, _ = io.WriteString(log, "metrics listener unavailable\n")
 		return func() {}
 	}
+	return serve(ctx, listener, handler, 4*time.Second, log)
+}
+
+func serve(ctx context.Context, listener net.Listener, handler http.Handler, timeout time.Duration, log io.Writer) func() {
 	srv := &http.Server{
 		Handler: handler, ReadHeaderTimeout: time.Second, ReadTimeout: 2 * time.Second,
-		WriteTimeout: 4 * time.Second, IdleTimeout: 8 * time.Second, MaxHeaderBytes: 8192,
+		WriteTimeout: timeout, IdleTimeout: 8 * time.Second, MaxHeaderBytes: 8192,
 	}
 	done := make(chan struct{})
 	go func() {

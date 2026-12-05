@@ -21,6 +21,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -232,6 +233,11 @@ func (r *Runtime) Close() error {
 		r.client.Close()
 	}
 	return result
+}
+
+// ServeIncusMetrics starts the optional project-only scrape endpoint.
+func (r *Runtime) ServeIncusMetrics(ctx context.Context, log io.Writer) func() {
+	return telemetry.StartIncusSocket(ctx, manifest.IncusMetricsSocket, r.client.ProjectMetrics, log)
 }
 
 // Run starts the COSI runtime. Output contains sanitized source and action
