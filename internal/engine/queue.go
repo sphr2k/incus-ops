@@ -42,6 +42,7 @@ type actionStatus struct {
 	AdoptionApproval       journal.Digest
 	RebuildApproval        journal.Digest
 	RebuildFrom, RebuildTo string
+	Recovery               reconcile.RecoveryStatus
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }
@@ -176,6 +177,10 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	}
 	if err != nil {
 		result.Reason = statusReason(err)
+		var recovery *reconcile.RecoveryError
+		if errors.As(err, &recovery) {
+			result.Recovery = recovery.Status()
+		}
 		var approval *reconcile.RebuildApprovalRequired
 		if errors.As(err, &approval) {
 			result.RebuildApproval = approval.Confirmation

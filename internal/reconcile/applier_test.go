@@ -368,6 +368,45 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	}
 }
 
+func TestFailedNativeOperationReportsPendingIntentWithoutNativeError(t *testing.T) {
+	a, daemon, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	const untrusted = "native operation failure with fixture-sentinel"
+	daemon.change(func(f *fixture) {
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/")
+			if !ok || !f.operations[id] {
+				return false
+			}
+			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Failure, Err: untrusted})
+			return true
+		}
+	})
+	err := a.Instance(ctx, instance, rev)
+	var recovery *RecoveryError
+	if !errors.Is(err, ErrOperation) || !errors.As(err, &recovery) || strings.Contains(err.Error(), untrusted) {
+		t.Fatalf("missing sanitized native operation failure: %v", err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Pending == nil || entry.Applied != nil {
+		t.Fatalf("failed create must remain unsettled: %+v, %v", entry, err)
+	}
+	info := recovery.Status()
+	if info.Action != journal.Create || info.Phase != journal.Submitted || info.Intent != entry.Pending.ID ||
+		info.Operation == uuid.Nil || info.Operation != entry.Pending.Operation || info.Revision != rev.Commit || info.Reason != "native_operation_failed" {
+		t.Fatalf("unexpected recovery details: %+v", info)
+	}
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrOperation) {
+		t.Fatalf("failed create allowed another write: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 1 {
+			t.Fatalf("failed create was repeated: %d writes", f.changeCount)
+		}
+	})
+}
+
 func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -417,8 +456,13 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.blocked {
-				if !errors.Is(applyErr, ErrRecovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
+				var recovery *RecoveryError
+				if !errors.Is(applyErr, ErrRecovery) || !errors.As(applyErr, &recovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
 					t.Fatalf("start condition mismatch must leave the power intent pending, got %v", applyErr)
+				}
+				info := recovery.Status()
+				if info.Reason != "native_postcondition_mismatch" || info.Intent != entry.Pending.ID || info.Operation != entry.Pending.Operation {
+					t.Fatalf("missing power recovery details: %+v", info)
 				}
 				return
 			}

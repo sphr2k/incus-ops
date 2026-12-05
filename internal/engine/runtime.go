@@ -298,12 +298,13 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Ready            bool
 			Retained         bool
 			Reason           string
-			AdoptionApproval journal.Digest `json:",omitempty"`
-			RebuildApproval  journal.Digest `json:",omitempty"`
-			RebuildFrom      string         `json:",omitempty"`
-			RebuildTo        string         `json:",omitempty"`
+			AdoptionApproval journal.Digest           `json:",omitempty"`
+			RebuildApproval  journal.Digest           `json:",omitempty"`
+			RebuildFrom      string                   `json:",omitempty"`
+			RebuildTo        string                   `json:",omitempty"`
+			Recovery         reconcile.RecoveryStatus `json:",omitzero"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo, current.Recovery})
 	case *observer.Coverage:
 		return encoder.Encode(struct {
 			Kind     string
