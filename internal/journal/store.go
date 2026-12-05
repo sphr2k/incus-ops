@@ -38,11 +38,12 @@ type header struct {
 	Binding      Binding
 	Active       Revision
 	Retired      []string
-	SnapshotSize int                 `json:",omitempty"`
-	Snapshot     json.RawMessage     `json:",omitempty"`
-	Policy       *PolicyPublication  `json:",omitempty"`
-	Bound        []manifest.Identity `json:",omitempty"`
-	Images       map[Digest]Digest   `json:",omitempty"`
+	SnapshotSize int                   `json:",omitempty"`
+	Snapshot     json.RawMessage       `json:",omitempty"`
+	Policy       *PolicyPublication    `json:",omitempty"`
+	Bound        []manifest.Identity   `json:",omitempty"`
+	Images       map[Digest]Digest     `json:",omitempty"`
+	DiskImports  map[Digest]DiskImport `json:",omitempty"`
 }
 
 type document struct {
@@ -78,6 +79,7 @@ func (d document) DeepCopy() document {
 		c.Snapshot = slices.Clone(c.Snapshot)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
+		c.DiskImports = maps.Clone(c.DiskImports)
 		if c.Policy != nil {
 			p := *c.Policy
 			p.Data = slices.Clone(p.Data)
@@ -232,6 +234,11 @@ func (j *Journal) validate(ctx context.Context) error {
 			return ErrWrongJournal
 		}
 	}
+	for source, pending := range meta.DiskImports {
+		if !source.valid() || !pending.Fingerprint.valid() {
+			return ErrWrongJournal
+		}
+	}
 	if len(meta.Snapshot) != 0 {
 		set, err := manifest.DecodeSnapshot(meta.Snapshot)
 		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
@@ -262,7 +269,8 @@ func (j *Journal) validate(ctx context.Context) error {
 			default:
 				return ErrWrongJournal
 			}
-			if pending.ID == uuid.Nil || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
+			if pending.ID == uuid.Nil || (pending.BaseImage != "" &&
+				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}

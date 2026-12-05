@@ -223,7 +223,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 				err = errRevoked
 			} else if err == nil {
 				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
-				if err == nil {
+				if err == nil && n.diskImage != nil {
+					err = q.applier.DiskInstance(ctx, *n.instance, active.Revision, *n.diskImage)
+				} else if err == nil {
 					err = q.applier.Instance(ctx, *n.instance, active.Revision)
 				}
 			}
@@ -468,7 +470,7 @@ func statusReason(err error) string {
 		return "ownership_conflict"
 	case errors.Is(err, incusapi.ErrRebuildSnapshots):
 		return "image_rebuild_snapshots_present"
-	case errors.Is(err, incusapi.ErrOCIImage):
+	case errors.Is(err, incusapi.ErrOCIImage), errors.Is(err, incusapi.ErrDiskImage):
 		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
 		return "image_update_pending"

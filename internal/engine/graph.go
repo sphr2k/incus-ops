@@ -13,6 +13,7 @@ import (
 
 type node struct {
 	imageImportRequired bool
+	diskImage           *manifest.ImageSpec
 	key                 manifest.Identity
 	instance            *manifest.Instance
 	volume              *manifest.StorageVolume
@@ -106,6 +107,8 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			if image.Source.OCI != nil && image.Source.OCI.PullSecretRef == nil {
 				instance.Spec.Incus.Source = image.Source.OCI.NativePublicSource()
 				instance.Spec.Incus.Architecture = &image.Architecture
+			} else if image.Source.Disk != nil {
+				n.diskImage = &image
 			} else {
 				n.imageImportRequired = true
 			}

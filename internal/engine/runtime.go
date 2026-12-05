@@ -43,6 +43,7 @@ type Config struct {
 	InitializeJournal  bool
 	Apply              bool
 	AllowPower         bool
+	PrepareDisk        reconcile.PrepareDisk
 	RebuildApprovals   []journal.Digest
 	PlanAdoption       bool
 	AdoptionApprovals  []journal.Digest
@@ -137,7 +138,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		return err
 	}
 	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
-	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	options := reconcile.Options{AllowPower: cfg.AllowPower, PrepareDisk: cfg.PrepareDisk, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
 	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {
 		return err

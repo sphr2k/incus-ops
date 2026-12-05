@@ -99,6 +99,22 @@ func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev 
 }
 
 func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool) error {
+	return a.instanceWithImage(ctx, instance, rev, wrapped, nil)
+}
+
+func (a *Applier) DiskInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision, image manifest.ImageSpec) error {
+	spec := instance.Spec
+	if image.Source.Disk == nil || spec.Incus.Source != nil || spec.Incus.Type != api.InstanceTypeVM ||
+		spec.RootLifecycle != "Persistent" || spec.UpdatePolicy != "Manual" ||
+		spec.Incus.Architecture == nil || *spec.Incus.Architecture != image.Architecture {
+		return ErrUnsupported
+	}
+	return a.instanceWithImage(ctx, instance, rev, false, &image)
+}
+
+func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool,
+	disk *manifest.ImageSpec,
+) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -132,7 +148,26 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	if err != nil {
 		return err
 	}
-	if spec.Source != nil {
+	if disk != nil {
+		request.RootSource, err = digest(struct {
+			Project string
+			Image   manifest.ImageSpec
+		}{key.Project, *disk})
+		if err != nil {
+			return err
+		}
+		if live.instance != nil && request.RootSource != entry.Applied.RootSource {
+			return ErrImageChanged
+		}
+		if live.instance == nil {
+			fingerprint, err := a.stageDisk(ctx, key, rev, request.RootSource, *disk, a.options.PrepareDisk)
+			if err != nil {
+				return err
+			}
+			spec.Source = &manifest.ImageSource{Type: "image", Fingerprint: fingerprint}
+			request.BaseImage = journal.Digest(fingerprint)
+		}
+	} else if spec.Source != nil {
 		request.RootSource, err = digest(spec.Source)
 		if err != nil {
 			return err
