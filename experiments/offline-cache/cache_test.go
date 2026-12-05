@@ -112,7 +112,7 @@ func open(path string, key []byte) (*cacheStore, error) {
 
 // All records in this database share one config-scoped token. Use the same
 // bbolt transaction boundary as COSI's single-record Destroy to retire the
-// entire COSI type bucket on a provider authorization failure.
+// entire COSI type bucket on a definitive provider denial.
 func (db *cacheStore) invalidateScope() error {
 	return db.db.Update(func(tx *bbolt.Tx) error {
 		ns := tx.Bucket([]byte(namespace))
@@ -144,21 +144,14 @@ func load(ctx context.Context, db *cacheStore, id string) (record, error) {
 	return value, nil
 }
 
-// fallback is called after an online fetch fails. An authorization denial
-// retires every record in this provider config. A missing key retires the
-// requested binding record. Policy and time witnesses live outside the store.
+// fallback is called after an online fetch fails. An authorization denial or
+// missing key retires every record in the provider config because bindings may
+// share keys. Policy and time witnesses live outside the store.
 func fallback(ctx context.Context, db *cacheStore, id string, desired authority, now, clockFloor time.Time,
 	ttl time.Duration, optedIn, policyCurrent bool, providerErr error,
 ) (map[string]string, error) {
-	switch {
-	case errors.Is(providerErr, broker.ErrProviderDenied):
+	if errors.Is(providerErr, broker.ErrProviderDenied) || errors.Is(providerErr, broker.ErrSecretMissing) {
 		if err := db.invalidateScope(); err != nil {
-			return nil, errors.Join(errUnavailable, errInvalidation)
-		}
-		return nil, errUnavailable
-	case errors.Is(providerErr, broker.ErrSecretMissing):
-		ptr := resource.NewMetadata(namespace, resourceType, id, resource.VersionUndefined)
-		if err := db.Destroy(ctx, namespace, resourceType, ptr); err != nil {
 			return nil, errors.Join(errUnavailable, errInvalidation)
 		}
 		return nil, errUnavailable
@@ -364,13 +357,8 @@ func TestObservedProviderDenialRetiresCacheBeforeLaterOutage(t *testing.T) {
 			if values, err := fallback(ctx, reopened, id, value.Authority, now.Add(time.Second), value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
 				t.Fatal("a later outage revived a previously denied cache record")
 			}
-			values, err := fallback(ctx, reopened, otherID, other.Authority, now.Add(time.Second), other.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
-			if errors.Is(denial, broker.ErrProviderDenied) {
-				if !errors.Is(err, errUnavailable) || values != nil {
-					t.Fatal("an authorization denial left another binding in the same scope usable")
-				}
-			} else if err != nil || !maps.Equal(values, other.Values) {
-				t.Fatal("a missing key retired an unrelated binding")
+			if values, err := fallback(ctx, reopened, otherID, other.Authority, now.Add(time.Second), other.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+				t.Fatal("a provider denial or missing key left a binding with shared keys usable")
 			}
 		})
 	}
