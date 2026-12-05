@@ -1,9 +1,9 @@
-# ADR-012 — Beschränkte API-Identität, manuelles Bootstrap und Updates
+# ADR-012 — Lokaler Bootstrap und deklarative Management-Updates
 
-**Status:** Proposed.
+**Status:** Als Zielarchitektur beschlossen. Umsetzung und Abnahme stehen in [Issue #75](https://github.com/sphr2k/incus-ops/issues/75).
 
-**Entscheidung:** Bestehende native TLS-Clientzertifikate, project-scoped Reconciler, restricted Project soweit kompatibel; Broker ohne Incus/Git-Zugriff. Bootstrap/Management-Upgrade extern, Managementinstanzen und globale Pools/Projects außerhalb des Source-Scope. Vertrauenswürdiges Git, geschützte Credentials, patched Incus. Kein Self-update MVP.
+Eine GitOps-Quelle beschreibt genau ein Incus-Projekt, dessen benötigte serverweite StoragePools, das Management-Deployment und die Workloads. `incus-ops bootstrap` läuft lokal gegen eine bereits vertrauenswürdig erreichbare Incus-API und konvergiert aus dem verifizierten Snapshot die Basis und das Management-Deployment. Nach bestätigter Bereitschaft übernimmt der laufende Reconciler als alleiniger Writer auch sein Management-Deployment. Unterbrechungen bei Bootstrap, Übergabe und Reconciler-Ersatz müssen über einen dauerhaften Checkpoint wiederaufnehmbar sein.
 
-**Alternativen:** unrestricted global admin API (einfach, zu weit), OpenFGA (zusätzlicher dauerhafter Dienst), eigene PKI/Identity Provider (unnötig), Scriptlet Authorization (interessant, spätere optionale Granularität), selbstverwaltender Reconciler (Bootstrap/Upgrade-Deadlocks und Journal-Migration).
+Der Reconciler erhält eine dedizierte native Identität mit den nötigen Projekt- und Serverrechten. Broker und Workloads erhalten keine Incus- oder Git-Zugangsdaten. Das lokale Bootstrap übernimmt die initialen privaten Eingaben aus geschützten Dateien und hinterlegt jede dauerhaft benötigte Credential beim berechtigten Management-Verbraucher. Für `localFile` und Doppler gilt derselbe Broker-Vertrag für selektierte Secret-Ausgaben.
 
-**Folgen:** Manuelle, seltene Management-Operationen. Project-Scope ist keine per-resource Security-Grenze; shared volumes müssen im selben effektiven Projekt liegen. Falls USB/HAOS besondere Devices benötigt, separat administrieren oder Restriction bewusst eng freigeben. Workloads bekommen keinerlei API-Credential.
+Die bisherige manuelle Provisionierung bleibt als dokumentierter Betriebs- und Recovery-Pfad für die veröffentlichte Version erhalten. [Betriebsabnahme #16](https://github.com/sphr2k/incus-ops/issues/16) · [Bootstrap-Vertrag](../architecture/OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe)

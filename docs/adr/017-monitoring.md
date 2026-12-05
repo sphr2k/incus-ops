@@ -47,7 +47,7 @@ scrape_configs:
 
 ## Coverage and limitations
 
-Incus supplies CPU, memory, process, network and disk metrics for running instances and selected internal metrics. Grafana should show host/instance availability, resource utilization, storage consumption where exposed, and incus-ops health. Verify native IncusOS coverage of physical host temperature, SMART/NVMe health, battery, filesystem/pool health and host pressure. Do not assume a node-exporter OCI instance can observe the immutable host without extra permissions; evaluate supported APIs before adding any host-level collector.
+Incus supplies CPU, memory, process, network and disk metrics for running instances and selected internal metrics. Grafana covers instance availability, resource utilization and incus-ops health. The project-scoped Incus 7.7 scrape on Debian/Kairos covered instance metrics. Physical temperature, SMART/NVMe health, battery state and host pressure were outside the observed scope. [Reference measurements](https://github.com/sphr2k/incus-ops/issues/18)
 
 No local system can detect its own complete power or network outage reliably from outside. External availability checks are optional separate infrastructure. Loki, vmalert, Alertmanager, remote-write, and a VictoriaMetrics MCP integration remain optional extensions, not MVP requirements. Existing Incus UI and a potential MCP remain independent administrative interfaces.
 
@@ -62,7 +62,7 @@ No local system can detect its own complete power or network outage reliably fro
 
 ## Consequences
 
-Two additional small persistent OCI workloads, no additional orchestration system. Historical metrics survive restart, while complete host failure also takes local monitoring offline. The selected stack is accepted; exact retention, resource limits, access method and additional host metrics remain provisional. No deployment, hardware changes or runtime verification have occurred.
+VictoriaMetrics and Grafana run as separate OCI workloads with retained volumes. The reference test verified historical queries after restart. A complete host failure also takes local monitoring offline. [Reference measurements](https://github.com/sphr2k/incus-ops/issues/18)
 
 ## References
 
