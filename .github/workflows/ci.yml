@@ -1,8 +1,14 @@
 name: CI
 on:
   pull_request:
+    paths-ignore:
+      - 'projects/dex/**'
+      - '.github/workflows/dex.yml'
   push:
     branches: [main]
+    paths-ignore:
+      - 'projects/dex/**'
+      - '.github/workflows/dex.yml'
 
 concurrency:
   group: ci-caller-${{ github.event.pull_request.number || github.ref }}

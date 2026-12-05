@@ -1,0 +1,40 @@
+diff --git a/server/server_test.go b/server/server_test.go
+index 24dc272..b60d8fb 100644
+--- a/server/server_test.go
++++ b/server/server_test.go
+@@ -245,6 +245,18 @@ func makeOAuth2Tests(clientID string, clientSecret string, now func() time.Time)
+ 						return fmt.Errorf("failed to verify id token: %v", err)
+ 					}
+ 
++					accessToken, err := p.Verifier(oidcConfig).Verify(ctx, token.AccessToken)
++					if err != nil {
++						return fmt.Errorf("failed to verify access token: %v", err)
++					}
++					var accessClaims map[string]json.RawMessage
++					if err := accessToken.Claims(&accessClaims); err != nil {
++						return fmt.Errorf("failed to decode access token claims: %v", err)
++					}
++					if _, present := accessClaims["at_hash"]; present {
++						return errors.New("unexpected at_hash in access token")
++					}
++
+ 					var claims struct {
+ 						AtHash string `json:"at_hash"`
+ 					}
+diff --git a/server/tokens/issuer.go b/server/tokens/issuer.go
+index bd21221..5d0c5e0 100644
+--- a/server/tokens/issuer.go
++++ b/server/tokens/issuer.go
+@@ -83,10 +83,9 @@ func (i *Issuer) IssueResponse(ctx context.Context, auth Authorization, code str
+ 	return ts.Response(i.now()), nil
+ }
+ 
+-// SignAccessToken mints an opaque-looking JWT access token. Dex's access token is
+-// an ID token bound to a random value, so each access token is unique.
++// SignAccessToken mints a JWT access token with a unique jti and no at_hash.
+ func (i *Issuer) SignAccessToken(ctx context.Context, auth Authorization) (string, time.Time, error) {
+-	return i.SignIDToken(ctx, auth, storage.NewID(), "")
++	return i.SignIDToken(ctx, auth, "", "")
+ }
+ 
+ // SignIDToken mints an ID token. accessToken/code, when set, contribute
