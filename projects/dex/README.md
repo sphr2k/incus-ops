@@ -14,7 +14,7 @@ Dex CI tests the patch and builds and smoke-tests OCI images on native amd64 and
 
 ## Configure a deployment
 
-Copy [workload.yaml](workload.yaml) into the private GitOps project. It references an existing storage pool and Doppler provider. Replace the placeholder digest, URLs, Workspace group and storage pool and architecture as needed, and configure the instance's network. Keep the Cloudflare OIDC client credentials in Doppler. Set the Dex issuer behind HTTPS and ensure Incus and login clients can reach it. Register the Dex callback with the Cloudflare application, enable its Workspace groups scope and scope the Access policy to the intended administrator group.
+Copy [workload.yaml](workload.yaml) into the private GitOps project. It references an existing storage pool and Doppler provider. Replace the placeholder digest, URLs, Workspace group and storage pool and architecture as needed, and configure the instance's network. Keep the Cloudflare OIDC client credentials in Doppler. Set the Dex issuer behind HTTPS and ensure Incus and login clients can reach it. Register the Dex callback with the Cloudflare application, enable its Workspace groups scope and refresh-token grant, and scope the Access policy to the intended administrator group.
 
 Dex advertises S256 but leaves global PKCE enforcement off because the Incus 7.7 device flow reaches Dex’s browser authorization step without a code challenge. The Cloudflare connector accepts a missing `email_verified` claim because the Access application is restricted to the Workspace identity provider and the administrator group. Keep that Access policy and the Dex group allowlist in place.
 

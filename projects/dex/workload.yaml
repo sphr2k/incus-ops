@@ -60,7 +60,7 @@ spec:
           clientID: "$DEX_CLOUDFLARE_CLIENT_ID"
           clientSecret: "$DEX_CLOUDFLARE_CLIENT_SECRET"
           redirectURI: "https://dex.example.test/callback"
-          scopes: ["email", "profile", "groups"]
+          scopes: ["email", "profile", "groups", "offline_access"]
           insecureEnableGroups: true
           insecureSkipEmailVerified: true
           allowedGroups: ["example-admins"]
