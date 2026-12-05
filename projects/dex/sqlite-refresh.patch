@@ -28,7 +28,7 @@ index b074390..99b0042 100644
  	}
  
 diff --git a/server/server_test.go b/server/server_test.go
-index b60d8fb..f39b40a 100644
+index b60d8fb..8139a16 100644
 --- a/server/server_test.go
 +++ b/server/server_test.go
 @@ -9,6 +9,7 @@ import (
@@ -47,7 +47,14 @@ index b60d8fb..f39b40a 100644
  )
  
  func mustLoad(s string) *rsa.PrivateKey {
-@@ -1386,6 +1388,10 @@ func TestRefreshTokenFlow(t *testing.T) {
+@@ -1380,12 +1382,17 @@ type oauth2Client struct {
+ // TestRefreshTokenFlow tests the refresh token code flow for xoauth2. The test verifies
+ // that only valid refresh tokens can be used to refresh an expired token.
+ func TestRefreshTokenFlow(t *testing.T) {
++	setSessionsEnabled(t, false)
+ 	state := "state"
+ 	now := time.Now
+ 
  	ctx := t.Context()
  
  	httpServer, s := newTestServer(t, func(c *Config) {
@@ -58,7 +65,7 @@ index b60d8fb..f39b40a 100644
  		c.Now = now
  	})
  	defer httpServer.Close()
-@@ -1476,6 +1482,13 @@ func TestRefreshTokenFlow(t *testing.T) {
+@@ -1476,6 +1483,12 @@ func TestRefreshTokenFlow(t *testing.T) {
  	if _, err := oauth2Client.config.TokenSource(ctx, tok).Token(); err == nil {
  		t.Errorf("Token refreshed with invalid refresh token, error expected.")
  	}
@@ -68,7 +75,6 @@ index b60d8fb..f39b40a 100644
 +	refreshed, err := oauth2Client.config.TokenSource(refreshCtx, tok).Token()
 +	require.NoError(t, err)
 +	require.NotEmpty(t, refreshed.AccessToken)
-+
  }
  
  // TestOAuth2DeviceFlow runs device flow integration tests against a test server
