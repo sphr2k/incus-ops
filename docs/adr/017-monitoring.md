@@ -23,8 +23,9 @@ The reconciler and broker expose optional Prometheus-compatible `/metrics` endpo
 
 For a co-located scrape, `IncusOps.spec.metricsConsumerRef` can select one
 container in the managed project. The reconciler reuses its pinned Incus API
-connection to collect that project's metrics. It serves only `GET /metrics`
-through a dedicated Unix socket volume. The selected workload gets a read-only
+connection to collect that project's metrics. The dedicated Unix socket serves
+`GET /metrics` for project samples and `GET /readyz` for the reconciler's bounded
+source readiness signal. The selected workload gets a read-only
 mount of its own volume. A different consumer uses a different volume. The
 broker remains independent of Incus credentials. Server-wide metric samples
 are excluded from the socket. The direct mTLS scrape below also works for
