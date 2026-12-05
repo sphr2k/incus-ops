@@ -1,0 +1,61 @@
+name: Bootstrap notice build
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/bootstrap-notice-build.yml']
+permissions:
+  contents: read
+jobs:
+  notices:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/bootstrap-live-plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: projects/incus-ops
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - name: Build unpushed OCI images and generate notices
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ko"
+          curl -fsSL "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_x86_64.tar.gz" |
+            tar -xz -C "$RUNNER_TEMP/ko" ko
+          KO_DOCKER_REPO=ko.local "$RUNNER_TEMP/ko/ko" build --bare --push=false \
+            --platform=linux/amd64,linux/arm64 --oci-layout-path="$RUNNER_TEMP/layout" ./cmd/incus-ops
+          python3 - <<'PY'
+          import json, os, tarfile
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          layout = temp / "layout"
+          def blob(desc):
+              scheme, digest = desc["digest"].split(":")
+              return layout / "blobs" / scheme / digest
+          def read(desc):
+              return json.loads(blob(desc).read_text())
+          for root in json.loads((layout / "index.json").read_text())["manifests"]:
+              for platform in read(root)["manifests"]:
+                  arch = platform.get("platform", {}).get("architecture")
+                  if arch not in {"amd64", "arm64"}:
+                      continue
+                  for layer in read(platform)["layers"]:
+                      with tarfile.open(blob(layer)) as archive:
+                          for member in archive:
+                              if member.name.lstrip("/") == "ko-app/incus-ops":
+                                  (temp / f"incus-ops-linux-{arch}").write_bytes(archive.extractfile(member).read())
+          PY
+          python3 scripts/generate-third-party-notices.py \
+            --binary "$RUNNER_TEMP/incus-ops-linux-amd64" \
+            --binary "$RUNNER_TEMP/incus-ops-linux-arm64" \
+            --oci-layout "$RUNNER_TEMP/layout" \
+            --out cmd/incus-ops/kodata/third-party-notices.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bootstrap-notices
+          path: projects/incus-ops/cmd/incus-ops/kodata/third-party-notices.tar.gz
