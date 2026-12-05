@@ -25,6 +25,8 @@ External serverless applications, hosted CI and hosted services are outside the 
 
 ## 3. Rollen / Prozesse
 
+Im vereinbarten Zielvertrag übernimmt ein laufender Reconciler genau ein deklariertes Projekt, dessen serverweite Pools, das Management-Deployment und die Workloads aus derselben Git-Quelle. Das lokale Bootstrap ist ein einmaliger CLI-Aufruf mit resumierbarer Übergabe an den alleinigen Writer. Die folgenden drei Laufzeitrollen bleiben bestehen. [Bootstrap und Übergabe](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe)
+
 | Rolle | Eintrittspunkt | Eingaben | Ausgaben / Rechte |
 |---|---|---|---|
 | Reconciler | `incus-ops reconcile --config /config/reconcile.yaml` | Git, Incus API, eigenes Journal | Native Ressourcen, Policy-Bundles; Git-Credential, Incus-TLS-Identität |

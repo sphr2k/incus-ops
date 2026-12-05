@@ -6,7 +6,19 @@ Debian mit Kairos und Incus direkt auf dem Host ist das Betriebsziel. Die ISO-An
 
 Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß dessen Hardware- oder VM-Anforderungen installiert. Validierte Serverversionen, Kernel, Storage Driver und API-Extensions werden pro Plattform erfasst. OS-Wartung erfolgt getrennt vom Upgrade der Managementrollen. [IncusOS-Systemanforderungen](https://linuxcontainers.org/incus-os/docs/main/getting-started/requirements/)
 
-## 2. Bootstrap (extern, einmalig)
+## 2. Bootstrap
+
+### Zielvertrag für lokalen Bootstrap und Übergabe
+
+`incus-ops bootstrap` läuft einmal lokal gegen eine installierte Incus-API mit vorab bestätigtem Serververtrauen. Aus einem verifizierten Snapshot derselben GitOps-Quelle, die der Reconciler danach liest, bestimmt es das eine verwaltete Projekt, die deklarierten Pools und das Management-Deployment. Letzteres referenziert den gepinnten Release von Reconciler und Broker sowie die dafür nötigen Ressourcen und Credentials. Bootstrap prüft Features, Ownership, erlaubte Übernahme und Storage-Abhängigkeiten vor nativen Änderungen.
+
+Der erste private Git-Abruf und der API-Zugang verwenden geschützte lokale Dateien. Bootstrap legt die dauerhaften Credential-Referenzen in den dafür vorgesehenen geschützten Volumes an und startet die Managementrollen. Die übernommene Revision und die Bereitschaft des Reconcilers und Brokers werden vor der Writer-Übergabe bestätigt. Ein dauerhafter Checkpoint erlaubt die Fortsetzung nach einem Abbruch. Ein Retry darf keine fremden vorhandenen Ressourcen übernehmen oder einen zweiten Writer starten.
+
+Für Doppler kann der lokale Bootstrap mit einer durch `doppler login` authentifizierten CLI genau einen als Secret hinterlegten Service Token aus Projekt, Config und Key abrufen. Er überträgt den Wert ohne Ausgabe in den geschützten `localFile`-Eintrag. Die menschliche CLI-Session bleibt lokal. Nach der Übergabe verwendet der Broker nur den Service Token. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe.
+
+Nach der Übergabe verwaltet genau ein Reconciler das deklarierte Projekt, seine serverweiten Pools, das Management-Deployment und dessen Workloads. Seine dedizierte Identität hat die dazu nötigen nativen Projekt- und Serverrechte. Broker und Workloads erhalten keinerlei Incus-Admin-Zugang. Auch beim Austausch des Reconcilers bleibt über Checkpoint und Übergabe genau ein Writer aktiv. Rootdisks und Retain-Volumes bleiben bei einer Unterbrechung erhalten. IncusOS verwendet ausschließlich unterstützte native APIs für Storage und Dateiübergabe. [ADR-012](../adr/012-bootstrap-auth.md) · [Implementierung und Abnahme in #75](https://github.com/sphr2k/incus-ops/issues/75)
+
+### Veröffentlichtes Verfahren
 
 See the [management recovery runbook](../runbooks/management-recovery.md) for the operator sequence and checkpoint checks.
 
@@ -25,7 +37,7 @@ Sequenz:
 
 Ein Go repo, release image per platform digest, Binärhash, SBOM, dependency vulnerability scan, reproducible build flags, unit/race/fuzz tests, OCI integration in disposable Incus VM/Testhost. Pin Incus/COSI Module-Versionen; dokumentiere minimal/validierte server extensions. Nicht alle Hauptversionen automatisch unterstützen. Feature negotiation read-only, unsupported kind/field block statt silent fallback. Hosted CI nach Nutzerwahl; kein lokaler Build-Orchestrator nötig. Public source repository `incus-ops`; real deployment manifests remain private. Keine externen Zugriffe oder Produktivänderungen im Rahmen dieses Designs.
 
-Management-Update manuell: pause writes, backup journal/credentials/policy, verify release signature/digest, provision neues immutable wrapper volume parallel, stop Reconciler, upgrade Broker mit backward-compatible protocol, validate policy reload, upgrade Reconciler (transactional journal migrations), enable apply; migrate workloads auf neue wrapper Version nur bei geplantem Restart, alte Volume-Version behalten bis UsedBy leer. Wenn Broker nicht backward-compatible, expliziter Wartungsstop der gebundenen Workloads. Keine automatische Garbage Collection von alten Wrappers/Images im MVP. Der Management-Rollback verwendet einen kompatiblen Journal-Checkpoint und den aktuell verifizierten Stand des Brokers. [Rollback-Verfahren](../runbooks/management-recovery.md#roll-back-a-management-binary) IncusOS-Update separat, Backup/Healthcheck vor und nach Reboot; native A/B OS rollback stellt nicht automatisch Workload-Daten oder Journal-Schema wieder her.
+Das veröffentlichte Management-Update läuft manuell. Pause writes, backup journal/credentials/policy, verify release signature/digest, provision neues immutable wrapper volume parallel, stop Reconciler, upgrade Broker mit backward-compatible protocol, validate policy reload, upgrade Reconciler (transactional journal migrations), enable apply; migrate workloads auf neue wrapper Version nur bei geplantem Restart, alte Volume-Version behalten bis UsedBy leer. Wenn Broker nicht backward-compatible, expliziter Wartungsstop der gebundenen Workloads. Keine automatische Garbage Collection von alten Wrappers/Images im MVP. Der Management-Rollback verwendet einen kompatiblen Journal-Checkpoint und den aktuell verifizierten Stand des Brokers. [Rollback-Verfahren](../runbooks/management-recovery.md#roll-back-a-management-binary) IncusOS-Update separat, Backup/Healthcheck vor und nach Reboot; native A/B OS rollback stellt nicht automatisch Workload-Daten oder Journal-Schema wieder her.
 
 ## 4. Backup und Recovery
 

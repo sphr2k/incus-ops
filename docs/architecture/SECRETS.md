@@ -124,6 +124,33 @@ Nach Entzug der Freigabe bestätigt der Broker die neue Policy ohne das betroffe
 
 Kehrt eine aufbewahrte Instanz mit SecretBinding in einer frisch verifizierten Git-Revision zurück, prüft der Reconciler ihre Ownership, den gestoppten Zustand und die entfernten Secret-Mounts. Erst danach verlässt sie den Retain-Status. Der Broker vergibt eine neue Binding-ID und bestätigt sie, bevor die Instanz starten darf.
 
+### SecretProvider im Zielvertrag
+
+Ein `SecretProvider` deklariert genau einen Typ `localFile` oder `doppler`. Beide liefern Eingaben für denselben typisierten Secret-Resolver. Workloads bekommen ausschließlich die Ausgaben, die ihre Referenzen auswählen und ihr Grant erlaubt.
+
+`localFile` liest aus einem persistenten geschützten Credential-Volume, dessen Verzeichnis beim berechtigten Management-Verbraucher schreibgeschützt eingehängt ist. Provider-Keys bezeichnen einzelne Dateinamen unter diesem Verzeichnis. Der Reader weist Symlinks, Pfadflucht, andere Dateitypen und Abweichungen von der erwarteten UID, GID und den Modi ab. Sichere Vorgaben sind `0700` für das Verzeichnis und `0400` für Dateien. Normale Secret-Ausgaben können lokale Dateien direkt referenzieren oder explizit ausgewählte JSON-Felder für Templates bereitstellen.
+
+`doppler` deklariert Projekt und Config sowie die Referenz auf einen autorisierten `localFile`-Secret-Output mit seinem lesenden Service Token. Nur der benannte Doppler-Provider darf diesen Token-Output auflösen. Der Broker prüft die Provider-Abhängigkeiten auf fehlende Referenzen und Zyklen. Provider-Werte und Tokens bleiben im geschützten Credential-Pfad und erscheinen weder in Git noch in Instanzkonfiguration, Journal oder Logs. Die ungültige oder fehlende Credential eines Providers blockiert dessen Abrufe. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
+
+Bei Secret-Dateien erhält OCI-Init die ausgewählten Bytes über den Workload-Socket und schreibt sie mit Modus `0400` in ein privates RAM-Dateisystem mit Anwendungs-Ownership. Ein Abruf- oder Schreibfehler blockiert den Anwendungsstart.
+
+### Refresh und Rotation
+
+Der geplante periodische Refresh ist eine optionale Lifecycle-Regel der referenzierenden Instanz unter `spec.secretRefresh`. Ohne Intervall ruft Init die Werte bei jedem autorisierten Start ab. Der Refresh nutzt dieselbe Scope-, Auswertungs- und Revocation-Logik wie der Startabruf. Der Broker vergleicht ausschließlich die ausgewählten, erfolgreich gerenderten Env-Werte und Dateibytes mit der zuletzt beim Start bestätigten Ausgabe. Änderungen an ungenutzten Schlüsseln oder JSON-Feldern und Wiederholungen derselben Ausgabe lassen die Instanz laufen. Bei fehlender bestätigter Baseline meldet der Broker den unbekannten Zustand und wartet auf einen autorisierten Start. Secret-Werte und daraus ableitbare Vergleichswerte bleiben außerhalb von Journal, Status und Telemetrie.
+
+Ein Neustart setzt `restartOnChange: true`, einen erfolgreichen Online-Abruf, eine Änderung gegenüber der bestätigten Baseline und die bestehende Lifecycle-Freigabe voraus. Der Reconciler prüft den aktuellen Grant, die Ownership und den laufenden Zielzustand erneut, bündelt parallele Änderungen und führt den Stop/Start über das Operationsjournal aus. Rootdisk und Volumes bleiben erhalten. Die Rotation gilt erst nach bestätigter Übergabe beim neuen Start als übernommen. Fehler beim Abruf oder Rendern erhalten den laufenden Prozess und seine letzte bestätigte Baseline. Neue Starts schlagen bei fehlenden erforderlichen Daten fehl.
+
+### Registry-Auth für Image-Import (Entwurf)
+
+Der Broker löst [`Secret` mit `RegistryAuth`](MANIFESTS.md#registryauth-secret-entwurf) über dieselben `spec.keys` und `spec.extract` wie ein `Workload`-Secret auf. Er liest nur die für diese Ressource freigegebenen Schlüssel des deklarierten Providers. Die Registry-Projektion validiert genau zwei nicht leere Strings, `username` und `password`. Ungültiges JSON, fehlende Felder und überschrittene Größenlimits blockieren den Import.
+
+Die Übergabe läuft über einen eigenen Management-Unix-Socket in einem separaten Volume, das der Broker beschreibt und der Reconciler lesend mountet. Ein Import erhält Zugang erst nach der Bestätigung seiner Policy aus der aktiven Git-Revision. Die Policy bindet Image, Secret, Projekt, Registry und Repository an diesen Import. Der Broker prüft die Bindung und die private Betreiber-Allowlist vor dem Doppler-Abruf und erneut vor der Antwort. Workload-Sockets geben ausschließlich die ausgewählten `Workload`-Ausgaben aus dem kompilierten Instanz-Grant frei.
+
+Der Importer begrenzt die Nutzung auf den autorisierten Registry-Ursprung, Repository-Pfad und die vom Betreiber erlaubten Auth-Endpunkte. Für Skopeo erzeugt er mit einem JSON-Encoder eine temporäre `auth.json` mit genau diesem Zugang, Dateimodus `0600` und einem RAM-basierten Pfad. Der Importer darf eine optionale Docker-Konfiguration aus Doppler nach Validierung auf den passenden `auths`-Eintrag reduzieren. Aktive Optionen für Credential Helper oder Stores werden abgelehnt. Worker-Ausgabe und persistente Metadaten enthalten nur redigierte Statusinformationen. Der Worker erhält keine Provider- oder Management-Identität. [Registry-Auth-Dateiformat](https://github.com/containers/image/blob/main/docs/containers-auth.json.5.md)
+
+Der Broker löst die aktuelle Zugangsausgabe bei jedem erforderlichen externen Pull neu auf. Rotation allein löst weder einen erneuten Import noch einen Container-Neustart aus. Eine entzogene Berechtigung sperrt neue Abrufe, und eine geänderte aktive Policy entwertet ausstehende Antworten. Bei Abbruch oder Ende entfernt der Importer seine temporären Zugangsdaten. Das initiale Management-Image wird beim Bootstrap über einen bereits autorisierten Betreiberpfad importiert.
+
+
 ## 8. Sicherheits-PoC (Go/No-Go)
 
 - Zwei unprivilegierte OCI-Instanzen A/B mit verschiedenen und gleichen UID/GID mappings, jeweils non-root. Broker selbst OCI, nicht Debian-Systemcontainer. Test zuerst mit fake values, keine produktiven Tokens.
@@ -132,4 +159,5 @@ Kehrt eine aufbewahrte Instanz mit SecretBinding in einer frisch verifizierten G
 - Wenn subpath/shifted Kombination scheitert: separate socket volumes testen, danach erneut ADR; keine Freigabe mit unsicherem Netzwerk-Fallback. Live Secrets bei bereits gestarteten Apps und ihre Logs/Persistenz sind separat zu prüfen; der Broker garantiert nur eigenes Verhalten.
 
 ## Offline fallback (deferred)
-ADR-015 defines the proposed opt-in encrypted COSI-backed cache; online-only fail-closed is the baseline. Do not enable fallback before the key management, TTL and revocation tests pass.
+
+Der Broker bleibt im Online-Modus. Der PoC zeigte, dass ein gemeinsam wiederhergestellter Cache und Policy-Marker alte Einträge wieder zulassen können. Ein möglicher Startup-Fallback für Workload-Grants setzt eine unabhängig geschützte Policy- und Zeitreferenz, eine begrenzte TTL und eine explizite Freigabe voraus. Refresh-Neustarts und Registry-Pulls erfordern einen erfolgreichen Online-Abruf. [Issue #19](https://github.com/sphr2k/incus-ops/issues/19)

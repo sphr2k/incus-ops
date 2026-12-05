@@ -1,5 +1,7 @@
 # VictoriaMetrics and Grafana on Incus
 
+The [VictoriaMetrics GitOps design example](gitops/README.md) shows the proposed File and Secret references from #75.
+
 The [native resources](resources/observability.yaml) run VictoriaMetrics Single-Node v1.157.0 and Grafana 13.3.2 from pinned OCI image digests. Both use a separate retained filesystem volume. Grafana provisions its Prometheus data source and the *Incus and incus-ops* dashboard from files.
 
 Validate the resource set before using it as a Git source.

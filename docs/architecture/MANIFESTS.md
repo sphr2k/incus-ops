@@ -1,6 +1,6 @@
 # Native Manifest API v1alpha1
 
-Status: Der lokale v1alpha1-Decoder validiert die Ressourcenbeispiele in Abschnitt 3–5. Der Vertrag umfasst auch nachgelagerte Funktionen, insbesondere die Auflösung effektiver Projekte, Server-Preflight und Laufzeit-Reconciliation.
+Der lokale v1alpha1-Decoder prüft die Ressourcen der veröffentlichten Version. Die als Zielvertrag oder Entwurf gekennzeichneten Abschnitte beschreiben die Erweiterungen aus [#75](https://github.com/sphr2k/incus-ops/issues/75) und [#77](https://github.com/sphr2k/incus-ops/issues/77).
 
 ## 1. Designprinzipien
 
@@ -49,6 +49,20 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | StoragePool | `StoragePoolsPost`, `StoragePoolPut` | Bootstrap/admin, nicht GitOps MVP |
 
 Die Typnamen der Volume/Profile/Network-Kandidaten basieren auf dem bisherigen ADR und sind vor Code-Freeze gegen den ausgewählten Modulpfad zu prüfen. Native Instance-Typen sind im aktuellen main geprüft: Create enthält Name, Source, Type und Start zusätzlich zu Put; Put enthält auch Restore/DiskOnly. Daher Komposition/Wrapping statt ungefiltertem Embedding. Eigene generierte Allowlist oder explizit getypte Projektion, compile-time Mapping-Tests. Schema nicht automatisch bei Library-Update verbreitern. Ein fehlendes Feld ist nicht dasselbe wie `false` oder `[]`: Pointer/Presence-Mask oder AST-Presence-Tracking erforderlich. Beim Serialisieren nach API natives `ConfigMap` und `DevicesMap` beibehalten, bei YAML durchgehend Strings für Native-Map-Werte.
+
+### Zielvertrag für ein Projekt
+
+Genau ein `Project`-Manifest legt Identität, Features und Restrictions des verwalteten Incus-Projekts fest. Dieselbe verifizierte Git-Quelle enthält Project, serverweite Pools, das Management-Deployment und Workloads. Projektgebundene Ressourcen übernehmen den Projektnamen aus `Project`. Ein zweites Project, ein abweichendes `metadata.project` oder eine projektübergreifende Referenz blockiert den Snapshot.
+
+`Instance`, `File`, `Secret`, `SecretProvider` und das deklarative `Image` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
+
+Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und Volumes. Die erste Implementierung verwaltet `dir`-Pools ohne explizite Backing-Quelle. Vorhandene Pools erfordern für die Übernahme eine Freigabe. Ein fehlender oder unbestätigter benötigter Pool sperrt die abhängigen Schreibvorgänge. Treiber und Backing-Quelle bleiben nach der Übernahme fest. Beim Entfernen des Manifests bleibt der Pool erhalten.
+
+### Zielvertrag für Mounts und Dateien
+
+`Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.
+
+`File.spec.content` enthält genau einen begrenzten UTF-8-Inhalt. Unter `Instance.spec.files` wählt jeder absolute Pfad entweder ein gleichprojektiges `{fileRef: name}` oder einen einzelnen `{secretRef: {name, key}}`. Der Reconciler bereitet `File`-Revisionen in eigenem Storage vor und mountet die einzelne Datei schreibgeschützt. Ein laufender Prozess behält seinen Mount bis zu einem erlaubten Wechsel. Alte Revisionen dürfen erst entfernt werden, wenn keine Instanz oder laufende Operation sie mehr verwendet. [VictoriaMetrics-Beispiel](../../examples/monitoring/gitops/README.md)
 
 ## 3. Instance API
 
@@ -109,9 +123,28 @@ Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-
 
 ### Neue VM aus einem Bootstrap-Image (Entwurf)
 
-Das Beispiel zeigt das vorgesehene KYAML-Format für die Erstanlage einer VM aus einer XZ-komprimierten QCOW2. Die Unterstützung für `bootstrapImage` ist für eine separate Implementierung vorgesehen. Der Entwurf verlangt eine HTTPS-URL ohne Zugangsdaten aus einem freigegebenen Ursprung und den SHA-256 der komprimierten Datei in kleingeschriebener Hexschreibweise. Er ist auf `virtual-machine` mit expliziter Architektur und den Lifecycle-Werten `Persistent`, `Manual` und `Retain` beschränkt.
+Zur Erstanlage referenziert die VM eine [Image-Ressource](#gemeinsame-image-ressource-entwurf) mit einer XZ-komprimierten QCOW2. Der Entwurf verlangt eine HTTPS-URL aus einem freigegebenen Ursprung und den SHA-256 der komprimierten Datei. Architektur und Projekt müssen bei Image und Instanz übereinstimmen.
 
 ```kyaml
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Image",
+  metadata: {
+    name: "example-vm-image",
+    project: "home",
+  },
+  spec: {
+    architecture: "x86_64",
+    source: {
+      disk: {
+        url: "https://images.example.org/vms/example-x86_64.qcow2.xz",
+        format: "qcow2",
+        compression: "xz",
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      },
+    },
+  },
+}
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
@@ -125,10 +158,7 @@ Das Beispiel zeigt das vorgesehene KYAML-Format für die Erstanlage einer VM aus
     rootLifecycle: "Persistent",
     updatePolicy: "Manual",
     deletionPolicy: "Retain",
-    bootstrapImage: {
-      url: "https://images.example.org/vms/example-x86_64.qcow2.xz",
-      sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    },
+    imageRef: { name: "example-vm-image" },
     incus: {
       type: "virtual-machine",
       architecture: "x86_64",
@@ -144,7 +174,7 @@ Das Beispiel zeigt das vorgesehene KYAML-Format für die Erstanlage einer VM aus
 }
 ```
 
-Der Entwurf sieht `bootstrapImage` als Alternative zu `incus.source` vor. Aus dem geprüften Download entsteht per Import ein nativer Incus-Fingerprint für die Erstanlage. Ein geänderter Download-Digest meldet `ImageUpdatePending` und erhält die Rootdisk. Fehlt eine zuvor verwaltete persistente VM, meldet der Reconciler `RecoveryRequired`.
+Aus dem geprüften Download entsteht per Import ein nativer Incus-Fingerprint für die Erstanlage. Ein geänderter Download-Digest meldet `ImageUpdatePending` und erhält die Rootdisk. Fehlt eine zuvor verwaltete persistente VM, meldet der Reconciler `RecoveryRequired`.
 
 ### HAOS (Adoption statt Neuimport als Reconcile-Operation)
 
@@ -176,6 +206,80 @@ Der Entwurf sieht `bootstrapImage` als Alternative zu `incus.source` vor. Aus de
 ```
 
 Erfordert manuelles Erstellen/Import der HAOS-VM und explizite Adoption. `devices` bleiben unowned, solange nicht angegeben; USB und Bridge bewusst erst nach Funktionsprüfung deklarieren. HAOS Secure-Boot-Einstellung der Gast-VM nicht mit Secure Boot des IncusOS-Hosts verwechseln. VM nicht über init-Wrapper verwalten.
+
+### Gemeinsame Image-Ressource (Entwurf)
+
+`Instance.spec.imageRef` verweist über `name` auf genau ein `Image` im selben Manifestprojekt. Mehrere Instanzen können dieselbe Ressource referenzieren. Für die Erstanlage ist genau eine Quelle zulässig, entweder `imageRef` oder das bestehende `incus.source`. Bei Adoption kann die Quelle wie bisher fehlen. Der Reconciler setzt für `imageRef` den bestätigten nativen Incus-Fingerprint als Image-Quelle ein.
+
+`Image.spec.architecture` ist die native Zielarchitektur. `Image.spec.source` enthält genau eine Variante.
+
+| Variante | Vertrag |
+|---|---|
+| `oci` | `registry` ist ein HTTPS-Ursprung ohne Benutzerinfo, Pfad, Query oder Fragment. `repository` ist der OCI-Repository-Pfad ohne Tag oder Digest. `digest` ist `sha256:` gefolgt von 64 kleingeschriebenen Hexzeichen. Der optionale `pullSecretRef.name` verweist im selben Projekt auf ein [RegistryAuth-Secret](#registryauth-secret-entwurf). OCI-Images sind Quellen für `incus.type: container`. |
+| `disk` | `url` ist eine absolute, vom Betreiber zugelassene HTTPS-Download-URL ohne Zugangsdaten. Die erste Version unterstützt `format: qcow2` mit `compression: none` oder `xz`. `sha256` enthält 64 kleingeschriebene Hexzeichen und prüft die heruntergeladenen Bytes vor dem Entpacken. Eine Disk ist die Erstanlage-Quelle für `incus.type: virtual-machine` mit explizit passender Architektur, `rootLifecycle: Persistent`, `updatePolicy: Manual` und `deletionPolicy: Retain` oder den entsprechenden Defaults. |
+
+```kyaml
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Image",
+  "metadata": { "name": "app-image", "project": "demo" },
+  "spec": {
+    "architecture": "x86_64",
+    "source": {
+      "oci": {
+        "registry": "https://ghcr.io",
+        "repository": "example-org/app",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "pullSecretRef": { "name": "ghcr-read" }
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Instance",
+  "metadata": { "name": "app", "project": "demo" },
+  "spec": {
+    "powerState": "Running",
+    "imageRef": { "name": "app-image" },
+    "incus": { "type": "container", "architecture": "x86_64" }
+  }
+}
+---
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Image",
+  "metadata": { "name": "haos-image", "project": "demo" },
+  "spec": {
+    "architecture": "x86_64",
+    "source": {
+      "disk": {
+        "url": "https://images.example.org/vms/haos-x86_64.qcow2.xz",
+        "format": "qcow2",
+        "compression": "xz",
+        "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Instance",
+  "metadata": { "name": "haos", "project": "demo" },
+  "spec": {
+    "powerState": "Running",
+    "rootLifecycle": "Persistent",
+    "updatePolicy": "Manual",
+    "deletionPolicy": "Retain",
+    "imageRef": { "name": "haos-image" },
+    "incus": { "type": "virtual-machine", "architecture": "x86_64" }
+  }
+}
+```
+
+Der validierte Snapshot enthält die Abhängigkeiten `Instance → Image → Secret`. Fehlende oder typfalsche Ziele und Architekturmismatches verhindern die Aktivierung der Revision. Der Server-Preflight prüft das effektive native Image-Projekt. Private OCI-Imports erfordern einen projektlokalen nativen Image-Speicher mit `features.images=true`. Änderungen an einer Image-Quelle folgen den Lifecycle-Regeln jeder referenzierenden Instanz. Ein neuer QCOW2-Digest an einer bestehenden persistenten VM meldet `ImageUpdatePending` und erhält ihre Rootdisk. [Import und Wiederanlauf](RECONCILIATION.md#deklarativer-image-import-entwurf) · [Issue #77](https://github.com/sphr2k/incus-ops/issues/77)
 
 ## 4. Volume API
 
@@ -232,6 +336,60 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
 ```
 
 Ein Binding pro OCI-Instanz im MVP, n:1-Merging später. `provider` ist Alias aus Bootstrap-Config; kein URL, Config-Scope, Token oder Dynamic-Lease vom Workload bestimmbar. `env` Namen eindeutig, POSIX-konventionell, keine NUL/`=`; Secret-Keys validieren, keine frei formulierten Templates, keine Werte. Kollision mit explizitem `environment.API_KEY` ablehnen; Image-Default darf bewusst überschrieben werden. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH` für Injection standardmäßig sperren; Workload-Code bleibt vertrauenswürdig für eigene Secrets, aber Startup nicht durch zufällige Providerwerte verändern. Keine `optional`-Secrets im MVP; fehlend != leer, leerer Wert grundsätzlich erlaubt sofern Provider liefert. SecretBinding-Entfernung sperrt bisherigen Listener und verlangt geregelten Restart/Neuaufbau des Launch Contracts. Bereits gestartete Prozesse behalten ihre Werte bis zum Stop; Revocation kann sie nicht rückwirkend entfernen. Keine VM-/LXC-Injection im MVP.
+
+### Secret-API im Zielvertrag
+
+Ein projektgebundenes `Secret` stellt benannte Ausgaben bereit. `spec.provider` wählt einen im selben Snapshot deklarierten `SecretProvider`. Fehlt `spec.type`, gilt `Workload`. Ein Secret kann von mehreren berechtigten Instanzen im selben Projekt referenziert werden.
+
+```kyaml
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Secret",
+  "metadata": { "name": "demo-secrets", "project": "demo" },
+  "spec": {
+    "provider": "doppler",
+    "extract": { "database": { "key": "DEMO_DATABASE" } },
+    "keys": {
+      "api-key": "DEMO_API_KEY",
+      "database-auth": { "template": "{{ .database.username }}:{{ .database.token }}" }
+    }
+  }
+}
+```
+
+Jeder Eintrag in `spec.keys` ist ein Provider-Key als String oder ein Objekt mit genau einem der Felder `key` und `template`. Ein String ist die Kurzform für `{key: "<provider key>"}`. `extract` ordnet lokale Aliase expliziten Provider-Keys zu. Der Broker dekodiert referenzierte Extraktionen als JSON-Objekte und rendert `text/template` mit diesen Objekten als Eingabe. Eingabe- und Ausgabegrößen sind begrenzt. Ungültiges JSON, fehlende Felder und Renderfehler blockieren die betroffene Auflösung. Templates arbeiten ausschließlich auf den freigegebenen Objekten.
+
+Die `Instance` wählt aus einem `Workload`-Secret einzelne Ausgaben über `spec.secretEnv` für Umgebungseinträge oder über `spec.files` mit `secretRef: {name, key}` für Dateiziele. `key` benennt dabei die logische Ausgabe des Secrets. Der Broker führt intern einen Grant pro Instanz und gibt nur die ausgewählten Ausgaben frei. Für Env gelten weiterhin eindeutige POSIX-Namen und die bestehenden Prüfungen für Kollisionen und gefährliche Namen. Init ruft die aktuellen Werte bei jedem autorisierten Start ab.
+
+Der geplante periodische Abruf verwendet `Instance.spec.secretRefresh`. Ein positives Zeitintervall wie `interval: "5m"` aktiviert den Abruf. `restartOnChange` ist optional und standardmäßig `false`. Der Wert `true` erfordert ein Intervall und unterliegt den [Lifecycle-Regeln für Rotation](SECRETS.md#refresh-und-rotation).
+
+Für den Übergang werden vorhandene `SecretBinding`-Manifeste und Fixtures auf ein eigenständiges `Secret` und Referenzen in der `Instance` migriert. Im [Zielvertrag in #75](https://github.com/sphr2k/incus-ops/issues/75) entfällt das Manifest-Kind `SecretBinding`. Der pro Instanz kompilierte Broker-Grant bleibt ein interner Laufzeitdatensatz.
+
+### RegistryAuth-Secret (Entwurf)
+
+`Secret.spec.type: RegistryAuth` definiert einen projektgebundenen Pull-Zugang. Mehrere OCI-Images können dieses Secret nutzen. `scope.registry` verwendet dieselbe HTTPS-Ursprungsform wie `source.oci.registry`. Der Vergleich verwendet den kanonischen HTTPS-Ursprung, inklusive normalisiertem Hostnamen und effektiver Portnummer. `scope.repositories` enthält eine nicht leere Liste exakter OCI-Repository-Pfade. Die private Betreiberkonfiguration begrenzt zusätzlich die zulässigen Provider-Keys und Ziele je Projekt. Beide Berechtigungsprüfungen müssen vor der Auflösung erfolgreich sein.
+
+```kyaml
+{
+  "apiVersion": "incus-ops.io/v1alpha1",
+  "kind": "Secret",
+  "metadata": { "name": "ghcr-read", "project": "demo" },
+  "spec": {
+    "type": "RegistryAuth",
+    "provider": "doppler",
+    "scope": { "registry": "https://ghcr.io", "repositories": ["example-org/app"] },
+    "extract": { "login": { "key": "GHCR_PULL" } },
+    "keys": {
+      "username": { "template": "{{ .login.username }}" },
+      "password": { "template": "{{ .login.token }}" }
+    }
+  }
+}
+```
+
+`RegistryAuth` verwendet dieselben `spec.keys` und `spec.extract` wie `Workload`. Es verlangt genau `username` und `password` als nicht leere Ausgaben. Ausschließlich ein autorisierter Image-Import darf diese Ausgaben anfordern. Instanzreferenzen für Env und Dateien weisen diesen Typ ab. Das Token aus Doppler kann als Passwort eingesetzt werden. Der Importer serialisiert die geprüfte Ausgabe bei Bedarf als temporäre `auth.json`. [Auflösung, Übergabe und Rotation](SECRETS.md#registry-auth-für-image-import-entwurf)
+
+Als Kompatibilitätserweiterung kann `spec.dockerConfigKey` in einer späteren Stufe alternativ zur Projektion über `keys` und `extract` auf einen vollständigen JSON-Wert aus Doppler verweisen. Die Erweiterung liest für den bereits autorisierten Registry-Ursprung genau den passenden `auths`-Eintrag und projiziert ihn auf dieselben zwei Felder. Der erste Decoder für `RegistryAuth` akzeptiert das Feld erst mit implementierter Kompatibilitätsprüfung. [Registry-Auth-Dateiformat](https://github.com/containers/image/blob/main/docs/containers-auth.json.5.md)
 
 ## 6. Parsing, Normalisierung und Schema
 
