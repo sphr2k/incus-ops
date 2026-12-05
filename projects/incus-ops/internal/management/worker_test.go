@@ -13,6 +13,8 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -196,4 +198,43 @@ func (n *fakeNative) UpdateInstance(_ context.Context, name, _ string, put api.I
 
 func (*fakeNative) WaitOperation(context.Context, uuid.UUID) (*api.Operation, error) {
 	return &api.Operation{StatusCode: api.Success}, nil
+}
+
+type fakeControlStatus struct{ status *pb.BrokerStatus }
+
+func (f *fakeControlStatus) GetStatus(context.Context) (*pb.BrokerStatus, error) {
+	return f.status, nil
+}
+
+func TestRPCUpgradeRequiresFreshSessionAndExactRevision(t *testing.T) {
+	epoch, oldSession, newSession := uuid.New(), uuid.New(), uuid.New()
+	rev := policy.Revision{Epoch: epoch, Generation: 7, Hash: strings.Repeat("a", 64)}
+	now := time.Now()
+	p := Plan{Phase: broker, ControlRevision: &rev, ControlSession: &oldSession, BrokerStopped: now.Add(-time.Second)}
+	f := &fakeControlStatus{status: &pb.BrokerStatus{Session: oldSession.String(), Accepted: brokercontrol.Revision(rev), Active: brokercontrol.Revision(rev), Ready: true, ObservedAtUnixNano: now.UnixNano()}}
+	w := upgradeWorker{rpc: f, epoch: epoch}
+	if w.acknowledged(t.Context(), p) {
+		t.Fatal("old session passed")
+	}
+	f.status.Session = newSession.String()
+	if !w.acknowledged(t.Context(), p) {
+		t.Fatal("new session and exact revision rejected")
+	}
+	f.status.ObservedAtUnixNano = now.Add(-2 * time.Second).UnixNano()
+	if w.acknowledged(t.Context(), p) {
+		t.Fatal("pre-stop status passed")
+	}
+	f.status.ObservedAtUnixNano = now.UnixNano()
+	newer := rev
+	newer.Generation++
+	newer.Hash = strings.Repeat("b", 64)
+	f.status.Accepted = brokercontrol.Revision(newer)
+	f.status.Active = brokercontrol.Revision(newer)
+	if w.acknowledged(t.Context(), p) {
+		t.Fatal("unexpected advance before successor")
+	}
+	p.Phase = released
+	if !w.acknowledged(t.Context(), p) {
+		t.Fatal("released successor could not advance revision")
+	}
 }
