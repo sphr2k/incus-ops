@@ -86,6 +86,7 @@ resource "keycloak_authentication_bindings" "workspace" {
 
   depends_on = [
     keycloak_authentication_execution.cookie,
+    keycloak_custom_identity_provider_mapper.workspace_admin,
     keycloak_authentication_execution_config.redirect,
   ]
 }
@@ -113,16 +114,34 @@ resource "keycloak_openid_audience_protocol_mapper" "incus" {
   add_to_access_token      = true
 }
 
-resource "keycloak_generic_protocol_mapper" "workspace_admin" {
-  realm_id        = keycloak_realm.workspace.id
-  client_id       = keycloak_openid_client.incus.id
-  name            = "Workspace admin membership"
-  protocol        = "openid-connect"
-  protocol_mapper = "workspace-admin-group"
-  config = {
-    "access.token.claim" = "true"
-    "workspace.group"    = var.workspace_admin_group
+resource "keycloak_group" "workspace" {
+  realm_id = keycloak_realm.workspace.id
+  name     = "google-workspace"
+}
+
+resource "keycloak_custom_identity_provider_mapper" "workspace_admin" {
+  realm                    = keycloak_realm.workspace.id
+  name                     = "Google Workspace Incus administrators"
+  identity_provider_alias  = keycloak_oidc_google_identity_provider.workspace.alias
+  identity_provider_mapper = "google-groups-idp-mapper"
+
+  extra_config = {
+    syncMode         = "FORCE"
+    parentGroup      = keycloak_group.workspace.path
+    groupNameSource  = "email"
+    groupEmailFilter = replace(var.workspace_admin_group, ".", "\\.")
   }
+}
+
+resource "keycloak_openid_group_membership_protocol_mapper" "incus" {
+  realm_id            = keycloak_realm.workspace.id
+  client_id           = keycloak_openid_client.incus.id
+  name                = "Incus Workspace groups"
+  claim_name          = "incus_workspace_groups"
+  full_path           = true
+  add_to_access_token = true
+  add_to_id_token     = false
+  add_to_userinfo     = false
 }
 
 resource "keycloak_openid_client" "grafana" {
@@ -151,7 +170,8 @@ output "incus_config" {
     "authorization.client.oidc" = "scriptlet"
     "authorization.scriptlet"   = <<-SCRIPT
       def authorize(details, object, entitlement):
-          return details.Claims.get("incus_workspace_admin") == True
+          groups = details.Claims.get("incus_workspace_groups")
+          return type(groups) == "list" and ${jsonencode("/${keycloak_group.workspace.name}/${var.workspace_admin_group}")} in groups
     SCRIPT
   }
 }

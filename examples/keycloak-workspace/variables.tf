@@ -66,10 +66,10 @@ variable "grafana_url" {
 
 variable "workspace_admin_group" {
   type        = string
-  description = "Google Workspace group immutable ID or primary email."
+  description = "Lowercase primary email of the Google Workspace administrator group."
 
   validation {
-    condition     = length(trimspace(var.workspace_admin_group)) > 0
-    error_message = "Set the Workspace group ID or primary email."
+    condition     = can(regex("^[a-z0-9._-]+@", var.workspace_admin_group)) && endswith(var.workspace_admin_group, "@${var.workspace_domain}") && length(split("@", var.workspace_admin_group)) == 2
+    error_message = "Set the lowercase primary email of a group in the configured Workspace domain."
   }
 }
