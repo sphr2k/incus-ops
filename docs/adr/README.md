@@ -22,3 +22,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-018 — oidc](018-oidc.md)
 - [ADR-019 — mcp-portal](019-mcp-portal.md)
 - [ADR-020 — broker-control-rpc](020-broker-control-rpc.md)
+- [ADR-021 — Keycloak Workspace SSO](021-keycloak-workspace.md)
