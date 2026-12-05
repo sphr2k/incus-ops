@@ -188,23 +188,30 @@ func TestPollVerifiedSnapshots(t *testing.T) {
 		t.Fatalf("auth failure: %+v, %v", stale, err)
 	}
 
-	blockYAML := `apiVersion: incus-ops.io/v1alpha1
+	const blockYAML = `apiVersion: incus-ops.io/v1alpha1
 kind: StorageVolume
 metadata: {name: other}
-spec: {pool: local}
+spec:
+  pool: local
 `
-	badRevision := fixture.commit("manifests/broken.yaml", blockYAML)
+	invalid := blockYAML + "  pool: another\n"
+	badRevision := fixture.commit("manifests/broken.yaml", invalid)
 	fixture.writeToken(fixture.token)
 	rejected, err := source.Poll(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "KYAML") || rejected.Fresh || rejected.FetchedRevision != badRevision ||
+	if err == nil || !strings.Contains(err.Error(), "duplicate mapping key") || rejected.Fresh || rejected.FetchedRevision != badRevision ||
 		rejected.Snapshot.Revision != firstRevision {
-		t.Fatalf("block YAML revision: %+v, %v", rejected, err)
+		t.Fatalf("invalid block YAML revision: %+v, %v", rejected, err)
 	}
 
-	next := fixture.commit("manifests/broken.yaml", strings.Replace(volume, `name: "data"`, `name: "other"`, 1))
+	next := fixture.commit("manifests/broken.yaml", blockYAML)
 	recovered, err := source.Poll(t.Context())
 	if err != nil || !recovered.Fresh || !recovered.Changed || recovered.Snapshot.Revision != next {
 		t.Fatalf("recovered poll: %+v, %v", recovered, err)
+	}
+
+	recoveredSet, err := recovered.Snapshot.Manifests()
+	if err != nil || len(recoveredSet.StorageVolumes) != 2 || recoveredSet.StorageVolumes[0].Metadata.Name != "other" {
+		t.Fatalf("recovered YAML manifest set: %+v, %v", recoveredSet, err)
 	}
 
 	fixture.git("reset", "--hard", firstRevision)

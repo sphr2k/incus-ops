@@ -79,7 +79,7 @@ func TestDocumentedExamples(t *testing.T) {
 	if err := yaml.NewDecoder(strings.NewReader(draft[1])).Decode(&node); err != nil {
 		t.Fatal("invalid draft VM bootstrap syntax")
 	}
-	if err := validateNode(node.Content[0], 0); err != nil {
+	if err := validateNode(node.Content[0], 0, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -109,6 +109,53 @@ func TestRoundTripAndPresence(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(set, roundTrip) {
 			t.Fatalf("JSON round trip changed manifest: %+v, %v", roundTrip, err)
 		}
+	}
+}
+
+func TestNormalizeBlockYAML(t *testing.T) {
+	const input = `# A comment with no deployment effect.
+'apiVersion': incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: demo}
+spec:
+  allowRestart: false
+  incus:
+    type: 'container'
+    description: |-
+      first line
+      second line
+    profiles:
+      - first
+      - second
+    config: {}
+    devices:
+      no: {type: disk, pool: local, source: external, path: /data}
+`
+	want, err := Decode("project", strings.NewReader(instanceFixture(
+		`description: "first line\nsecond line", profiles: ["first", "second"], config: {}, devices: {"no": {type: "disk", pool: "local", source: "external", path: "/data"}}`,
+		"allowRestart: false",
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode("project", strings.NewReader(input))
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("block YAML changed the typed manifest: %+v, %v", got, err)
+	}
+
+	var source, rendered yaml.Node
+	if err := yaml.Unmarshal([]byte(input), &source); err != nil {
+		t.Fatal(err)
+	}
+	kyaml, err := renderKYAML(source.Content[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(kyaml, &rendered); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateNode(rendered.Content[0], 0, true); err != nil {
+		t.Fatalf("rendered document is not strict KYAML: %v", err)
 	}
 }
 
@@ -145,17 +192,10 @@ func TestRejectInvalidManifest(t *testing.T) {
 		{"volume reference missing pool", instanceFixture("", `dependsOn: [{kind: "StorageVolume", name: "data"}]`), "valid pool"},
 		{"self cycle", instanceFixture("", `dependsOn: [{kind: "Instance", name: "demo"}]`), "dependency cycle"},
 		{"duplicate identity", base + base, "duplicate Instance identity"},
-		{"invalid subsequent document", base + "---\nkind: [" + sentinel + "\n", "invalid KYAML syntax"},
+		{"invalid subsequent document", base + "---\nkind: [" + sentinel + "\n", "invalid YAML syntax"},
 		{"oversize", strings.Repeat("x", MaxInputBytes+1), "exceeds"},
-		{"plain string", instanceFixture(`description: `+sentinel, ""), "double-quoted string values"},
-		{"single-quoted string", instanceFixture(`description: 'example'`, ""), "double-quoted string values"},
-		{"single-quoted key", strings.Replace(base, "apiVersion:", "'apiVersion':", 1), "double quotes around this mapping key"},
-		{"YAML 1.1 ambiguous key", instanceFixture(`devices: {no: {type: "none"}}`, ""), "double quotes around this mapping key"},
-		{"block YAML", `apiVersion: "incus-ops.io/v1alpha1"
-kind: "Instance"
-metadata: {name: "demo"}
-spec: {incus: {type: "container"}}
-`, "mappings enclosed in braces"},
+		{"ambiguous unquoted timestamp", instanceFixture(`description: 2026-12-01`, ""), "unsupported scalar"},
+		{"alias", instanceFixture(`config: *other`, ""), "invalid YAML syntax"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

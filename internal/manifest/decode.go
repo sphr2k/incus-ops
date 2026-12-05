@@ -34,8 +34,8 @@ type Set struct {
 	SecretBindings []SecretBinding
 }
 
-// Decode reads KYAML documents without publishing a partial result. The
-// combined size of all readers is bounded.
+// Decode normalizes YAML manifests to KYAML and validates the whole batch.
+// The combined size of all input readers is bounded.
 func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 	return decodeWithinLimit(defaultProject, MaxInputBytes, inputs...)
 }
@@ -62,7 +62,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, inputs ...io.Reader)
 				break
 			}
 			if err != nil {
-				return Set{}, fmt.Errorf("input %d document %d: invalid KYAML syntax", file+1, document)
+				return Set{}, fmt.Errorf("input %d document %d: invalid YAML syntax", file+1, document)
 			}
 			documents++
 			if documents > maxDocuments {
@@ -89,8 +89,17 @@ func (set *Set) add(node *yaml.Node, project string) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("expected a manifest object")
 	}
-	if err := validateNode(node, 0); err != nil {
+	normalized, err := renderKYAML(node)
+	if err != nil {
 		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(normalized, &document); err != nil || len(document.Content) != 1 {
+		return errors.New("invalid rendered KYAML")
+	}
+	node = document.Content[0]
+	if err := validateNode(node, 0, true); err != nil {
+		return fmt.Errorf("invalid rendered KYAML: %w", err)
 	}
 	var value any
 	if err := node.Decode(&value); err != nil {
@@ -163,7 +172,35 @@ func decodeStrict(data []byte, target any) error {
 	return nil
 }
 
-func validateNode(node *yaml.Node, depth int) error {
+func renderKYAML(node *yaml.Node) ([]byte, error) {
+	// Reject unsafe YAML before it can be reinterpreted by the renderer.
+	if err := validateNode(node, 0, false); err != nil {
+		return nil, err
+	}
+	formatKYAML(node)
+	data, err := yaml.Marshal(node)
+	if err != nil {
+		return nil, errors.New("unable to render manifest as KYAML")
+	}
+	return data, nil
+}
+
+func formatKYAML(node *yaml.Node) {
+	node.HeadComment, node.LineComment, node.FootComment = "", "", ""
+	switch node.Kind {
+	case yaml.MappingNode, yaml.SequenceNode:
+		node.Style = yaml.FlowStyle
+	case yaml.ScalarNode:
+		if node.ShortTag() == "!!str" {
+			node.Style = yaml.DoubleQuotedStyle
+		}
+	}
+	for _, child := range node.Content {
+		formatKYAML(child)
+	}
+}
+
+func validateNode(node *yaml.Node, depth int, strictKYAML bool) error {
 	if depth > maxDepth {
 		return errors.New("manifest nesting is too deep")
 	}
@@ -172,7 +209,7 @@ func validateNode(node *yaml.Node, depth int) error {
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		if node.Style&yaml.FlowStyle == 0 {
+		if strictKYAML && node.Style&yaml.FlowStyle == 0 {
 			return fmt.Errorf("line %d: KYAML requires mappings enclosed in braces", node.Line)
 		}
 		keys := make(map[string]struct{}, len(node.Content)/2)
@@ -181,30 +218,30 @@ func validateNode(node *yaml.Node, depth int) error {
 			if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || key.Value == "<<" || key.Anchor != "" || key.Style&yaml.TaggedStyle != 0 {
 				return fmt.Errorf("line %d: expected an untagged string key without anchors or merges", key.Line)
 			}
-			if key.Style != yaml.DoubleQuotedStyle && (key.Style != 0 || !plainKYAMLKey(key.Value)) {
+			if strictKYAML && key.Style != yaml.DoubleQuotedStyle && (key.Style != 0 || !plainKYAMLKey(key.Value)) {
 				return fmt.Errorf("line %d: KYAML requires double quotes around this mapping key", key.Line)
 			}
 			if _, duplicate := keys[key.Value]; duplicate {
 				return fmt.Errorf("line %d: duplicate mapping key", key.Line)
 			}
 			keys[key.Value] = struct{}{}
-			if err := validateNode(node.Content[index+1], depth+1); err != nil {
+			if err := validateNode(node.Content[index+1], depth+1, strictKYAML); err != nil {
 				return err
 			}
 		}
 	case yaml.SequenceNode:
-		if node.Style&yaml.FlowStyle == 0 {
+		if strictKYAML && node.Style&yaml.FlowStyle == 0 {
 			return fmt.Errorf("line %d: KYAML requires sequences enclosed in brackets", node.Line)
 		}
 		for _, child := range node.Content {
-			if err := validateNode(child, depth+1); err != nil {
+			if err := validateNode(child, depth+1, strictKYAML); err != nil {
 				return err
 			}
 		}
 	case yaml.ScalarNode:
 		switch node.ShortTag() {
 		case "!!str":
-			if node.Style != yaml.DoubleQuotedStyle {
+			if strictKYAML && node.Style != yaml.DoubleQuotedStyle {
 				return fmt.Errorf("line %d: KYAML requires double-quoted string values", node.Line)
 			}
 		case "!!bool":
