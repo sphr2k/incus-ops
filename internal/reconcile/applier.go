@@ -255,6 +255,10 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	}
 	fields := ownership.ProjectionFields(appliedFields(entry), pending.OwnedFields)
 	actual, err := live.project(fields, pending.Action)
+	if err == nil && actual != pending.Postcondition && pending.Action == journal.Power && live.instance != nil {
+		// The full projection still verifies intents written by earlier versions.
+		actual, err = powerProjection(live.instance, fields, live.instance.StatusCode)
+	}
 	if err != nil || actual != pending.Postcondition {
 		return ErrRecovery
 	}

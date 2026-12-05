@@ -254,7 +254,7 @@ func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.
 		return ErrUnsupported
 	}
 	fields := entry.Applied.OwnedFields
-	postcondition, err := instanceProjection(live.instance.Writable(), fields, target)
+	postcondition, err := powerProjection(live.instance, fields, target)
 	if err != nil {
 		return err
 	}
@@ -279,10 +279,8 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 		switch key {
 		case "boot.autostart", "security.protection.delete":
 			return true
-		case "limits.cpu", "limits.memory":
-			return live.Type == string(api.InstanceTypeContainer)
 		default:
-			return false
+			return live.Type == string(api.InstanceTypeContainer) && hotContainerLimit(key)
 		}
 	}
 	for key, before := range live.Config {
@@ -428,6 +426,21 @@ func (s resourceState) project(fields []ownership.Field, action journal.Action) 
 		return "", err
 	}
 	return journal.Hash(raw), nil
+}
+
+// A power request does not write container resource limits. They can drift
+// before verification and are repaired by a separate conditional update.
+func powerProjection(instance *api.Instance, fields []ownership.Field, status api.StatusCode) (journal.Digest, error) {
+	if instance.Type == string(api.InstanceTypeContainer) {
+		fields = slices.DeleteFunc(slices.Clone(fields), func(field ownership.Field) bool {
+			return field.Kind == ownership.Config && hotContainerLimit(field.Name)
+		})
+	}
+	return instanceProjection(instance.Writable(), fields, status)
+}
+
+func hotContainerLimit(key string) bool {
+	return key == "limits.cpu" || key == "limits.memory"
 }
 
 func instanceProjection(instance api.InstancePut, fields []ownership.Field, power api.StatusCode) (journal.Digest, error) {
