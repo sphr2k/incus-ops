@@ -116,7 +116,7 @@ func (spec *ProjectSpec) normalize() error {
 			if valid {
 				continue
 			}
-		case "restricted.snapshots":
+		case "restricted.snapshots", "restricted.backups":
 			if value == "allow" || value == "block" {
 				continue
 			}

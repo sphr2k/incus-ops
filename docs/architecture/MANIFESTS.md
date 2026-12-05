@@ -57,7 +57,7 @@ Die Typnamen der Volume/Profile/Network-Kandidaten basieren auf dem bisherigen A
 
 Genau ein `Project`-Manifest legt Identität, Features und Restrictions des verwalteten Incus-Projekts fest. Dieselbe verifizierte Git-Quelle enthält Project, serverweite Pools, das Management-Deployment und Workloads. Projektgebundene Ressourcen übernehmen den Projektnamen aus `Project`. Ein zweites Project, ein abweichendes `metadata.project` oder eine projektübergreifende Referenz blockiert den Snapshot.
 
-`Project.spec.incus.config` akzeptiert `restricted.snapshots` mit `"allow"` oder `"block"`. Die Einstellung gilt für Instanz- und Volume-Snapshots. `restricted` bleibt aktiviert.
+`Project.spec.incus.config` akzeptiert `restricted.snapshots` mit `"allow"` oder `"block"`. Die Einstellung gilt für Instanz- und Volume-Snapshots. `restricted.backups` akzeptiert dieselben Werte für das Erstellen nativer Instanz- und Volume-Backups. Ohne diese Einstellung gilt der Incus-Standard `"block"`. `restricted` bleibt aktiviert.
 
 `Instance`, `File`, `Secret` und `SecretProvider` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
