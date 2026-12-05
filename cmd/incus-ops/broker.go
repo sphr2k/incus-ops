@@ -23,6 +23,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
+	flags.StringVar(&config.ControlDir, "control-dir", "", "optional dedicated broker management status socket volume")
 	flags.StringVar(&config.PolicyDir, "policy-dir", "", "read-only policy volume")
 	flags.StringVar(&config.AckDir, "ack-dir", "", "writable acknowledgment volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
@@ -49,6 +50,10 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its four volumes and credential file")
 			return 2
 		}
+	}
+	if config.ControlDir != "" && !filepath.IsAbs(config.ControlDir) {
+		_, _ = fmt.Fprintln(stderr, "broker control directory must be absolute")
+		return 2
 	}
 	if (token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
 		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) {

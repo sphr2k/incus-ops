@@ -202,7 +202,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			if err != nil {
 				return err
 			}
-			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming, control: r.policy.outgoing,
+			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming, control: r.policy.outgoing, rpc: r.policy.rpc,
 				epoch: cfg.BrokerPolicy.Epoch, options: options}
 		}
 		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}

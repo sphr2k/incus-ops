@@ -171,3 +171,17 @@ Der Broker löst die aktuelle Zugangsausgabe bei jedem erforderlichen externen P
 ## Offline fallback (deferred)
 
 Jeder RAM-Snapshot setzt einen erfolgreichen Abruf in der laufenden Broker-Instanz voraus. Der PoC zum persistenten Offline-Fallback zeigte, dass ein gemeinsam wiederhergestellter Cache und Policy-Marker alte Einträge wieder zulassen können. Ein möglicher Startup-Fallback für Workload-Grants setzt eine unabhängig geschützte Policy- und Zeitreferenz, eine begrenzte TTL und eine explizite Freigabe voraus. Refresh-Neustarts und Registry-Pulls erfordern einen erfolgreichen Online-Abruf. [Issue #19](https://github.com/sphr2k/incus-ops/issues/19)
+
+### Transitional local status RPC (ADR-020)
+
+The opt-in management status listener uses ConnectRPC over a dedicated Unix
+socket. In this transitional mode, both roles retain their existing policy and
+ACK volumes; pass `-control-dir` to both with a broker-owned, separate directory
+(broker RW, reconciler RO, never available to a workload).
+The broker exposes only GetStatus and WatchStatus, not generic state CRUD.
+The reconciler uses fresh RPC readiness for launch/revocation guards and
+invalidates COSI policy observations on watch updates or disconnection;
+it never falls back to the file ACK when RPC observation is configured.
+The legacy policy publication and refresh/startup protocol remain unchanged.
+Do not enable on an Incus deployment before verifying volume and UID/GID
+isolation. Full write-side transport and migration remain tracked in #97.
