@@ -1,0 +1,86 @@
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "StorageVolume",
+  metadata: {name: "victoriametrics-data"},
+  spec: {
+    pool: "local",
+    deletionPolicy: "Retain",
+    incus: {content_type: "filesystem"},
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "StorageVolume",
+  metadata: {name: "grafana-data"},
+  spec: {
+    pool: "local",
+    deletionPolicy: "Retain",
+    incus: {content_type: "filesystem"},
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {name: "victoriametrics"},
+  spec: {
+    powerState: "Running",
+    rootLifecycle: "Disposable",
+    updatePolicy: "Manual",
+    deletionPolicy: "Retain",
+    incus: {
+      type: "container",
+      profiles: ["monitoring-private"],
+      config: {
+        boot.autostart: "false",
+        oci.entrypoint: "/victoria-metrics-prod -promscrape.config=/vm-config/scrape.yaml -storageDataPath=/vm-data -retentionPeriod=90d",
+      },
+      devices: {
+        root: {type: "disk", pool: "local", path: "/"},
+        data: {type: "disk", pool: "local", source: "victoriametrics-data", path: "/vm-data"},
+        config: {type: "disk", pool: "local", source: "victoriametrics-config", path: "/vm-config", readonly: "true"},
+        tls: {type: "disk", pool: "local", source: "victoriametrics-tls", path: "/vm-tls", readonly: "true"},
+      },
+      source: {
+        type: "image",
+        protocol: "oci",
+        server: "https://registry-1.docker.io",
+        alias: "victoriametrics/victoria-metrics@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20",
+      },
+    },
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {name: "grafana"},
+  spec: {
+    powerState: "Running",
+    rootLifecycle: "Disposable",
+    updatePolicy: "Manual",
+    deletionPolicy: "Retain",
+    incus: {
+      type: "container",
+      profiles: ["monitoring-private"],
+      config: {
+        boot.autostart: "false",
+        oci.entrypoint: "/usr/share/grafana/bin/grafana server --homepath=/usr/share/grafana --config=/grafana-config/grafana.ini",
+      },
+      devices: {
+        root: {type: "disk", pool: "local", path: "/"},
+        data: {type: "disk", pool: "local", source: "grafana-data", path: "/grafana-state"},
+        config: {type: "disk", pool: "local", source: "grafana-config", path: "/grafana-config", readonly: "true"},
+        auth: {type: "disk", pool: "local", source: "grafana-auth", path: "/grafana-auth", readonly: "true"},
+      },
+      source: {
+        type: "image",
+        protocol: "oci",
+        server: "https://registry-1.docker.io",
+        alias: "grafana/grafana@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101",
+      },
+    },
+  },
+}
