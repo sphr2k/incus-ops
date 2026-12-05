@@ -42,12 +42,14 @@ type Bundle struct {
 }
 
 type Binding struct {
-	ID         string            `json:"id"`
-	ResourceID uuid.UUID         `json:"resourceId"`
-	Project    string            `json:"project"`
-	Instance   string            `json:"instance"`
-	Provider   string            `json:"provider"`
-	Env        map[string]string `json:"env"`
+	ID         string                `json:"id"`
+	ResourceID uuid.UUID             `json:"resourceId"`
+	Project    string                `json:"project"`
+	Instance   string                `json:"instance"`
+	Provider   string                `json:"provider"`
+	Env        map[string]string     `json:"env"`
+	Files      map[string]string     `json:"files,omitempty"`
+	Outputs    map[string]Projection `json:"outputs,omitempty"`
 }
 
 type Revision struct {
@@ -102,12 +104,32 @@ func (bundle Bundle) validate() error {
 	for _, binding := range bundle.Bindings {
 		workload := [2]string{binding.Project, binding.Instance}
 		if !ValidBindingID(binding.ID) || binding.ResourceID == uuid.Nil || !name.MatchString(binding.Project) ||
-			!name.MatchString(binding.Instance) || binding.Provider != Doppler || len(binding.Env) == 0 ||
+			!name.MatchString(binding.Instance) || binding.Provider != Doppler || len(binding.Env)+len(binding.Files) == 0 ||
 			ids[binding.ID] || resources[binding.ResourceID] || workloads[workload] {
 			return ErrMalformed
 		}
 		for variable, key := range binding.Env {
 			if !ValidEnvName(variable) || !ValidSecretKey(key) {
+				return ErrMalformed
+			}
+		}
+		for target, key := range binding.Files {
+			if !ValidSecretFile(target) || !ValidSecretKey(key) {
+				return ErrMalformed
+			}
+		}
+		used := make(map[string]bool, len(binding.Env)+len(binding.Files))
+		for _, key := range binding.Env {
+			used[key] = true
+		}
+		for _, key := range binding.Files {
+			used[key] = true
+		}
+		for key, projection := range binding.Outputs {
+			if !used[key] || key != projection.Selector() {
+				return ErrMalformed
+			}
+			if _, _, err := projection.Plan(); err != nil {
 				return ErrMalformed
 			}
 		}

@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
@@ -10,6 +12,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/google/uuid"
 	"github.com/siderolabs/gen/optional"
 	"go.uber.org/zap"
 
@@ -56,6 +59,11 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
+	fileOperations    sync.RWMutex
+	filePools         []string
+	native            *incusapi.Writer
+	poolApprovals     []string
+	controller        uuid.UUID
 	st                state.State
 	store             *journal.Journal
 	applier           *reconcile.Applier
@@ -113,6 +121,15 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 		// scheduled on snapshot change and retried below on authority loss.
 		return mapped, nil
 	}
+	if q.apply && q.native != nil {
+		mapped = append(mapped, metadata(intentType, fileProjectionGC))
+	}
+	if active.graph.project != nil {
+		mapped = append(mapped, metadata(intentType, managedProjectID))
+	}
+	for name := range active.graph.pools {
+		mapped = append(mapped, metadata(intentType, poolID(name)))
+	}
 	for id := range active.graph.nodes {
 		mapped = append(mapped, metadata(intentType, id))
 	}
@@ -142,9 +159,25 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		return err
 	}
 	id := input.ID()
+	if id == fileProjectionGC {
+		q.fileOperations.Lock()
+		defer q.fileOperations.Unlock()
+		return q.collectFiles(ctx, active)
+	}
+	q.fileOperations.RLock()
+	defer q.fileOperations.RUnlock()
 	n, desired := active.graph.nodes[id]
 	result := actionStatus{Revision: active.Revision}
-	if !active.Fresh {
+	if id == managedProjectID {
+		attempted = true
+		err = q.reconcileProject(ctx, active)
+		result.Ready = err == nil
+	} else if strings.HasPrefix(id, poolPrefix) {
+		attempted = true
+		approval, poolErr := q.reconcilePool(ctx, id, active)
+		result.AdoptionApproval, err = journal.Digest(approval), poolErr
+		result.Ready = err == nil
+	} else if !active.Fresh {
 		result.Reason = "source_unverified"
 	} else if !desired {
 		attempted = true
@@ -157,23 +190,39 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			result.Observed = seen.Metadata().Version().Value()
 		}
 		switch {
+		case q.checkProject(ctx, active) != nil:
+			err = incusapi.ErrManagedProject
+		case active.graph.management != nil:
+			err = errManagementUnavailable
+		case n.imageImportRequired:
+			err = errImageImporterUnavailable
 		case q.adopter != nil:
 			target := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
 			result.AdoptionApproval, err = q.adopter.Adopt(ctx, target, active.Revision, q.adoptionApprovals)
-		case n.binding != nil && q.stager != nil:
-			err = q.reconcileBound(ctx, n, active.Revision)
+		case n.binding != nil:
+			if q.stager == nil {
+				err = errBinding
+			} else {
+				err = q.reconcileBound(ctx, n, active.Revision)
+			}
 		case n.instance != nil:
 			var revoked bool
 			revoked, err = q.revokeBound(ctx, n.key, active.Revision)
 			if err == nil && revoked {
 				err = errRevoked
 			} else if err == nil {
-				err = q.applier.Instance(ctx, *n.instance, active.Revision)
+				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
+				if err == nil {
+					err = q.applier.Instance(ctx, *n.instance, active.Revision)
+				}
 			}
 		case n.volume != nil:
 			err = q.applier.Volume(ctx, *n.volume, active.Revision)
 		}
 		result.Ready = err == nil
+		if err == nil && n.instance != nil && n.instance.Spec.SecretRefresh != nil {
+			result.Reason = "secret_refresh_unavailable"
+		}
 	}
 	if err != nil {
 		result.Reason = statusReason(err)
@@ -198,7 +247,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -257,6 +306,12 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return reconcile.ErrGuard
 	}
+	if err := q.checkProject(ctx, active); err != nil {
+		return err
+	}
+	if active.graph.management != nil {
+		return errManagementUnavailable
+	}
 	if !q.covered(ctx, observation(key).Scope) {
 		return reconcile.ErrGuard
 	}
@@ -282,6 +337,9 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		if bound {
 			return errBinding
 		}
+	}
+	if err := q.checkPools(ctx, active, n); err != nil {
+		return err
 	}
 	if n.bound && intended != stageInstance {
 		return errBinding
@@ -334,6 +392,22 @@ func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
 
 func statusReason(err error) string {
 	switch {
+	case errors.Is(err, errManagementUnavailable):
+		return "management_handoff_unavailable"
+	case errors.Is(err, errImageImporterUnavailable):
+		return "image_import_unavailable"
+	case errors.Is(err, incusapi.ErrManagedProject):
+		return "managed_project_unavailable"
+	case errors.Is(err, incusapi.ErrPoolApproval):
+		return "pool_adoption_approval_required"
+	case errors.Is(err, incusapi.ErrManagedPool):
+		return "managed_pool_unavailable"
+	case errors.Is(err, reconcile.ErrFileUpdatePending):
+		return "file_update_pending"
+	case errors.Is(err, reconcile.ErrFileMountConflict):
+		return "file_mount_conflict"
+	case errors.Is(err, incusapi.ErrFileProjection):
+		return "file_projection_unavailable"
 	case errors.Is(err, reconcile.ErrAdoptionApproval):
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):

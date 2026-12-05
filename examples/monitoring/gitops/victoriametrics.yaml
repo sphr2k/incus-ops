@@ -1,0 +1,86 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: Image
+metadata:
+  name: victoriametrics
+spec:
+  architecture: x86_64
+  source:
+    oci:
+      registry: https://registry-1.docker.io
+      repository: victoriametrics/victoria-metrics
+      digest: sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: File
+metadata:
+  name: victoriametrics-scrape
+spec:
+  content: |
+    global:
+      scrape_interval: 60s
+
+    scrape_configs:
+      - job_name: incus
+        scheme: https
+        metrics_path: /1.0/metrics
+        static_configs:
+          - targets: ["incus-api.monitoring.test:8444"]
+        tls_config:
+          ca_file: /run/incus-ops/secrets/incus-ca.crt
+          cert_file: /run/incus-ops/secrets/metrics.crt
+          key_file: /run/incus-ops/secrets/metrics.key
+      - job_name: incus-ops-reconcile
+        static_configs:
+          - targets: ["incus-ops-reconcile.monitoring.test:9090"]
+      - job_name: incus-ops-broker
+        static_configs:
+          - targets: ["incus-ops-broker.monitoring.test:9090"]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata:
+  name: victoriametrics-tls
+spec:
+  provider: doppler
+  keys:
+    incus-ca.crt: INCUS_METRICS_CA
+    metrics.crt: INCUS_METRICS_CLIENT_CERT
+    metrics.key: INCUS_METRICS_CLIENT_KEY
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata:
+  name: victoriametrics
+spec:
+  powerState: Running
+  rootLifecycle: Disposable
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  imageRef: {name: victoriametrics}
+  storagePool: metrics
+  mounts:
+    data:
+      volume: victoriametrics-data
+      path: /vm-data
+  files:
+    /vm-config/scrape.yaml:
+      fileRef: victoriametrics-scrape
+    /run/incus-ops/secrets/incus-ca.crt:
+      secretRef:
+        name: victoriametrics-tls
+        key: incus-ca.crt
+    /run/incus-ops/secrets/metrics.crt:
+      secretRef:
+        name: victoriametrics-tls
+        key: metrics.crt
+    /run/incus-ops/secrets/metrics.key:
+      secretRef:
+        name: victoriametrics-tls
+        key: metrics.key
+  incus:
+    type: container
+    profiles:
+      - monitoring-private
+    config:
+      boot.autostart: 'false'
+      oci.entrypoint: /victoria-metrics-prod -promscrape.config=/vm-config/scrape.yaml -storageDataPath=/vm-data -retentionPeriod=90d

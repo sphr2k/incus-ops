@@ -55,10 +55,24 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return err
 	}
 
+	devices, err := launchDevices(volumes, launch, live.instance, len(grant.Files) > 0)
+	if err != nil {
+		return err
+	}
+	if err := a.checkFileTargets(ctx, live.instance, desired.Spec.Incus, appliedFields(entry)); err != nil {
+		return err
+	}
+	if !sameRootPool(*live.instance, desired.Spec.Incus) {
+		return ErrUnsupported
+	}
+	filesChanged := fileDevicesChanged(live.instance, desired.Spec.Incus, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
-	if isRunning && !volumes.matches(live.instance, launch) {
-		if !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
+	if isRunning && (!matchesLaunch(live.instance, devices) || filesChanged) {
+		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
 			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
+			if filesChanged {
+				return ErrFileUpdatePending
+			}
 			return ErrUnsupported
 		}
 		if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
@@ -77,7 +91,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 	}
 
-	rendered := renderLaunch(desired, volumes.devices(launch))
+	rendered := renderLaunch(desired, devices)
 	if err := a.instance(ctx, rendered, rev, true); err != nil {
 		return err
 	}
@@ -94,7 +108,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return ErrLaunchFile
 	}
 	return a.power(ctx, key, rev, "Running", func(current resourceState) bool {
-		return OwnedOCIInstance(current.instance) && volumes.matches(current.instance, launch)
+		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices)
 	})
 }
 
@@ -120,13 +134,13 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 	reserved := volumes.devices(journal.Launch{})
 	if spec.Devices != nil {
 		for name, device := range *spec.Devices {
-			if reserved[name] != nil || launchPathConflict(device["path"]) {
+			if reserved[name] != nil || name == secretFilesDevice || launchPathConflict(device["path"]) {
 				return false
 			}
 		}
 	}
 	for name, device := range live.ExpandedDevices {
-		if (reserved[name] != nil || launchPathConflict(device["path"])) &&
+		if (reserved[name] != nil || name == secretFilesDevice || launchPathConflict(device["path"])) &&
 			!slices.Contains(owned, ownership.Field{Kind: ownership.Device, Name: name}) {
 			return false
 		}
@@ -174,6 +188,7 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 	contract := initwrap.Contract{
 		Version: policy.Version, BindingID: grant.ID, MinGeneration: publication.Generation,
 		Socket: socketTarget + "/" + policy.SocketFile, Argv: argv, ExpectedEnv: slices.Sorted(maps.Keys(grant.Env)),
+		ExpectedFiles: slices.Sorted(maps.Keys(grant.Files)),
 	}
 	data, err := contract.Encode()
 	if err != nil {
@@ -261,7 +276,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 				config[field.Name] = value
 			}
 		case ownership.Device:
-			if device, exists := live.instance.Devices[field.Name]; exists && field.Name != "ops-launch" && field.Name != "ops-socket" {
+			if device, exists := live.instance.Devices[field.Name]; exists && field.Name != "ops-launch" && field.Name != "ops-socket" && field.Name != secretFilesDevice {
 				devices[field.Name] = device
 			}
 		case ownership.Description:

@@ -1,0 +1,14 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: ManagementDeployment
+metadata:
+  name: incus-ops
+spec:
+  release:
+    registry: https://ghcr.io
+    repository: sphr2k/incus-ops
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  storagePool: metrics
+  credentials:
+    incusClientCertificate: {name: reconcile-inputs, key: client-cert}
+    incusClientKey: {name: reconcile-inputs, key: client-key}
+    gitToken: {name: reconcile-inputs, key: git-token}

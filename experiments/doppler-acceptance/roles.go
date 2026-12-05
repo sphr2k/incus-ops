@@ -15,6 +15,7 @@ type managementRoles struct {
 	project, network  string
 	endpoint, gitURL  string
 	controller, epoch uuid.UUID
+	localFile         bool
 }
 
 func (r managementRoles) start(role string) error {
@@ -35,12 +36,19 @@ func (r managementRoles) start(role string) error {
 		mount("ops-broker-ack", "/ops-ack", "false")
 		mount("ops-broker-state", "/ops-state", "false")
 		mount("ops-sockets", "/ops-socket", "false")
-		mount("ops-broker-keys", "/ops-provider", "true")
-		config["environment.SSL_CERT_FILE"] = "/ops-provider/ca.crt"
+		providerPath := "/ops-provider"
+		providerArgs := []string{"-token-file", providerPath + "/token"}
+		if r.localFile {
+			providerPath = "/ops-credentials/ops-broker-keys"
+			providerArgs = []string{"-credentials-dir", "/ops-credentials"}
+		}
+		mount("ops-broker-keys", providerPath, "true")
+		config["environment.SSL_CERT_FILE"] = providerPath + "/ca.crt"
 		args = append(args,
 			"-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack", "-state-dir", "/ops-state/private",
-			"-socket-dir", "/ops-socket", "-epoch", r.epoch.String(), "-token-file", "/ops-provider/token",
+			"-socket-dir", "/ops-socket", "-epoch", r.epoch.String(),
 			"-metrics-listen", "127.0.0.1:19090", "-initialize-state")
+		args = append(args, providerArgs...)
 	case "reconcile":
 		mount("ops-policy", "/ops-policy", "false")
 		mount("ops-broker-ack", "/ops-ack", "true")
@@ -67,6 +75,13 @@ func (r managementRoles) start(role string) error {
 	}
 	if err := wait(r.native.CreateInstance(req)); err != nil {
 		return fmt.Errorf("create %s: %w", role, err)
+	}
+	if role == "broker" && r.localFile {
+		if err := r.native.CreateInstanceFile(name, "/ops-credentials", incus.InstanceFileArgs{
+			Content: strings.NewReader(""), Mode: 0755, Type: "directory",
+		}); err != nil {
+			return err
+		}
 	}
 	for _, device := range mounts {
 		if device["type"] != "disk" || device["path"] == "/" {

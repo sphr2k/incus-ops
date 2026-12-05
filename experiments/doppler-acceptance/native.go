@@ -51,6 +51,20 @@ func (f nativeFixture) deleteVolume(name string) error {
 	return err
 }
 
+func (f nativeFixture) deleteProjectedFiles(controller string) error {
+	volumes, err := f.GetStoragePoolVolumes(f.pool)
+	if err != nil {
+		return err
+	}
+	for _, v := range volumes {
+		if v.Type == "custom" && v.ContentType == "filesystem" && len(v.UsedBy) == 0 &&
+			strings.HasPrefix(v.Name, "ops-file-") && v.Config["user.incus-ops.file-owner"] == controller {
+			err = errors.Join(err, f.deleteVolume(v.Name))
+		}
+	}
+	return err
+}
+
 func wait(op incus.Operation, err error) error {
 	if err != nil {
 		return err
@@ -98,7 +112,11 @@ func clientIdentity(admin incus.InstanceServer, project string) ([]byte, []byte,
 		return nil, nil, "", err
 	}
 	hash := sha256.Sum256(der)
-	if err := admin.CreateCertificate(api.CertificatesPost{CertificatePut: api.CertificatePut{Name: "fixture-reconcile", Restricted: true, Projects: []string{project}, Type: api.CertificateTypeClient, Certificate: base64.StdEncoding.EncodeToString(der)}}); err != nil {
+	cert := api.CertificatePut{Name: "fixture-reconcile", Type: api.CertificateTypeClient, Certificate: base64.StdEncoding.EncodeToString(der)}
+	if project != "" {
+		cert.Restricted, cert.Projects = true, []string{project}
+	}
+	if err := admin.CreateCertificate(api.CertificatesPost{CertificatePut: cert}); err != nil {
 		return nil, nil, "", err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), hex.EncodeToString(hash[:]), nil

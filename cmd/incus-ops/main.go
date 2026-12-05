@@ -15,6 +15,9 @@ Roles:
   broker     Resolve and serve workload secrets
   init       Inject workload secrets and execute the application
 
+Setup:
+  bootstrap  Validate the GitOps bootstrap snapshot
+
 Options:
   -h, --help  Show help
   --version   Show the build version
@@ -50,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, version)
 			return 0
 		}
+	case "bootstrap":
+		return runBootstrap(args[1:], stdout, stderr)
 	case "reconcile", "broker", "init":
 		role := args[0]
 		if role == "broker" && len(args) > 1 && args[1] == "run" {

@@ -27,6 +27,7 @@ import (
 )
 
 type Config struct {
+	PoolApprovals     []string
 	Incus             incusapi.Config
 	Git               gitsource.Config
 	Observer          observer.Options
@@ -130,7 +131,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
+	q := &workQueue{st: r.st, native: w, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
 	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
 	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {

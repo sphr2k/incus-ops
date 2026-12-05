@@ -28,13 +28,24 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalize() error {
+	if err := spec.normalizeMounts(); err != nil {
+		return err
+	}
 	switch spec.Incus.Type {
 	case api.InstanceTypeContainer, api.InstanceTypeVM:
 	default:
 		return errors.New("instance type must be container or virtual-machine")
 	}
 	source := spec.Incus.Source
-	oci := source != nil && source.Protocol == "oci"
+	if spec.ImageRef != nil && (!validName(spec.ImageRef.Name) || source != nil) {
+		return errors.New("instance imageRef names an Image and excludes incus.source")
+	}
+	oci := (source != nil && source.Protocol == "oci") || (spec.ImageRef != nil && spec.Incus.Type == api.InstanceTypeContainer)
+	if spec.SecretRefresh != nil {
+		if err := spec.SecretRefresh.normalize(); err != nil {
+			return err
+		}
+	}
 	if source != nil && !source.valid() {
 		return errors.New("instance source must be a local image fingerprint or an HTTPS OCI image without credentials")
 	}
@@ -94,7 +105,8 @@ func (spec *InstanceSpec) normalize() error {
 	}
 	if spec.Incus.Devices != nil {
 		for name, device := range *spec.Incus.Devices {
-			if !validName(name) || device["type"] != "disk" || !validName(device["pool"]) || !strings.HasPrefix(device["path"], "/") {
+			if !validName(name) || ManagementName(name) || device["type"] != "disk" ||
+				!validName(device["pool"]) || !strings.HasPrefix(device["path"], "/") {
 				return errors.New("only storage pool disk devices with an absolute guest path are supported")
 			}
 			source, present := device["source"]
@@ -209,6 +221,9 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate() error {
+	if _, err := set.InstanceGrants(); err != nil {
+		return err
+	}
 	graph := make(map[Identity][]Identity)
 	var order []Identity
 	add := func(id Identity, refs []Reference) error {

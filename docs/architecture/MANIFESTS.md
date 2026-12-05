@@ -80,6 +80,10 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
+    secretEnv: {
+      API_KEY: {name: "demo-secrets", key: "api-key"},
+      DATABASE_URL: {name: "demo-secrets", key: "database-url"},
+    },
     incus: {
       type: "container",
       source: {
@@ -307,35 +311,28 @@ Der validierte Snapshot enthält die Abhängigkeiten `Instance → Image → Sec
 
 Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Keine automatische Löschung, kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
 
-## 5. SecretBinding API
+## 5. Secret API
 
 ```yaml
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
-  kind: "SecretBinding",
+  kind: "Secret",
   metadata: {
     name: "demo-secrets",
     project: "home",
   },
   spec: {
-    instanceRef: {
-      kind: "Instance",
-      name: "demo",
-    },
     provider: "doppler",
-    env: [{
-      name: "API_KEY",
-      key: "DEMO_API_KEY",
-    }, {
-      name: "DATABASE_URL",
-      key: "DEMO_DATABASE_URL",
-    }],
+    keys: {
+      "api-key": "DEMO_API_KEY",
+      "database-url": "DEMO_DATABASE_URL",
+    },
   },
 }
 ```
 
-Ein Binding pro OCI-Instanz im MVP, n:1-Merging später. `provider` ist Alias aus Bootstrap-Config; kein URL, Config-Scope, Token oder Dynamic-Lease vom Workload bestimmbar. `env` Namen eindeutig, POSIX-konventionell, keine NUL/`=`; Secret-Keys validieren, keine frei formulierten Templates, keine Werte. Kollision mit explizitem `environment.API_KEY` ablehnen; Image-Default darf bewusst überschrieben werden. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH` für Injection standardmäßig sperren; Workload-Code bleibt vertrauenswürdig für eigene Secrets, aber Startup nicht durch zufällige Providerwerte verändern. Keine `optional`-Secrets im MVP; fehlend != leer, leerer Wert grundsätzlich erlaubt sofern Provider liefert. SecretBinding-Entfernung sperrt bisherigen Listener und verlangt geregelten Restart/Neuaufbau des Launch Contracts. Bereits gestartete Prozesse behalten ihre Werte bis zum Stop; Revocation kann sie nicht rückwirkend entfernen. Keine VM-/LXC-Injection im MVP.
+Der Reconciler kompiliert pro OCI-Instanz einen internen Grant für genau die gewählten Ausgaben. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH` und `PATH` bleiben gesperrt. Fehlende Ausgaben blockieren den Start. Das Entfernen der Referenzen sperrt den bisherigen Listener. Bereits laufende Prozesse behalten erhaltene Werte bis zum Stop.
 
 ### Secret-API im Zielvertrag
 

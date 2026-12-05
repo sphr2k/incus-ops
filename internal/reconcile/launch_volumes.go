@@ -171,6 +171,9 @@ func (v *LaunchVolumes) devices(launch journal.Launch) api.DevicesMap {
 
 func launchPathConflict(target string) bool {
 	target = path.Clean(target)
+	if target != "/" && (target == policy.SecretDirectory || strings.HasPrefix(target, policy.SecretDirectory+"/") || strings.HasPrefix(policy.SecretDirectory, target+"/")) {
+		return true
+	}
 	for _, reserved := range []string{wrapperTarget, contractTarget, socketTarget} {
 		if target == reserved || strings.HasPrefix(target, reserved+"/") {
 			return true
@@ -179,12 +182,11 @@ func launchPathConflict(target string) bool {
 	return false
 }
 
-func (v *LaunchVolumes) matches(instance *api.Instance, launch journal.Launch) bool {
+func matchesLaunch(instance *api.Instance, expected api.DevicesMap) bool {
 	if instance == nil || instance.ExpandedConfig["oci.entrypoint"] != wrapperCommand ||
 		instance.ExpandedConfig["boot.autostart"] != "false" {
 		return false
 	}
-	expected := v.devices(launch)
 	for name, device := range expected {
 		if !maps.Equal(instance.ExpandedDevices[name], device) {
 			return false

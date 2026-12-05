@@ -47,8 +47,8 @@ func TestDocumentedExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.SecretBindings) != 1 {
-		t.Fatal("expected documented container, VM, custom volume and binding")
+	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.SecretBindings) != 0 {
+		t.Fatal("expected runnable documented container, VM and custom volume")
 	}
 	container := set.Instances[0]
 	payload, ok := container.Spec.Incus.CreatePayload(container.Metadata.Name)
@@ -210,31 +210,20 @@ func TestRejectInvalidManifest(t *testing.T) {
 	}
 }
 
-func TestRejectBindingToVM(t *testing.T) {
-	vm := strings.Replace(instanceFixture("", ""), `type: "container"`, `type: "virtual-machine"`, 1)
-	binding := `---
-{
-  apiVersion: "incus-ops.io/v1alpha1",
-  kind: "SecretBinding",
-  metadata: {
-    name: "demo-secrets",
-  },
-  spec: {
-    instanceRef: {
-      kind: "Instance",
-      name: "demo",
-    },
-    provider: "demo-provider",
-    env: [{
-      name: "API_KEY",
-      key: "DEMO_KEY",
-    }],
-  },
-}
-`
-	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(binding))
+func TestRejectSecretReferenceOnVM(t *testing.T) {
+	vm := strings.Replace(instanceFixture("", `secretEnv: {API_KEY: {name: "demo-secret", key: "key"}}`), `type: "container"`, `type: "virtual-machine"`, 1)
+	secret := `{apiVersion: "incus-ops.io/v1alpha1", kind: "Secret", metadata: {name: "demo-secret"}, spec: {provider: "doppler", keys: {key: "DEMO_KEY"}}}`
+	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(secret))
 	if err == nil || !strings.Contains(err.Error(), "OCI container") {
-		t.Fatalf("unexpected binding error: %v", err)
+		t.Fatalf("unexpected secret reference error: %v", err)
+	}
+}
+
+func TestRejectLegacySecretBindingSource(t *testing.T) {
+	binding := `{apiVersion: "incus-ops.io/v1alpha1", kind: "SecretBinding", metadata: {name: "demo-binding"}, spec: {}}`
+	_, err := Decode("project", strings.NewReader(binding))
+	if err == nil || !strings.Contains(err.Error(), "must migrate") {
+		t.Fatalf("unexpected legacy binding error: %v", err)
 	}
 }
 

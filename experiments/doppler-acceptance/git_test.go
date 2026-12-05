@@ -9,7 +9,7 @@ import (
 )
 
 func TestGitFixtureUsesVerifiedHTTPSAndValidManifests(t *testing.T) {
-	fixture, err := startGitFixture("127.0.0.1", "fixture-pool")
+	fixture, err := startGitFixture("127.0.0.1", "fixture-pool", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,6 +71,10 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err != nil {
 		return err
 	}
+	n, err = q.withFiles(ctx, n, rev, stageInstance)
+	if err != nil {
+		return err
+	}
 	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication)
 }
 
@@ -91,9 +95,14 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	for _, key := range n.binding.Spec.Env {
 		mapping[key.Name] = key.Key
 	}
+	files := make(map[string]string, len(n.binding.Spec.Files))
+	for _, ref := range n.binding.Spec.Files {
+		files[ref.Path] = ref.Key
+	}
 	for _, binding := range snapshot.Bundle.Bindings {
 		if binding.Project == n.key.Project && binding.Instance == n.key.Name && binding.Provider == n.binding.Spec.Provider &&
-			maps.Equal(mapping, binding.Env) && ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
+			maps.Equal(mapping, binding.Env) && maps.Equal(files, binding.Files) && sameOutputSelectors(binding.Outputs, n.binding.Spec.Outputs) &&
+			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
 			return binding, prepared.Revision, nil
 		}
 	}

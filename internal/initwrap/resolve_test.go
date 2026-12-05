@@ -49,7 +49,7 @@ func TestResolveRetriesTemporaryFailuresAndReturnsFreshValues(t *testing.T) {
 	})
 	for _, expected := range []string{"third-synthetic\nmulti-line", "fresh-synthetic"} {
 		values, err := resolve(t.Context(), contract)
-		if err != nil || values["APP_KEY"] != expected || values["EMPTY"] != "" {
+		if err != nil || values.Env["APP_KEY"] != expected || values.Env["EMPTY"] != "" {
 			t.Fatal("resolution did not yield the authorized current values")
 		}
 	}
@@ -90,7 +90,7 @@ func TestResolveRejectsUnauthorizedOrInvalidReplies(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			values, err := resolve(ctx, contract)
-			if values != nil || !errors.Is(err, ErrProtocol) || calls.Load() != 1 {
+			if values.Env != nil || !errors.Is(err, ErrProtocol) || calls.Load() != 1 {
 				t.Fatal("invalid reply was accepted, reported without redaction, or retried")
 			}
 		})
@@ -105,7 +105,7 @@ func TestResolveTimesOutWithoutReturningPartialEnvironment(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	values, err := resolve(ctx, contract)
-	if values != nil || !errors.Is(err, ErrUnavailable) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if values.Env != nil || !errors.Is(err, ErrUnavailable) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("unavailable broker did not fail closed")
 	}
 }

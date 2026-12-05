@@ -118,6 +118,9 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 		lifecycle = journal.Disposable
 	}
 	spec := instance.Spec.Incus
+	if err := a.checkFileTargets(ctx, live.instance, spec, appliedFields(entry)); err != nil {
+		return err
+	}
 	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Lifecycle: lifecycle}
 	request.DesiredHash, err = digest(instance.Spec)
 	if err != nil {
@@ -163,6 +166,26 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 			delete(planning.Config, "oci.entrypoint")
 			delete(planning.ExpandedConfig, "oci.entrypoint")
 			live.instance = &planning
+		}
+		if live.instance.StatusCode == api.Running && fileDevicesChanged(live.instance, spec, appliedFields(entry)) {
+			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
+				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
+				return ErrFileUpdatePending
+			}
+			if _, _, _, err := ownership.PlanInstance(*live.instance, spec, appliedFields(entry)); err != nil {
+				return err
+			}
+			if !sameRootPool(*live.instance, spec) {
+				return ErrUnsupported
+			}
+			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
+				return err
+			}
+			entry, live, err = a.entryAndRead(ctx, key, rev)
+			if err != nil {
+				return err
+			}
+			request.Live = live.live()
 		}
 		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
 		if err != nil {
@@ -235,7 +258,7 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 	if err != nil {
 		return plan{}, false, err
 	}
-	if changed && !safeInstanceUpdate(*live.instance, payload) {
+	if changed && (!safeInstanceUpdate(*live.instance, payload) || !sameRootPool(*live.instance, spec)) {
 		return plan{}, false, ErrUnsupported
 	}
 	request.Action = journal.Update
@@ -477,4 +500,22 @@ func instanceProjection(instance api.InstancePut, fields []ownership.Field, powe
 		return journal.Hash(raw), nil
 	}
 	return journal.Hash(append(raw, []byte("\n"+power.String())...)), nil
+}
+
+// A normal instance update cannot migrate the root disk between pools.
+func sameRootPool(live api.Instance, spec manifest.InstanceFields) bool {
+	if spec.Devices == nil {
+		return true
+	}
+	for _, existing := range live.ExpandedDevices {
+		if existing["type"] != "disk" || existing["path"] != "/" {
+			continue
+		}
+		for _, desired := range *spec.Devices {
+			if desired["type"] == "disk" && desired["path"] == "/" && desired["pool"] != existing["pool"] {
+				return false
+			}
+		}
+	}
+	return true
 }

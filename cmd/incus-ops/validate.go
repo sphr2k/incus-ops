@@ -51,6 +51,6 @@ func validateManifests(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "Validated %d manifest(s)\n", len(set.Instances)+len(set.StorageVolumes)+len(set.SecretBindings))
+	_, _ = fmt.Fprintf(stdout, "Validated %d manifest(s)\n", set.Count())
 	return 0
 }

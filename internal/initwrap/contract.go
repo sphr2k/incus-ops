@@ -32,6 +32,7 @@ type Contract struct {
 	Socket        string   `json:"socket"`
 	Argv          []string `json:"argv"`
 	ExpectedEnv   []string `json:"expectedEnv"`
+	ExpectedFiles []string `json:"expectedFiles,omitempty"`
 }
 
 func readContract(path string) (Contract, error) {
@@ -81,7 +82,7 @@ func (contract Contract) validate() error {
 	if contract.Version != policy.Version || !policy.ValidBindingID(contract.BindingID) ||
 		contract.MinGeneration == 0 || !absolutePath(contract.Socket) ||
 		filepath.Base(contract.Socket) != policy.SocketFile || len(contract.Socket) > maxSocketPath ||
-		len(contract.Argv) == 0 || contract.Argv[0] == "" || len(contract.ExpectedEnv) == 0 {
+		len(contract.Argv) == 0 || contract.Argv[0] == "" || len(contract.ExpectedEnv)+len(contract.ExpectedFiles) == 0 {
 		return ErrContract
 	}
 	for _, arg := range contract.Argv {
@@ -95,6 +96,12 @@ func (contract Contract) validate() error {
 			return ErrContract
 		}
 		seen[name] = true
+	}
+	for _, target := range contract.ExpectedFiles {
+		if !policy.ValidSecretFile(target) || seen[target] {
+			return ErrContract
+		}
+		seen[target] = true
 	}
 	return nil
 }

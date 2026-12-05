@@ -70,7 +70,7 @@ func (s *service) listen(record policy.Binding, generation uint64) (_ *socketLis
 	if err := removeStaleSocket(dir); err != nil {
 		return nil, err
 	}
-	binding, err := s.resolver.Bind(record.ID, generation, record.Env)
+	binding, err := s.resolver.bindOutputs(record.ID, generation, record.Env, record.Files, record.Outputs)
 	if err != nil {
 		return nil, err
 	}
