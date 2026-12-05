@@ -8,6 +8,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
@@ -31,14 +32,15 @@ type eventKey struct {
 }
 
 type graph struct {
-	nodes     map[resource.ID]node
-	routes    map[eventKey][]resource.ID
-	launch    reconcile.LaunchConfig
-	pools     map[string]manifest.StoragePool
-	networks  map[string]manifest.Network
-	project   *manifest.Project
-	incusOps  *manifest.IncusOps
-	handedOff bool
+	registries []policy.RegistryGrant
+	nodes      map[resource.ID]node
+	routes     map[eventKey][]resource.ID
+	launch     reconcile.LaunchConfig
+	pools      map[string]manifest.StoragePool
+	networks   map[string]manifest.Network
+	project    *manifest.Project
+	incusOps   *manifest.IncusOps
+	handedOff  bool
 }
 
 func (g *graph) managementPending() bool {
@@ -73,6 +75,10 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		return nil, err
 	}
 	images, err := set.ValidateImageReferences()
+	if err != nil {
+		return nil, err
+	}
+	g.registries, err = set.RegistryGrants()
 	if err != nil {
 		return nil, err
 	}

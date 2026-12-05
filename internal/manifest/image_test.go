@@ -76,3 +76,50 @@ spec:
 		})
 	}
 }
+
+func TestWorkloadCannotAliasRegistryProviderKey(t *testing.T) {
+	const input = `apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: local}
+spec:
+  type: localFile
+  localFile: {volume: ops-tokens, directory: private}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: sample, config: dry, tokenRef: {name: token, key: credential}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: token}
+spec: {provider: local, keys: {credential: provider-token}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: pull}
+spec:
+  provider: doppler
+  type: RegistryAuth
+  scope: {registry: "https://registry.example", repositories: ["example/app"]}
+  keys: {username: REGISTRY_USERNAME, password: REGISTRY_PASSWORD}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: app-secrets}
+spec:
+  provider: doppler
+  keys: {visible: PUBLIC_VALUE, hidden: REGISTRY_PASSWORD}
+`
+	for _, entry := range []struct {
+		key    string
+		denied bool
+	}{{"visible", false}, {"hidden", true}} {
+		app := instanceFixture("", `secretEnv: {VALUE: {name: "app-secrets", key: "`+entry.key+`"}}`)
+		if _, err := Decode("home", strings.NewReader(app), strings.NewReader(input)); (err != nil) != entry.denied {
+			t.Fatalf("entry %q: validation = %v, denied = %t", entry.key, err, entry.denied)
+		}
+	}
+}
