@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,11 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-
-	"github.com/sphr2k/charmcli/operation"
-	"github.com/sphr2k/charmcli/output"
-	"github.com/sphr2k/charmcli/render"
-	"github.com/sphr2k/charmcli/ui"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
@@ -145,7 +141,7 @@ func runBootstrapOperation(verb string, args []string, stdout, stderr io.Writer)
 		if format == "json" {
 			result := bootstrap.ApplyResult{Revision: result.Snapshot.Revision, Project: desired.Project.Metadata.Name,
 				Status: "handed-off", Plan: reviewed}
-			if err := output.Write(stdout, output.JSON, result, output.Renderers[bootstrap.ApplyResult]{}); err != nil {
+			if err := json.NewEncoder(stdout).Encode(result); err != nil {
 				_, _ = fmt.Fprintln(stderr, err)
 				return 1
 			}
@@ -167,36 +163,33 @@ func runBootstrapOperation(verb string, args []string, stdout, stderr io.Writer)
 }
 
 func writeBootstrapPlan(w io.Writer, format string, review bootstrap.LivePlan) error {
-	return output.Write(w, output.Format(format), review, output.Renderers[bootstrap.LivePlan]{Human: renderBootstrapPlan})
-}
-
-func renderBootstrapPlan(w io.Writer, review bootstrap.LivePlan) error {
-	presentation := operation.Plan{}
+	if format == "json" {
+		encoder := json.NewEncoder(w)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(review)
+	}
+	lines := []string{
+		"Bootstrap plan",
+		"Target: " + review.Endpoint,
+		"Server pin: " + review.ServerPin,
+		"Revision: " + review.Revision,
+	}
 	for _, change := range review.Resources {
-		row := operation.Change{Resource: change.Kind + " " + change.Scope + "/" + change.Name, Action: change.Action}
-		if change.Blocker != "" {
-			row.Details = append(row.Details, change.Blocker)
-		}
+		lines = append(lines, fmt.Sprintf("%-9s %-13s %s/%s", change.Action, change.Kind, change.Scope, change.Name))
 		for _, field := range change.Fields {
-			row.Details = append(row.Details, fmt.Sprintf("%s: %q → %q", field.Field, field.Before, field.After))
+			lines = append(lines, fmt.Sprintf("  %s  %q → %q", field.Field, field.Before, field.After))
+		}
+		if change.Blocker != "" {
+			lines = append(lines, "  "+change.Blocker)
 		}
 		if change.Approval != "" {
-			row.Details = append(row.Details, "-approve-pool-adoption "+change.Approval)
+			lines = append(lines, "  -approve-pool-adoption "+change.Approval)
 		}
-		presentation.Changes = append(presentation.Changes, row)
 	}
-	styler := render.New(w)
-	operation.PrintPlan(w, styler, presentation, operation.RenderOptions{
-		Title: "Bootstrap plan",
-		Context: []ui.Field{
-			{Label: "target", Value: review.Endpoint},
-			{Label: "server pin", Value: review.ServerPin},
-			{Label: "revision", Value: review.Revision},
-			{Label: "plan digest", Value: review.Digest},
-		},
-	})
 	for _, destination := range review.Credentials {
-		ui.PrintStatusLine(w, styler, ui.StatusLine{Level: ui.EventInfo, Label: "credential input ready", Value: destination})
+		lines = append(lines, "Credential input ready for "+destination)
 	}
-	return nil
+	lines = append(lines, "Plan digest: "+review.Digest)
+	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
+	return err
 }
