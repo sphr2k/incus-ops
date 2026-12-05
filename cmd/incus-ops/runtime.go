@@ -27,6 +27,14 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
 	clientCert := flags.String("client-cert", "", "Incus client certificate file")
 	clientKey := flags.String("client-key", "", "Incus client private key file")
+	flags.Func("approve-pool-adoption", "Approve the exact pool AdoptionApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.PoolApprovals = append(cfg.PoolApprovals, string(digest))
+		return nil
+	})
 	flags.Func("pool", "Observed storage pool (repeatable)", func(value string) error {
 		cfg.Observer.Pools = append(cfg.Observer.Pools, value)
 		return nil

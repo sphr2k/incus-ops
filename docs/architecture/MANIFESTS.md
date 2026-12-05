@@ -41,12 +41,15 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
 | StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Retain |
-| SecretBinding | eigener Typ | P0, OCI env only |
+| IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
+| Image | Nativer Image-Fingerprint als Ergebnis | Projektgebundene OCI- und QCOW2-Quellen |
+| File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
+| Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
 | Profile | `ProfilesPost`, `ProfilePut` | P1; affects many instances, dependencies tracken |
 | Network | `NetworksPost`, `NetworkPut` | P1 managed bridge, keine physische Host-Netzwerkänderung |
 | NetworkACL | `NetworkACLsPost`, `NetworkACLPut` | P2 |
-| Project | `ProjectsPost`, `ProjectPut` | Bootstrap/admin, nicht GitOps MVP |
-| StoragePool | `StoragePoolsPost`, `StoragePoolPut` | Bootstrap/admin, nicht GitOps MVP |
+| Project | `ProjectsPost`, `ProjectPut` | Das eine verwaltete Projekt |
+| StoragePool | `StoragePoolsPost`, `StoragePoolPut` | Serverweite verwaltete Pools, zunächst `dir` und Retain |
 
 Die Typnamen der Volume/Profile/Network-Kandidaten basieren auf dem bisherigen ADR und sind vor Code-Freeze gegen den ausgewählten Modulpfad zu prüfen. Native Instance-Typen sind im aktuellen main geprüft: Create enthält Name, Source, Type und Start zusätzlich zu Put; Put enthält auch Restore/DiskOnly. Daher Komposition/Wrapping statt ungefiltertem Embedding. Eigene generierte Allowlist oder explizit getypte Projektion, compile-time Mapping-Tests. Schema nicht automatisch bei Library-Update verbreitern. Ein fehlendes Feld ist nicht dasselbe wie `false` oder `[]`: Pointer/Presence-Mask oder AST-Presence-Tracking erforderlich. Beim Serialisieren nach API natives `ConfigMap` und `DevicesMap` beibehalten, bei YAML durchgehend Strings für Native-Map-Werte.
 
@@ -57,6 +60,12 @@ Genau ein `Project`-Manifest legt Identität, Features und Restrictions des verw
 `Instance`, `File`, `Secret`, `SecretProvider` und das deklarative `Image` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
 Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und Volumes. Die erste Implementierung verwaltet `dir`-Pools ohne explizite Backing-Quelle. Vorhandene Pools erfordern für die Übernahme eine Freigabe. Ein fehlender oder unbestätigter benötigter Pool sperrt die abhängigen Schreibvorgänge. Treiber und Backing-Quelle bleiben nach der Übernahme fest. Beim Entfernen des Manifests bleibt der Pool erhalten.
+
+### IncusOps und Management-Instanzen
+
+`IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Sie benötigen ein `imageRef` auf ein gepinntes, öffentlich abrufbares OCI-Image. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
+
+`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die Provider des Brokers und deren Credential-Abhängigkeiten. Bootstrap stellt diese Zugänge in der jeweiligen Rolle bereit. Secret-Env und Secret-Dateien für Workloads nutzen den Broker-Pfad, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../examples/monitoring/gitops/management.yaml)
 
 ### Zielvertrag für Mounts und Dateien
 
@@ -80,6 +89,10 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
+    secretEnv: {
+      API_KEY: {name: "demo-secrets", key: "api-key"},
+      DATABASE_URL: {name: "demo-secrets", key: "database-url"},
+    },
     incus: {
       type: "container",
       source: {
@@ -307,35 +320,28 @@ Der validierte Snapshot enthält die Abhängigkeiten `Instance → Image → Sec
 
 Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Keine automatische Löschung, kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
 
-## 5. SecretBinding API
+## 5. Secret API
 
 ```yaml
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
-  kind: "SecretBinding",
+  kind: "Secret",
   metadata: {
     name: "demo-secrets",
     project: "home",
   },
   spec: {
-    instanceRef: {
-      kind: "Instance",
-      name: "demo",
-    },
     provider: "doppler",
-    env: [{
-      name: "API_KEY",
-      key: "DEMO_API_KEY",
-    }, {
-      name: "DATABASE_URL",
-      key: "DEMO_DATABASE_URL",
-    }],
+    keys: {
+      "api-key": "DEMO_API_KEY",
+      "database-url": "DEMO_DATABASE_URL",
+    },
   },
 }
 ```
 
-Ein Binding pro OCI-Instanz im MVP, n:1-Merging später. `provider` ist Alias aus Bootstrap-Config; kein URL, Config-Scope, Token oder Dynamic-Lease vom Workload bestimmbar. `env` Namen eindeutig, POSIX-konventionell, keine NUL/`=`; Secret-Keys validieren, keine frei formulierten Templates, keine Werte. Kollision mit explizitem `environment.API_KEY` ablehnen; Image-Default darf bewusst überschrieben werden. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH` für Injection standardmäßig sperren; Workload-Code bleibt vertrauenswürdig für eigene Secrets, aber Startup nicht durch zufällige Providerwerte verändern. Keine `optional`-Secrets im MVP; fehlend != leer, leerer Wert grundsätzlich erlaubt sofern Provider liefert. SecretBinding-Entfernung sperrt bisherigen Listener und verlangt geregelten Restart/Neuaufbau des Launch Contracts. Bereits gestartete Prozesse behalten ihre Werte bis zum Stop; Revocation kann sie nicht rückwirkend entfernen. Keine VM-/LXC-Injection im MVP.
+Der Reconciler kompiliert pro OCI-Instanz einen internen Grant für genau die gewählten Ausgaben. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH` und `PATH` bleiben gesperrt. Fehlende Ausgaben blockieren den Start. Das Entfernen der Referenzen sperrt den bisherigen Listener. Bereits laufende Prozesse behalten erhaltene Werte bis zum Stop.
 
 ### Secret-API im Zielvertrag
 

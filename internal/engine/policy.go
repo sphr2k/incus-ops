@@ -172,6 +172,10 @@ func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap
 func (c *policyController) sync(ctx context.Context) policyStatus {
 	active, sourceErr := readSource(ctx, c.st)
 	status := policyStatus{Source: active.Revision, Reason: "policy_waiting_for_source"}
+	if sourceErr == nil && active.graph != nil && active.graph.incusOps != nil {
+		status.Reason = statusReason(errManagementUnavailable)
+		return status
+	}
 	prepared, err := c.store.PreparedPolicy(ctx, c.epoch)
 	if err != nil {
 		status.Reason = "policy_journal_unavailable"
@@ -252,11 +256,17 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		for _, ref := range n.binding.Spec.Env {
 			env[ref.Name] = ref.Key
 		}
+		files := make(map[string]string, len(n.binding.Spec.Files))
+		for _, ref := range n.binding.Spec.Files {
+			files[ref.Path] = ref.Key
+		}
 		grant := policy.Binding{
-			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env,
+			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env, Files: files,
+			Outputs: n.binding.Spec.Outputs,
 		}
 		old := prior[n.key]
-		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider && maps.Equal(old.Env, grant.Env)
+		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&
+			maps.Equal(old.Env, grant.Env) && maps.Equal(old.Files, grant.Files) && sameOutputSelectors(old.Outputs, grant.Outputs)
 		inPlace := entry.Pending != nil && (entry.Pending.Action == journal.Update || entry.Pending.Action == journal.Power) &&
 			entry.Pending.Marker.Resource == grant.ResourceID
 		if entry.Pending != nil && (!inPlace || !unchanged) {
@@ -298,6 +308,18 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		grants = append(grants, grant)
 	}
 	return grants, blockedReason, nil
+}
+
+func sameOutputSelectors(a, b map[string]policy.Projection) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -33,22 +34,36 @@ type gitFixture struct {
 	close                func()
 }
 
-func startGitFixture(addr, pool string) (gitFixture, error) {
-	entrypoint := shellquote.Join("/bin/sh", "-ec", fmt.Sprintf(`CHECK=$(printf "%%s" "$APP_KEY" | sha256sum); case "$CHECK" in %x*) ;; *) exit 88;; esac; umask 077; printf ready > /tmp/fixture-ready; exec sleep 600`, sha256.Sum256([]byte(fixtureValue))))
+func startGitFixture(addr, pool string, localFile bool) (gitFixture, error) {
+	entrypoint := shellquote.Join("/bin/sh", "-ec", fmt.Sprintf(`CHECK=$(printf "%%s" "$APP_KEY" | sha256sum); case "$CHECK" in %x*) ;; *) exit 88;; esac; test "$(cat /run/incus-ops/secrets/proof)" = "$APP_KEY"; test "$(cat /fixture-config.txt)" = "git-projected-config"; umask 077; printf ready > /tmp/fixture-ready; exec sleep 600`, sha256.Sum256([]byte(fixtureValue))))
+	repository, digest, _ := strings.Cut(image, "@")
 	manifest := fmt.Sprintf(`---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "StorageVolume",metadata: {name: "app-data"},spec: {pool: "%s"}}
 ---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "Image",metadata: {name: "fixture-image"},spec: {
+architecture: "x86_64",source: {oci: {registry: "https://registry-1.docker.io",repository: "%s",digest: "%s"}}}}
+---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "Instance",metadata: {name: "%s"},spec: {
-powerState: "Running",rootLifecycle: "Disposable",allowRestart: true,incus: {
+powerState: "Running",rootLifecycle: "Disposable",allowRestart: true,
+storagePool: "%s",mounts: {data: {volume: "app-data",path: "/keep"}},
+imageRef: {name: "fixture-image"},
+secretEnv: {APP_KEY: {name: "fixture-secret",key: "proof"}},
+files: {"/fixture-config.txt": {fileRef: "fixture-config"}, "/run/incus-ops/secrets/proof": {secretRef: {name: "fixture-secret",key: "proof"}}},
+incus: {
  type: "container",profiles: [],config: {limits.cpu: "1",oci.entrypoint: %q},
- devices: {root: {type: "disk",pool: "%s",path: "/"},data: {type: "disk",pool: "%s",source: "app-data",path: "/keep"}},
- source: {type: "image",protocol: "oci",server: "https://registry-1.docker.io",alias: "%s"},
 }}}
 ---
-{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretBinding",metadata: {name: "fixture-binding"},spec: {
- instanceRef: {kind: "Instance",name: "%s"},provider: "doppler",env: [{name: "APP_KEY",key: "%s"}],
-}}
-`, pool, workload, entrypoint, pool, pool, image, workload, fixtureKey)
+{apiVersion: "incus-ops.io/v1alpha1",kind: "Secret",metadata: {name: "fixture-secret"},spec: {provider: "doppler",keys: {proof: "%s"}}}
+---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "File",metadata: {name: "fixture-config"},spec: {content: "git-projected-config"}}
+`, pool, repository, digest, workload, pool, entrypoint, fixtureKey)
+	if localFile {
+		manifest = strings.Replace(manifest, `provider: "doppler"`, `provider: "fixture-local"`, 1)
+		manifest += `---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-local"},spec: {
+type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
+`
+	}
 	commit, pack, err := fixturePack(manifest)
 	if err != nil {
 		return gitFixture{}, err

@@ -21,7 +21,7 @@ const (
 	maxRetryDelay = 2 * time.Second
 )
 
-func resolve(ctx context.Context, contract Contract) (map[string]string, error) {
+func resolve(ctx context.Context, contract Contract) (policy.Resolution, error) {
 	// Restrict the transport to the mounted socket. The HTTP origin is only a
 	// protocol placeholder. Neither ambient proxies nor redirects are used.
 	dialer := net.Dialer{Timeout: connectBudget}
@@ -53,46 +53,52 @@ func resolve(ctx context.Context, contract Contract) (map[string]string, error) 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ErrUnavailable
+			return policy.Resolution{}, ErrUnavailable
 		case <-timer.C:
 		}
 	}
 }
 
-func attempt(ctx context.Context, client *http.Client, contract Contract) (map[string]string, error) {
+func attempt(ctx context.Context, client *http.Client, contract Contract) (policy.Resolution, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+policy.ResolvePath, strings.NewReader("{}"))
 	if err != nil {
-		return nil, ErrProtocol
+		return policy.Resolution{}, ErrProtocol
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, ErrContract
+			return policy.Resolution{}, ErrContract
 		}
-		return nil, ErrUnavailable
+		return policy.Resolution{}, ErrUnavailable
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, classifyFailure(response)
+		return policy.Resolution{}, classifyFailure(response)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, policy.MaxResolutionBody+1))
 	if err != nil {
-		return nil, ErrUnavailable
+		return policy.Resolution{}, ErrUnavailable
 	}
 	defer clear(raw)
 	result, err := policy.DecodeResolution(raw)
 	if err != nil || result.Version != contract.Version || result.BindingID != contract.BindingID ||
-		result.Generation < contract.MinGeneration || len(result.Env) != len(contract.ExpectedEnv) {
-		return nil, ErrProtocol
+		result.Generation < contract.MinGeneration || len(result.Env) != len(contract.ExpectedEnv) || len(result.Files) != len(contract.ExpectedFiles) {
+		return policy.Resolution{}, ErrProtocol
 	}
 	for _, name := range contract.ExpectedEnv {
 		value, found := result.Env[name]
 		if !found || len(name)+1+len(value) >= maxExecString || strings.ContainsRune(value, 0) {
-			return nil, ErrProtocol
+			return policy.Resolution{}, ErrProtocol
 		}
 	}
-	return result.Env, nil
+	for _, target := range contract.ExpectedFiles {
+		value, found := result.Files[target]
+		if !found || len(value) >= maxExecString || strings.ContainsRune(value, 0) {
+			return policy.Resolution{}, ErrProtocol
+		}
+	}
+	return result, nil
 }
 
 func classifyFailure(response *http.Response) error {

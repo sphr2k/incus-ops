@@ -26,7 +26,14 @@ func Run(ctx context.Context, path string) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
-	env := inject(os.Environ(), contract.ExpectedEnv, values)
+	if len(values.Files) > 0 {
+		cleanup, err := writeSecretFiles(values.Files)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+	}
+	env := inject(os.Environ(), contract.ExpectedEnv, values.Env)
 	return replaceProcess(program, contract.Argv, env)
 }
 

@@ -50,6 +50,8 @@ type Doppler struct {
 	client   *http.Client
 	endpoint string
 	token    string
+	project  string
+	config   string
 }
 
 // OpenDoppler loads the service token from a private regular file.
@@ -121,6 +123,10 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 		"format":                  {"json"},
 		"include_dynamic_secrets": {"false"},
 		"secrets":                 {strings.Join(selection, ",")},
+	}
+	if d.project != "" {
+		query.Set("project", d.project)
+		query.Set("config", d.config)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.endpoint+"?"+query.Encode(), nil)
 	if err != nil {

@@ -78,11 +78,17 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 }
 
 func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr error) {
-	if cfg.Epoch == uuid.Nil || provider == nil {
+	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
 		return nil, errHighWater
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener)}
 	s.resolver.metrics = cfg.Metrics
+	if cfg.CredentialsDir != "" {
+		if !filepath.IsAbs(cfg.CredentialsDir) {
+			return nil, errVolumes
+		}
+		s.resolver.credentialsDir = cfg.CredentialsDir
+	}
 	defer func() {
 		if openErr != nil {
 			s.closeFiles()
@@ -243,7 +249,7 @@ func (s *service) next(snapshot policy.Snapshot) (highWater, error) {
 	}
 	next := highWater{Version: policy.Version, Revision: snapshot.Revision, Bindings: make(map[string]string), Retired: make(map[string]bool)}
 	for _, binding := range snapshot.Bundle.Bindings {
-		if _, err := bindingKeys(binding.Env); err != nil {
+		if _, err := bindingKeys(binding.Env, binding.Files); err != nil {
 			return highWater{}, errPolicy
 		}
 		fingerprint := binding.Fingerprint()

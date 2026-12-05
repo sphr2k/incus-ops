@@ -15,11 +15,29 @@ var errInvalidSnapshot = errors.New("invalid normalized manifest snapshot")
 // EncodeSnapshot serializes desired resources for the private operation journal.
 // Only identity metadata participates in reconciliation.
 func EncodeSnapshot(set Set) (json.RawMessage, error) {
-	total := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings)
+	total := set.Count()
 	if total == 0 || total > maxDocuments {
 		return nil, errInvalidSnapshot
 	}
 	resources := make([]any, 0, total)
+	if set.Project != nil {
+		item := *set.Project
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	if set.IncusOps != nil {
+		item := *set.IncusOps
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	for _, item := range set.Providers {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	for _, item := range set.Images {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
 	for _, item := range set.Instances {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
@@ -29,6 +47,18 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 		resources = append(resources, item)
 	}
 	for _, item := range set.SecretBindings {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	for _, item := range set.Files {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	for _, item := range set.Secrets {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
+	for _, item := range set.StoragePools {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
@@ -58,7 +88,7 @@ func DecodeSnapshot(data []byte) (Set, error) {
 	for _, item := range resources {
 		inputs = append(inputs, bytes.NewReader(item))
 	}
-	set, err := decodeWithinLimit("", maxSnapshotBytes, inputs...)
+	set, err := decodeWithinLimit("", maxSnapshotBytes, true, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}

@@ -18,6 +18,7 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initwrap"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -28,6 +29,9 @@ const sourceRef = "refs/heads/main"
 const fixtureKey = "INCUS_OPS_PROOF_VALUE"
 const fixtureValue = "synthetic-incus-ops-live-proof"
 const missingKey = "INCUS_OPS_PROOF_ABSENT"
+const fixtureConfigPath = "/fixture-config.txt"
+const fixtureConfig = "git-projected-config"
+const fixtureSecretPath = policy.SecretDirectory + "/proof"
 
 func main() {
 	if len(os.Args) == 3 {
@@ -43,13 +47,14 @@ func main() {
 	endpoint := flag.String("endpoint", "", "existing private HTTPS endpoint of the local test host")
 	binary := flag.String("binary", "", "Linux/amd64 release binary to run as each role")
 	tokenFile := flag.String("token-file", "", "private, read-only service token file for a disposable Doppler config")
+	localFile := flag.Bool("local-file", false, "inject a synthetic value from a declared localFile provider")
 	flag.Parse()
 	target, err := url.Parse(*endpoint)
-	if flag.NArg() != 0 || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" {
+	if flag.NArg() != 0 || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" || (*localFile && *tokenFile != "") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	check(run(target.String(), *binary, *tokenFile))
+	check(run(target.String(), *binary, *tokenFile, *localFile))
 }
 
 func check(err error) {
@@ -83,7 +88,7 @@ func probeProvider(mode string) error {
 	return nil
 }
 
-func run(endpoint, binaryPath, tokenFile string) (result error) {
+func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	positive := tokenFile != ""
@@ -126,16 +131,13 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 	project := "ops-provider-" + id
 	pool := project
-	if err := admin.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "dir"}); err != nil {
-		return err
+	ctl, epoch := uuid.New(), uuid.New()
+	defer func() { result = errors.Join(result, missingOK(admin.DeleteStoragePool(pool))) }()
+	defer func() { result = errors.Join(result, missingOK(admin.DeleteProject(project))) }()
+	if err := prepareFixtureBase(ctx, admin, endpoint, project, pool, pin, ctl); err != nil {
+		return fmt.Errorf("single-identity Project and pool preparation: %w", err)
 	}
-	defer func() { result = errors.Join(result, admin.DeleteStoragePool(pool)) }()
-	if err := admin.CreateProject(api.ProjectsPost{Name: project, ProjectPut: api.ProjectPut{Config: map[string]string{
-		"features.profiles": "true", "features.images": "true", "features.storage.volumes": "true",
-	}}}); err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, admin.DeleteProject(project)) }()
+	fmt.Println("Verified one native writer prepares both the Project and server-wide pool and can reapply them.")
 	native := nativeFixture{InstanceServer: admin.UseProject(project), pool: pool}
 	network := "dop" + id
 	if err := admin.CreateNetwork(api.NetworksPost{Name: network, Type: "bridge", NetworkPut: api.NetworkPut{
@@ -152,7 +154,6 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	if err != nil {
 		return err
 	}
-	ctl, epoch := uuid.New(), uuid.New()
 	cert, key, fingerprint, err := clientIdentity(admin, project)
 	if err != nil {
 		return err
@@ -166,6 +167,7 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 		defer func() { result = errors.Join(result, native.deleteVolume(name)) }()
 	}
 	defer func() { result = errors.Join(result, native.deleteVolume("app-data")) }()
+	defer func() { result = errors.Join(result, native.deleteProjectedFiles(ctl.String())) }()
 	defer func() {
 		imgs, err := native.GetImages()
 		result = errors.Join(result, err)
@@ -189,7 +191,7 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 			result = errors.Join(result, wait(native.DeleteInstance(name)))
 		}
 	}()
-	source, err := startGitFixture(subnet.Addr().String(), pool)
+	source, err := startGitFixture(subnet.Addr().String(), pool, localFile)
 	if err != nil {
 		return err
 	}
@@ -219,13 +221,21 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	if err := native.writeVolume("ops-broker-keys", "token", credential, 0600, "file"); err != nil {
 		return err
 	}
+	if localFile {
+		if err := native.writeVolume("ops-broker-keys", "private", nil, 0700, "directory"); err != nil {
+			return err
+		}
+		if err := native.writeVolume("ops-broker-keys", "private/"+fixtureKey, []byte(fixtureValue), 0400, "file"); err != nil {
+			return err
+		}
+	}
 	if err := native.writeVolume("ops-broker-keys", "ca.crt", caBundle, 0644, "file"); err != nil {
 		return fmt.Errorf("install fixture TLS roots: %w", err)
 	}
 	if err := native.writeVolume("ops-broker-state", "private", nil, 0700, "directory"); err != nil {
 		return err
 	}
-	role := managementRoles{native: native, project: project, network: network, endpoint: endpoint, gitURL: source.url, controller: ctl, epoch: epoch}
+	role := managementRoles{native: native, project: project, network: network, endpoint: endpoint, gitURL: source.url, controller: ctl, epoch: epoch, localFile: localFile}
 
 	if err := role.start("reconcile"); err != nil {
 		return err
@@ -248,18 +258,26 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	}); err != nil {
 		return explain(native, "acknowledged binding attachment", err)
 	}
-	contract, err := verifyBoundLaunch(native, project, epoch)
+	contract, err := verifyBoundLaunch(native, project, epoch, localFile)
 	if err != nil {
 		return err
 	}
 	fmt.Println("Verified exact broker ACK, launch contract and isolated read-only socket for the staged binding.")
+	if err := await(ctx, 10*time.Second, func() bool {
+		return instanceFileMatches(native, workload, fixtureConfigPath, fixtureConfig)
+	}); err != nil {
+		return explain(native, "projected configuration file inside the native OCI container", err)
+	}
+	fmt.Println("Read the expected configuration bytes through the native single-file mount.")
 
 	mode, outcome := "deny", "provider_unavailable"
-	if positive {
+	if positive || localFile {
 		mode, outcome = "allow", "success"
 	}
-	if err := runGuest(native, "ops-broker", []string{"/ops-bins/probe", "probe-provider", mode}); err != nil {
-		return explain(native, "direct provider result in the broker container", err)
+	if !localFile {
+		if err := runGuest(native, "ops-broker", []string{"/ops-bins/probe", "probe-provider", mode}); err != nil {
+			return explain(native, "direct provider result in the broker container", err)
+		}
 	}
 	if err := await(ctx, 20*time.Second, func() bool {
 		return runGuest(native, "ops-broker", []string{"/ops-bins/probe", "probe-metrics", outcome}) == nil
@@ -267,7 +285,7 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 		return explain(native, "wrapper requests observed by the release broker", err)
 	}
 
-	if positive {
+	if positive || localFile {
 		if err := await(ctx, 20*time.Second, func() bool { return instanceFileMatches(native, workload, "/tmp/fixture-ready", "ready") }); err != nil {
 			return explain(native, "application injection", err)
 		}
@@ -315,7 +333,50 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	return nil
 }
 
-func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([]byte, error) {
+func missingOK(err error) error {
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
+}
+
+func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoint, project, pool string,
+	pin []byte, owner uuid.UUID,
+) (result error) {
+	cert, key, fingerprint, err := clientIdentity(admin, "")
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, admin.DeleteCertificate(fingerprint)) }()
+	client, err := incusapi.Connect(ctx, incusapi.Config{
+		Endpoint: endpoint, Project: project, ServerCertPEM: string(pin),
+		ClientCertPEM: string(cert), ClientKeyPEM: string(key),
+	})
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	writer, err := incusapi.NewWriter(client)
+	if err != nil {
+		return err
+	}
+	// Scope this test to names generated for this disposable fixture.
+	guard := func() error { return ctx.Err() }
+	want := api.ProjectPut{Config: api.ConfigMap{
+		"features.profiles": "true", "features.images": "true", "features.storage.volumes": "true",
+	}}
+	for range 2 {
+		if err := writer.EnsureManagedProject(ctx, project, owner, want, guard); err != nil {
+			return err
+		}
+		if _, err := writer.EnsureManagedPool(ctx, pool, "dir", owner, nil, guard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID, localFile bool) ([]byte, error) {
 	policyBytes, err := native.readVolume("ops-policy", policy.BundleFile, policy.MaxBundleSize)
 	if err != nil {
 		return nil, err
@@ -325,8 +386,19 @@ func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([
 		return nil, errors.New("expected exactly one current launch binding")
 	}
 	binding := snapshot.Bundle.Bindings[0]
+	expectedKey := fixtureKey
+	if localFile {
+		expected := policy.Projection{Key: fixtureKey, Source: policy.ProviderSource{
+			LocalFile: &policy.LocalSource{Volume: "ops-broker-keys", Directory: "private"},
+		}}
+		expectedKey = expected.Selector()
+		if _, ok := binding.Outputs[expectedKey]; !ok || len(binding.Outputs) != 1 {
+			return nil, errors.New("expected only the selected localFile projection")
+		}
+	}
 	if binding.Project != project || binding.Instance != workload || binding.Provider != policy.Doppler ||
-		len(binding.Env) != 1 || binding.Env["APP_KEY"] != fixtureKey {
+		len(binding.Env) != 1 || binding.Env["APP_KEY"] != expectedKey ||
+		len(binding.Files) != 1 || binding.Files[fixtureSecretPath] != expectedKey {
 		return nil, errors.New("published policy does not match the fixture mapping")
 	}
 	ackBytes, err := native.readVolume("ops-broker-ack", policy.AckFile, policy.MaxBundleSize)
@@ -344,11 +416,25 @@ func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([
 	}
 	devices := instance.ExpandedDevices
 	socket := devices["ops-socket"]
-	if len(devices) != 5 || devices["root"]["path"] != "/" || devices["data"]["source"] != "app-data" ||
+	secrets := devices["ops-secret-files"]
+	if len(devices) != 7 || devices["root"]["path"] != "/" || devices["data"]["source"] != "app-data" ||
 		devices["ops-init"]["source"] != "ops-launch-wrapper" || devices["ops-init"]["readonly"] != "true" ||
 		devices["ops-launch"]["readonly"] != "true" || socket["type"] != "disk" ||
-		socket["source"] != "ops-sockets/"+binding.ID || socket["pool"] != native.pool || socket["readonly"] != "true" {
+		socket["source"] != "ops-sockets/"+binding.ID || socket["pool"] != native.pool || socket["readonly"] != "true" ||
+		secrets["type"] != "disk" || secrets["source"] != "tmpfs:" ||
+		secrets["path"] != policy.SecretDirectory || secrets["initial.mode"] != "0700" {
 		return nil, errors.New("workload mounts do not isolate the acknowledged launch binding")
+	}
+	mounted := false
+	for name, dev := range devices {
+		if strings.HasPrefix(name, "ops-file-") && dev["type"] == "disk" && dev["pool"] == native.pool &&
+			dev["path"] == fixtureConfigPath && dev["readonly"] == "true" &&
+			strings.HasPrefix(dev["source"], "ops-file-") && strings.HasSuffix(dev["source"], "/content") {
+			mounted = true
+		}
+	}
+	if !mounted {
+		return nil, errors.New("expected an isolated read-only configuration file mount")
 	}
 	contractBytes, err := native.launchContract(instance)
 	if err != nil {
@@ -357,7 +443,8 @@ func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([
 	contract, err := initwrap.DecodeContract(contractBytes)
 	if err != nil || contract.BindingID != binding.ID || contract.MinGeneration != snapshot.Revision.Generation ||
 		contract.Socket != socket["path"]+"/"+policy.SocketFile || len(contract.ExpectedEnv) != 1 ||
-		contract.ExpectedEnv[0] != "APP_KEY" {
+		contract.ExpectedEnv[0] != "APP_KEY" || len(contract.ExpectedFiles) != 1 ||
+		contract.ExpectedFiles[0] != fixtureSecretPath {
 		return nil, errors.New("launch contract does not match the acknowledged policy and socket")
 	}
 	return contractBytes, nil

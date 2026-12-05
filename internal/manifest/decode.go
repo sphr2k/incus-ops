@@ -32,15 +32,34 @@ type Set struct {
 	Instances      []Instance
 	StorageVolumes []StorageVolume
 	SecretBindings []SecretBinding
+	Secrets        []Secret
+	Files          []File
+	StoragePools   []StoragePool
+	Project        *Project
+	IncusOps       *IncusOps
+	Providers      []SecretProvider
+	Images         []Image
+}
+
+func (set Set) Count() int {
+	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
+		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images)
+	if set.Project != nil {
+		count++
+	}
+	if set.IncusOps != nil {
+		count++
+	}
+	return count
 }
 
 // Decode normalizes YAML manifests to KYAML and validates the whole batch.
 // The combined size of all input readers is bounded.
 func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
-	return decodeWithinLimit(defaultProject, MaxInputBytes, inputs...)
+	return decodeWithinLimit(defaultProject, MaxInputBytes, false, inputs...)
 }
 
-func decodeWithinLimit(defaultProject string, maxBytes int, inputs ...io.Reader) (Set, error) {
+func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool, inputs ...io.Reader) (Set, error) {
 	var set Set
 	remaining := int64(maxBytes)
 	documents := 0
@@ -71,7 +90,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, inputs ...io.Reader)
 			if node.Kind != yaml.DocumentNode || len(node.Content) != 1 {
 				return Set{}, fmt.Errorf("input %d document %d: expected one manifest object", file+1, document)
 			}
-			if err := set.add(node.Content[0], defaultProject); err != nil {
+			if err := set.add(node.Content[0], legacySnapshot); err != nil {
 				return Set{}, fmt.Errorf("input %d document %d: %w", file+1, document, err)
 			}
 		}
@@ -79,13 +98,19 @@ func decodeWithinLimit(defaultProject string, maxBytes int, inputs ...io.Reader)
 	if documents == 0 {
 		return Set{}, errors.New("no manifests provided")
 	}
+	if err := set.bindProject(defaultProject); err != nil {
+		return Set{}, err
+	}
 	if err := set.validate(); err != nil {
+		return Set{}, err
+	}
+	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
 	}
 	return set, nil
 }
 
-func (set *Set) add(node *yaml.Node, project string) error {
+func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("expected a manifest object")
 	}
@@ -116,11 +141,14 @@ func (set *Set) add(node *yaml.Node, project string) error {
 	if env.APIVersion != Version {
 		return errors.New("unsupported apiVersion")
 	}
-	if env.Metadata.Project == "" {
-		env.Metadata.Project = project
-	}
-	if !validName(env.Metadata.Name) || !validName(env.Metadata.Project) {
-		return errors.New("metadata requires valid name and project")
+	if env.Kind == StoragePoolKind || env.Kind == ProjectKind {
+		if env.Metadata.Project != "" || !validName(env.Metadata.Name) {
+			return errors.New("server-scoped resource requires a valid name and no project")
+		}
+	} else {
+		if !validName(env.Metadata.Name) || (env.Metadata.Project != "" && !validName(env.Metadata.Project)) {
+			return errors.New("metadata requires valid name and project")
+		}
 	}
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
@@ -146,6 +174,9 @@ func (set *Set) add(node *yaml.Node, project string) error {
 		}
 		set.StorageVolumes = append(set.StorageVolumes, StorageVolume{env.APIVersion, env.Kind, env.Metadata, spec})
 	case SecretBindingKind:
+		if !legacySnapshot {
+			return errors.New("SecretBinding manifests must migrate to Secret and Instance references")
+		}
 		var spec SecretBindingSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
 			return fmt.Errorf("invalid SecretBinding spec: %w", err)
@@ -154,6 +185,49 @@ func (set *Set) add(node *yaml.Node, project string) error {
 			return err
 		}
 		set.SecretBindings = append(set.SecretBindings, SecretBinding{env.APIVersion, env.Kind, env.Metadata, spec})
+	case FileKind:
+		var spec FileSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.Content == nil || !validFileContent(*spec.Content) {
+			return errors.New("File requires bounded UTF-8 content")
+		}
+		set.Files = append(set.Files, File{env.APIVersion, env.Kind, env.Metadata, spec})
+	case SecretKind:
+		var spec SecretSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("Secret requires a provider alias and valid logical key mappings")
+		}
+		set.Secrets = append(set.Secrets, Secret{env.APIVersion, env.Kind, env.Metadata, spec})
+	case StoragePoolKind:
+		var spec StoragePoolSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("StoragePool requires driver dir and Retain policy")
+		}
+		set.StoragePools = append(set.StoragePools, StoragePool{env.APIVersion, env.Kind, env.Metadata, spec})
+	case ProjectKind:
+		var spec ProjectSpec
+		if set.Project != nil || env.Metadata.Name == "default" || ManagementName(env.Metadata.Name) ||
+			decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("expected exactly one valid non-default managed Project")
+		}
+		set.Project = &Project{env.APIVersion, env.Kind, env.Metadata, spec}
+	case IncusOpsKind:
+		var spec IncusOpsSpec
+		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("expected exactly one valid IncusOps")
+		}
+		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
+	case SecretProviderKind:
+		var spec SecretProviderSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("invalid SecretProvider")
+		}
+		set.Providers = append(set.Providers, SecretProvider{env.APIVersion, env.Kind, env.Metadata, spec})
+	case ImageKind:
+		var spec ImageSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("invalid Image source or architecture")
+		}
+		set.Images = append(set.Images, Image{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
 		return errors.New("unsupported manifest kind")
 	}

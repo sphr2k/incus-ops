@@ -29,6 +29,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
 	flags.StringVar(&token, "token-file", "", "absolute path to the private Doppler service token file")
+	flags.StringVar(&config.CredentialsDir, "credentials-dir", "", "Absolute root with read-only mounts named by declared credential volume")
 	flags.BoolVar(&config.InitializeState, "initialize-state", false, "bootstrap an empty private state and socket volume")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -40,11 +41,16 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	for _, path := range []string{config.PolicyDir, config.AckDir, config.StateDir, config.SocketDir, token} {
+	for _, path := range []string{config.PolicyDir, config.AckDir, config.StateDir, config.SocketDir} {
 		if !filepath.IsAbs(path) {
 			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its four volumes and credential file")
 			return 2
 		}
+	}
+	if (token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
+		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) {
+		_, _ = fmt.Fprintln(stderr, "broker requires an absolute credential root or Doppler token file")
+		return 2
 	}
 	var err error
 	config.Epoch, err = uuid.Parse(epoch)
@@ -52,10 +58,14 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "broker requires a bootstrap epoch UUID and no positional arguments")
 		return 2
 	}
-	provider, err := broker.OpenDoppler(token)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
+	var provider broker.Provider
+	if token != "" {
+		doppler, err := broker.OpenDoppler(token)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		provider = doppler
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

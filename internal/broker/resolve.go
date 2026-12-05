@@ -32,10 +32,11 @@ const (
 
 // Resolver shares a provider and concurrency budget across workload bindings.
 type Resolver struct {
-	provider Provider
-	slots    chan struct{}
-	limiter  *rate.Limiter
-	metrics  *telemetry.Broker
+	provider       Provider
+	credentialsDir string
+	slots          chan struct{}
+	limiter        *rate.Limiter
+	metrics        *telemetry.Broker
 }
 
 func NewResolver(provider Provider) *Resolver {
@@ -53,7 +54,9 @@ type Binding struct {
 	id         string
 	generation uint64
 	env        map[string]string
+	files      map[string]string
 	keys       []string
+	outputs    map[string]policy.Projection
 	slots      chan struct{}
 	lifetime   context.Context
 	cancel     context.CancelFunc
@@ -64,29 +67,44 @@ type Binding struct {
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
 func (r *Resolver) Bind(id string, generation uint64, env map[string]string) (*Binding, error) {
+	return r.bind(id, generation, env, nil)
+}
+
+func (r *Resolver) bind(id string, generation uint64, env, files map[string]string) (*Binding, error) {
+	return r.bindOutputs(id, generation, env, files, nil)
+}
+
+func (r *Resolver) bindOutputs(id string, generation uint64, env, files map[string]string, outputs map[string]policy.Projection) (*Binding, error) {
 	if !policy.ValidBindingID(id) || generation == 0 {
 		return nil, errors.New("invalid listener binding")
 	}
-	keys, err := bindingKeys(env)
+	keys, err := bindingKeys(env, files)
 	if err != nil {
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
 	return &Binding{
-		resolver: r, id: id, generation: generation, env: maps.Clone(env), keys: keys,
+		resolver: r, id: id, generation: generation, env: maps.Clone(env), files: maps.Clone(files), keys: keys, outputs: maps.Clone(outputs),
 		slots: make(chan struct{}, maxBindingRequests), lifetime: lifetime, cancel: cancel,
 		limiter: rate.NewLimiter(rate.Every(bindingRefill), maxBindingRequests),
 	}, nil
 }
 
-func bindingKeys(env map[string]string) ([]string, error) {
-	if len(env) == 0 || len(env) > maxSelectionBytes {
-		return nil, errors.New("invalid listener environment")
+func bindingKeys(env, files map[string]string) ([]string, error) {
+	count := len(env) + len(files)
+	if count == 0 || count > maxSelectionBytes {
+		return nil, errors.New("invalid listener outputs")
 	}
-	keys := make([]string, 0, len(env))
+	keys := make([]string, 0, count)
 	for name, key := range env {
 		if !policy.ValidEnvName(name) {
 			return nil, errors.New("invalid environment name")
+		}
+		keys = append(keys, key)
+	}
+	for target, key := range files {
+		if !policy.ValidSecretFile(target) {
+			return nil, errors.New("invalid secret file target")
 		}
 		keys = append(keys, key)
 	}
@@ -160,7 +178,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	env, err := b.resolve(ctx)
+	result, err := b.resolve(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -175,7 +193,8 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	default:
-		body, err := json.Marshal(policy.Resolution{Version: policy.Version, BindingID: b.id, Generation: b.generation, Env: env})
+		result.Version, result.BindingID, result.Generation = policy.Version, b.id, b.generation
+		body, err := json.Marshal(result)
 		if err != nil || len(body) > maxResponseBytes {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
@@ -209,25 +228,36 @@ func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
-func (b *Binding) resolve(ctx context.Context) (map[string]string, error) {
-	values, err := b.resolver.provider.Resolve(ctx, b.keys)
+func (b *Binding) resolve(ctx context.Context) (policy.Resolution, error) {
+	values, err := b.resolveValues(ctx)
 	if err != nil {
-		return nil, err
+		return policy.Resolution{}, err
 	}
-	env := make(map[string]string, len(b.env))
 	size := 0
-	for name, key := range b.env {
-		value, found := values[key]
-		if !found || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-			return nil, ErrSecretMissing
+	project := func(mapping map[string]string) (map[string]string, error) {
+		out := make(map[string]string, len(mapping))
+		for target, key := range mapping {
+			value, found := values[key]
+			if !found || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+				return nil, ErrSecretMissing
+			}
+			size += len(target) + len(value)
+			if size > maxResponseBytes {
+				return nil, ErrProviderResponse
+			}
+			out[target] = value
 		}
-		size += len(name) + len(value)
-		if size > maxResponseBytes {
-			return nil, ErrProviderResponse
-		}
-		env[name] = value
+		return out, nil
 	}
-	return env, nil
+	env, err := project(b.env)
+	if err != nil {
+		return policy.Resolution{}, err
+	}
+	files, err := project(b.files)
+	if err != nil {
+		return policy.Resolution{}, err
+	}
+	return policy.Resolution{Env: env, Files: files}, nil
 }
 
 func acquire(slots chan struct{}) bool {

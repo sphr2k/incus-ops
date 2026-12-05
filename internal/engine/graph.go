@@ -12,12 +12,16 @@ import (
 )
 
 type node struct {
-	key      manifest.Identity
-	instance *manifest.Instance
-	volume   *manifest.StorageVolume
-	binding  *manifest.SecretBinding
-	requires []observer.Key
-	bound    bool
+	imageImportRequired bool
+	key                 manifest.Identity
+	instance            *manifest.Instance
+	volume              *manifest.StorageVolume
+	binding             *manifest.SecretBinding
+	requires            []observer.Key
+	bound               bool
+	files               []desiredFile
+	filePool            string
+	pools               []string
 }
 
 type eventKey struct {
@@ -26,9 +30,12 @@ type eventKey struct {
 }
 
 type graph struct {
-	nodes  map[resource.ID]node
-	routes map[eventKey][]resource.ID
-	launch reconcile.LaunchConfig
+	nodes    map[resource.ID]node
+	routes   map[eventKey][]resource.ID
+	launch   reconcile.LaunchConfig
+	pools    map[string]manifest.StoragePool
+	project  *manifest.Project
+	incusOps *manifest.IncusOps
 }
 
 func nativeID(key manifest.Identity) resource.ID {
@@ -44,10 +51,50 @@ func observation(key manifest.Identity) observer.Key {
 }
 
 func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
-	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch}
+	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
+		pools: make(map[string]manifest.StoragePool), project: set.Project, incusOps: set.IncusOps}
+	if g.project != nil && g.project.Metadata.Name != project {
+		return nil, errSnapshotScope
+	}
+	grants, err := set.InstanceGrants()
+	if err != nil {
+		return nil, err
+	}
+	images, err := set.ValidateImageReferences()
+	if err != nil {
+		return nil, err
+	}
+	for _, pool := range set.StoragePools {
+		if !slices.Contains(pools, pool.Metadata.Name) {
+			return nil, errSnapshotScope
+		}
+		g.pools[pool.Metadata.Name] = pool
+	}
+	contents := make(map[manifestFileKey]string, len(set.Files))
+	for _, file := range set.Files {
+		if file.Metadata.Project != project || file.Spec.Content == nil {
+			return nil, errSnapshotScope
+		}
+		contents[manifestFileKey{file.Metadata.Project, file.Metadata.Name}] = *file.Spec.Content
+	}
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 		n := node{key: key, instance: &instance}
+		if ref := instance.Spec.ImageRef; ref != nil {
+			image := images[manifest.MetadataKey{Project: key.Project, Name: ref.Name}]
+			if image.Source.OCI != nil && image.Source.OCI.PullSecretRef == nil {
+				instance.Spec.Incus.Source = image.Source.OCI.NativePublicSource()
+				instance.Spec.Incus.Architecture = &image.Architecture
+			} else {
+				n.imageImportRequired = true
+			}
+		}
+		if grant, exists := grants[key]; exists {
+			n.binding, n.bound = &grant, true
+		}
+		if err := n.selectFiles(contents, pools); err != nil {
+			return nil, err
+		}
 		if err := n.references(instance.Spec.DependsOn, project, pools); err != nil {
 			return nil, err
 		}
@@ -62,6 +109,9 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			for _, device := range *instance.Spec.Incus.Devices {
 				if !slices.Contains(pools, device["pool"]) {
 					return nil, errSnapshotScope
+				}
+				if !slices.Contains(n.pools, device["pool"]) {
+					n.pools = append(n.pools, device["pool"])
 				}
 				if device["source"] != "" {
 					if g.protectedVolume(device["pool"], device["source"]) {
@@ -86,7 +136,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		if g.protectedVolume(key.Pool, key.Name) {
 			return nil, errManagementStorage
 		}
-		n := node{key: key, volume: &volume}
+		n := node{key: key, volume: &volume, pools: []string{key.Pool}}
 		if err := n.references(volume.Spec.DependsOn, project, pools); err != nil {
 			return nil, err
 		}
@@ -169,6 +219,11 @@ func (g *graph) addNode(n node, project string) error {
 	g.nodes[id] = n
 	g.routeObservation(observation(n.key), id)
 	g.routeRequirements(n, id)
+	for _, name := range n.pools {
+		if _, exists := g.pools[name]; exists {
+			g.route(eventKey{statusType, poolID(name)}, id)
+		}
+	}
 	return nil
 }
 

@@ -14,12 +14,13 @@ const (
 	SecretMissing       = "SECRET_MISSING"
 )
 
-// Resolution is the versioned workload response. Keys are environment names.
+// Resolution is the versioned workload response. Env and Files have separate target namespaces.
 type Resolution struct {
 	Version    int               `json:"version"`
 	BindingID  string            `json:"bindingId"`
 	Generation uint64            `json:"generation"`
 	Env        map[string]string `json:"env"`
+	Files      map[string]string `json:"files,omitempty"`
 }
 
 type ResolveFailure struct {
@@ -31,7 +32,8 @@ func DecodeResolution(data []byte) (Resolution, error) {
 	// JSON string, so use pointers to distinguish it from null.
 	var wire struct {
 		Resolution
-		Env map[string]*string `json:"env"`
+		Env   map[string]*string `json:"env"`
+		Files map[string]*string `json:"files"`
 	}
 	if len(data) > MaxResolutionBody || !utf8.Valid(data) || DecodeStrict(data, &wire) != nil || wire.Env == nil {
 		return Resolution{}, ErrMalformed
@@ -42,6 +44,15 @@ func DecodeResolution(data []byte) (Resolution, error) {
 			return Resolution{}, ErrMalformed
 		}
 		wire.Resolution.Env[key] = *value
+	}
+	if len(wire.Files) > 0 {
+		wire.Resolution.Files = make(map[string]string, len(wire.Files))
+		for target, value := range wire.Files {
+			if value == nil || !ValidSecretFile(target) {
+				return Resolution{}, ErrMalformed
+			}
+			wire.Resolution.Files[target] = *value
+		}
 	}
 	return wire.Resolution, nil
 }

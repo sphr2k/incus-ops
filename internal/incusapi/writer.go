@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,13 +21,16 @@ var (
 
 // Writer exposes the operations used by native reconciliation. The observer
 // keeps its read-only Client. Instance and volume deletion are outside this API.
-type Writer struct{ *Client }
+type Writer struct {
+	*Client
+	files sync.Mutex
+}
 
 func NewWriter(client *Client) (*Writer, error) {
 	if client == nil || client.Clustered() {
 		return nil, ErrUnsafeMutation
 	}
-	return &Writer{client}, nil
+	return &Writer{Client: client}, nil
 }
 
 // CheckVolumeProject ensures the effective storage project is the requested

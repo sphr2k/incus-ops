@@ -7,6 +7,8 @@ import (
 	"slices"
 
 	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const Version = "incus-ops.io/v1alpha1"
@@ -14,9 +16,16 @@ const Version = "incus-ops.io/v1alpha1"
 type Kind string
 
 const (
-	InstanceKind      Kind = "Instance"
-	StorageVolumeKind Kind = "StorageVolume"
-	SecretBindingKind Kind = "SecretBinding"
+	InstanceKind       Kind = "Instance"
+	StorageVolumeKind  Kind = "StorageVolume"
+	SecretBindingKind  Kind = "SecretBinding"
+	SecretKind         Kind = "Secret"
+	FileKind           Kind = "File"
+	StoragePoolKind    Kind = "StoragePool"
+	ProjectKind        Kind = "Project"
+	SecretProviderKind Kind = "SecretProvider"
+	IncusOpsKind       Kind = "IncusOps"
+	ImageKind          Kind = "Image"
 )
 
 type Metadata struct {
@@ -67,15 +76,81 @@ type Object[S any] struct {
 type Instance = Object[InstanceSpec]
 type StorageVolume = Object[StorageVolumeSpec]
 type SecretBinding = Object[SecretBindingSpec]
+type Secret = Object[SecretSpec]
+type File = Object[FileSpec]
+type StoragePool = Object[StoragePoolSpec]
+
+type SecretSpec struct {
+	Type     string                   `json:"type,omitempty"`
+	Provider string                   `json:"provider"`
+	Keys     map[string]SecretOutput  `json:"keys"`
+	Extract  map[string]SecretExtract `json:"extract,omitempty"`
+	Scope    *RegistrySecretScope     `json:"scope,omitempty"`
+}
+
+type SecretOutput struct {
+	Key      string `json:"key,omitempty"`
+	Template string `json:"template,omitempty"`
+}
+
+type SecretExtract struct {
+	Key string `json:"key"`
+}
+
+type RegistrySecretScope struct {
+	Registry     string   `json:"registry"`
+	Repositories []string `json:"repositories"`
+}
+
+type FileSpec struct {
+	Content *string `json:"content"`
+}
+
+type StoragePoolSpec struct {
+	DeletionPolicy string            `json:"deletionPolicy"`
+	Incus          StoragePoolFields `json:"incus"`
+}
+
+type StoragePoolFields struct {
+	Driver string `json:"driver"`
+}
+
+type SecretReference struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+type FileMount struct {
+	FileRef   string           `json:"fileRef,omitempty"`
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+}
+
+type SecretFileRef struct {
+	Path string `json:"path"`
+	Key  string `json:"key"`
+}
 
 type InstanceSpec struct {
-	PowerState     string         `json:"powerState"`
-	RootLifecycle  string         `json:"rootLifecycle"`
-	UpdatePolicy   string         `json:"updatePolicy"`
-	DeletionPolicy string         `json:"deletionPolicy"`
-	AllowRestart   *bool          `json:"allowRestart,omitempty"`
-	DependsOn      []Reference    `json:"dependsOn,omitempty"`
-	Incus          InstanceFields `json:"incus"`
+	PowerState     string                     `json:"powerState"`
+	RootLifecycle  string                     `json:"rootLifecycle"`
+	UpdatePolicy   string                     `json:"updatePolicy"`
+	DeletionPolicy string                     `json:"deletionPolicy"`
+	AllowRestart   *bool                      `json:"allowRestart,omitempty"`
+	DependsOn      []Reference                `json:"dependsOn,omitempty"`
+	StoragePool    string                     `json:"storagePool,omitempty"`
+	Mounts         map[string]VolumeMount     `json:"mounts,omitempty"`
+	Files          map[string]FileMount       `json:"files,omitempty"`
+	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
+	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
+	ImageRef       *NamedReference            `json:"imageRef,omitempty"`
+	Incus          InstanceFields             `json:"incus"`
+}
+
+type VolumeMount struct {
+	Volume   string `json:"volume"`
+	Path     string `json:"path"`
+	Pool     string `json:"pool,omitempty"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 type InstanceFields struct {
@@ -110,11 +185,13 @@ type StorageVolumeFields struct {
 }
 
 type SecretBindingSpec struct {
-	InstanceRef    Reference   `json:"instanceRef"`
-	Provider       string      `json:"provider"`
-	Env            []SecretRef `json:"env"`
-	DependsOn      []Reference `json:"dependsOn,omitempty"`
-	DeletionPolicy string      `json:"deletionPolicy"`
+	InstanceRef    Reference                    `json:"instanceRef"`
+	Provider       string                       `json:"provider"`
+	Env            []SecretRef                  `json:"env"`
+	Files          []SecretFileRef              `json:"-"`
+	Outputs        map[string]policy.Projection `json:"-"`
+	DependsOn      []Reference                  `json:"dependsOn,omitempty"`
+	DeletionPolicy string                       `json:"deletionPolicy"`
 }
 
 type SecretRef struct {
