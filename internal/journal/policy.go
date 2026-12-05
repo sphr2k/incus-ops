@@ -157,7 +157,11 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 				continue
 			}
 			existing := prior[key]
-			unchanged := existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider && maps.Equal(existing.Env, grant.Env)
+			unchanged := existing.ResourceID == grant.ResourceID && existing.Provider == grant.Provider &&
+				maps.Equal(existing.Env, grant.Env) && maps.Equal(existing.Files, grant.Files) &&
+				maps.EqualFunc(existing.Outputs, grant.Outputs, func(a, b policy.Projection) bool {
+					return a.Selector() == b.Selector()
+				})
 			if pending := entry.Pending; pending != nil && (!unchanged || pending.Marker.Resource != grant.ResourceID ||
 				(pending.Action != Update && pending.Action != Power)) {
 				continue

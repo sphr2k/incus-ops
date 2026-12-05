@@ -330,6 +330,7 @@ func (s *service) reload() error {
 			return errHighWater
 		}
 		s.current = next
+		s.resolver.snapshots.retain(snapshot.Bundle.Bindings)
 	}
 	if stopErr != nil {
 		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
@@ -365,6 +366,7 @@ func (s *service) stopAll() error {
 		err = errors.Join(err, live.stop())
 		delete(s.listeners, id)
 	}
+	s.resolver.snapshots.retain(nil)
 	return err
 }
 

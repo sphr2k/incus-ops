@@ -43,6 +43,7 @@ type ManagementCredentials struct {
 
 type SecretProviderSpec struct {
 	Type      string         `json:"type"`
+	MaxAge    string         `json:"maxAge,omitempty"`
 	LocalFile *LocalFileSpec `json:"localFile,omitempty"`
 	Doppler   *DopplerSpec   `json:"doppler,omitempty"`
 }
@@ -143,7 +144,14 @@ func (spec *IncusOpsSpec) normalize() error {
 	return nil
 }
 
-func (spec SecretProviderSpec) normalize() error {
+func (spec *SecretProviderSpec) normalize() error {
+	if spec.MaxAge != "" {
+		maxAge, err := time.ParseDuration(spec.MaxAge)
+		if spec.Type != "doppler" || err != nil || maxAge <= 0 {
+			return errors.New("secret provider maxAge requires a positive Doppler cache duration")
+		}
+		spec.MaxAge = maxAge.String()
+	}
 	switch spec.Type {
 	case "localFile":
 		local := spec.LocalFile

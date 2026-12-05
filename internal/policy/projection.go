@@ -10,11 +10,12 @@ import (
 	"strings"
 	"text/template"
 	"text/template/parse"
+	"time"
 	"unicode/utf8"
 )
 
 // Projection contains only the input selection and rendering instructions.
-// The broker reads values from the provider for each authorized resolution.
+// The broker applies the source freshness policy to authorized resolutions.
 type Projection struct {
 	Source   ProviderSource    `json:"source"`
 	Key      string            `json:"key,omitempty"`
@@ -35,10 +36,11 @@ type LocalSource struct {
 }
 
 type DopplerSource struct {
-	Project  string      `json:"project"`
-	Config   string      `json:"config"`
-	Token    LocalSource `json:"token"`
-	TokenKey string      `json:"tokenKey"`
+	Project  string        `json:"project"`
+	Config   string        `json:"config"`
+	Token    LocalSource   `json:"token"`
+	TokenKey string        `json:"tokenKey"`
+	MaxAge   time.Duration `json:"maxAge,omitempty"`
 }
 
 var ErrProjection = errors.New("invalid secret projection")
@@ -70,7 +72,7 @@ func (p Projection) Plan() (ProjectionPlan, error) {
 	doppler := p.Source.Doppler
 	if (local != nil && (doppler != nil || !local.Valid())) ||
 		(doppler != nil && (!ValidFileKey(doppler.Project) || !ValidFileKey(doppler.Config) ||
-			!doppler.Token.Valid() || !ValidFileKey(doppler.TokenKey))) {
+			!doppler.Token.Valid() || !ValidFileKey(doppler.TokenKey) || doppler.MaxAge < 0)) {
 		return ProjectionPlan{}, ErrProjection
 	}
 	validKey := ValidSecretKey

@@ -32,18 +32,21 @@ const (
 
 // Resolver shares a provider and concurrency budget across workload bindings.
 type Resolver struct {
-	provider       Provider
-	credentialsDir string
-	slots          chan struct{}
-	limiter        *rate.Limiter
-	metrics        *telemetry.Broker
+	provider         Provider
+	credentialsDir   string
+	dopplerTransport http.RoundTripper
+	snapshots        dopplerSnapshots
+	slots            chan struct{}
+	limiter          *rate.Limiter
+	metrics          *telemetry.Broker
 }
 
 func NewResolver(provider Provider) *Resolver {
 	return &Resolver{
-		provider: provider,
-		slots:    make(chan struct{}, maxBrokerRequests),
-		limiter:  rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
+		provider:         provider,
+		dopplerTransport: &http.Transport{ForceAttemptHTTP2: true},
+		slots:            make(chan struct{}, maxBrokerRequests),
+		limiter:          rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
 	}
 }
 

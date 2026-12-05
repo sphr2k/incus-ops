@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, []byte) []byte) []io.Reader {
@@ -249,5 +250,61 @@ spec:
 `
 	if _, err := Decode("home", strings.NewReader(allowed), strings.NewReader(sharedToken)); err == nil {
 		t.Fatal("multiple management consumers acquired the same protected credential")
+	}
+}
+
+func TestDopplerProviderMaxAgeCompilesIntoWorkloadGrant(t *testing.T) {
+	const input = `apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: local}
+spec:
+  type: localFile
+  localFile: {volume: ops-tokens, directory: private}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  maxAge: 60s
+  doppler: {project: sample, config: dry, tokenRef: {name: token, key: credential}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: token}
+spec: {provider: local, keys: {credential: provider-token}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: shared}
+spec: {provider: doppler, keys: {public: PUBLIC, private: PRIVATE}}
+`
+	app := instanceFixture("", `secretEnv: {TICKET: {name: "shared", key: "public"}}`)
+	set, err := Decode("home", strings.NewReader(app), strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants, err := set.InstanceGrants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := grants[Identity{Kind: InstanceKind, Project: "home", Name: "demo"}].Spec.Outputs
+	if len(outputs) != 1 {
+		t.Fatal("cache opt-in expanded the workload grant")
+	}
+	for _, projection := range outputs {
+		if projection.Key != "PUBLIC" || projection.Source.Doppler.MaxAge != time.Minute {
+			t.Fatal("unexpected projection or missing provider freshness policy")
+		}
+	}
+	for _, invalid := range []string{
+		strings.Replace(input, "maxAge: 60s", "maxAge: 0s", 1),
+		strings.Replace(input, "maxAge: 60s", "maxAge: -1s", 1),
+		strings.Replace(input, "maxAge: 60s", "maxAge: forever", 1),
+		strings.Replace(input, "type: localFile", "type: localFile\n  maxAge: 60s", 1),
+	} {
+		if _, err := Decode("home", strings.NewReader(app), strings.NewReader(invalid)); err == nil {
+			t.Fatal("invalid provider maxAge accepted")
+		}
 	}
 }

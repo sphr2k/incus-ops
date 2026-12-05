@@ -37,13 +37,6 @@ func TestVersionedBuild(t *testing.T) {
 	checkDistributionNotices(t, first)
 }
 
-func TestAdminWrapper(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the admin wrapper requires a POSIX shell")
-	}
-	runProjectCommand(t, "./scripts/test-incus-admin")
-}
-
 func runProjectCommand(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), name, args...)

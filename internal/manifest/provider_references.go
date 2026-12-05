@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"time"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -149,8 +150,9 @@ func compileProjection(project string, provider SecretProviderSpec, secret Secre
 	if doppler := provider.Doppler; doppler != nil {
 		token := secrets[MetadataKey{project, doppler.TokenRef.Name}]
 		file := providers[MetadataKey{project, token.Provider}].LocalFile
+		maxAge, _ := time.ParseDuration(provider.MaxAge)
 		projection.Source.Doppler = &policy.DopplerSource{
-			Project: doppler.Project, Config: doppler.Config,
+			Project: doppler.Project, Config: doppler.Config, MaxAge: maxAge,
 			Token: policy.LocalSource(*file), TokenKey: token.Keys[doppler.TokenRef.Key].Key,
 		}
 	}

@@ -121,6 +121,15 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 	if err != nil {
 		return nil, err
 	}
+	decoded, err := d.download(ctx, selection)
+	if err != nil {
+		return nil, err
+	}
+	return selectSecrets(decoded, selection)
+}
+
+// download requests the entire configuration only when keys is nil.
+func (d *Doppler) download(ctx context.Context, keys []string) (map[string]*string, error) {
 	client, err := dopplerclient.NewDopplerClient(d.token, d.client, maxResponseBytes)
 	if err != nil {
 		return nil, ErrProviderUnavailable
@@ -134,7 +143,7 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 		Project: d.project,
 		Config:  d.config,
 		Format:  "json",
-		Keys:    selection,
+		Keys:    keys,
 	})
 	if err != nil {
 		return nil, dopplerFailure(ctx, err)
@@ -143,7 +152,7 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 		return nil, ErrProviderUnavailable
 	}
 	defer clear(response.Body)
-	return decodeSecrets(response.Body, selection)
+	return decodeSecrets(response.Body)
 }
 
 func dopplerFailure(ctx context.Context, err error) error {
@@ -170,7 +179,7 @@ func dopplerFailure(ctx context.Context, err error) error {
 	return ErrProviderUnavailable
 }
 
-func decodeSecrets(raw []byte, keys []string) (map[string]string, error) {
+func decodeSecrets(raw []byte) (map[string]*string, error) {
 	if !utf8.Valid(raw) || len(raw) > maxResponseBytes {
 		return nil, ErrProviderResponse
 	}
@@ -179,6 +188,10 @@ func decodeSecrets(raw []byte, keys []string) (map[string]string, error) {
 	if err != nil || len(strictErrs) > 0 || decoded == nil {
 		return nil, ErrProviderResponse
 	}
+	return decoded, nil
+}
+
+func selectSecrets(decoded map[string]*string, keys []string) (map[string]string, error) {
 	values := make(map[string]string, len(keys))
 	for _, key := range keys {
 		value := decoded[key]
