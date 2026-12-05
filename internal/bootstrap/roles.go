@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -257,7 +258,7 @@ func (d deployment) prepareRole(ctx context.Context, expected api.InstancesPost)
 		if createErr != nil {
 			return createErr
 		}
-		if _, err := d.writer.WaitOperation(ctx, id); err != nil {
+		if err := d.waitOperation(ctx, id); err != nil {
 			return err
 		}
 		live, err = d.readRole(ctx, expected)
@@ -293,6 +294,16 @@ func (d deployment) startRole(ctx context.Context, expected api.InstancesPost) e
 	if err != nil {
 		return err
 	}
-	_, err = d.writer.WaitOperation(ctx, id)
-	return err
+	return d.waitOperation(ctx, id)
+}
+
+func (d deployment) waitOperation(ctx context.Context, id uuid.UUID) error {
+	operation, err := d.writer.WaitOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	if operation.StatusCode != api.Success {
+		return fmt.Errorf("native operation %s: %s", operation.StatusCode, operation.Err)
+	}
+	return nil
 }

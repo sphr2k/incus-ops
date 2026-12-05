@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -246,6 +247,27 @@ func brokerFixture(t *testing.T) (ServiceConfig, *os.Root) {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	return cfg, root
+}
+
+func TestBootstrapKeepsPreviouslyInitializedBrokerState(t *testing.T) {
+	cfg, _ := brokerFixture(t)
+	cfg.BootstrapIdentity = strings.Repeat("a", 64)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	manager := openBroker(t, cfg, provider)
+	if err := policy.WriteFile(manager.stateDir, bootstrap.ReadyFile, []byte(cfg.BootstrapIdentity+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager.close()
+	openBroker(t, cfg, provider).close()
+	if err := os.Remove(filepath.Join(cfg.StateDir, stateFile)); err != nil {
+		t.Fatal(err)
+	}
+	if reopened, err := openService(cfg, provider); !errors.Is(err, errHighWater) {
+		if reopened != nil {
+			reopened.close()
+		}
+		t.Fatalf("bootstrap silently reset previously initialized broker state: %v", err)
+	}
 }
 
 func testRecord(id, instance string) policy.Binding {

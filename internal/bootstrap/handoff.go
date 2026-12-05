@@ -27,10 +27,14 @@ func ValidateHandoff(dir, revision, identity string) error {
 	return nil
 }
 
-// HandoffRecorded fails closed on a malformed handoff path.
-func HandoffRecorded(dir string) bool {
-	_, err := os.Lstat(filepath.Join(dir, HandoffFile))
-	return !errors.Is(err, os.ErrNotExist)
+// PreparationRecorded protects a previously seeded journal from reset.
+func PreparationRecorded(dir string) bool {
+	for _, name := range []string{ReadyFile, HandoffFile} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 func AwaitHandoff(ctx context.Context, dir, revision, identity string, prepare func() error) error {

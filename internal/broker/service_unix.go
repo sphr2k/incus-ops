@@ -207,7 +207,8 @@ func (s *service) openState(cfg ServiceConfig) error {
 	raw, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
 	if cfg.InitializeState && (cfg.BootstrapIdentity == "" || errors.Is(err, os.ErrNotExist)) {
 		// An explicit bootstrap cannot reset a previous epoch or reuse a socket volume.
-		if !errors.Is(err, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
+		_, readyErr := s.stateDir.Lstat(bootstrap.ReadyFile)
+		if !errors.Is(err, os.ErrNotExist) || !errors.Is(readyErr, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
 			return errHighWater
 		}
 		s.current = highWater{

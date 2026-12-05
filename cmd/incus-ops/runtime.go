@@ -133,8 +133,8 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.Git.AcceptedRevision = *bootstrapRevision
 		if _, err := os.Lstat(cfg.JournalPath); err == nil {
 			cfg.InitializeJournal = false
-		} else if !errors.Is(err, os.ErrNotExist) || bootstrap.HandoffRecorded(*bootstrapDir) {
-			_, _ = fmt.Fprintln(stderr, "cannot initialize a missing or unreadable journal after management handoff")
+		} else if !errors.Is(err, os.ErrNotExist) || bootstrap.PreparationRecorded(*bootstrapDir) {
+			_, _ = fmt.Fprintln(stderr, "cannot initialize a missing or unreadable journal after management readiness")
 			return 1
 		}
 	}
