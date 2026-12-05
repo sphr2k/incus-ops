@@ -215,6 +215,40 @@ spec: {pool: local}
 	}
 }
 
+func TestPollIncludesKYAMLFiles(t *testing.T) {
+	fixture := newGitFixture(t)
+	source := fixture.source()
+	const filename = "manifests/apps/fixture.kyaml"
+	const instance = `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {name: "app"},
+  spec: {incus: {type: "container"}, allowRestart: false},
+}
+`
+	acceptedRevision := fixture.commit(filename, instance)
+	accepted, err := source.Poll(t.Context())
+	if err != nil || !accepted.Fresh || accepted.Snapshot.Revision != acceptedRevision {
+		t.Fatalf("valid KYAML snapshot: %+v, %v", accepted, err)
+	}
+	set, err := accepted.Snapshot.Manifests()
+	if err != nil || len(set.StorageVolumes) != 1 || len(set.Instances) != 1 {
+		t.Fatalf("Git did not include both manifest files: %+v, %v", set, err)
+	}
+	allowRestart := set.Instances[0].Spec.AllowRestart
+	if allowRestart == nil || *allowRestart {
+		t.Fatalf("expected the explicit false restart policy, got %+v", set.Instances[0].Spec)
+	}
+
+	rejectedRevision := fixture.commit(filename, strings.Replace(instance, "allowRestart: false", "allowRestart: False", 1))
+	rejected, err := source.Poll(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "KYAML requires lowercase booleans") ||
+		rejected.Fresh || rejected.FetchedRevision != rejectedRevision || rejected.Snapshot.Revision != acceptedRevision {
+		t.Fatalf("invalid KYAML snapshot: %+v, %v", rejected, err)
+	}
+}
+
 func TestPollCancellationAndRetry(t *testing.T) {
 	fixture := newGitFixture(t)
 	source := fixture.source()

@@ -203,7 +203,11 @@ func validateNode(node *yaml.Node, depth int) error {
 			if node.Style != yaml.DoubleQuotedStyle {
 				return fmt.Errorf("line %d: KYAML requires double-quoted string values", node.Line)
 			}
-		case "!!bool", "!!int", "!!float":
+		case "!!bool":
+			if node.Value != "true" && node.Value != "false" {
+				return fmt.Errorf("line %d: KYAML requires lowercase booleans", node.Line)
+			}
+		case "!!int", "!!float":
 		default:
 			return fmt.Errorf("line %d: unsupported scalar type, quote strings and omit unset fields", node.Line)
 		}
