@@ -122,6 +122,8 @@ Die Startkonfiguration verweist auf drei in demselben Projekt vorbereitete Custo
 
 Nach Entzug der Freigabe bestätigt der Broker die neue Policy ohne das betroffene Binding. Der Reconciler stoppt eine ihm gehörende Workload mit autorisiertem Power-Management und entfernt ihre Contract- und Socket-Mounts. Der Wrapper bleibt bestehen. Ein manueller Start ohne Contract scheitert geschlossen. Die gespeicherten Contract-Versionen und Nutzdaten werden aufbewahrt. Autorisierte laufende Prozesse behalten bereits injizierte Werte, solange sie laufen. Bei Broker-Ausfall brechen neue Starts ohne Secret-Antwort ab.
 
+Kehrt eine aufbewahrte Instanz mit SecretBinding in einer frisch verifizierten Git-Revision zurück, prüft der Reconciler ihre Ownership, den gestoppten Zustand und die entfernten Secret-Mounts. Erst danach verlässt sie den Retain-Status. Der Broker vergibt eine neue Binding-ID und bestätigt sie, bevor die Instanz starten darf.
+
 ## 8. Sicherheits-PoC (Go/No-Go)
 
 - Zwei unprivilegierte OCI-Instanzen A/B mit verschiedenen und gleichen UID/GID mappings, jeweils non-root. Broker selbst OCI, nicht Debian-Systemcontainer. Test zuerst mit fake values, keine produktiven Tokens.

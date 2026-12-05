@@ -23,6 +23,13 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
+	if entry.Applied != nil && entry.Applied.Retained {
+		if !HeldOCIInstance(live.instance) ||
+			live.instance.ExpandedDevices["ops-launch"] != nil || live.instance.ExpandedDevices["ops-socket"] != nil {
+			return ErrLaunch
+		}
+		return a.journal.ResumeBound(ctx, key, rev, live.marker)
+	}
 	spec := instance.Spec.Incus
 	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Lifecycle: journal.Persistent}
 	switch instance.Spec.RootLifecycle {

@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -23,6 +24,44 @@ func (l Launch) valid(key manifest.Identity, applied *Applied) bool {
 	return key.Kind == manifest.InstanceKind && applied != nil && l.ResourceID != uuid.Nil &&
 		applied.Marker.Resource == l.ResourceID && policy.ValidBindingID(l.BindingID) &&
 		l.Generation != 0 && l.Contract.valid() && l.Origin.valid()
+}
+
+// ResumeBound clears Retain for an explicitly desired instance after the
+// staging applier verifies the held native instance and its ownership.
+func (j *Journal) ResumeBound(ctx context.Context, key manifest.Identity, revision Revision, marker Marker) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	if h.Active != revision || !slices.Contains(h.Bound, key) {
+		return ErrStale
+	}
+	if h.Policy != nil {
+		snapshot, err := policy.DecodeBundle(h.Policy.Data)
+		if err != nil {
+			return ErrWrongJournal
+		}
+		for _, grant := range snapshot.Bundle.Bindings {
+			if policyTarget(grant) == key {
+				return ErrStale
+			}
+		}
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if entry.Pending != nil {
+			return ErrPending
+		}
+		if entry.Applied == nil || !entry.Applied.Retained || entry.Applied.Marker != marker {
+			return ErrOwnership
+		}
+		entry.Applied.Retained = false
+		return nil
+	})
 }
 
 // RecordLaunch is the durable fence between publishing immutable bytes and

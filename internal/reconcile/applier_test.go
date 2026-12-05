@@ -22,6 +22,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const project = "native-test"
@@ -361,6 +362,86 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrImageChanged) {
 		t.Fatalf("image replacement bypassed lifecycle: %v", err)
 	}
+}
+
+func TestStageReintroducedRetainedBinding(t *testing.T) {
+	a, f, store, initial, allowed := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	epoch := uuid.New()
+	first, err := store.ActivateSnapshotWithBindings(ctx, initial, strings.Repeat("b", 40), 1, []manifest.Identity{instanceKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.StageInstance(ctx, instance, first); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Applied == nil {
+		t.Fatalf("stage did not record ownership: %v", err)
+	}
+	grant := policy.Binding{
+		Project: project, Instance: name, ResourceID: entry.Applied.Marker.Resource,
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}
+	publish := func(revision journal.Revision, grants ...policy.Binding) policy.Snapshot {
+		t.Helper()
+		outbox, err := store.PreparePolicy(ctx, revision, epoch, grants)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := policy.DecodeBundle(outbox.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	old := publish(first, grant).Bundle.Bindings[0].ID
+	removed, err := store.ActivateSnapshot(ctx, first, strings.Repeat("c", 40), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retain(ctx, instanceKey, removed, entry.Applied.Marker); err != nil {
+		t.Fatal(err)
+	}
+	returned, err := store.ActivateSnapshotWithBindings(ctx, removed, strings.Repeat("d", 40), 1, []manifest.Identity{instanceKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.change(func(s *fixture) {
+		s.workload.Config["image.type"] = "oci"
+		s.workload.ExpandedConfig = s.workload.Config
+	})
+	if err := a.StageInstance(ctx, instance, returned); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("the old grant must leave the policy before resuming: %v", err)
+	}
+	if revoked := publish(returned); len(revoked.Bundle.Bindings) != 0 {
+		t.Fatal("old grant remained in the policy")
+	}
+	f.change(func(s *fixture) {
+		s.workload.ExpandedDevices = api.DevicesMap{"ops-socket": {"path": "/ops-socket"}}
+	})
+	if err := a.StageInstance(ctx, instance, returned); !errors.Is(err, ErrLaunch) {
+		t.Fatalf("the previous socket mount must be detached: %v", err)
+	}
+	f.change(func(s *fixture) { s.workload.ExpandedDevices = nil })
+	allowed.Store(false)
+	if err := a.StageInstance(ctx, instance, returned); !errors.Is(err, ErrGuard) {
+		t.Fatalf("staging requires mutation authority: %v", err)
+	}
+	allowed.Store(true)
+	if err := a.StageInstance(ctx, instance, returned); err != nil {
+		t.Fatal(err)
+	}
+	latest := publish(returned, grant)
+	if len(latest.Bundle.Bindings) != 1 || latest.Bundle.Bindings[0].ID == old || latest.Bundle.Bindings[0].ResourceID != grant.ResourceID {
+		t.Fatal("reintroduced workload requires a new binding for the existing resource")
+	}
+	f.change(func(s *fixture) {
+		if s.workload.StatusCode != api.Stopped || s.changeCount != 1 {
+			t.Fatal("resuming retention wrote to or started the native instance")
+		}
+	})
 }
 
 func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {

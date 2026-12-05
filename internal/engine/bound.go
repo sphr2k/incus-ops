@@ -33,7 +33,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err != nil {
 		return err
 	}
-	if entry.Launch == nil {
+	if entry.Launch == nil || entry.Applied != nil && entry.Applied.Retained {
 		if err := q.stager.StageInstance(ctx, *n.instance, rev); err != nil {
 			return err
 		}
