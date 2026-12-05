@@ -1,0 +1,145 @@
+// The fixture serves only synthetic credentials on a disposable Incus bridge.
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
+)
+
+func main() {
+	if err := serve(os.Args[1], os.Args[2]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serve(dir, address string) error {
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"))
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(address, "443"))
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	token, err := os.ReadFile(filepath.Join(dir, "doppler-token"))
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v2/", registry.New())
+	git := &cgi.Handler{Path: "/usr/lib/git-core/git-http-backend", Root: "/git", Env: []string{
+		"GIT_PROJECT_ROOT=" + filepath.Join(dir, "repos"), "GIT_HTTP_EXPORT_ALL=1",
+	}}
+	mux.Handle("/git/", git)
+	mux.HandleFunc("GET /v3/configs/config/secrets/download", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Header.Get("Authorization") != "Bearer "+string(token) ||
+			query.Get("project") != "fixture" || query.Get("config") != "test" {
+			http.Error(w, "permission denied", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"DOPPLER_PROJECT":"fixture","DOPPLER_CONFIG":"test"}`)
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
+	served := make(chan error, 1)
+	go func() { served <- server.ServeTLS(listener, "", "") }()
+	defer server.Close()
+	digests := make(map[string]string)
+	for _, version := range []string{"before", "after"} {
+		image, err := fixtureImage(dir, version)
+		if err != nil {
+			return err
+		}
+		tag, err := name.NewTag(address + "/fixture/management:" + version)
+		if err != nil {
+			return err
+		}
+		if err := remote.Write(tag, image); err != nil {
+			return err
+		}
+		digest, err := image.Digest()
+		if err != nil {
+			return err
+		}
+		digests[version] = digest.String()
+	}
+	digestFile := filepath.Join(dir, "digests")
+	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(digestFile+".tmp", digestFile); err != nil {
+		return err
+	}
+	return <-served
+}
+
+func fixtureImage(dir, version string) (v1.Image, error) {
+	binary, err := os.ReadFile(filepath.Join(dir, "incus-ops"))
+	if err != nil {
+		return nil, err
+	}
+	ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		return nil, err
+	}
+	var layer bytes.Buffer
+	archive := tar.NewWriter(&layer)
+	for _, file := range []struct {
+		name string
+		mode int64
+		data []byte
+	}{
+		{"ko-app/incus-ops", 0755, binary},
+		{"etc/ssl/certs/ca-certificates.crt", 0644, ca},
+		{"etc/passwd", 0644, []byte("fixture:x:65532:65532:fixture:/:/bin/false\n")},
+		{"etc/group", 0644, []byte("fixture:x:65532:\n")},
+		{"fixture-version", 0644, []byte(version + "\n")},
+	} {
+		if err := archive.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.data))}); err != nil {
+			return nil, err
+		}
+		if _, err := archive.Write(file.data); err != nil {
+			return nil, err
+		}
+	}
+	if err := archive.Close(); err != nil {
+		return nil, err
+	}
+	imageLayer, err := tarball.LayerFromReader(&layer)
+	if err != nil {
+		return nil, err
+	}
+	image, err := mutate.AppendLayers(empty.Image, imageLayer)
+	if err != nil {
+		return nil, err
+	}
+	config, err := image.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	config.OS = "linux"
+	config.Architecture = "amd64"
+	config.Config = v1.Config{Entrypoint: []string{"/ko-app/incus-ops"}, User: "65532:65532", WorkingDir: "/"}
+	return mutate.ConfigFile(image, config)
+}

@@ -35,5 +35,17 @@ func apply() error {
 		return err
 	}
 	defer client.Close()
+	if len(os.Args) > 3 && os.Args[3] == "status" {
+		status, err := client.GetStatus(ctx)
+		if err != nil {
+			return err
+		}
+		ack, session, err := brokercontrol.Current(status, bundle.Epoch, time.Now(), time.Minute)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s %d %s\n", session, ack.Generation, ack.Hash)
+		return nil
+	}
 	return client.ApplyPolicy(ctx, data, revision)
 }

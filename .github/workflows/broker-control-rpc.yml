@@ -10,7 +10,7 @@ jobs:
   broker-rpc:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -26,7 +26,10 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/incus-ops" ./cmd/incus-ops
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .github/fixtures/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .github/fixtures/broker-control-rpc/probe.go
+          go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.github/fixtures/broker-control-rpc/lifecycle
       - name: Run Unix socket checks on Incus 7.7
         run: bash .github/fixtures/broker-control-rpc/shifted-volume.sh
       - name: Verify legacy policy migration and rollback refusal
         run: bash .github/fixtures/broker-control-rpc/migrate.sh
+      - name: Bootstrap and upgrade fresh management containers through Incus
+        run: bash .github/fixtures/broker-control-rpc/lifecycle/run
