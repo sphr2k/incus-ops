@@ -1,0 +1,58 @@
+set -euo pipefail
+
+curl -fsSL https://pkgs.zabbly.com/key.asc -o "$RUNNER_TEMP/incus.asc"
+test "$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/incus.asc" | awk -F: '$1=="fpr" {print $10; exit}')" = 4EFC590696CB15B87C73A3AD82CC8797C838DCFD
+sudo install -m 644 "$RUNNER_TEMP/incus.asc" /etc/apt/keyrings/zabbly-incus.asc
+echo 'deb [signed-by=/etc/apt/keyrings/zabbly-incus.asc] https://pkgs.zabbly.com/incus/stable noble main' | sudo tee /etc/apt/sources.list.d/zabbly-incus.list >/dev/null
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends 'incus=1:7.7-ubuntu24.04-202612010031'
+sudo incus admin waitready --timeout 30
+sudo incus admin init --minimal
+
+incus() { sudo incus "$@"; }
+incus query /1.0 | jq -e '
+  [.environment.server_version, .environment.kernel_version, .environment.kernel_architecture],
+  (.api_extensions | index("container_disk_shift") != null)
+'
+pool=$(incus profile device get default root pool)
+incus storage show "$pool" | grep '^driver:'
+incus storage volume create "$pool" ops-control security.shifted=true
+for name in broker reconciler workload; do
+  incus init images:alpine/3.22 "$name" -c security.idmap.isolated=true
+done
+incus config device add broker control disk pool="$pool" source=ops-control path=/ops-control
+incus config device add reconciler control disk pool="$pool" source=ops-control path=/ops-control readonly=true
+incus start broker reconciler workload
+for name in broker reconciler; do
+  incus file push "$RUNNER_TEMP/incus-ops" "$name/usr/local/bin/incus-ops" --mode=0755
+done
+broker_map=$(incus exec broker -- cat /proc/self/uid_map)
+reconciler_map=$(incus exec reconciler -- cat /proc/self/uid_map)
+test "$broker_map" != "$reconciler_map"
+incus exec broker -- install -d -o 65532 -g 65532 -m 0750 /ops-state /ops-socket /ops-credentials
+incus exec broker -- chown 65532:65532 /ops-control
+incus exec broker -- chmod 0750 /ops-control
+incus file push "$RUNNER_TEMP/apply-policy" reconciler/usr/local/bin/apply-policy --mode=0755
+epoch=52679d4c-686d-4c36-abb8-4276c45f9c5e
+incus exec broker --uid 65532 --gid 65532 -- sh -c 'incus-ops broker run -control-dir /ops-control -state-dir /ops-state -socket-dir /ops-socket -credentials-dir /ops-credentials -initialize-state -epoch "$1" </dev/null >/tmp/broker.log 2>&1 & echo $! >/tmp/broker.pid' sh "$epoch"
+for try in $(seq 1 30); do
+  if incus exec broker -- test -S /ops-control/control.sock; then
+    break
+  fi
+  sleep 1
+done
+incus exec broker -- test -S /ops-control/control.sock || { incus exec broker -- cat /tmp/broker.log; exit 1; }
+incus exec reconciler --uid 65532 --gid 65532 -- apply-policy /ops-control/control.sock "$epoch"
+incus exec reconciler --uid 65532 --gid 65532 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"
+if incus exec reconciler -- touch /ops-control/write-probe; then
+  echo 'Unexpectedly wrote through the reconciler mount' >&2
+  exit 1
+fi
+if incus exec reconciler --uid 65531 --gid 65531 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"; then
+  echo 'Unexpected socket access by unrelated UID' >&2
+  exit 1
+fi
+incus exec workload -- test ! -e /ops-control
+incus exec broker -- sh -c 'test "$(stat -c %a /ops-control/control.sock)" = 660; test "$(stat -c %a /ops-control/dns-credential.sock)" = 600'
+incus exec broker -- sh -c 'for f in /proc/net/tcp /proc/net/tcp6; do if test -r "$f"; then awk '"'"'$4 == "0A" {exit 1}'"'"' "$f" || exit $?; fi; done'
+echo 'Verified broker RPC, read-only shifted mount, different user namespaces, unrelated UID denial, workload isolation and absence of a TCP listener.'
