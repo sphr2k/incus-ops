@@ -71,7 +71,11 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 		}
 		// Protection follows the source filename, including other aliases
 		// of the same bytes in this provider's directory.
-		protected[providerKey{owner, output.Key}] = true
+		key := providerKey{owner, output.Key}
+		if protected[key] {
+			return false
+		}
+		protected[key] = true
 		return true
 	}
 	for key, provider := range providers {

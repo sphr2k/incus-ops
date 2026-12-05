@@ -143,4 +143,15 @@ spec: {provider: local, keys: {private: provider-token, public: note}}
 	if _, err := Decode("home", strings.NewReader(denied), strings.NewReader(providers)); err == nil {
 		t.Fatal("workload selected a protected provider token through an alias")
 	}
+	sharedToken := providers + `---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: second-doppler}
+spec:
+  type: doppler
+  doppler: {project: sample, config: second, tokenRef: {name: shared, key: private}}
+`
+	if _, err := Decode("home", strings.NewReader(allowed), strings.NewReader(sharedToken)); err == nil {
+		t.Fatal("multiple management consumers acquired the same protected credential")
+	}
 }
