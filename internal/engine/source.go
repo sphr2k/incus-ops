@@ -153,6 +153,13 @@ func (s *sourceController) scheduleUpgrade(ctx context.Context, active sourceSpe
 	if err != nil {
 		return err
 	}
+	graph, err := compileGraph(desired, s.project, s.pools, s.launch)
+	if err != nil {
+		return err
+	}
+	if err := s.store.CheckDesiredSnapshot(ctx, revision, candidate.Revision, desired, graph.bindingTargets()); err != nil {
+		return err
+	}
 	return s.upgrade.Schedule(ctx, revision.Commit, candidate.Revision, before, desired)
 }
 
