@@ -1,16 +1,4 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: Image
-metadata:
-  name: victoriametrics
-spec:
-  architecture: x86_64
-  source:
-    oci:
-      registry: https://registry-1.docker.io
-      repository: victoriametrics/victoria-metrics
-      digest: sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
----
-apiVersion: incus-ops.io/v1alpha1
 kind: File
 metadata:
   name: victoriametrics-scrape
@@ -56,7 +44,11 @@ spec:
   rootLifecycle: Disposable
   updatePolicy: Manual
   deletionPolicy: Retain
-  imageRef: {name: victoriametrics}
+  source:
+    oci:
+      registry: https://registry-1.docker.io
+      repository: victoriametrics/victoria-metrics
+      digest: sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
   networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   mounts:
@@ -80,6 +72,7 @@ spec:
         key: metrics.key
   incus:
     type: container
+    architecture: x86_64
     profiles:
       - monitoring-private
     config:

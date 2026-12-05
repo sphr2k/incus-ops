@@ -33,25 +33,30 @@ func TestManagementUpgradeRequiresSharedDigestChange(t *testing.T) {
 	set := Set{Project: &Project{Metadata: Metadata{Name: "monitoring"}},
 		IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
 			Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
+	architecture := "x86_64"
+	oldSource := OCIImageSource{Registry: "https://ghcr.io", Repository: "example/release", Digest: "sha256:" + strings.Repeat("a", 64)}
 	for _, name := range []string{"reconciler", "broker"} {
 		set.Instances = append(set.Instances, Instance{Metadata: Metadata{Name: name, Project: "monitoring"},
-			Spec: InstanceSpec{ImageRef: &NamedReference{Name: "release"}}})
+			Spec: InstanceSpec{Incus: InstanceFields{Architecture: &architecture}, Source: &ImageSourceSpec{OCI: &oldSource}}})
 	}
-	oldSource := OCIImageSource{Registry: "https://ghcr.io", Repository: "example/release", Digest: "sha256:" + strings.Repeat("a", 64)}
-	set.Images = []Image{{Metadata: Metadata{Name: "release", Project: "monitoring"},
-		Spec: ImageSpec{Architecture: "x86_64", Source: ImageSourceSpec{OCI: &oldSource}}}}
 	next := set
-	next.Images = slices.Clone(set.Images)
+	next.Instances = slices.Clone(set.Instances)
 	newSource := oldSource
 	newSource.Digest = "sha256:" + strings.Repeat("b", 64)
-	next.Images[0].Spec.Source.OCI = &newSource
-	if upgrade, err := next.ManagementUpgrade(set); err != nil || upgrade.Source.OCI.Digest != newSource.Digest {
-		t.Fatalf("shared digest change rejected: %v", err)
+	next.Instances[0].Spec.Source = &ImageSourceSpec{OCI: &newSource}
+	if _, err := next.ManagementUpgrade(set); err == nil {
+		t.Fatal("one-sided digest change admitted as a management upgrade")
 	}
-	if next.Images[0].Spec.Source.OCI.Digest == oldSource.Digest {
+	next.Instances[1].Spec.Source = &ImageSourceSpec{OCI: &newSource}
+	if upgrade, err := next.ManagementUpgrade(set); err != nil || upgrade.Source.OCI.Digest != newSource.Digest {
+		t.Fatalf("coordinated digest change rejected: %v", err)
+	}
+	if next.Instances[0].Spec.Source.OCI.Digest == oldSource.Digest {
 		t.Fatal("management upgrade mutated the candidate")
 	}
-	next.Images[0].Spec.Architecture = "aarch64"
+	newArchitecture := "aarch64"
+	next.Instances[0].Spec.Incus.Architecture = &newArchitecture
+	next.Instances[1].Spec.Incus.Architecture = &newArchitecture
 	if _, err := next.ManagementUpgrade(set); err == nil {
 		t.Fatal("architecture change admitted as a digest upgrade")
 	}

@@ -3,6 +3,8 @@ package manifest
 import (
 	"strings"
 	"testing"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 func TestRegistryAuthImageScope(t *testing.T) {
@@ -35,23 +37,16 @@ spec:
   keys: {username: REGISTRY_USERNAME, password: REGISTRY_PASSWORD}
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Image
-metadata: {name: app}
+kind: Instance
+metadata: {name: demo}
 spec:
-  architecture: x86_64
+  incus: {type: container, architecture: x86_64}
   source:
     oci:
       registry: "https://REGISTRY.example:443"
       repository: example/app
       digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       pullSecretRef: {name: pull}
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Instance
-metadata: {name: demo}
-spec:
-  incus: {type: container, architecture: x86_64}
-  imageRef: {name: app}
 `
 	for _, tc := range []struct {
 		name, from, to string
@@ -62,13 +57,17 @@ spec:
 		{name: "wrong port", from: "REGISTRY.example:443", to: "registry.example:444", rejected: true},
 		{name: "wrong repository", from: "repository: example/app", to: "repository: example/app2", rejected: true},
 		{name: "wrong secret", from: "pullSecretRef: {name: pull}", to: "pullSecretRef: {name: token}", rejected: true},
-		{name: "different image project", from: "metadata: {name: app}", to: "metadata: {name: app, project: other}", rejected: true},
+		{name: "different secret project", from: "metadata: {name: pull}", to: "metadata: {name: pull, project: other}", rejected: true},
 		{name: "unpinned", from: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", to: "latest", rejected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set, err := Decode("home", strings.NewReader(strings.Replace(input, tc.from, tc.to, 1)))
 			if err == nil {
-				_, err = set.ValidateImageReferences()
+				var grants []policy.RegistryGrant
+				grants, err = set.RegistryGrants()
+				if err == nil && (len(grants) != 1 || grants[0].Target.Image != "demo") {
+					t.Fatalf("grant must be scoped to the instance: %+v", grants)
+				}
 			}
 			if (err != nil) != tc.rejected {
 				t.Fatalf("validation = %v, rejected = %t", err, tc.rejected)

@@ -17,11 +17,11 @@ type BootstrapPlan struct {
 }
 
 func (set Set) validateIncusOps() error {
-	images, err := set.ValidateImageReferences()
+	err := set.validateSourceSecrets()
 	if err != nil || set.IncusOps == nil {
 		return err
 	}
-	return set.validateManagementRoles(images)
+	return set.validateManagementRoles()
 }
 
 // PlanBootstrap adds startup requirements to an already decoded Git snapshot.
@@ -64,7 +64,7 @@ func (set Set) managementInstances() (BootstrapPlan, error) {
 	return plan, nil
 }
 
-func (set Set) validateManagementRoles(images map[MetadataKey]ImageSpec) error {
+func (set Set) validateManagementRoles() error {
 	plan, err := set.managementInstances()
 	if err != nil {
 		return err
@@ -77,10 +77,10 @@ func (set Set) validateManagementRoles(images map[MetadataKey]ImageSpec) error {
 			return errors.New("management roles cannot opt into public DNS")
 		}
 
-		if role.Spec.Incus.Type != api.InstanceTypeContainer || role.Spec.ImageRef == nil {
-			return errors.New("management roles must be OCI containers with an imageRef")
+		if role.Spec.Incus.Type != api.InstanceTypeContainer || role.Spec.Source == nil {
+			return errors.New("management roles must be OCI containers with an inline source")
 		}
-		image := images[MetadataKey{role.Metadata.Project, role.Spec.ImageRef.Name}]
+		image, _ := role.Spec.ImportImage()
 		if image.Source.OCI == nil || image.Source.OCI.PullSecretRef != nil {
 			return errors.New("management role image must be available as a public OCI Image during bootstrap")
 		}

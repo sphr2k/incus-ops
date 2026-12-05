@@ -179,3 +179,45 @@ func TestGraphMountsIncusMetricsOnlyOnSelectedContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestGraphCompilesInlineDiskSource(t *testing.T) {
+	const input = `apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: vm}
+spec:
+  source:
+    disk:
+      url: https://images.example.org/vm.qcow2.xz
+      format: qcow2
+      compression: xz
+      sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  incus:
+    type: virtual-machine
+    architecture: x86_64
+`
+	set, err := manifest.Decode("test", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := compileGraph(set, "test", nil, reconcile.LaunchConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := nativeID(manifest.Identity{Kind: manifest.InstanceKind, Project: "test", Name: "vm"})
+	node := graph.nodes[id]
+	if node.diskImage == nil || node.diskImage.Architecture != "x86_64" ||
+		*node.diskImage.Source.Disk != *set.Instances[0].Spec.Source.Disk || node.instance.Spec.Incus.Source != nil {
+		t.Fatal("inline disk was not routed to the disk importer")
+	}
+	for name, invalid := range map[string]string{
+		"missing architecture": strings.Replace(input, "    architecture: x86_64\n", "", 1),
+		"wrong instance type":  strings.Replace(input, "virtual-machine", "container", 1),
+		"two sources":          input + "    source: {type: image, fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := manifest.Decode("test", strings.NewReader(invalid)); err == nil {
+				t.Fatal("invalid inline disk accepted")
+			}
+		})
+	}
+}
