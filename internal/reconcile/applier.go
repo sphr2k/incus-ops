@@ -68,7 +68,13 @@ func (s resourceState) live() journal.Live {
 	if !s.present() {
 		return journal.Live{}
 	}
-	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(s.etag))}
+	observed := s.etag
+	if s.volume != nil {
+		// Incus 7.7 omits the volume description from its ETag. Include it
+		// in the local precondition and keep the original ETag for If-Match.
+		observed += "\x00" + s.volume.Description
+	}
+	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed))}
 }
 
 type plan struct {

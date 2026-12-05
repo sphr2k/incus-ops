@@ -675,6 +675,62 @@ func TestMutationGuardCanRevokeAfterIntentIsPrepared(t *testing.T) {
 	})
 }
 
+func TestVolumeReplansAfterDescriptionOnlyChange(t *testing.T) {
+	a, daemon, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	config := map[string]string{"user.managed": "desired"}
+	volume := manifest.StorageVolume{
+		Metadata: manifest.Metadata{Project: project, Name: volumeName},
+		Spec: manifest.StorageVolumeSpec{Pool: pool, DeletionPolicy: "Retain",
+			Incus: manifest.StorageVolumeFields{ContentType: "filesystem", Config: &config}},
+	}
+	if err := a.Volume(ctx, volume, rev); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Get(ctx, volumeKey)
+	if err != nil || before.Applied == nil {
+		t.Fatalf("initial apply did not settle: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		f.volume.Config["user.managed"] = "drifted"
+		f.volume.Description = "previous external description"
+		f.volumeETag++
+	})
+	previousGuard := a.guard
+	checks := 0
+	a.guard = func(ctx context.Context, key manifest.Identity, revision journal.Revision) error {
+		checks++
+		if checks == 2 {
+			daemon.change(func(f *fixture) {
+				// Incus 7.7 leaves the volume ETag unchanged by a description edit.
+				f.volume.Description = "new external description"
+			})
+		}
+		return previousGuard(ctx, key, revision)
+	}
+	if err := a.Volume(ctx, volume, rev); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("description-only edit returned %v, want stale plan", err)
+	}
+	after, err := store.Get(ctx, volumeKey)
+	if err != nil || after.Pending != nil || after.Applied == nil || after.Applied.Marker != before.Applied.Marker {
+		t.Fatalf("stale plan did not preserve the settled owner and clear the rejected intent: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 1 || f.volume.Config["user.managed"] != "drifted" {
+			t.Fatal("the stale plan dispatched a volume update")
+		}
+	})
+	a.guard = previousGuard
+	if err := a.Volume(ctx, volume, rev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 2 || f.volume.Config["user.managed"] != "desired" || f.volume.Description != "new external description" {
+			t.Fatal("the retried plan did not correct drift and preserve the external description")
+		}
+	})
+}
+
 func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
 	a, f, store, rev, _ := testApplier(t)
 	ctx := t.Context()

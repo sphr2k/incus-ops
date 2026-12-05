@@ -146,6 +146,8 @@ Journal-Schema: `schemaVersion`, controller/server UUID, source ID, active revis
 
 Der native Writer verlangt für Konfigurations- und Volume-Updates den aktuellen ETag. Eine bestätigte Ablehnung mit HTTP 412 erlaubt eine Neuplanung. Bei einer verlorenen Antwort bleibt der Intent bestehen, bis eine native Operation und ein frischer GET die Postcondition bestätigen oder der GET nach Ablauf der Operationsdaten die exakte Postcondition belegt. Für Start und Stop auf Incus 7.7 gilt eine ausdrückliche Single-Writer-Freigabe mit einem frischen Abgleich der nativen Identität und der Power-State-Vorbedingung. Ephemere Instanzen sind von diesem Pfad ausgeschlossen.
 
+Bei Custom Volumes unter Incus 7.7 deckt der native ETag Name, Typ und Konfiguration ab. Der letzte native GET prüft zusätzlich die Beschreibung. Weicht sie vom Plan ab, verwirft der Reconciler den Intent vor dem PUT und plant erneut. Änderungen an Volume-Beschreibungen durch andere Writer erfordern einen pausierten Reconciler, da der Server diese Änderungen zwischen dem letzten GET und dem PUT nicht über `If-Match` abgleicht.
+
 Der Journal-Eintrag einer Instanz bindet die gewählte Image-Quelle an die Ownership. Ein geänderter Image-Digest verlangt eine Lifecycle-Operation. Der native Pfad für Create, Update und Power lässt Rootdisk und persistente Volumes bestehen. Änderungen der Volume-Größe erfordern eine belegte bisherige Größe und erlauben nur die Erweiterung.
 
 ## 6. Image- und Power-Lifecycle
