@@ -40,6 +40,11 @@ func startGitFixture(addr, pool string, localFile bool) (gitFixture, error) {
 
 func startGitRecoveryFixture(addr, pool string, localFile bool, recovery string) (gitFixture, error) {
 	entrypoint := shellquote.Join("/bin/sh", "-ec", fmt.Sprintf(`CHECK=$(printf "%%s" "$APP_KEY" | sha256sum); case "$CHECK" in %x*) ;; *) exit 88;; esac; test "$(cat /run/incus-ops/secrets/proof)" = "$APP_KEY"; test "$(cat /fixture-config.txt)" = "git-projected-config"; umask 077; printf ready > /tmp/fixture-ready; exec sleep 600`, sha256.Sum256([]byte(fixtureValue))))
+	if recovery == "opt-out" {
+		// Isolate crash policy from the application-specific projection
+		// assertions covered by the normal recovery run.
+		entrypoint = shellquote.Join("/bin/sh", "-ec", `printf ready > /tmp/fixture-ready; exec sleep 600`)
+	}
 	repository, digest, _ := strings.Cut(image, "@")
 	manifest := fmt.Sprintf(`---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "StorageVolume",metadata: {name: "app-data"},spec: {pool: "%s"}}
@@ -70,6 +75,8 @@ type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
 		policy := ""
 		if recovery == "opt-out" {
 			policy = "restartOnCrash: false,"
+			manifest = strings.Replace(manifest, `secretEnv: {APP_KEY: {name: "fixture-secret",key: "proof"}},`+"\n", "", 1)
+			manifest = strings.Replace(manifest, `, "/run/incus-ops/secrets/proof": {secretRef: {name: "fixture-secret",key: "proof"}}`, "", 1)
 		}
 		manifest = strings.Replace(manifest, `powerState: "Running",`, policy, 1)
 	}

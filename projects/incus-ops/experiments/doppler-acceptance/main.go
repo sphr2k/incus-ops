@@ -246,6 +246,14 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 	if err := role.start("reconcile"); err != nil {
 		return err
 	}
+	if recovery == "opt-out" {
+		if err := await(ctx, 35*time.Second, func() bool {
+			return instanceFileMatches(native, workload, "/tmp/fixture-ready", "ready")
+		}); err != nil {
+			return explain(native, "one-shot application start", err)
+		}
+		return proveRecovery(ctx, native, recovery)
+	}
 	if err := await(ctx, 40*time.Second, func() bool {
 		value, _, err := native.GetInstance(workload)
 		return err == nil && value.StatusCode == api.Stopped && value.Config["boot.autostart"] == "false" && value.ExpandedDevices["ops-socket"] == nil
@@ -269,6 +277,7 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 		return err
 	}
 	fmt.Println("Verified exact broker ACK, launch contract and isolated read-only socket for the staged binding.")
+
 	if err := await(ctx, 10*time.Second, func() bool {
 		return instanceFileMatches(native, workload, fixtureConfigPath, fixtureConfig)
 	}); err != nil {
