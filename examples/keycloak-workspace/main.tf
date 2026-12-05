@@ -58,16 +58,30 @@ resource "keycloak_authentication_execution" "create_user" {
   requirement       = "REQUIRED"
 }
 
-resource "keycloak_oidc_google_identity_provider" "workspace" {
+locals {
+  workspace_issuer = "${var.keycloak_public_url}/realms/${var.realm}"
+}
+
+resource "keycloak_saml_identity_provider" "workspace" {
   realm                         = keycloak_realm.workspace.id
   alias                         = "google"
-  client_id                     = var.google_oauth.web.client_id
-  client_secret                 = var.google_oauth.web.client_secret
-  hosted_domain                 = var.workspace_domain
+  entity_id                     = local.workspace_issuer
+  single_sign_on_service_url    = var.google_saml.sso_url
+  signing_certificate           = replace(var.google_saml.signing_certificate, "/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|[[:space:]]/", "")
+  validate_signature            = true
+  want_assertions_signed        = true
+  want_authn_requests_signed    = false
+  post_binding_response         = true
+  post_binding_authn_request    = false
+  name_id_policy_format         = "Email"
+  principal_type                = "SUBJECT"
   first_broker_login_flow_alias = keycloak_authentication_flow.first_login.alias
   trust_email                   = true
   store_token                   = false
-  disable_user_info             = true
+
+  extra_config = {
+    idpEntityId = var.google_saml.entity_id
+  }
 
   depends_on = [keycloak_authentication_execution.create_user]
 }
@@ -77,7 +91,7 @@ resource "keycloak_authentication_execution_config" "redirect" {
   execution_id = keycloak_authentication_execution.redirect.id
   alias        = "workspace-default-idp"
   config = {
-    defaultProvider = keycloak_oidc_google_identity_provider.workspace.alias
+    defaultProvider = keycloak_saml_identity_provider.workspace.alias
   }
 }
 
@@ -117,20 +131,20 @@ resource "keycloak_openid_audience_protocol_mapper" "incus" {
 
 resource "keycloak_group" "workspace" {
   realm_id = keycloak_realm.workspace.id
-  name     = "google-workspace"
+  name     = "workspace-incus-admins"
 }
 
 resource "keycloak_custom_identity_provider_mapper" "workspace_admin" {
   realm                    = keycloak_realm.workspace.id
   name                     = "Google Workspace Incus administrators"
-  identity_provider_alias  = keycloak_oidc_google_identity_provider.workspace.alias
-  identity_provider_mapper = "google-groups-idp-mapper"
+  identity_provider_alias  = keycloak_saml_identity_provider.workspace.alias
+  identity_provider_mapper = "saml-advanced-group-idp-mapper"
 
   extra_config = {
-    syncMode         = "FORCE"
-    parentGroup      = keycloak_group.workspace.path
-    groupNameSource  = "email"
-    groupEmailFilter = replace(var.workspace_admin_group, ".", "\\.")
+    syncMode                     = "FORCE"
+    group                        = keycloak_group.workspace.path
+    "are.attribute.values.regex" = "false"
+    attributes                   = jsonencode([{ key = "groups", value = var.workspace_admin_group }])
   }
 }
 
@@ -158,13 +172,16 @@ resource "keycloak_openid_client" "grafana" {
   depends_on = [keycloak_authentication_bindings.workspace]
 }
 
-output "google_redirect_uri" {
-  value = "${var.keycloak_public_url}/realms/${keycloak_realm.workspace.realm}/broker/google/endpoint"
+output "google_saml_service_provider" {
+  value = {
+    entity_id = local.workspace_issuer
+    acs_url   = "${local.workspace_issuer}/broker/${keycloak_saml_identity_provider.workspace.alias}/endpoint"
+  }
 }
 
 output "incus_config" {
   value = {
-    "oidc.issuer"               = "${var.keycloak_public_url}/realms/${keycloak_realm.workspace.realm}"
+    "oidc.issuer"               = local.workspace_issuer
     "oidc.client.id"            = keycloak_openid_client.incus.client_id
     "oidc.audience"             = keycloak_openid_audience_protocol_mapper.incus.included_custom_audience
     "oidc.scopes"               = "openid,email,profile"
@@ -172,7 +189,7 @@ output "incus_config" {
     "authorization.scriptlet"   = <<-SCRIPT
       def authorize(details, object, entitlement):
           groups = details.Claims.get("incus_workspace_groups")
-          return type(groups) == "list" and ${jsonencode("/${keycloak_group.workspace.name}/${var.workspace_admin_group}")} in groups
+          return type(groups) == "list" and ${jsonencode(keycloak_group.workspace.path)} in groups
     SCRIPT
   }
 }

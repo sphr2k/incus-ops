@@ -1,36 +1,29 @@
 # Keycloak Workspace SSO
 
-This example creates a dedicated realm, a Google Workspace identity provider, one Incus client for both Web and CLI, and one Grafana client. It targets Keycloak 26.8.1 and Incus 7.7. See [ADR-021](../../docs/adr/021-keycloak-workspace.md) for the trust and revocation model.
+This example creates a dedicated realm, a direct Google Workspace SAML identity provider, one Incus OIDC client for both Web and CLI, and one Grafana OIDC client. It uses Keycloak's built-in SAML group mapper. See [ADR-021](../../docs/adr/021-keycloak-workspace.md) for the trust and revocation model.
 
-## Configure Google and Keycloak
+## Configure Google Workspace
 
-- In a project owned by the Workspace organization, create an Internal OAuth web application. Register the redirect URI formed by appending `/realms/<realm>/broker/google/endpoint` to the public Keycloak base URL.
-- Enable the Admin SDK Directory API. Configure a separate Google service account for domain-wide delegation with only `https://www.googleapis.com/auth/admin.directory.group.readonly`. Use a delegated Workspace account with read access to the target group.
-- Mount the service-account JSON as a protected file in Keycloak and set `GOOGLE_APPLICATION_CREDENTIALS` to its path. Set `spi-identity-provider-mapper-google-groups-idp-mapper-service-account-user` in `keycloak.conf` to the delegated Workspace account.
-- Download the pinned [Wiremind mapper](https://github.com/wiremind/keycloak-google-groups-mapper/releases/tag/0.9.0) and verify its checksum before putting it in the Keycloak providers directory. Run `kc.sh build` when assembling an optimized Keycloak image.
+Create a custom SAML app in Google Admin for the intended Workspace users. Set the Service Provider Entity ID to the public Keycloak base URL followed by `/realms/<realm>`. Set the ACS URL to that Entity ID followed by `/broker/google/endpoint`. Choose **EMAIL** for Name ID format and **Primary email** as its value. Leave **Signed response** unchecked so Google signs the assertion. Enable access for the intended Workspace population.
 
-```sh
-jar=keycloak-google-groups-mapper-0.9.0-jar-with-dependencies.jar
-curl -fLSs "https://github.com/wiremind/keycloak-google-groups-mapper/releases/download/0.9.0/$jar" -o "$jar" &&
-  printf '%s  %s\n' 5d1779d671b717b6e6d4e28d13039508b0524baf90626c19ba2867d4fd5c2da2 "$jar" |
-  shasum -a 256 -c -
-```
+In **Group membership**, select the specific Workspace administrator group and name the app attribute `groups`. Set the private `workspace_admin_group` variable to the exact group value emitted in the assertion. Google treats group membership as including nested groups where applicable.
+
+Download the IdP metadata or copy its Entity ID, SSO URL and public signing certificate to the private OpenTofu input `google_saml`, using keys `entity_id`, `sso_url` and `signing_certificate`. When the Google signing certificate rotates, update the trusted certificate in OpenTofu and verify a fresh login. [Google custom SAML app setup](https://knowledge.workspace.google.com/admin/apps/set-up-your-own-custom-saml-app) · [Google group mapping](https://knowledge.workspace.google.com/admin/apps/about-group-membership-mapping)
 
 ## Run OpenTofu from private configuration
 
-Use an access-controlled state backend. The Google OAuth client secret and Grafana client secret are stored in state. Define `keycloak_public_url`, `workspace_domain`, `workspace_admin_group`, `incus_url` and `grafana_url` privately. Keep the two JSON secrets in the private Doppler configuration.
+Use an access-controlled state backend. The Grafana client secret is stored in state. Define `keycloak_public_url`, `workspace_admin_group`, `incus_url` and `grafana_url` privately.
 
-Run from the private copy of this stack. The environment assignments pass the JSON without printing it or placing it in command arguments.
+Run from the private copy of this stack. The environment assignment passes the JSON without printing it or placing it in command arguments.
 
 ```sh
 doppler run -- sh -ec '
   export TF_VAR_keycloak_credentials="${KEYCLOAK_CREDENTIALS:?}"
-  export TF_VAR_google_oauth="${KEYCLOAK_GOOGLE_IDP:?}"
   exec tofu plan
 '
 ```
 
-`KEYCLOAK_CREDENTIALS` contains `baseUrl`, `realm`, `username` and `password`. Set `baseUrl` to the Keycloak base URL without `/realms/<realm>` and `realm` to the management account’s login realm. The example creates the dedicated realm when absent. For a pre-existing realm, set `realm` to the realm in the registered Google callback and import it into the private state before planning. `KEYCLOAK_GOOGLE_IDP` is the Google web OAuth client JSON. The service-account JSON is a separate secret mounted into Keycloak.
+`KEYCLOAK_CREDENTIALS` contains `baseUrl`, `realm`, `username` and `password`. Set `baseUrl` to the Keycloak base URL without `/realms/<realm>` and `realm` to the management account’s login realm. The example creates the dedicated realm when absent. For a pre-existing realm, set the top-level `realm` variable to the realm used in the SAML app and import it into private state before planning.
 
 ## Connect applications
 

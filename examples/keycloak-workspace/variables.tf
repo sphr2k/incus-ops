@@ -18,14 +18,21 @@ variable "keycloak_credentials" {
   }
 }
 
-variable "google_oauth" {
+variable "google_saml" {
   type = object({
-    web = object({
-      client_id     = string
-      client_secret = string
-    })
+    entity_id           = string
+    sso_url             = string
+    signing_certificate = string
   })
-  sensitive = true
+
+  validation {
+    condition = (
+      can(regex("^https://[^[:space:]#]+$", var.google_saml.entity_id)) &&
+      can(regex("^https://[^[:space:]#]+$", var.google_saml.sso_url)) &&
+      length(trimspace(var.google_saml.signing_certificate)) > 0
+    )
+    error_message = "Supply the Google Workspace SAML entity ID, HTTPS sign-in URL and public signing certificate."
+  }
 }
 
 variable "realm" {
@@ -35,15 +42,6 @@ variable "realm" {
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.realm)) && var.realm != "master"
     error_message = "Use a dedicated realm with a lowercase URL-safe name."
-  }
-}
-
-variable "workspace_domain" {
-  type = string
-
-  validation {
-    condition     = can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.workspace_domain))
-    error_message = "Set a single lowercase Workspace domain."
   }
 }
 
@@ -76,10 +74,10 @@ variable "grafana_url" {
 
 variable "workspace_admin_group" {
   type        = string
-  description = "Lowercase primary email of the Google Workspace administrator group."
+  description = "Exact group value emitted in the Google Workspace SAML groups attribute."
 
   validation {
-    condition     = can(regex("^[a-z0-9._-]+@", var.workspace_admin_group)) && endswith(var.workspace_admin_group, "@${var.workspace_domain}") && length(split("@", var.workspace_admin_group)) == 2
-    error_message = "Set the lowercase primary email of a group in the configured Workspace domain."
+    condition     = length(trimspace(var.workspace_admin_group)) > 0
+    error_message = "Set the exact Google Workspace administrator group value."
   }
 }

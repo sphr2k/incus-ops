@@ -7,17 +7,15 @@ variables {
     username = "fixture"
     password = "fixture"
   }
-  google_oauth = {
-    web = {
-      client_id     = "fixture"
-      client_secret = "fixture"
-    }
+  google_saml = {
+    entity_id           = "https://accounts.example.net/saml/metadata"
+    sso_url             = "https://accounts.example.net/saml/sso"
+    signing_certificate = "fixture"
   }
   keycloak_public_url   = "https://keycloak.example.net"
   incus_url             = "https://incus.example.net"
   grafana_url           = "https://grafana.example.net"
-  workspace_domain      = "example.net"
-  workspace_admin_group = "fixture-admins@example.net"
+  workspace_admin_group = "fixture-admins"
 }
 
 run "workspace_contract" {
@@ -25,10 +23,12 @@ run "workspace_contract" {
 
   assert {
     condition = (
-      keycloak_oidc_google_identity_provider.workspace.hosted_domain == "example.net" &&
-      keycloak_oidc_google_identity_provider.workspace.first_broker_login_flow_alias == "workspace-first-login"
+      keycloak_saml_identity_provider.workspace.validate_signature &&
+      keycloak_saml_identity_provider.workspace.want_assertions_signed &&
+      keycloak_saml_identity_provider.workspace.extra_config["idpEntityId"] == "https://accounts.example.net/saml/metadata" &&
+      keycloak_saml_identity_provider.workspace.first_broker_login_flow_alias == "workspace-first-login"
     )
-    error_message = "The Google broker must enforce the Workspace domain and use the dedicated first-login flow."
+    error_message = "The Google broker must verify the Google issuer and assertion signature and use the dedicated first-login flow."
   }
 
   assert {
@@ -45,13 +45,14 @@ run "workspace_contract" {
   assert {
     condition = (
       output.incus_config["authorization.client.oidc"] == "scriptlet" &&
-      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["groupNameSource"] == "email" &&
-      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["groupEmailFilter"] == "fixture-admins@example\\.net" &&
+      keycloak_custom_identity_provider_mapper.workspace_admin.identity_provider_mapper == "saml-advanced-group-idp-mapper" &&
+      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["are.attribute.values.regex"] == "false" &&
+      jsondecode(keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["attributes"])[0].key == "groups" &&
+      jsondecode(keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["attributes"])[0].value == "fixture-admins" &&
       keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["syncMode"] == "FORCE" &&
-      keycloak_openid_group_membership_protocol_mapper.incus.full_path &&
-      strcontains(output.incus_config["authorization.scriptlet"], "/google-workspace/fixture-admins@example.net")
+      keycloak_openid_group_membership_protocol_mapper.incus.full_path
     )
-    error_message = "Incus authorization must use the exact Workspace group email, full group path and scriptlet."
+    error_message = "Incus authorization must use the exact Workspace SAML group value, full group path and scriptlet."
   }
 
   assert {
