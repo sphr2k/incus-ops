@@ -9,6 +9,8 @@ import (
 )
 
 type ServiceConfig struct {
+	ControlDir        string
+	ImportPolicyDir   string
 	CredentialsDir    string
 	PolicyDir         string
 	AckDir            string

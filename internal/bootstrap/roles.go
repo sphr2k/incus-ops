@@ -104,6 +104,9 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte)
 		return volume, nil
 	}
 	for _, name := range controlVolumes {
+		if (cfg.BrokerControlRPC && (name == policyVolume || name == ackVolume)) || (!cfg.BrokerControlRPC && name == brokerControlVolume) {
+			continue
+		}
 		uid, gid, mode := d.uid, d.gid, 0700
 		if name == wrapper {
 			uid, gid, mode = 0, 0, 0755
@@ -185,8 +188,14 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	reconciler := &d.layout.roles[0]
-	d.mount(reconciler, policyVolume, "/ops-policy", "false")
-	d.mount(reconciler, ackVolume, "/ops-ack", "true")
+	controlArgs := []string{"-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack"}
+	if cfg.BrokerControlRPC {
+		d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
+		controlArgs = []string{"-control-dir", "/ops-broker-control"}
+	} else {
+		d.mount(reconciler, policyVolume, "/ops-policy", "false")
+		d.mount(reconciler, ackVolume, "/ops-ack", "true")
+	}
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, "/ops-handoff", "false")
@@ -198,11 +207,14 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.Project.Metadata.Name,
 		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
-		"-journal", "/ops-journal/journal.db", "-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack", "-policy-epoch", d.state.Epoch.String(),
+		"-journal", "/ops-journal/journal.db",
+	}
+	args = append(args, controlArgs...)
+	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
 		"-bootstrap-state-dir", "/ops-handoff", "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
-	}
+	)
 	if spec.GitToken != nil {
 		git, _ := findCredential(set, *spec.GitToken)
 		args = append(args, "-token-file", git.target())
@@ -216,13 +228,17 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
-	d.mount(broker, policyVolume, "/ops-policy", "true")
-	d.mount(broker, ackVolume, "/ops-ack", "false")
+	if cfg.BrokerControlRPC {
+		d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
+	} else {
+		d.mount(broker, policyVolume, "/ops-policy", "true")
+		d.mount(broker, ackVolume, "/ops-ack", "false")
+	}
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
-	broker.Config["oci.entrypoint"] = shellquote.Join(incusapi.BootstrapBinary, "broker", "run",
-		"-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack", "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket",
-		"-credentials-dir", credentialTarget, "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
+	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
 }
 
 func (d deployment) mount(instance *api.InstancesPost, volume, target, readOnly string) {

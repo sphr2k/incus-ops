@@ -39,3 +39,12 @@ Capture sample timestamps, then restart the workloads and query the same interva
 - [Incus metrics and certificates](https://linuxcontainers.org/incus/docs/main/metrics/)
 - [VictoriaMetrics Single-Node](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/)
 - [Grafana file provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/)
+
+
+### Broker control RPC
+
+For a fresh deployment using a compatible release, add
+`-broker-control-rpc` to the bootstrap apply command to select the
+dedicated Unix socket. No workload manifest changes are required.
+Existing deployments require a separately approved migration; see
+[operations and migration](../../docs/architecture/OPERATIONS.md#broker-control-rpc-migration).

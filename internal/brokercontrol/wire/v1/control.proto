@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package incusops.brokercontrol.v1;
+
+option go_package = "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpb";
+
+// Management metadata only. Never include secret values or rendered digests.
+service BrokerControl {
+  rpc ApplyPolicy(PolicyRequest) returns (PolicyReceipt);
+  rpc ClaimRefresh(ClaimRequest) returns (ClaimReceipt);
+  rpc PrepareStartup(StartupRequest) returns (StartupReceipt);
+  rpc GetStatus(StatusRequest) returns (BrokerStatus);
+  rpc WatchStatus(StatusRequest) returns (stream BrokerStatus);
+}
+
+message StatusRequest {}
+
+message Revision {
+  string epoch = 1;
+  uint64 generation = 2;
+  string hash = 3;
+}
+
+enum RefreshState {
+  REFRESH_STATE_UNSPECIFIED = 0;
+  REFRESH_STATE_UNCONFIRMED = 1;
+  REFRESH_STATE_UNAVAILABLE = 2;
+  REFRESH_STATE_UNCHANGED = 3;
+  REFRESH_STATE_CHANGED = 4;
+}
+
+message RefreshResult {
+  string startup = 1;
+  string event = 2;
+  RefreshState state = 3;
+  int64 checked_at_unix_nano = 4;
+  string armed_startup = 5;
+}
+
+message BrokerStatus {
+  string session = 1;
+  Revision accepted = 2;
+  Revision active = 3;
+  repeated string ready_bindings = 4;
+  map<string, RefreshResult> refresh = 5;
+  int64 observed_at_unix_nano = 6;
+  bool ready = 7;
+}
+
+// The canonical policy bundle encoding is shared with the durable journal.
+// Preserve its exact bytes and hash instead of introducing a second schema.
+message PolicyRequest {
+  Revision revision = 1;
+  bytes canonical_bundle = 2;
+}
+message PolicyReceipt {
+  Revision accepted = 1;
+}
+message ClaimRequest {
+  Revision revision = 1;
+  string session = 2;
+  string binding = 3;
+  string startup = 4;
+  string event = 5;
+  string claim = 6;
+}
+message ClaimReceipt {
+  bool claimed = 1;
+}
+message StartupRequest {
+  Revision revision = 1;
+  string session = 2;
+  string binding = 3;
+  string startup = 4;
+  string previous_startup = 5;
+}
+message StartupReceipt {
+  string startup = 1;
+}

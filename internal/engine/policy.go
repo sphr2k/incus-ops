@@ -21,6 +21,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -39,9 +40,14 @@ const (
 var errPolicyConflict = errors.New("broker policy file is ahead of the journal or has a different identity")
 
 type BrokerPolicyConfig struct {
-	PolicyDir string
-	AckDir    string
-	Epoch     uuid.UUID
+	ControlDir string
+	PolicyDir  string
+	AckDir     string
+	Epoch      uuid.UUID
+}
+
+func (cfg BrokerPolicyConfig) rpcOnly() bool {
+	return cfg.ControlDir != ""
 }
 
 func (cfg BrokerPolicyConfig) enabled() bool {
@@ -52,6 +58,7 @@ type policyVolumes struct {
 	outgoing *os.Root
 	incoming *os.Root
 	lock     *os.File
+	rpc      *brokercontrol.Client
 }
 
 func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
@@ -63,6 +70,14 @@ func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
 		}
 	}()
 	var err error
+	if cfg.rpcOnly() {
+		volumes.rpc, err = brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
+		if err != nil {
+			return nil, err
+		}
+		failed = false
+		return volumes, nil
+	}
 	volumes.outgoing, err = os.OpenRoot(cfg.PolicyDir)
 	if err != nil {
 		return nil, errors.New("cannot open the writable broker policy volume")
@@ -86,6 +101,9 @@ func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
 
 func (volumes *policyVolumes) close() error {
 	var err error
+	if volumes.rpc != nil {
+		volumes.rpc.Close()
+	}
 	if volumes.lock != nil {
 		err = volumes.lock.Close()
 	}
@@ -153,6 +171,12 @@ func (c *policyController) Outputs() []controller.Output {
 func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
 	ticker := time.NewTicker(policyInterval)
 	defer ticker.Stop()
+	updates := make(chan struct{}, 1)
+	if c.volumes.rpc != nil {
+		watchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go watchBroker(watchCtx, c.volumes.rpc, updates)
+	}
 	for ctx.Err() == nil {
 		status := c.sync(ctx)
 		empty := typed.NewResource[policyStatus, policyExtension](metadata(brokerPolicyType, brokerPolicyID), policyStatus{})
@@ -168,6 +192,7 @@ func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap
 			return nil
 		case <-r.EventCh():
 		case <-ticker.C:
+		case <-updates:
 		}
 	}
 	return nil
@@ -211,13 +236,18 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		return status
 	}
 	status.Revision = prepared.Revision
-	err = c.store.PublishPreparedPolicy(ctx, prepared, c.volumes.publish)
+	err = c.store.PublishPreparedPolicy(ctx, prepared, func(p journal.PolicyPublication) error {
+		if c.volumes.outgoing == nil {
+			return c.volumes.rpc.ApplyPolicy(ctx, p.Data, p.Revision)
+		}
+		return c.volumes.publish(p)
+	})
 	if err != nil {
 		status.Reason = "policy_publish_blocked"
 		return status
 	}
 	status.Source = prepared.Source
-	ack, err := policy.ReadAck(c.volumes.incoming)
+	ack, err := readBrokerAck(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision)
 	snapshot, decodeErr := policy.DecodeBundle(prepared.Data)
 	if err != nil || decodeErr != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) ||
 		len(ack.Ready) != len(snapshot.Bundle.Bindings) {
@@ -230,13 +260,13 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 			return status
 		}
 	}
-	if report, err := policy.ReadRefreshReport(c.volumes.incoming); err == nil &&
+	if report, err := readBrokerRefresh(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision); err == nil &&
 		report.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 		data, _ := json.Marshal(report.Results)
 		status.Refresh = journal.Hash(data)
 	}
 	status.Reason = "policy_acknowledged"
-	if c.startupGC != prepared.Revision && c.volumes.retainStartupIntents(snapshot.Bundle.Bindings) == nil {
+	if c.volumes.outgoing != nil && c.startupGC != prepared.Revision && c.volumes.retainStartupIntents(snapshot.Bundle.Bindings) == nil {
 		c.startupGC = prepared.Revision
 	}
 	if blockedReason != "" {
@@ -368,5 +398,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir)
+	return cfg.Epoch != uuid.Nil && (cfg.ControlDir == "" || filepath.IsAbs(cfg.ControlDir)) && (cfg.rpcOnly() && cfg.PolicyDir == "" && cfg.AckDir == "" || !cfg.rpcOnly() && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir))
 }

@@ -167,3 +167,40 @@ Der Broker löst die aktuelle Zugangsausgabe bei jedem erforderlichen externen P
 ## Offline fallback (deferred)
 
 Jeder RAM-Snapshot setzt einen erfolgreichen Abruf in der laufenden Broker-Instanz voraus. Der PoC zum persistenten Offline-Fallback zeigte, dass ein gemeinsam wiederhergestellter Cache und Policy-Marker alte Einträge wieder zulassen können. Ein möglicher Startup-Fallback für Workload-Grants setzt eine unabhängig geschützte Policy- und Zeitreferenz, eine begrenzte TTL und eine explizite Freigabe voraus. Refresh-Neustarts und Registry-Pulls erfordern einen erfolgreichen Online-Abruf. [Issue #19](https://github.com/sphr2k/incus-ops/issues/19)
+
+### Lokaler Broker-Control-RPC (ADR-020)
+
+Der RPC-Modus ersetzt die beiden gemeinsamen Policy-/ACK-Volumes durch
+ein eigenes Volume `ops-broker-control` unter `/ops-broker-control`.
+Nur der Broker erhält Schreibzugriff auf das Verzeichnis, der Reconciler
+und der temporäre Management-Upgrade-Worker erhalten es read-only. Workloads
+erhalten dieses Volume niemals. Die Dateisystemberechtigung begrenzt den
+Zugang zum Socket; read-only bedeutet nicht, dass die RPC-Methoden
+automatisch auf Lesezugriffe beschränkt wären. Alle drei Management-Verbraucher
+sind vertrauenswürdig. Der Socket hat Modus 0660; es gibt keinen TCP-Listener.
+
+Beide Rollen verwenden `-control-dir /ops-broker-control` statt
+`-policy-dir` und `-ack-dir`. Der Modus ist exklusiv; kein Datei-Fallback.
+ConnectRPC v2 über Unix Domain Sockets bietet genau ApplyPolicy, GetStatus,
+WatchStatus, ClaimRefresh und PrepareStartup. Die generierte Protobuf-Hülle
+enthält bei ApplyPolicy das unveränderte kanonische Policy-Bundle aus dem
+Reconciler-Journal, damit Epoch, Generation und Hash transportunabhängig
+identisch bleiben. COSI bleibt intern; es gibt keine generische State-API.
+Die Watch liefert vollständige Snapshots und weckt die Reconciliation.
+Start- und Revocation-Guards lesen zusätzlich frischen Status direkt.
+Der Broker persistiert akzeptiertes Bundle, High-Water-Mark, Binding-Fingerprints
+und retired IDs atomar in seinem privaten State. Readiness und Broker-Session
+werden nicht aus diesem Checkpoint übernommen.
+
+Startup-Intents sind an die laufende Broker-Session gebunden. Refresh-Claims
+werden mit einer stabilen ID im privaten Reconciler-Journal reserviert und
+vor der nativen Power-Operation dauerhaft konsumiert. Ein Crash vor
+der Power-Operation kann den Restart verlieren, erlaubt aber keinen
+erneuten Restart allein aufgrund desselben Events. Der vorhandene
+Operationsjournal-Pfad übernimmt die Recovery bereits eingeleiteter
+nativer Operationen. Die Werte, Baselines und Kandidaten bleiben im Broker-RAM.
+
+Neues Bootstrap ist mit `-broker-control-rpc` explizit wählbar. Bestehende
+Deployments bleiben im bisherigen Dateimodus, bis die kontrollierte
+Migration und der reale Incus-Sicherheits-PoC abgeschlossen sind.
+Siehe [Operations](OPERATIONS.md#broker-control-rpc-migration).
