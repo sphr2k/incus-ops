@@ -102,11 +102,11 @@ func (j *Journal) PreparedPolicy(ctx context.Context, epoch uuid.UUID) (PolicyPu
 func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uuid.UUID,
 	grants []policy.Binding,
 ) (PolicyPublication, error) {
-	return j.PreparePolicyWithRegistries(ctx, expected, epoch, grants, nil)
+	return j.PreparePolicyWithCredentials(ctx, expected, epoch, grants, nil, nil)
 }
 
-func (j *Journal) PreparePolicyWithRegistries(ctx context.Context, expected Revision, epoch uuid.UUID,
-	grants []policy.Binding, registries []policy.RegistryGrant,
+func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Revision, epoch uuid.UUID,
+	grants []policy.Binding, registries []policy.RegistryGrant, dns map[string]policy.DNSGrant,
 ) (PolicyPublication, error) {
 	if epoch == uuid.Nil || expected.Generation == 0 {
 		return PolicyPublication{}, ErrUnsafe
@@ -138,7 +138,7 @@ func (j *Journal) PreparePolicyWithRegistries(ctx context.Context, expected Revi
 			prior[policyTarget(existing)] = existing
 		}
 		next := policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: before.Revision.Generation,
-			Bindings: make([]policy.Binding, 0, len(grants)), Registries: registries}
+			Bindings: make([]policy.Binding, 0, len(grants)), Registries: registries, DNS: dns}
 		for _, grant := range grants {
 			key := policyTarget(grant)
 			if grant.ID != "" || !slices.Contains(h.Bound, key) {
@@ -235,4 +235,25 @@ func (j *Journal) PublishPreparedPolicy(ctx context.Context, expected PolicyPubl
 	prepared := *h.Policy
 	prepared.Data = slices.Clone(prepared.Data)
 	return publish(prepared)
+}
+
+// SubmitDNSPolicy fences one DNS write against activation of a newer Git revision.
+func (j *Journal) SubmitDNSPolicy(ctx context.Context, expected PolicyPublication, submit func() error) error {
+	j.fence.RLock()
+	defer j.fence.RUnlock()
+	current, err := j.PreparedPolicy(ctx, expected.Revision.Epoch)
+	if err != nil {
+		return err
+	}
+	if current.Source != expected.Source || current.Revision != expected.Revision {
+		return ErrStale
+	}
+	active, err := j.Active(ctx)
+	if err != nil {
+		return err
+	}
+	if active != expected.Source {
+		return ErrStale
+	}
+	return submit()
 }

@@ -34,6 +34,10 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	for _, item := range set.DNSProviders {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
 	for _, item := range set.Networks {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)

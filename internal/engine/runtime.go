@@ -20,8 +20,8 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/manifest"
 
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -209,6 +209,11 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
+		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch,
+			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
+		}); err != nil {
+			return err
+		}
 	}
 	return r.engine.RegisterQController(q)
 }
@@ -289,6 +294,7 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 		metadata(sourceType, ""),
 		metadata(statusType, ""),
 		metadata(brokerPolicyType, ""),
+		metadata(dnsStatusType, ""),
 		resource.NewMetadata(observer.Namespace, observer.CoverageType, "", resource.VersionUndefined),
 	} {
 		if err := r.st.WatchKind(ctx, kind, updates); err != nil {
@@ -373,6 +379,14 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Kind     string
 			Coverage observer.CoverageSpec
 		}{"coverage", *value.TypedSpec()})
+	case *dnsResource:
+		status := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind     string
+			Provider string
+			Revision string
+			Reason   string
+		}{"dns", value.Metadata().ID(), status.Revision, status.Reason})
 	case *policyResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {

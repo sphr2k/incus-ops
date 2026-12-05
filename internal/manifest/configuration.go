@@ -32,10 +32,24 @@ func (spec *SecretSpec) normalize() error {
 	if !validName(spec.Provider) || len(spec.Keys) == 0 || len(spec.Keys) > 64 || len(spec.Extract) > 64 {
 		return errors.New("invalid secret provider or key map")
 	}
+	if spec.Type != "DNSAuth" && len(spec.InstanceRefs) != 0 {
+		return errors.New("instanceRefs is available only on DNSAuth secrets")
+	}
 	switch spec.Type {
 	case "Workload":
 		if spec.Scope != nil {
 			return errors.New("workload secrets cannot declare registry scope")
+		}
+	case "DNSAuth":
+		if spec.Scope != nil || len(spec.Keys) != 1 {
+			return errors.New("DNSAuth requires one credential output")
+		}
+		seen := make(map[string]bool, len(spec.InstanceRefs))
+		for _, ref := range spec.InstanceRefs {
+			if !validName(ref.Name) || ManagementName(ref.Name) || seen[ref.Name] {
+				return errors.New("DNSAuth has an invalid or duplicate instance reference")
+			}
+			seen[ref.Name] = true
 		}
 	case "RegistryAuth":
 		if !spec.validRegistryScope() {
@@ -98,8 +112,17 @@ func (set Set) InstanceGrants() (map[Identity]SecretBinding, error) {
 	files := make(map[MetadataKey]bool, len(set.Files))
 	pools := make(map[string]bool, len(set.StoragePools))
 	legacy := make(map[MetadataKey]bool, len(set.SecretBindings))
+	instances := make(map[MetadataKey]bool, len(set.Instances))
+	for _, item := range set.Instances {
+		instances[MetadataKey{item.Metadata.Project, item.Metadata.Name}] = true
+	}
 	for _, item := range set.Secrets {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
+		for _, ref := range item.Spec.InstanceRefs {
+			if !instances[MetadataKey{key.Project, ref.Name}] {
+				return nil, errors.New("DNSAuth instance reference must select a same-project Instance")
+			}
+		}
 		if _, exists := secrets[key]; exists || ManagementName(key.Name) {
 			return nil, errors.New("duplicate or reserved Secret identity")
 		}
@@ -166,10 +189,12 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 	if item.Spec.Incus.Type != api.InstanceTypeContainer || (item.Spec.Incus.Source != nil && item.Spec.Incus.Source.Protocol != "oci") {
 		return grant, errors.New("file and secret references require an OCI container")
 	}
-	resolve := func(ref SecretReference) (string, error) {
+	resolve := func(ref SecretReference, environment bool) (string, error) {
 		secret, present := secrets[MetadataKey{item.Metadata.Project, ref.Name}]
 		output, mapped := secret.Keys[ref.Key]
-		if !present || !mapped || defaultString(secret.Type, "Workload") != "Workload" {
+		authorized := defaultString(secret.Type, "Workload") == "Workload" ||
+			(environment && secret.Type == "DNSAuth" && slices.Contains(secret.InstanceRefs, NamedReference{Name: item.Metadata.Name}))
+		if !present || !mapped || !authorized {
 			return "", errors.New("secret reference must select a declared entry in the same project")
 		}
 		if outputUsesProtected(MetadataKey{item.Metadata.Project, secret.Provider}, secret, output, protected) {
@@ -197,7 +222,7 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 		return id, nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(item.Spec.SecretEnv)) {
-		key, err := resolve(item.Spec.SecretEnv[name])
+		key, err := resolve(item.Spec.SecretEnv[name], true)
 		if err != nil || !policy.ValidEnvName(name) {
 			return grant, errors.New("invalid environment secret reference")
 		}
@@ -225,7 +250,7 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 		}
 		paths = append(paths, target)
 		if mount.SecretRef != nil {
-			key, err := resolve(*mount.SecretRef)
+			key, err := resolve(*mount.SecretRef, false)
 			if err != nil || !policy.ValidSecretFile(target) {
 				return grant, errors.New("invalid secret file reference")
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,8 @@ type service struct {
 	resolver                               *Resolver
 	listeners                              map[string]*socketListener
 	session                                uuid.UUID
+	dnsServer                              *http.Server
+	dnsDone                                chan struct{}
 }
 
 func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
@@ -198,6 +201,10 @@ func pathsOverlap(a, b string) bool {
 }
 
 func (s *service) close() {
+	if s.dnsServer != nil {
+		_ = s.dnsServer.Close()
+		<-s.dnsDone
+	}
 	_ = s.stopAll()
 	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
 	_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
@@ -368,7 +375,13 @@ func (s *service) reload() error {
 		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
 		return err
 	}
-	return s.ack(next)
+	if err := s.ack(next); err != nil {
+		return err
+	}
+	if len(snapshot.Bundle.DNS) != 0 {
+		_ = s.startDNSListener()
+	}
+	return nil
 }
 
 func (s *service) reject() error {

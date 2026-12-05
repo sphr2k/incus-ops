@@ -201,7 +201,7 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 			return status
 		}
 		blockedReason = pending
-		prepared, err = c.store.PreparePolicyWithRegistries(ctx, active.Revision, c.epoch, grants, active.graph.registries)
+		prepared, err = c.store.PreparePolicyWithCredentials(ctx, active.Revision, c.epoch, grants, active.graph.registries, active.graph.dns)
 		if err != nil {
 			status.Reason = "policy_prepare_blocked"
 			return status

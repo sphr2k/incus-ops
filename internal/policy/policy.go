@@ -25,6 +25,7 @@ const (
 )
 
 var (
+	zoneID    = regexp.MustCompile(`^[a-f0-9]{32}$`)
 	bindingID = regexp.MustCompile(`^b-[a-f0-9]{32}$`)
 	digest    = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	name      = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
@@ -35,11 +36,18 @@ var (
 )
 
 type Bundle struct {
-	Version    int             `json:"version"`
-	Epoch      uuid.UUID       `json:"epoch"`
-	Generation uint64          `json:"generation"`
-	Bindings   []Binding       `json:"bindings"`
-	Registries []RegistryGrant `json:"registries,omitempty"`
+	Version    int                 `json:"version"`
+	Epoch      uuid.UUID           `json:"epoch"`
+	Generation uint64              `json:"generation"`
+	Bindings   []Binding           `json:"bindings"`
+	Registries []RegistryGrant     `json:"registries,omitempty"`
+	DNS        map[string]DNSGrant `json:"dns,omitempty"`
+}
+
+// DNSGrant is a management-only projection scoped to one Cloudflare zone.
+type DNSGrant struct {
+	ZoneID string     `json:"zoneID"`
+	Token  Projection `json:"token"`
 }
 
 type Binding struct {
@@ -101,6 +109,15 @@ func hash(data []byte) string {
 func (bundle Bundle) validate() error {
 	if bundle.Version != Version || bundle.Epoch == uuid.Nil || bundle.Generation == 0 || bundle.Bindings == nil {
 		return ErrMalformed
+	}
+	for provider, grant := range bundle.DNS {
+		if !name.MatchString(provider) || !zoneID.MatchString(grant.ZoneID) ||
+			(grant.Token.Source.LocalFile == nil && grant.Token.Source.Doppler == nil) {
+			return ErrMalformed
+		}
+		if _, err := grant.Token.Plan(); err != nil {
+			return ErrMalformed
+		}
 	}
 	ids := make(map[string]bool, len(bundle.Bindings))
 	resources := make(map[uuid.UUID]bool, len(bundle.Bindings))
