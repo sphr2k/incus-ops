@@ -10,7 +10,7 @@ projects/dex/build.sh -t incus-ops-dex:local
 projects/dex/smoke.sh incus-ops-dex:local
 ```
 
-Dex CI tests the patch and builds and smoke-tests OCI images on native amd64 and arm64 runners. A passing main-branch run publishes the image index at `ghcr.io/sphr2k/incus-ops/dex:<commit>`. Use its index digest when choosing the image for a deployment. Ensure your Incus image importer can read the package.
+Dex CI tests the patch and builds and smoke-tests OCI images on native amd64 and arm64 runners. Both builds smoke-test the exported OCI archive that is used for publication. A passing main-branch run publishes the OCI image index at `ghcr.io/sphr2k/incus-ops/dex:<commit>`. Use its index digest when choosing the image for a deployment. Ensure your Incus image importer can read the package.
 
 ## Configure a deployment
 
