@@ -1,0 +1,82 @@
+package engine
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+func TestRestoredSnapshotRemainsUnverified(t *testing.T) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "journal")
+	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
+	store, err := journal.Initialize(ctx, file, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	set, err := manifest.Decode("test", strings.NewReader(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := journal.Open(ctx, file, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	controller := &sourceController{store: reopened, project: "test", pools: []string{"local"}}
+	restored, err := controller.restore(ctx)
+	if err != nil || restored.Revision != revision || restored.Fresh || restored.graph == nil || len(restored.graph.nodes) != 2 {
+		t.Fatalf("expected a stale but complete recovered desired graph: %+v, %v", restored, err)
+	}
+
+	st := state.WrapCore(inmem.NewState())
+	source := typed.NewResource[sourceSpec, sourceExtension](
+		metadata(sourceType, sourceID), restored,
+	)
+	if err := st.Create(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	q := workQueue{st: st, store: reopened, apply: true, project: "test"}
+	volume := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "test", Pool: "local", Name: "data"}
+	instance := manifest.Identity{Kind: manifest.InstanceKind, Project: "test", Name: "workload"}
+	removed := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "test", Pool: "local", Name: "removed"}
+	for _, scope := range []observer.Scope{observation(volume).Scope, observation(instance).Scope} {
+		if err := st.Create(ctx, observer.NewCoverage(observer.CoverageSpec{Scope: scope, Connected: true, Complete: true})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, action := range []func() error{
+		func() error { return q.guard(ctx, volume, revision) },
+		func() error { return q.stageGuard(ctx, instance, revision) },
+		func() error { return q.retainGuard(ctx, removed, revision) },
+		func() error { return q.adoptGuard(ctx, volume, revision) },
+	} {
+		if err := action(); !errors.Is(err, reconcile.ErrGuard) {
+			t.Fatalf("restored snapshot authorized a mutation: %v", err)
+		}
+	}
+	controller.pools = []string{"different-pool"}
+	outOfScope, err := controller.restore(ctx)
+	if err != nil || outOfScope.Fresh || outOfScope.graph != nil || outOfScope.Reason != "stored_snapshot_out_of_scope" {
+		t.Fatalf("stored snapshot bypassed current pool scope: %+v, %v", outOfScope, err)
+	}
+}

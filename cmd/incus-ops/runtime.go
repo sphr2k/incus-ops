@@ -1,0 +1,133 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/engine"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
+)
+
+func runReconcile(args []string, stdout, stderr io.Writer) int {
+	var cfg engine.Config
+	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
+	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
+	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
+	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
+	clientCert := flags.String("client-cert", "", "Incus client certificate file")
+	clientKey := flags.String("client-key", "", "Incus client private key file")
+	flags.Func("pool", "Observed storage pool (repeatable)", func(value string) error {
+		cfg.Observer.Pools = append(cfg.Observer.Pools, value)
+		return nil
+	})
+	flags.StringVar(&cfg.Git.URL, "url", "", "HTTPS Git repository URL")
+	flags.StringVar(&cfg.Git.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
+	flags.StringVar(&cfg.Git.Path, "path", ".", "Manifest directory relative to the repository root")
+	flags.StringVar(&cfg.Git.TokenFile, "token-file", "", "Read-only HTTPS token file")
+	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
+	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
+	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	flags.StringVar(&cfg.BrokerPolicy.PolicyDir, "policy-dir", "", "Writable broker policy volume")
+	flags.StringVar(&cfg.BrokerPolicy.AckDir, "ack-dir", "", "Read-only broker acknowledgment volume")
+	flags.StringVar(&cfg.Launch.Pool, "launch-pool", "", "Pool with bootstrap-managed launch volumes")
+	flags.StringVar(&cfg.Launch.Wrapper, "wrapper-volume", "", "Versioned executable wrapper volume")
+	flags.StringVar(&cfg.Launch.Contracts, "contract-volume", "", "Volume for immutable workload contracts")
+	flags.StringVar(&cfg.Launch.Sockets, "socket-volume", "", "Broker socket volume")
+	flags.StringVar(&cfg.Launch.ContractDir, "contract-dir", "", "Writable local mount of the contract volume")
+	policyEpoch := flags.String("policy-epoch", "", "Broker policy epoch UUID")
+	controllerID := flags.String("controller-id", "", "Stable private UUID for this reconciler")
+	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
+	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
+	flags.BoolVar(&cfg.AllowPower, "allow-power", false, "Enable power changes in a trusted single-writer project")
+	flags.BoolVar(&cfg.PlanAdoption, "plan-adoption", false, "Review adoption candidates with regular apply paused")
+	flags.Func("approve-adoption", "Approve the exact AdoptionApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.AdoptionApprovals = append(cfg.AdoptionApprovals, digest)
+		return nil
+	})
+	flags.Func("approve-rebuild", "Approve the exact RebuildApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.RebuildApprovals = append(cfg.RebuildApprovals, digest)
+		return nil
+	})
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if err := telemetry.ValidateAddress(*metricsAddress); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if cfg.Apply && (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) {
+		_, _ = fmt.Fprintln(stderr, "adoption requires regular apply to be paused")
+		return 2
+	}
+	id, err := uuid.Parse(*controllerID)
+	if flags.NArg() != 0 || err != nil || id == uuid.Nil || cfg.JournalPath == "" || cfg.Git.URL == "" || cfg.Git.Ref == "" ||
+		cfg.Incus.Endpoint == "" || cfg.Incus.Project == "" || *serverCert == "" || *clientCert == "" || *clientKey == "" {
+		_, _ = fmt.Fprintln(stderr, "reconcile run requires an endpoint, project, Git source, journal, controller ID and TLS files")
+		return 2
+	}
+	cfg.ControllerID = id
+	if *policyEpoch != "" || cfg.BrokerPolicy.PolicyDir != "" || cfg.BrokerPolicy.AckDir != "" {
+		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
+		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.PolicyDir == "" || cfg.BrokerPolicy.AckDir == "" {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires both volumes and an epoch UUID")
+			return 2
+		}
+	}
+	for _, file := range []struct {
+		path   string
+		target *string
+	}{
+		{*serverCert, &cfg.Incus.ServerCertPEM},
+		{*clientCert, &cfg.Incus.ClientCertPEM},
+		{*clientKey, &cfg.Incus.ClientKeyPEM},
+	} {
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "reconcile run could not read TLS files")
+			return 1
+		}
+		*file.target = string(data)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if *metricsAddress != "" {
+		cfg.Metrics = telemetry.NewReconcile()
+	}
+	runtime, err := engine.New(ctx, cfg)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if cfg.Metrics != nil {
+		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
+	}
+	runErr := runtime.Run(ctx, stdout)
+	closeErr := runtime.Close()
+	if runErr != nil || closeErr != nil {
+		_, _ = fmt.Fprintln(stderr, "reconcile runtime stopped with an error")
+		return 1
+	}
+	return 0
+}

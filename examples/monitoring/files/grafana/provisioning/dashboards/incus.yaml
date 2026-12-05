@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: incus-ops
+    type: file
+    folder: Incus
+    allowUiUpdates: false
+    options:
+      path: /grafana-config/dashboards

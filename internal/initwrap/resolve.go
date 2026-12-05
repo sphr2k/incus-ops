@@ -1,0 +1,119 @@
+package initwrap
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const (
+	startupBudget = 90 * time.Second
+	connectBudget = 2 * time.Second
+	requestBudget = 10 * time.Second
+	maxRetryDelay = 2 * time.Second
+)
+
+func resolve(ctx context.Context, contract Contract) (map[string]string, error) {
+	// Restrict the transport to the mounted socket. The HTTP origin is only a
+	// protocol placeholder. Neither ambient proxies nor redirects are used.
+	dialer := net.Dialer{Timeout: connectBudget}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", contract.Socket)
+		},
+		DisableKeepAlives:      true,
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: 16 << 10,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   requestBudget,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	ctx, cancel := context.WithTimeout(ctx, startupBudget)
+	defer cancel()
+	for delay := 100 * time.Millisecond; ; delay = min(delay*2, maxRetryDelay) {
+		values, err := attempt(ctx, client, contract)
+		if !errors.Is(err, ErrUnavailable) {
+			return values, err
+		}
+		backoff := delay/2 + time.Duration(rand.Int64N(int64(delay/2)))
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ErrUnavailable
+		case <-timer.C:
+		}
+	}
+}
+
+func attempt(ctx context.Context, client *http.Client, contract Contract) (map[string]string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+policy.ResolvePath, strings.NewReader("{}"))
+	if err != nil {
+		return nil, ErrProtocol
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, ErrContract
+		}
+		return nil, ErrUnavailable
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, classifyFailure(response)
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, policy.MaxResolutionBody+1))
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer clear(raw)
+	result, err := policy.DecodeResolution(raw)
+	if err != nil || result.Version != contract.Version || result.BindingID != contract.BindingID ||
+		result.Generation < contract.MinGeneration || len(result.Env) != len(contract.ExpectedEnv) {
+		return nil, ErrProtocol
+	}
+	for _, name := range contract.ExpectedEnv {
+		value, found := result.Env[name]
+		if !found || len(name)+1+len(value) >= maxExecString || strings.ContainsRune(value, 0) {
+			return nil, ErrProtocol
+		}
+	}
+	return result.Env, nil
+}
+
+func classifyFailure(response *http.Response) error {
+	if response.StatusCode != http.StatusServiceUnavailable && response.StatusCode != http.StatusTooManyRequests {
+		return ErrProtocol
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1025))
+	if err != nil {
+		return ErrUnavailable
+	}
+	var failure policy.ResolveFailure
+	if len(data) > 1024 || policy.DecodeStrict(data, &failure) != nil {
+		return ErrProtocol
+	}
+	switch {
+	case response.StatusCode == http.StatusTooManyRequests && failure.Code == policy.RateLimited:
+		return ErrUnavailable
+	case response.StatusCode == http.StatusServiceUnavailable &&
+		(failure.Code == policy.ProviderUnavailable || failure.Code == policy.PolicyUnavailable):
+		return ErrUnavailable
+	default:
+		return ErrProtocol
+	}
+}

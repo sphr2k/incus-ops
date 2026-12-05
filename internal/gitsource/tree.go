@@ -1,0 +1,137 @@
+package gitsource
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/storer"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+)
+
+const maxTreeBytes = 2 << 20
+
+type manifestBlob struct {
+	name string
+	hash plumbing.Hash
+}
+
+func (revision fetchedRevision) readTree(ctx context.Context, directory string) ([][]byte, error) {
+	tree, err := revision.commit.Tree()
+	if err != nil {
+		return nil, errors.New("unable to read Git manifest tree")
+	}
+	if directory != "." {
+		tree, err = revision.findDirectory(tree, directory)
+		if err != nil {
+			return nil, errors.New("unable to read configured Git manifest directory")
+		}
+	}
+
+	collect := treeCollector{store: revision.store, remaining: maxTreeBytes}
+	if err := collect.walk(ctx, tree, "", 0); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(collect.blobs, func(a, b manifestBlob) int { return strings.Compare(a.name, b.name) })
+	remaining := manifest.MaxInputBytes
+	files := make([][]byte, 0, len(collect.blobs))
+	for _, entry := range collect.blobs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		blob, err := object.GetBlob(revision.store, entry.hash)
+		if err != nil || blob.Size < 0 || blob.Size > int64(remaining) {
+			return nil, errors.New("unable to read Git manifest files within size limit")
+		}
+		reader, err := blob.Reader()
+		if err != nil {
+			return nil, errors.New("unable to read Git manifest blob")
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, int64(remaining)+1))
+		_ = reader.Close()
+		if err != nil || int64(len(data)) != blob.Size {
+			return nil, errors.New("unable to read Git manifest files within size limit")
+		}
+		remaining -= len(data)
+		files = append(files, data)
+	}
+	return files, nil
+}
+
+func (revision fetchedRevision) findDirectory(tree *object.Tree, directory string) (*object.Tree, error) {
+	for part := range strings.SplitSeq(directory, "/") {
+		var hash plumbing.Hash
+		for _, entry := range tree.Entries {
+			if entry.Name != part {
+				continue
+			}
+			if entry.Mode != filemode.Dir || !hash.IsZero() {
+				return nil, errors.New("invalid or duplicate Git directory entry")
+			}
+			hash = entry.Hash
+		}
+		var err error
+		tree, err = object.GetTree(revision.store, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return tree, nil
+}
+
+type treeCollector struct {
+	store     storer.EncodedObjectStorer
+	blobs     []manifestBlob
+	remaining int
+}
+
+func (collect *treeCollector) walk(ctx context.Context, tree *object.Tree, directory string, depth int) error {
+	if depth > 128 {
+		return errors.New("configured Git manifest tree exceeds depth limit")
+	}
+	seen := make(map[string]bool, len(tree.Entries))
+	for _, entry := range tree.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !fs.ValidPath(entry.Name) || entry.Name == "." || strings.EqualFold(entry.Name, ".git") ||
+			strings.ContainsAny(entry.Name, "/\\\x00") || seen[entry.Name] {
+			return errors.New("invalid or duplicate Git tree entry")
+		}
+		seen[entry.Name] = true
+		name := path.Join(directory, entry.Name)
+		collect.remaining -= len(name) + 64
+		if collect.remaining < 0 {
+			return errors.New("configured Git manifest tree exceeds size limit")
+		}
+		switch entry.Mode {
+		case filemode.Dir:
+			branch, err := object.GetTree(collect.store, entry.Hash)
+			if err != nil {
+				return errors.New("unable to read nested Git manifest directory")
+			}
+			if err := collect.walk(ctx, branch, name, depth+1); err != nil {
+				return err
+			}
+		case filemode.Regular, filemode.Executable:
+			switch path.Ext(name) {
+			case ".kyaml", ".yaml", ".yml", ".json":
+				collect.blobs = append(collect.blobs, manifestBlob{name, entry.Hash})
+				if len(collect.blobs) > 128 {
+					return errors.New("configured Git manifest tree exceeds 128 files")
+				}
+			}
+		default:
+			return errors.New("manifest tree may only contain regular files and directories")
+		}
+	}
+	return nil
+}

@@ -1,0 +1,303 @@
+package journal
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+)
+
+// Prepare records an intent after planning from fresh native state. Prepare
+// and Submit both fence stale revisions, and only Submit may cross into Incus.
+func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
+	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
+		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) {
+		return Intent{}, ErrUnsafe
+	}
+	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
+	if err != nil {
+		return Intent{}, err
+	}
+	actionID, err := uuid.NewRandom()
+	if err != nil {
+		return Intent{}, ErrUnavailable
+	}
+	var intent Intent
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return Intent{}, err
+	}
+	if err := j.checkActive(ctx, req.Revision); err != nil {
+		return Intent{}, err
+	}
+	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
+		if entry.Pending != nil {
+			return ErrPending
+		}
+		resourceID, err := j.canPrepare(req, entry.Applied)
+		if err != nil {
+			return err
+		}
+		intent = Intent{
+			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
+			Marker: Marker{
+				Controller: j.binding.Controller, Source: j.binding.Source,
+				Resource: resourceID, Desired: req.DesiredHash,
+			},
+			Before: req.Live.Fingerprint, Postcondition: req.Postcondition, RootSource: req.RootSource,
+			OwnedFields: fields, Lifecycle: req.Lifecycle,
+		}
+		entry.Pending = &intent
+		return nil
+	})
+	if err != nil {
+		return Intent{}, err
+	}
+	return intent, nil
+}
+
+func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
+	var zero uuid.UUID
+	live := req.Live
+	if live.Present != live.Fingerprint.valid() || (!live.Present && live != (Live{})) {
+		return zero, ErrUnsafe
+	}
+	switch req.Action {
+	case Create:
+		if live.Present || applied != nil || req.ConfirmAdopt != "" {
+			return zero, ErrOwnership
+		}
+	case Adopt:
+		if !live.Present || applied != nil || live.Marker != (Marker{}) ||
+			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
+			return zero, ErrOwnership
+		}
+	case Update, Power, Rebuild:
+		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" {
+			return zero, ErrOwnership
+		}
+		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
+			(req.Action == Rebuild && (applied.Lifecycle != Disposable || !req.RebuildSubject.valid() || req.ConfirmRebuild != RebuildConfirmation(req))) ||
+			(req.Action == Power && req.Key.Kind != manifest.InstanceKind) {
+			return zero, ErrUnsafe
+		}
+		return applied.Marker.Resource, nil
+	default:
+		return zero, ErrUnsafe
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return zero, ErrUnavailable
+	}
+	return id, nil
+}
+
+func validLifecycle(key manifest.Identity, class Lifecycle) bool {
+	return class == Persistent || (class == Disposable && key.Kind == manifest.InstanceKind)
+}
+
+// Submit durably crosses into Submitting before invoking the native operation.
+// The callback must use fresh native preconditions and honor ctx. A lost
+// response or a restart in this phase requires recovery; Submit will refuse
+// to call the callback again for that intent. Return ErrNotSubmitted only if
+// the request was never sent or Incus conclusively rejected its admission.
+func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUID,
+	call func(context.Context, Intent) (uuid.UUID, error),
+) error {
+	if call == nil {
+		return ErrUnsafe
+	}
+	j.fence.RLock()
+	defer j.fence.RUnlock()
+	intent, err := j.beginSubmission(ctx, key, id)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		j.mu.Lock()
+		delete(j.inFlight, id)
+		j.mu.Unlock()
+	}()
+
+	operation, callErr := call(ctx, intent)
+	rejected := operation == uuid.Nil && errors.Is(callErr, ErrNotSubmitted)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	// A canceled network call still needs a durable outcome or an
+	// uncertain intent for restart recovery.
+	err = j.editEntry(context.WithoutCancel(ctx), key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitting)
+		if err != nil {
+			return err
+		}
+		if rejected {
+			entry.Pending = nil
+			return nil
+		}
+		pending.Operation = operation
+		pending.Phase = Submitted
+		if callErr != nil {
+			pending.Phase = Uncertain
+		}
+		return nil
+	})
+	if rejected && err == nil {
+		return ErrNotSubmitted
+	}
+	if err != nil || callErr != nil {
+		// Native errors can contain resource configuration or credentials.
+		return errors.Join(ErrUncertain, err)
+	}
+	return nil
+}
+
+// ConfirmRejected clears a known operation after an authoritative terminal
+// rejection before effects and a fresh read of the unchanged precondition.
+// A missing operation or an unchanged GET alone cannot establish rejection.
+func (j *Journal) ConfirmRejected(ctx context.Context, key manifest.Identity, id, operation uuid.UUID, observedBefore Digest) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight[id] || operation == uuid.Nil {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitted, Uncertain)
+		if err != nil {
+			return err
+		}
+		if pending.Operation != operation || pending.Before != observedBefore {
+			return ErrUncertain
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
+func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id uuid.UUID) (Intent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var intent Intent
+	err := j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Prepared)
+		if err != nil {
+			return err
+		}
+		if err := j.checkActive(ctx, pending.Revision); err != nil {
+			return err
+		}
+		pending.Phase = Submitting
+		intent = *pending
+		return nil
+	})
+	if err != nil {
+		return Intent{}, err
+	}
+	j.inFlight[id] = true
+	return intent, nil
+}
+
+// AbandonPrepared clears an intent that never crossed the submission boundary.
+func (j *Journal) AbandonPrepared(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if _, err := matchIntent(entry, id, Prepared); err != nil {
+			return err
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
+// Verify records the exact native ownership marker and postcondition obtained
+// from a fresh read. It can recover an intent with a lost operation ID.
+func (j *Journal) Verify(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight[id] {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain, Verified)
+		if err != nil {
+			return err
+		}
+		if pending.Marker != marker || pending.Postcondition != observed {
+			return ErrUncertain
+		}
+		pending.Phase = Verified
+		return nil
+	})
+}
+
+// Commit atomically replaces applied ownership and clears the verified
+// operation. A newer active Git revision can then compute its own plan.
+func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if id != uuid.Nil && entry.Pending == nil && entry.Applied != nil && entry.Applied.ID == id {
+			return nil
+		}
+		pending, err := matchIntent(entry, id, Verified)
+		if err != nil {
+			return err
+		}
+		entry.Applied = &Applied{
+			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker,
+			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
+			Lifecycle: pending.Lifecycle,
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
+// Retain records removal from the active desired snapshot without changing the
+// Incus object, its marker, or the ownership needed for a future reappearance.
+func (j *Journal) Retain(ctx context.Context, key manifest.Identity, revision Revision, marker Marker) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if err := j.checkActive(ctx, revision); err != nil {
+			return err
+		}
+		if entry.Pending != nil {
+			return ErrPending
+		}
+		if entry.Applied == nil || entry.Applied.Marker != marker {
+			return ErrOwnership
+		}
+		entry.Applied.Retained = true
+		return nil
+	})
+}
+
+func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit func(*Entry) error) error {
+	id, err := keyID(key)
+	if err != nil {
+		return err
+	}
+	return j.modify(ctx, newDocument(id, document{Entry: &Entry{Key: key}}), func(doc *document) error {
+		if doc.Entry == nil || doc.Entry.Key != key {
+			return ErrWrongJournal
+		}
+		return edit(doc.Entry)
+	})
+}
+
+func matchIntent(entry *Entry, id uuid.UUID, phases ...Phase) (*Intent, error) {
+	pending := entry.Pending
+	if id != uuid.Nil && pending != nil && pending.ID == id {
+		for _, phase := range phases {
+			if pending.Phase == phase {
+				return pending, nil
+			}
+		}
+	}
+	return nil, ErrTransition
+}

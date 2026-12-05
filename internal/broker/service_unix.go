@@ -1,0 +1,352 @@
+//go:build linux || darwin
+
+package broker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const (
+	stateFile    = "high-water.json"
+	maxStateSize = 32 << 20
+)
+
+var (
+	errVolumes   = errors.New("broker requires four distinct trusted volume directories")
+	errHighWater = errors.New("broker high-water state unavailable")
+	errPolicy    = errors.New("broker policy unavailable")
+	errListeners = errors.New("broker listeners unavailable")
+	errAck       = errors.New("broker acknowledgment unavailable")
+)
+
+type highWater struct {
+	Version int `json:"version"`
+	policy.Revision
+	Bindings map[string]string `json:"bindings"`
+	Retired  map[string]bool   `json:"retired"`
+}
+
+type service struct {
+	policyDir, ackDir, stateDir, socketDir *os.Root
+	locks                                  []*os.File
+	current                                highWater
+	resolver                               *Resolver
+	listeners                              map[string]*socketListener
+}
+
+func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
+	service, err := openService(cfg, provider)
+	if err != nil {
+		return err
+	}
+	defer service.close()
+
+	ticker := time.NewTicker(policyPoll)
+	defer ticker.Stop()
+	var previous string
+	for ctx.Err() == nil {
+		err := service.reload()
+		if errors.Is(err, errHighWater) {
+			return errHighWater
+		}
+		next := "ready"
+		if err != nil {
+			next = err.Error()
+		}
+		if next != previous && status != nil {
+			status(next)
+		}
+		previous = next
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr error) {
+	if cfg.Epoch == uuid.Nil || provider == nil {
+		return nil, errHighWater
+	}
+	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener)}
+	s.resolver.metrics = cfg.Metrics
+	defer func() {
+		if openErr != nil {
+			s.closeFiles()
+		}
+	}()
+	names := []string{cfg.PolicyDir, cfg.AckDir, cfg.StateDir, cfg.SocketDir}
+	roots := []**os.Root{&s.policyDir, &s.ackDir, &s.stateDir, &s.socketDir}
+	infos := make([]os.FileInfo, 0, len(names))
+	for i, path := range names {
+		if !filepath.IsAbs(path) {
+			return nil, errVolumes
+		}
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, errVolumes
+		}
+		for _, other := range names[:i] {
+			if pathsOverlap(path, other) {
+				return nil, errVolumes
+			}
+		}
+		names[i] = path
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			return nil, errVolumes
+		}
+		*roots[i] = root
+		info, err := root.Stat(".")
+		if err != nil {
+			return nil, errVolumes
+		}
+		for _, other := range infos {
+			if os.SameFile(info, other) {
+				return nil, errVolumes
+			}
+		}
+		infos = append(infos, info)
+	}
+	if !ownedDirectory(infos[1], 0o022) || !ownedDirectory(infos[2], 0o077) || !ownedDirectory(infos[3], 0o022) {
+		return nil, errVolumes
+	}
+	for _, root := range []*os.Root{s.ackDir, s.stateDir, s.socketDir} {
+		lock, err := policy.LockWriter(root)
+		if err != nil {
+			return nil, errVolumes
+		}
+		s.locks = append(s.locks, lock)
+	}
+	if err := policy.RemoveFile(s.ackDir, policy.AckFile); err != nil {
+		return nil, errAck
+	}
+	if err := s.openState(cfg); err != nil {
+		return nil, errHighWater
+	}
+	return s, nil
+}
+
+func pathsOverlap(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	separator := string(os.PathSeparator)
+	return a == b || strings.HasPrefix(a+separator, strings.TrimRight(b, separator)+separator) ||
+		strings.HasPrefix(b+separator, strings.TrimRight(a, separator)+separator)
+}
+
+func (s *service) close() {
+	_ = s.stopAll()
+	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+	s.closeFiles()
+}
+
+func (s *service) closeFiles() {
+	for _, file := range s.locks {
+		_ = file.Close()
+	}
+	for _, root := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir} {
+		if root != nil {
+			_ = root.Close()
+		}
+	}
+}
+
+func (s *service) openState(cfg ServiceConfig) error {
+	raw, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
+	if cfg.InitializeState {
+		// An explicit bootstrap cannot reset a previous epoch or reuse a socket volume.
+		if !errors.Is(err, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
+			return errHighWater
+		}
+		s.current = highWater{
+			Version: policy.Version, Revision: policy.Revision{Epoch: cfg.Epoch},
+			Bindings: make(map[string]string), Retired: make(map[string]bool),
+		}
+		return s.saveState(s.current)
+	}
+	if err != nil || policy.DecodeStrict(raw, &s.current) != nil || !s.current.valid(cfg.Epoch) {
+		return errHighWater
+	}
+	return nil
+}
+
+func emptyDirectory(root *os.Root) bool {
+	directory, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = directory.Close() }()
+	names, err := directory.Readdirnames(1)
+	return len(names) == 0 && errors.Is(err, io.EOF)
+}
+
+func (state highWater) valid(epoch uuid.UUID) bool {
+	if state.Version != policy.Version || state.Epoch != epoch || state.Bindings == nil || state.Retired == nil {
+		return false
+	}
+	if state.Generation == 0 {
+		return state.Hash == "" && len(state.Bindings) == 0 && len(state.Retired) == 0
+	}
+	if !state.Valid() {
+		return false
+	}
+	for id, fingerprint := range state.Bindings {
+		if !policy.ValidBindingID(id) || !policy.ValidDigest(fingerprint) || state.Retired[id] {
+			return false
+		}
+	}
+	for id, retired := range state.Retired {
+		if !retired || !policy.ValidBindingID(id) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *service) saveState(next highWater) error {
+	raw, err := json.Marshal(next)
+	if err != nil || len(raw) > maxStateSize {
+		return errHighWater
+	}
+	return policy.WriteFile(s.stateDir, stateFile, raw, 0o600)
+}
+
+func (s *service) next(snapshot policy.Snapshot) (highWater, error) {
+	current := s.current
+	if snapshot.Revision.Epoch != current.Epoch || snapshot.Revision.Generation < current.Generation ||
+		snapshot.Revision.Generation == current.Generation && snapshot.Revision.Hash != current.Hash {
+		return highWater{}, errPolicy
+	}
+	if snapshot.Revision == current.Revision {
+		if len(snapshot.Bundle.Bindings) != len(current.Bindings) {
+			return highWater{}, errHighWater
+		}
+		for _, binding := range snapshot.Bundle.Bindings {
+			if current.Bindings[binding.ID] != binding.Fingerprint() {
+				return highWater{}, errHighWater
+			}
+		}
+		return current, nil
+	}
+	next := highWater{Version: policy.Version, Revision: snapshot.Revision, Bindings: make(map[string]string), Retired: make(map[string]bool)}
+	for _, binding := range snapshot.Bundle.Bindings {
+		if _, err := bindingKeys(binding.Env); err != nil {
+			return highWater{}, errPolicy
+		}
+		fingerprint := binding.Fingerprint()
+		if prior := current.Bindings[binding.ID]; current.Retired[binding.ID] || prior != "" && prior != fingerprint {
+			return highWater{}, errPolicy
+		}
+		next.Bindings[binding.ID] = fingerprint
+	}
+	for id := range current.Retired {
+		next.Retired[id] = true
+	}
+	for id := range current.Bindings {
+		if _, exists := next.Bindings[id]; !exists {
+			next.Retired[id] = true
+		}
+	}
+	return next, nil
+}
+
+func (s *service) reload() error {
+	snapshot, err := policy.ReadBundle(s.policyDir)
+	if err != nil {
+		return s.reject()
+	}
+	next, err := s.next(snapshot)
+	if err != nil {
+		_ = s.reject()
+		return err
+	}
+	changed := s.current.Revision != next.Revision
+	var stopErr error
+	for id, live := range s.listeners {
+		if _, active := next.Bindings[id]; active && live.running() {
+			continue
+		}
+		delete(s.listeners, id)
+		stopErr = errors.Join(stopErr, live.stop())
+	}
+	if changed {
+		// Persist revocations before granting any new listener, including on restart.
+		if err := s.saveState(next); err != nil {
+			_ = s.stopAll()
+			_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+			return errHighWater
+		}
+		s.current = next
+	}
+	if stopErr != nil {
+		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+		return errListeners
+	}
+	for _, binding := range snapshot.Bundle.Bindings {
+		live := s.listeners[binding.ID]
+		if live == nil {
+			live, err = s.listen(binding, next.Generation)
+			if err != nil {
+				_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+				return errListeners
+			}
+			s.listeners[binding.ID] = live
+		}
+		if live.generation != next.Generation {
+			live.binding.setGeneration(next.Generation)
+			live.generation = next.Generation
+		}
+	}
+	return s.ack(next)
+}
+
+func (s *service) reject() error {
+	_ = s.stopAll()
+	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+	return errPolicy
+}
+
+func (s *service) stopAll() error {
+	var err error
+	for id, live := range s.listeners {
+		err = errors.Join(err, live.stop())
+		delete(s.listeners, id)
+	}
+	return err
+}
+
+func (s *service) ack(next highWater) error {
+	now := time.Now().UTC()
+	ready := make([]string, 0, len(s.listeners))
+	for id, listener := range s.listeners {
+		if !listener.running() {
+			_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+			return errListeners
+		}
+		ready = append(ready, id)
+	}
+	slices.Sort(ready)
+	old, err := policy.ReadAck(s.ackDir)
+	if err == nil && old.Version == policy.Version && old.Revision == next.Revision && slices.Equal(old.Ready, ready) &&
+		!old.RefreshedAt.After(now) && now.Sub(old.RefreshedAt) < ackHeartbeat {
+		return nil
+	}
+	data, err := json.Marshal(policy.Ack{Version: policy.Version, Revision: next.Revision, Ready: ready, RefreshedAt: now})
+	if err != nil || len(data) > policy.MaxBundleSize || policy.WriteFile(s.ackDir, policy.AckFile, data, 0o644) != nil {
+		return errAck
+	}
+	return nil
+}

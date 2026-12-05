@@ -34,6 +34,22 @@ type Identity struct {
 	Name    string
 }
 
+// IsNativeResource reports whether the key addresses an instance or a
+// custom storage volume using the same identity rules as manifest decoding.
+func (i Identity) IsNativeResource() bool {
+	if !validName(i.Name) || !validName(i.Project) {
+		return false
+	}
+	switch i.Kind {
+	case InstanceKind:
+		return i.Pool == ""
+	case StorageVolumeKind:
+		return validName(i.Pool)
+	default:
+		return false
+	}
+}
+
 type Reference struct {
 	Kind    Kind   `json:"kind"`
 	Name    string `json:"name"`

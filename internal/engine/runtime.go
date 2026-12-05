@@ -1,0 +1,323 @@
+package engine
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/gitsource"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
+)
+
+type Config struct {
+	Incus             incusapi.Config
+	Git               gitsource.Config
+	Observer          observer.Options
+	BrokerPolicy      BrokerPolicyConfig
+	Launch            reconcile.LaunchConfig
+	JournalPath       string
+	ControllerID      uuid.UUID
+	PollInterval      time.Duration
+	InitializeJournal bool
+	Apply             bool
+	AllowPower        bool
+	RebuildApprovals  []journal.Digest
+	PlanAdoption      bool
+	AdoptionApprovals []journal.Digest
+	Metrics           *telemetry.Reconcile
+}
+
+type Runtime struct {
+	st      state.State
+	engine  *cosi.Runtime
+	client  *incusapi.Client
+	git     *gitsource.Source
+	store   *journal.Journal
+	policy  *policyVolumes
+	launch  *reconcile.LaunchVolumes
+	metrics *telemetry.Reconcile
+}
+
+func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
+		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
+		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
+		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
+		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
+		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
+		return nil, errors.New("invalid reconcile runtime configuration")
+	}
+	if cfg.PollInterval == 0 {
+		cfg.PollInterval = time.Minute
+	}
+	cfg.Git.Project = cfg.Incus.Project
+	binding, err := journalBinding(cfg)
+	if err != nil {
+		return nil, err
+	}
+	result := &Runtime{metrics: cfg.Metrics}
+	if err := result.setup(ctx, cfg, binding); err != nil {
+		_ = result.Close()
+		return nil, err
+	}
+	return result, nil
+}
+
+func journalBinding(cfg Config) (journal.Binding, error) {
+	block, _ := pem.Decode([]byte(cfg.Incus.ServerCertPEM))
+	if block == nil {
+		return journal.Binding{}, errors.New("invalid Incus server pin")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return journal.Binding{}, errors.New("invalid Incus server pin")
+	}
+	source := strings.Join([]string{cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Incus.Project}, "\x00")
+	return journal.Binding{
+		Controller: cfg.ControllerID,
+		Server:     uuid.NewSHA1(uuid.NameSpaceOID, cert.RawSubjectPublicKeyInfo),
+		Source:     uuid.NewSHA1(uuid.NameSpaceURL, []byte(source)),
+	}, nil
+}
+
+func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
+	var err error
+	r.client, err = incusapi.Connect(ctx, cfg.Incus)
+	if err != nil {
+		return errors.New("could not connect to the pinned Incus server")
+	}
+	w, err := incusapi.NewWriter(r.client)
+	if err != nil {
+		return err
+	}
+	cfg.Observer.Metrics = cfg.Metrics
+	o, err := observer.New(r.client, cfg.Observer)
+	if err != nil {
+		return err
+	}
+	if cfg.InitializeJournal {
+		r.store, err = journal.Initialize(ctx, cfg.JournalPath, binding)
+	} else {
+		r.store, err = journal.Open(ctx, cfg.JournalPath, binding)
+	}
+	if err != nil {
+		return err
+	}
+	r.git, err = gitsource.New(ctx, cfg.Git)
+	if err != nil {
+		return err
+	}
+
+	r.st = state.WrapCore(inmem.NewState())
+	r.engine, err = cosi.NewRuntime(r.st, zap.NewNop())
+	if err != nil {
+		return err
+	}
+	q := &workQueue{st: r.st, store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
+	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	q.applier, err = reconcile.New(w, r.store, q.guard, options)
+	if err != nil {
+		return err
+	}
+	q.retainer, err = reconcile.New(w, r.store, q.retainGuard, reconcile.Options{})
+	if err != nil {
+		return err
+	}
+	if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
+		q.adopter, err = reconcile.New(w, r.store, q.adoptGuard, reconcile.Options{Metrics: cfg.Metrics})
+		if err != nil {
+			return err
+		}
+		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
+	}
+	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval, metrics: cfg.Metrics, launch: cfg.Launch}
+	if err := r.engine.RegisterController(o); err != nil {
+		return err
+	}
+	if err := r.engine.RegisterController(s); err != nil {
+		return err
+	}
+	if cfg.BrokerPolicy.enabled() && cfg.Apply {
+		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
+			return err
+		}
+		r.policy, err = openPolicyVolumes(cfg.BrokerPolicy)
+		if err != nil {
+			return err
+		}
+		q.stager, err = reconcile.New(w, r.store, q.stageGuard, options)
+		if err != nil {
+			return err
+		}
+		if cfg.Launch.Enabled() {
+			r.launch, err = reconcile.OpenLaunchVolumes(cfg.Launch)
+			if err != nil {
+				return err
+			}
+			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming,
+				epoch: cfg.BrokerPolicy.Epoch, options: options}
+		}
+		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
+		if err := r.engine.RegisterController(controller); err != nil {
+			return err
+		}
+	}
+	return r.engine.RegisterQController(q)
+}
+
+func (r *Runtime) Close() error {
+	var result error
+	if r.git != nil {
+		result = r.git.Close()
+	}
+	if r.store != nil {
+		result = errors.Join(result, r.store.Close())
+	}
+	if r.policy != nil {
+		result = errors.Join(result, r.policy.close())
+	}
+	if r.launch != nil {
+		result = errors.Join(result, r.launch.Close())
+	}
+	if r.client != nil {
+		r.client.Close()
+	}
+	return result
+}
+
+// Run starts the COSI runtime. Output contains sanitized source and action
+// status transitions. Cancel the context to stop before calling Close.
+func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if r.metrics != nil {
+		sampled := make(chan struct{})
+		go func() {
+			defer close(sampled)
+			r.samplePending(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-sampled
+		}()
+	}
+	if output == nil {
+		return r.engine.Run(ctx)
+	}
+	updates := make(chan state.Event)
+	for _, kind := range []resource.Metadata{
+		metadata(sourceType, ""),
+		metadata(statusType, ""),
+		metadata(brokerPolicyType, ""),
+		resource.NewMetadata(observer.Namespace, observer.CoverageType, "", resource.VersionUndefined),
+	} {
+		if err := r.st.WatchKind(ctx, kind, updates); err != nil {
+			return err
+		}
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.engine.Run(ctx) }()
+	encoder := json.NewEncoder(output)
+	for {
+		select {
+		case err := <-stopped:
+			return err
+		case event := <-updates:
+			if err := encodeStatus(encoder, event); err != nil {
+				cancel()
+				return errors.Join(err, <-stopped)
+			}
+		}
+	}
+}
+
+func (r *Runtime) samplePending(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		query, cancel := context.WithTimeout(ctx, time.Second)
+		entries, err := r.store.List(query)
+		cancel()
+		if err == nil {
+			count := 0
+			for _, entry := range entries {
+				if entry.Pending != nil {
+					count++
+				}
+			}
+			r.metrics.Pending(count)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func encodeStatus(encoder *json.Encoder, event state.Event) error {
+	if event.Type == state.Errored {
+		return event.Error
+	}
+	if event.Type != state.Created && event.Type != state.Updated {
+		return nil
+	}
+	switch value := event.Resource.(type) {
+	case *sourceResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind      string
+			Active    string
+			Candidate string
+			Fresh     bool
+			Reason    string
+		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason})
+	case *statusResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind             string
+			ID               string
+			Revision         string
+			Ready            bool
+			Retained         bool
+			Reason           string
+			AdoptionApproval journal.Digest           `json:",omitempty"`
+			RebuildApproval  journal.Digest           `json:",omitempty"`
+			RebuildFrom      string                   `json:",omitempty"`
+			RebuildTo        string                   `json:",omitempty"`
+			Recovery         reconcile.RecoveryStatus `json:",omitzero"`
+		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo, current.Recovery})
+	case *observer.Coverage:
+		return encoder.Encode(struct {
+			Kind     string
+			Coverage observer.CoverageSpec
+		}{"coverage", *value.TypedSpec()})
+	case *policyResource:
+		current := value.TypedSpec()
+		return encoder.Encode(struct {
+			Kind       string
+			Generation uint64
+			Reason     string
+		}{"broker_policy", current.Revision.Generation, current.Reason})
+	default:
+		return nil
+	}
+}

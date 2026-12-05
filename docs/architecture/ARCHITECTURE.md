@@ -2,7 +2,7 @@
 
 ## 1. Anforderungen und Nicht-Ziele
 
-MUSS: Single-Host IncusOS ohne Shell/Host-Hooks; deklarative Verwaltung von OCI, Systemcontainern und VMs; kontinuierlicher Pull und Drift-Korrektur auch ohne Git-Änderung; explizite Secret-Referenzen mit Startzeitauflösung ohne statische Workload-Tokens; bestehende OCI-Images unverändert; persistenten Datenverlust verhindern; nach Reboot rekonstruierbar; keine externen Control-Plane-Dienste. SOLL: minimaler Betrieb, klare Fehler und sichere Wiederherstellung, native API-Optionen ohne eigene DSL für alle Incus-Features. NICHT: Scheduling, HA, ReplicaSets, Services, allgemeine Admission, eigener API-Server, CRDs, Helm/Compose als Laufzeit, Kubernetes-Kompatibilität, automatische Live-Rotation, Multi-Host. Kein Zwang, alle lokalen Dienste durch incus-ops zu verwalten.
+Der Zielhost betreibt Incus direkt auf Debian mit Kairos. `incus-ops` verwaltet native OCI-Instanzen, Systemcontainer und VMs ausschließlich über die Incus-API. Es unterstützt kontinuierlichen Pull, Drift-Korrektur bei unveränderter Git-Revision und Startzeitauflösung expliziter Secret-Referenzen bei unveränderten OCI-Images. Workloads benötigen dafür keine statischen Zugangstokens. Persistente Daten bleiben erhalten und der verwaltete Zustand muss nach einem Neustart rekonstruierbar sein. Klare Fehler, sichere Wiederherstellung und native API-Optionen halten den Betrieb überschaubar. Scheduling, HA, ReplicaSets, Services, allgemeine Admission, externe Control-Plane-Dienste, eigener API-Server, CRDs, Helm/Compose als Laufzeit, Kubernetes-Kompatibilität, automatische Live-Rotation und Multi-Host liegen außerhalb des Umfangs. Der Betreiber entscheidet, welche lokalen Dienste GitOps verwaltet. [Plattformentscheidung in ADR-001](../adr/001-incusos.md)
 
 ## 2. Systemkontext
 
@@ -19,7 +19,7 @@ flowchart TD
   I --> C[system containers]
 ```
 
-IncusOS auf dem reference host (RAM/SSD/CPU noch messen). Incus verwaltet alle Instanzen, Netzwerk und ZFS-Pool; native Autostart/Restart-Optionen werden gegen das Release geprüft. Zwei Management-OCI-Instanzen laufen unabhängig. Keine gemeinsame PID-/Network-Namespace-Annahme. Ein Release, gleiche Version für Managementrollen und Wrapper. Keine zusätzliche dauerhafte Kernkomponente außer diesen beiden Prozessen. VictoriaMetrics und Grafana sind der gewählte Monitoring-Stack für die Referenzinstallation; MCP bleibt eine spätere Integration. Beides sind separate Workloads, keine Runtime-Abhängigkeiten. Die Rollen können für Entwicklung auch nativ laufen.
+Der Incus-Daemon verwaltet die lokalen Instanzen, Netzwerke und Storage Pools. Reconciler und Broker laufen als zwei unabhängige native OCI-Instanzen auf diesem Daemon und verwenden getrennte PID- und Netzwerk-Namespaces. Der Init-Wrapper verwendet dieselbe Release-Version und läuft in der jeweiligen Workload. Die nativen Autostart- und Restart-Optionen werden auf dem Zielsystem geprüft. VictoriaMetrics und Grafana sind eigenständige Referenzworkloads. Für die Entwicklung können die Managementrollen als lokale Prozesse laufen. Ein separates IncusOS-System dient der Kompatibilitätsabnahme.
 
 External serverless applications, hosted CI and hosted services are outside the reconciler MVP. Home Assistant OS is an example of a persistent VM independent of Git and the broker; native applications can manage Zigbee/MQTT. sing-box egress and Tailscale management access are separate optional workloads.
 
@@ -54,7 +54,7 @@ internal/telemetry/        structured redacted status
 internal/testkit/          fake Incus, fake provider, fixture repo
 ```
 
-Go-Modulversionen pinnen: Incus Client und API aus demselben Modulrelease; COSI Runtime und YAML-Parser; go-git nur wenn Auth/host-key handling und resource limits passen, sonst Git executable im Reconciler-Image (kein Host-Git). OCI Metadaten bevorzugt über native Incus-Erzeugung und danach gelesene Konfiguration, Registry-Client nur falls nötig. Keine Versionsnummer erfinden: Capability-Matrix gegen konkretes IncusOS-Release vor Implementierungsfreeze; mindestens gepatchtes Release mit Volume-Subpaths und OCI Overrides. Der bisherige `/v6` Import ist ein historischer Verweis, Go-Modulpfad der gewählten Hauptversion prüfen.
+Go-Modulversionen pinnen: Incus Client und API aus demselben Modulrelease, COSI Runtime, go-git und YAML-Parser. Der Reconciler nutzt go-git im selben Binary für authentifizierte, ressourcenbegrenzte HTTPS-Fetches. OCI Metadaten bevorzugt über native Incus-Erzeugung und danach gelesene Konfiguration, Registry-Client nur falls nötig. Keine Versionsnummer erfinden: Capability-Matrix gegen konkretes IncusOS-Release vor Implementierungsfreeze; mindestens gepatchtes Release mit Volume-Subpaths und OCI Overrides. Der bisherige `/v6` Import ist ein historischer Verweis, Go-Modulpfad der gewählten Hauptversion prüfen.
 
 ## 5. Persistenz und Autorität
 
@@ -78,7 +78,7 @@ Git offline: bereits laufende Dienste bleiben unverändert; zuletzt erfolgreich 
 
 ## 7. Betriebs- und Trust-Grenzen
 
-Single-user trusted Git author und Host-Admin; ein Reconciler, kein Leader Election. Reconciler hat effektive Rechte zur Workload-Erstellung und kann damit auch Socket-Capabilities zuordnen. Ein kompromittierter Reconciler ist deshalb nicht durch den Broker von Secrets abgeschirmt. Broker hat hostweit begrenztes Doppler-Lesetoken; eine Broker-Kompromittierung betrifft alle Secrets seines Config-Scope. Workloads unprivilegiert und ohne Management-API, Policy- und Credential-Volumes. Keine Zusicherung gegen Root/Kernel-Exploits, privilegierte Container oder bösartige Administratoren. IncusOS-Management über vorhandene TLS-Clientzertifikate (keine neue Workload-PKI), API auf privatem Netz. Project-Beschränkungen und Least Privilege in OPERATIONS/SECRETS.
+Single-user trusted Git author und Host-Admin; ein Reconciler, kein Leader Election. Reconciler hat effektive Rechte zur Workload-Erstellung und kann damit auch Socket-Capabilities zuordnen. Ein kompromittierter Reconciler ist deshalb nicht durch den Broker von Secrets abgeschirmt. Broker hat hostweit begrenztes Doppler-Lesetoken; eine Broker-Kompromittierung betrifft alle Secrets seines Config-Scope. Workloads unprivilegiert und ohne Management-API, Policy- und Credential-Volumes. Keine Zusicherung gegen Root/Kernel-Exploits, privilegierte Container oder bösartige Administratoren. Die Incus-API ist über das private Managementnetz mit TLS-Clientzertifikaten erreichbar. Project-Beschränkungen und Least Privilege in OPERATIONS/SECRETS.
 
 ## 8. Qualitätsziele
 

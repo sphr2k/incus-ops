@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 60s
+
+scrape_configs:
+  - job_name: incus
+    scheme: https
+    metrics_path: /1.0/metrics
+    static_configs:
+      - targets: ["incus-api.monitoring.test:8444"]
+    tls_config:
+      ca_file: /vm-tls/server.crt
+      cert_file: /vm-tls/metrics.crt
+      key_file: /vm-tls/metrics.key
+  - job_name: incus-ops-reconcile
+    static_configs:
+      - targets: ["incus-ops-reconcile.monitoring.test:9090"]
+  - job_name: incus-ops-broker
+    static_configs:
+      - targets: ["incus-ops-broker.monitoring.test:9090"]

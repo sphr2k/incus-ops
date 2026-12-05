@@ -1,6 +1,8 @@
 # incus-ops
 
-Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Design stage; no implementation or supported release yet.**
+Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Under development.**
+
+The deployment target is Incus 7.7 on Debian 13 with Kairos. IncusOS has a separate compatibility and acceptance path.
 
 One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix sockets), `init` (startup injection and exec). Native Incus resource types with versioned Kubernetes-style YAML envelopes; no Kubernetes, Compose dependency, host modifications, or external database.
 
@@ -9,6 +11,7 @@ One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix
 - [Reconciliation](docs/architecture/RECONCILIATION.md)
 - [Secrets](docs/architecture/SECRETS.md)
 - [Operations and verification](docs/architecture/OPERATIONS.md)
+- [Tested platform compatibility](docs/architecture/OPERATIONS.md#beobachtete-kompatibilit%C3%A4t)
 - [Sources and evidence](docs/architecture/SOURCES.md)
 - [Decision records](docs/adr/README.md)
 - [Agent workflow](AGENTS.md)
@@ -38,6 +41,28 @@ For fully direct argument forwarding, including arguments that mise itself might
 
 Test the wrapper without real credentials using `mise run test:incus-admin`.
 
+## Read-only observer
+
+`reconcile observe` starts the COSI observer and streams coverage changes as JSON. Use a project-restricted client certificate and the independently verified server certificate.
+
+```sh
+mise exec -- go run ./cmd/incus-ops reconcile observe \
+  -endpoint https://INCUS_HOST:8443 -project PROJECT -pool POOL \
+  -server-cert server.crt -client-cert client.crt -client-key client.key
+```
+
+## Versioned binary
+
+Build the three roles into one binary using the pinned Go toolchain.
+
+```sh
+mise exec -- ./scripts/build v0.0.0-local bin/incus-ops
+bin/incus-ops --version
+bin/incus-ops reconcile --help
+bin/incus-ops broker --help
+bin/incus-ops init --help
+```
+
 ## CI
 
-GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.
+GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. The OCI binary reports its full source commit with `--version`. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.

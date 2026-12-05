@@ -8,16 +8,26 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 )
 
-const instanceHeader = `apiVersion: incus-ops.io/v1alpha1
-kind: Instance
-metadata:
-  name: demo
-spec:
-  incus:
-    type: container
+func instanceFixture(incusFields, specFields string) string {
+	return `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Instance",
+  metadata: {name: "demo"},
+  spec: {
+    incus: {
+      type: "container",
+      ` + incusFields + `
+    },
+    ` + specFields + `
+  },
+}
 `
+}
 
 func TestDocumentedExamples(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/architecture/MANIFESTS.md")
@@ -60,11 +70,23 @@ func TestDocumentedExamples(t *testing.T) {
 	if post.Type != "custom" || post.ContentType != "filesystem" || post.Config["size"] != "10GiB" || post.Restore != "" {
 		t.Fatalf("unexpected native volume object: %+v", post)
 	}
+
+	draft := regexp.MustCompile("(?s)```kyaml\n(.*?)```").FindStringSubmatch(resources)
+	if draft == nil {
+		t.Fatal("draft VM bootstrap example not found")
+	}
+	var node yaml.Node
+	if err := yaml.NewDecoder(strings.NewReader(draft[1])).Decode(&node); err != nil {
+		t.Fatal("invalid draft VM bootstrap syntax")
+	}
+	if err := validateNode(node.Content[0], 0); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRoundTripAndPresence(t *testing.T) {
-	for _, fields := range []string{"", "    profiles: []\n    config: {}\n    description: ''\n"} {
-		set, err := Decode("demo-project", strings.NewReader(instanceHeader+fields))
+	for _, fields := range []string{"", `profiles: [], config: {}, description: "", devices: {"no": {type: "disk", pool: "local", source: "external", path: "/data"}}`} {
+		set, err := Decode("demo-project", strings.NewReader(instanceFixture(fields, "")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,36 +114,48 @@ func TestRoundTripAndPresence(t *testing.T) {
 
 func TestRejectInvalidManifest(t *testing.T) {
 	const sentinel = "SYNTHETIC_SECRET_VALUE"
+	base := instanceFixture("", "")
 	tests := []struct {
 		name, input, want string
 	}{
-		{"unknown version", strings.Replace(instanceHeader, Version, "demo/v9", 1), "unsupported apiVersion"},
-		{"unknown kind", strings.Replace(instanceHeader, "kind: Instance", "kind: Profile", 1), "unsupported manifest kind"},
-		{"unknown field and redaction", instanceHeader + "    " + sentinel + ": sample\n", "unknown or duplicate"},
-		{"case mismatch", strings.Replace(instanceHeader, "apiVersion:", "APIVERSION:", 1), "unknown or duplicate"},
-		{"repeated key", instanceHeader + "    type: container\n", "duplicate mapping key"},
+		{"unknown version", strings.Replace(base, Version, "demo/v9", 1), "unsupported apiVersion"},
+		{"unknown kind", strings.Replace(base, `kind: "Instance"`, `kind: "Profile"`, 1), "unsupported manifest kind"},
+		{"unknown field and redaction", instanceFixture(sentinel+`: "sample"`, ""), "unknown or duplicate"},
+		{"case mismatch", strings.Replace(base, "apiVersion:", "APIVERSION:", 1), "unknown or duplicate"},
+		{"repeated key", instanceFixture(`type: "container"`, ""), "duplicate mapping key"},
 		{"duplicate JSON key", `{"apiVersion":"x","apiVersion":"y"}`, "duplicate mapping key"},
-		{"anchor", instanceHeader + "    config: &data {}\n", "anchors"},
-		{"merge", instanceHeader + "    <<: {}\n", "merges"},
-		{"custom tag", instanceHeader + "    description: !value example\n", "explicit tags"},
-		{"nonstring key", instanceHeader + "    config: {42: a}\n", "string key"},
-		{"explicit null", instanceHeader + "    config: null\n", "unsupported scalar"},
-		{"wrong map type", instanceHeader + "    config: {limits.cpu: 1}\n", "unexpected field type"},
-		{"wrong device type", instanceHeader + "    devices: {data: {readonly: true}}\n", "unexpected field type"},
-		{"restore", instanceHeader + "    restore: snapshot\n", "unknown or duplicate"},
-		{"disk only", instanceHeader + "    disk_only: false\n", "unknown or duplicate"},
-		{"start", instanceHeader + "    start: false\n", "unknown or duplicate"},
-		{"runtime private fields", instanceHeader + "    config: {volatile.uuid: 'example'}\n", "unsupported instance config"},
-		{"literal environment", instanceHeader + "    config: {environment.API_KEY: " + sentinel + "}\n", "unsupported instance config"},
-		{"secret on source", instanceHeader + "    source: {type: image, secret: " + sentinel + "}\n", "unknown or duplicate"},
-		{"credential URL", instanceHeader + "    source: {type: image, protocol: oci, alias: demo, server: 'https://test:" + sentinel + "@registry.example'}\n", "without credentials"},
-		{"power conflict", strings.Replace(instanceHeader, "spec:", "spec:\n  powerState: Stopped", 1) + "    config: {boot.autostart: 'true'}\n", "conflicts"},
-		{"unsafe recreation", strings.Replace(instanceHeader, "spec:", "spec:\n  updatePolicy: RecreateRoot", 1), "requires Disposable"},
-		{"volume reference missing pool", instanceHeader + "  dependsOn: [{kind: StorageVolume, name: data}]\n", "valid pool"},
-		{"self cycle", instanceHeader + "  dependsOn: [{kind: Instance, name: demo}]\n", "dependency cycle"},
-		{"duplicate identity", instanceHeader + "---\n" + instanceHeader, "duplicate Instance identity"},
-		{"invalid subsequent document", instanceHeader + "---\nkind: [" + sentinel + "\n", "invalid YAML or JSON"},
+		{"anchor", instanceFixture(`config: &data {}`, ""), "anchors"},
+		{"merge", instanceFixture(`<<: {}`, ""), "merges"},
+		{"custom tag", instanceFixture(`description: !value "example"`, ""), "explicit tags"},
+		{"nonstring key", instanceFixture(`config: {42: "a"}`, ""), "string key"},
+		{"uppercase boolean", instanceFixture("", "allowRestart: TRUE"), "KYAML requires lowercase booleans"},
+		{"mixed-case boolean", instanceFixture("", "allowRestart: False"), "KYAML requires lowercase booleans"},
+		{"explicit null", instanceFixture(`config: null`, ""), "unsupported scalar"},
+		{"wrong map type", instanceFixture(`config: {limits.cpu: 1}`, ""), "unexpected field type"},
+		{"wrong device type", instanceFixture(`devices: {data: {readonly: true}}`, ""), "unexpected field type"},
+		{"restore", instanceFixture(`restore: "snapshot"`, ""), "unknown or duplicate"},
+		{"disk only", instanceFixture(`disk_only: false`, ""), "unknown or duplicate"},
+		{"start", instanceFixture(`start: false`, ""), "unknown or duplicate"},
+		{"runtime private fields", instanceFixture(`config: {volatile.uuid: "example"}`, ""), "unsupported instance config"},
+		{"literal environment", instanceFixture(`config: {environment.API_KEY: "`+sentinel+`"}`, ""), "unsupported instance config"},
+		{"secret on source", instanceFixture(`source: {type: "image", secret: "`+sentinel+`"}`, ""), "unknown or duplicate"},
+		{"credential URL", instanceFixture(`source: {type: "image", protocol: "oci", alias: "demo", server: "https://test:`+sentinel+`@registry.example"}`, ""), "without credentials"},
+		{"power conflict", instanceFixture(`config: {boot.autostart: "true"}`, `powerState: "Stopped"`), "conflicts"},
+		{"unsafe recreation", instanceFixture("", `updatePolicy: "RecreateRoot"`), "requires Disposable"},
+		{"volume reference missing pool", instanceFixture("", `dependsOn: [{kind: "StorageVolume", name: "data"}]`), "valid pool"},
+		{"self cycle", instanceFixture("", `dependsOn: [{kind: "Instance", name: "demo"}]`), "dependency cycle"},
+		{"duplicate identity", base + base, "duplicate Instance identity"},
+		{"invalid subsequent document", base + "---\nkind: [" + sentinel + "\n", "invalid KYAML syntax"},
 		{"oversize", strings.Repeat("x", MaxInputBytes+1), "exceeds"},
+		{"plain string", instanceFixture(`description: `+sentinel, ""), "double-quoted string values"},
+		{"single-quoted string", instanceFixture(`description: 'example'`, ""), "double-quoted string values"},
+		{"single-quoted key", strings.Replace(base, "apiVersion:", "'apiVersion':", 1), "double quotes around this mapping key"},
+		{"YAML 1.1 ambiguous key", instanceFixture(`devices: {no: {type: "none"}}`, ""), "double quotes around this mapping key"},
+		{"block YAML", `apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata: {name: "demo"}
+spec: {incus: {type: "container"}}
+`, "mappings enclosed in braces"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -137,14 +171,26 @@ func TestRejectInvalidManifest(t *testing.T) {
 }
 
 func TestRejectBindingToVM(t *testing.T) {
-	vm := strings.Replace(instanceHeader, "type: container", "type: virtual-machine", 1)
-	binding := `apiVersion: incus-ops.io/v1alpha1
-kind: SecretBinding
-metadata: {name: demo-secrets}
-spec:
-  instanceRef: {kind: Instance, name: demo}
-  provider: demo-provider
-  env: [{name: API_KEY, key: DEMO_KEY}]
+	vm := strings.Replace(instanceFixture("", ""), `type: "container"`, `type: "virtual-machine"`, 1)
+	binding := `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "SecretBinding",
+  metadata: {
+    name: "demo-secrets",
+  },
+  spec: {
+    instanceRef: {
+      kind: "Instance",
+      name: "demo",
+    },
+    provider: "demo-provider",
+    env: [{
+      name: "API_KEY",
+      key: "DEMO_KEY",
+    }],
+  },
+}
 `
 	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(binding))
 	if err == nil || !strings.Contains(err.Error(), "OCI container") {
@@ -153,13 +199,22 @@ spec:
 }
 
 func TestImplicitVolumeDependencyCycle(t *testing.T) {
-	instance := instanceHeader + "    devices: {data: {type: disk, pool: local, source: data, path: /data}}\n"
-	volume := `apiVersion: incus-ops.io/v1alpha1
-kind: StorageVolume
-metadata: {name: data}
-spec:
-  pool: local
-  dependsOn: [{kind: Instance, name: demo}]
+	instance := instanceFixture(`devices: {data: {type: "disk", pool: "local", source: "data", path: "/data"}}`, "")
+	volume := `---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "StorageVolume",
+  metadata: {
+    name: "data",
+  },
+  spec: {
+    pool: "local",
+    dependsOn: [{
+      kind: "Instance",
+      name: "demo",
+    }],
+  },
+}
 `
 	_, err := Decode("project", strings.NewReader(instance), strings.NewReader(volume))
 	if err == nil || !strings.Contains(err.Error(), "dependency cycle") {

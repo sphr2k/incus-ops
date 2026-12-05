@@ -1,0 +1,165 @@
+package incusapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+var (
+	ErrUnsafeMutation = errors.New("unsafe Incus mutation parameters")
+	// ErrNotDispatched proves that only preflight reads were made.
+	ErrNotDispatched = errors.New("mutation stopped during Incus preflight")
+)
+
+// Writer exposes the operations used by native reconciliation. The observer
+// keeps its read-only Client. Instance and volume deletion are outside this API.
+type Writer struct{ *Client }
+
+func NewWriter(client *Client) (*Writer, error) {
+	if client == nil || client.Clustered() {
+		return nil, ErrUnsafeMutation
+	}
+	return &Writer{client}, nil
+}
+
+// CheckVolumeProject ensures the effective storage project is the requested
+// one. Incus can otherwise route custom volumes to the default project.
+func (w *Writer) CheckVolumeProject(ctx context.Context) error {
+	if w.Project() == api.ProjectDefaultName {
+		return nil
+	}
+	project, err := w.GetProject(ctx)
+	if err != nil {
+		return err
+	}
+	if project == nil || project.Name != w.Project() || project.Config["features.storage.volumes"] != "true" {
+		return ErrUnsafeMutation
+	}
+	return nil
+}
+
+func (w *Writer) CreateInstance(ctx context.Context, payload api.InstancesPost) (uuid.UUID, error) {
+	if payload.Start || payload.Ephemeral || payload.Stateful || payload.Restore != "" || payload.Source.Type != "image" {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	return operationID(w.server.WithContext(ctx).CreateInstance(payload))
+}
+
+func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload api.InstancePut) (uuid.UUID, error) {
+	if !ExactETag(etag) || payload.Stateful || payload.Restore != "" {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	return operationID(w.server.WithContext(ctx).UpdateInstance(name, payload, etag))
+}
+
+// ChangePower takes a freshly checked instance identity at its caller. The
+// native state endpoint in Incus 7.7 does not enforce If-Match.
+func (w *Writer) ChangePower(ctx context.Context, name, action string) (uuid.UUID, error) {
+	if action != "start" && action != "stop" {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	return operationID(w.server.WithContext(ctx).UpdateInstanceState(name, api.InstanceStatePut{
+		Action: action, Timeout: 30,
+	}, ""))
+}
+
+func (w *Writer) CreateVolume(ctx context.Context, pool string, payload api.StorageVolumesPost) (uuid.UUID, error) {
+	if payload.Type != "custom" || payload.Restore != "" || (payload.Source.Type != "" && payload.Source.Type != "none") {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.CheckVolumeProject(ctx); err != nil {
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	return uuid.Nil, w.server.WithContext(ctx).CreateStoragePoolVolume(pool, payload)
+}
+
+func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payload api.StorageVolumePut) (uuid.UUID, error) {
+	if !ExactETag(etag) || payload.Restore != "" {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.CheckVolumeProject(ctx); err != nil {
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
+}
+
+func (w *Writer) Operation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+	if id == uuid.Nil {
+		return nil, ErrUnsafeMutation
+	}
+	op, _, err := w.server.WithContext(ctx).GetOperation(id.String())
+	return op, err
+}
+
+// WaitOperation polls the scoped API until a final result or cancellation.
+func (w *Writer) WaitOperation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		op, err := w.Operation(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if op == nil || op.ID != id.String() {
+			return nil, errors.New("native operation identity does not match")
+		}
+		if op.StatusCode.IsFinal() {
+			return op, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func ExactETag(etag string) bool {
+	return strings.TrimSpace(etag) == etag && etag != "" && !strings.ContainsAny(etag, "*\r\n,")
+}
+
+func operationID(op incus.Operation, err error) (uuid.UUID, error) {
+	if op == nil {
+		if err == nil {
+			err = errors.New("native response did not contain an operation")
+		}
+		return uuid.Nil, err
+	}
+	id, parseErr := uuid.Parse(op.Get().ID)
+	if parseErr != nil || id == uuid.Nil {
+		return uuid.Nil, errors.New("native response contained an invalid operation identity")
+	}
+	return id, err
+}
+
+// EnsureGuestDirectory prepares a flat mount target on a stopped instance.
+// A pre-existing file or symlink is a conflict, and no existing path is removed.
+func (w *Writer) EnsureGuestDirectory(ctx context.Context, instance, target string) error {
+	if !strings.HasPrefix(target, "/ops-") || strings.ContainsAny(target[1:], "/\\\x00\r\n") {
+		return ErrUnsafeMutation
+	}
+	client := w.server.WithContext(ctx)
+	content, details, err := client.GetInstanceFile(instance, target)
+	if content != nil {
+		_ = content.Close()
+	}
+	if err == nil {
+		if details == nil || details.Type != "directory" {
+			return ErrUnsafeMutation
+		}
+		return nil
+	}
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return err
+	}
+	return client.CreateInstanceFile(instance, target, incus.InstanceFileArgs{
+		Type: "directory", Mode: 0755, Content: strings.NewReader(""),
+	})
+}

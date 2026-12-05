@@ -18,6 +18,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"--version"}, 0, "dev\n"},
 		{"invalid role", []string{"worker"}, 2, "unknown role"},
 		{"extra global argument", []string{"--version", "extra"}, 2, "unexpected argument"},
+		{"adoption cannot run with normal apply", []string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -29,7 +30,16 @@ func TestRun(t *testing.T) {
 func TestRoles(t *testing.T) {
 	for _, role := range []string{"reconcile", "broker", "init"} {
 		t.Run(role, func(t *testing.T) {
-			checkRun(t, []string{role}, 1, "role is not implemented")
+			switch role {
+			case "broker":
+				checkRun(t, []string{role}, 2, "Usage: incus-ops broker run")
+				checkRun(t, []string{role, "run"}, 2, "broker requires absolute paths")
+			case "init":
+				checkRun(t, []string{role}, 2, "Usage: incus-ops init")
+			case "reconcile":
+				checkRun(t, []string{role}, 2, "Usage: incus-ops reconcile <command>")
+				checkRun(t, []string{role, "--help"}, 0, "validate-git  Validate a Git snapshot")
+			}
 			checkRun(t, []string{role, "--version"}, 0, "dev\n")
 			checkRun(t, []string{role, "--help"}, 0, "Usage: incus-ops "+role)
 			checkRun(t, []string{role, "--help", "extra"}, 2, "unexpected argument")
