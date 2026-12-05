@@ -88,7 +88,7 @@ func decodeLocalFiles(project string, names []string) (manifest.Set, error) {
 		if err != nil {
 			return manifest.Set{}, fmt.Errorf("input %d: unable to open manifest", index+1)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		inputs = append(inputs, file)
 	}
 	return manifest.Decode(project, inputs...)

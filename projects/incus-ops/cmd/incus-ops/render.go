@@ -19,7 +19,7 @@ func renderDirectory(path string) ([][]byte, error) {
 	if err != nil {
 		return nil, errors.New("unable to open deployment directory")
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	files := make([]manifest.SourceFile, 0)
 	remaining := manifest.MaxInputBytes
 	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
@@ -63,7 +63,7 @@ func readSourceFile(root *os.Root, name string, remaining int) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to read deployment source %q", name)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(remaining) {
 		return nil, fmt.Errorf("expected a regular deployment source within the size limit: %q", name)
