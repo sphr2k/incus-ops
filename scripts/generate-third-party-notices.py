@@ -19,6 +19,7 @@ ROOTLESS = "github.com/rootless-containers/proto/go-proto"
 ROOTLESS_SUBMODULE = "v0.0.0-20260207013450-f6ee952d53d9"
 ROOTLESS_PARENT = "github.com/rootless-containers/proto@v0.1.4-0.20260207013450-f6ee952d53d9"
 ROOTLESS_REV = "f6ee952d53d958e4583633302a7b3c1ae60b1adc"
+ESO_REPLACEMENT = "./third_party/eso-doppler"
 
 
 def run_go(*args):
@@ -58,6 +59,8 @@ def collect_go(binary_paths, archive):
     toolchain = json.loads(run_go("env", "-json", "GOVERSION", "GOROOT"))
     modules = {}
     binaries = {}
+    generated = collect_generated(archive)
+    generated_arches = set()
     for path, build in zip(binary_paths, builds):
         settings = {entry["Key"]: entry["Value"] for entry in build["Settings"]}
         if build["Path"] != BINARY_PATH or build["GoVersion"] != toolchain["GOVERSION"] or settings["GOOS"] != "linux":
@@ -67,14 +70,19 @@ def collect_go(binary_paths, archive):
             raise ValueError(f"duplicate architecture: {arch}")
         binaries[arch] = sha(path.read_bytes())
         for module in build["Deps"]:
-            if module.get("Replace"):
-                raise ValueError(f"source provenance for replaced module must be reviewed: {module['Path']}")
             key = module["Path"] + "@" + module["Version"]
+            if replacement := module.get("Replace"):
+                if key != generated["module"] or replacement["Path"] != ESO_REPLACEMENT:
+                    raise ValueError(f"source provenance for replaced module must be reviewed: {key}")
+                generated_arches.add(arch)
+                continue
             if key in modules and modules[key] != module:
                 raise ValueError(f"different checksums for {key}")
             modules[key] = module
     if set(binaries) != {"amd64", "arm64"}:
         raise ValueError("the candidate requires Linux amd64 and arm64")
+    if generated_arches != set(binaries):
+        raise ValueError("each binary must link the generated ESO Doppler client")
     fetched = {m["Path"] + "@" + m["Version"]: m for m in json_records(run_go("mod", "download", "-json", *sorted(modules)))}
     result = []
     for name, module in sorted(modules.items()):
@@ -99,9 +107,29 @@ def collect_go(binary_paths, archive):
     return {
         "binaries": binaries,
         "modules": result,
+        "generatedSources": [generated],
         "toolchain": {"version": runtime, "source": f"https://go.dev/dl/{runtime}.src.tar.gz",
                       "noticeFiles": files(Path(toolchain["GOROOT"]), archive, "go-toolchain/" + runtime)},
     }
+
+
+def collect_generated(archive):
+    root = Path(ESO_REPLACEMENT)
+    path = root / "client/client.go"
+    data = path.read_bytes()
+    source = re.search(rb"^// Upstream: (https://[^\s]+)$", data, re.M)
+    module = re.search(rb"^// Upstream module: (github\.com/external-secrets/external-secrets/providers/v1/doppler@\S+)$", data, re.M)
+    source_sha = re.search(rb"^// Upstream SHA-256: ([a-f0-9]{64})$", data, re.M)
+    license_header = re.search(rb"^/\*\n(Copyright .*?)\*/", data, re.M | re.S)
+    if not all((source, module, source_sha, license_header)):
+        raise ValueError(f"{path} lacks its upstream source or copyright")
+    prefix = "generated-sources/external-secrets-doppler/"
+    notice, license_file = prefix + "NOTICE", prefix + "LICENSE"
+    archive[notice] = source[1] + b"\n\n" + license_header[1].strip() + b"\n"
+    archive[license_file] = (root / "LICENSE").read_bytes()
+    return {"path": path.as_posix(), "module": module[1].decode(),
+            "source": source[1].decode(), "sourceSHA256": source_sha[1].decode(),
+            "sha256": sha(data), "noticeFiles": [notice, license_file]}
 
 
 def collect_oci(layout, binaries, archive):
@@ -195,7 +223,7 @@ def main():
     archive["LICENSE"] = Path("LICENSE").read_bytes()
     archive["README.txt"] = (
         "incus-ops is licensed under Apache-2.0. See LICENSE.\n"
-        "go-modules and go-toolchain contain upstream license and notice files.\n"
+        "go-modules, go-toolchain and generated-sources contain upstream notices.\n"
         "manifest.json lists exact upstream sources for Go modules and the toolchain.\n"
         "oci-base preserves the SPDX files provided with the pinned base image.\n"
     ).encode()

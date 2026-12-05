@@ -6,15 +6,33 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
+
+const (
+	dopplerSourcePath = "third_party/eso-doppler/client/client.go"
+	dopplerNotice     = "generated-sources/external-secrets-doppler/NOTICE"
+	dopplerLicense    = "generated-sources/external-secrets-doppler/LICENSE"
+)
+
+type generatedSourceNotice struct {
+	Path         string
+	Module       string
+	Source       string
+	SourceSHA256 string
+	SHA256       string
+	NoticeFiles  []string
+}
 
 func checkDistributionNotices(t *testing.T, binary string) {
 	t.Helper()
@@ -47,8 +65,9 @@ func checkDistributionNotices(t *testing.T, binary string) {
 			Checksum    string
 			NoticeFiles []string
 		}
+		GeneratedSources []generatedSourceNotice
 	}
-	var projectLicense []byte
+	var projectLicense, esoNotice, esoLicense []byte
 	files := make(map[string]bool)
 	archive := tar.NewReader(compressed)
 	for {
@@ -68,6 +87,10 @@ func checkDistributionNotices(t *testing.T, binary string) {
 			projectLicense, err = io.ReadAll(archive)
 		case "manifest.json":
 			err = json.NewDecoder(archive).Decode(&inventory)
+		case dopplerNotice:
+			esoNotice, err = io.ReadAll(archive)
+		case dopplerLicense:
+			esoLicense, err = io.ReadAll(archive)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -109,16 +132,55 @@ func checkDistributionNotices(t *testing.T, binary string) {
 		}
 		modules[module.Module] = module.Checksum
 	}
-	if runtime.GOOS != "linux" {
-		return
+	if len(inventory.GeneratedSources) != 1 {
+		t.Fatal("distribution notices must identify the generated Doppler client")
 	}
-	if len(modules) != len(build.Deps) {
-		t.Fatalf("notices list %d modules, Linux binary links %d", len(modules), len(build.Deps))
+	generated := inventory.GeneratedSources[0]
+	checkDopplerNotice(t, generated, esoNotice, esoLicense)
+	if _, exists := modules[generated.Module]; exists {
+		t.Fatalf("generated module listed twice: %s", generated.Module)
 	}
+
+	generatedLinked := false
 	for _, dep := range build.Deps {
 		module := dep.Path + "@" + dep.Version
-		if dep.Replace != nil || dep.Sum == "" || modules[module] != dep.Sum {
+		if dep.Replace != nil {
+			if module != generated.Module || dep.Replace.Path != "./third_party/eso-doppler" {
+				t.Fatalf("distribution notices need to be updated for replaced module %s", module)
+			}
+			generatedLinked = true
+			continue
+		}
+		if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
 			t.Fatalf("distribution notices need to be updated for %s", module)
 		}
+	}
+	if !generatedLinked {
+		t.Fatal("binary did not link the generated Doppler client")
+	}
+	if runtime.GOOS == "linux" && len(modules)+1 != len(build.Deps) {
+		t.Fatalf("notices list %d modules, Linux binary links %d", len(modules)+1, len(build.Deps))
+	}
+}
+
+func checkDopplerNotice(t *testing.T, generated generatedSourceNotice, notice, license []byte) {
+	t.Helper()
+	source, err := os.ReadFile("../../" + dopplerSourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamLicense, err := os.ReadFile("../../third_party/eso-doppler/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generated.Path != dopplerSourcePath || generated.SHA256 != fmt.Sprintf("%x", sha256.Sum256(source)) ||
+		!bytes.Contains(source, []byte("// Upstream: "+generated.Source+"\n")) ||
+		!bytes.Contains(source, []byte("// Upstream module: "+generated.Module+"\n")) ||
+		!bytes.Contains(source, []byte("// Upstream SHA-256: "+generated.SourceSHA256+"\n")) {
+		t.Fatal("distribution notices must identify the exact generated Doppler source")
+	}
+	if !slices.Equal(generated.NoticeFiles, []string{dopplerNotice, dopplerLicense}) ||
+		!bytes.HasPrefix(notice, []byte(generated.Source+"\n\nCopyright")) || !bytes.Equal(license, upstreamLicense) {
+		t.Fatal("distribution notices must carry the upstream Doppler notice and license")
 	}
 }

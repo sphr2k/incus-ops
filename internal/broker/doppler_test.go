@@ -25,13 +25,16 @@ func TestDopplerSelectsAndFiltersKeys(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v3/configs/config/secrets/download" ||
 			r.Header.Get("Authorization") != "Bearer synthetic-token" ||
 			query.Get("format") != "json" || query.Get("include_dynamic_secrets") != "false" ||
-			query.Get("secrets") != "FIRST,SECOND" || len(query) != 3 {
+			query.Get("project") != "synthetic-project" || query.Get("config") != "synthetic-config" ||
+			query.Get("secrets") != "FIRST,SECOND" || len(query) != 5 {
 			t.Error("unexpected Doppler request")
 		}
 		_, _ = fmt.Fprint(w, `{"FIRST":"line\n2","SECOND":"","UNAUTHORIZED":"synthetic-private"}`)
 	}))
 	defer server.Close()
-	doppler := newDoppler(server.URL+"/v3/configs/config/secrets/download", "synthetic-token", server.Client().Transport)
+	doppler := newDoppler(server.URL, "synthetic-token", server.Client().Transport)
+	doppler.project = "synthetic-project"
+	doppler.config = "synthetic-config"
 	for _, invalid := range [][]string{nil, {"A,B"}, {"A\x00B"}, {strings.Repeat("X", maxSelectionBytes)}} {
 		if values, err := doppler.Resolve(t.Context(), invalid); values != nil || !errors.Is(err, errInvalidSelection) {
 			t.Fatal("invalid selection accepted")
@@ -137,6 +140,49 @@ func TestDopplerHonorsDeadline(t *testing.T) {
 	cancel()
 	if values, err := doppler.Resolve(ctx, []string{"KEY"}); values != nil || !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
 		t.Fatal("caller cancellation was treated as a provider outage")
+	}
+}
+
+func TestDopplerCancelsInFlightRequest(t *testing.T) {
+	requestStarted := make(chan struct{})
+	requestCanceled := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(requestStarted)
+		<-r.Context().Done()
+		close(requestCanceled)
+	}))
+	defer server.Close()
+
+	doppler := newDoppler(server.URL, "synthetic-token", server.Client().Transport)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := doppler.Resolve(ctx, []string{"KEY"})
+		resolved <- err
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Doppler request did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-resolved:
+		if !errors.Is(err, ErrProviderUnavailable) || errors.Is(err, ErrProviderTransient) {
+			t.Fatalf("caller cancellation was not classified correctly: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Doppler resolution did not return after caller cancellation")
+	}
+
+	select {
+	case <-requestCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller cancellation did not reach Doppler")
 	}
 }
 
