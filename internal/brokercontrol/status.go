@@ -1,0 +1,154 @@
+package brokercontrol
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/google/uuid"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const maxWatchers = 8
+
+// StatusHub owns immutable snapshots, not policy authority. A watch is a
+// level-triggered observation: slow readers can skip intermediate snapshots.
+type StatusHub struct {
+	mu       sync.Mutex
+	current  *pb.BrokerStatus
+	changed  chan struct{}
+	watchers chan struct{}
+}
+
+func NewStatusHub(session uuid.UUID) *StatusHub {
+	return &StatusHub{
+		current:  &pb.BrokerStatus{Session: session.String()},
+		changed:  make(chan struct{}),
+		watchers: make(chan struct{}, maxWatchers),
+	}
+}
+
+func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, now time.Time) {
+	next := &pb.BrokerStatus{Session: session.String(), Accepted: revision(accepted), ObservedAtUnixNano: now.UnixNano()}
+	if ack.Current(accepted, now, 20*time.Second) {
+		next.Active = revision(ack.Revision)
+		next.Ready = true
+		next.ReadyBindings = append([]string(nil), ack.Ready...)
+		if report.Session == session && report.Current(accepted, now, 20*time.Second) {
+			next.Refresh = make(map[string]*pb.RefreshResult, len(report.Results))
+			for id, result := range report.Results {
+				next.Refresh[id] = &pb.RefreshResult{
+					Startup: optionalUUID(result.Startup), Event: optionalUUID(result.Event),
+					State: refreshState(result.State), CheckedAtUnixNano: optionalTime(result.CheckedAt),
+				}
+			}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// Heartbeats are observations even when all other fields are unchanged.
+	h.current = next
+	close(h.changed)
+	h.changed = make(chan struct{})
+}
+
+func revision(r policy.Revision) *pb.Revision {
+	if !r.Valid() {
+		return nil
+	}
+	return &pb.Revision{Epoch: r.Epoch.String(), Generation: r.Generation, Hash: r.Hash}
+}
+
+func optionalUUID(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
+func optionalTime(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func refreshState(state string) pb.RefreshState {
+	switch state {
+	case policy.RefreshUnconfirmed:
+		return pb.RefreshState_REFRESH_STATE_UNCONFIRMED
+	case policy.RefreshUnavailable:
+		return pb.RefreshState_REFRESH_STATE_UNAVAILABLE
+	case policy.RefreshUnchanged:
+		return pb.RefreshState_REFRESH_STATE_UNCHANGED
+	case policy.RefreshChanged:
+		return pb.RefreshState_REFRESH_STATE_CHANGED
+	default:
+		return pb.RefreshState_REFRESH_STATE_UNSPECIFIED
+	}
+}
+
+func (h *StatusHub) snapshot() (*pb.BrokerStatus, <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return proto.CloneOf(h.current), h.changed
+}
+
+func (h *StatusHub) GetStatus(context.Context, *pb.StatusRequest) (*pb.BrokerStatus, error) {
+	snapshot, _ := h.snapshot()
+	return snapshot, nil
+}
+
+func (h *StatusHub) WatchStatus(ctx context.Context, _ *pb.StatusRequest, stream controlpbconnect.BrokerControlWatchStatusServerStream) error {
+	select {
+	case h.watchers <- struct{}{}:
+		defer func() { <-h.watchers }()
+	default:
+		return connect.NewError(connect.CodeResourceExhausted, "broker watch limit reached")
+	}
+	for ctx.Err() == nil {
+		snapshot, changed := h.snapshot()
+		if err := stream.Send(snapshot); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+	return ctx.Err()
+}
+
+var ErrInvalidStatus = errors.New("invalid or stale broker status")
+
+// Ack validates the observed revision and freshness before translating to the
+// existing power-gating contract. The caller must still check its binding.
+func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.Ack, error) {
+	if status == nil || !status.Ready || !expected.Valid() || status.Active == nil || status.Accepted == nil ||
+		!proto.Equal(status.Active, revision(expected)) || !proto.Equal(status.Accepted, status.Active) {
+		return policy.Ack{}, ErrInvalidStatus
+	}
+	session, err := uuid.Parse(status.Session)
+	if err != nil || session == uuid.Nil {
+		return policy.Ack{}, ErrInvalidStatus
+	}
+	ack := policy.Ack{Version: policy.Version, Revision: expected, Ready: append([]string{}, status.ReadyBindings...), RefreshedAt: time.Unix(0, status.ObservedAtUnixNano)}
+	seen := make(map[string]bool, len(ack.Ready))
+	for _, id := range ack.Ready {
+		if !policy.ValidBindingID(id) || seen[id] {
+			return policy.Ack{}, ErrInvalidStatus
+		}
+		seen[id] = true
+	}
+	if !ack.Current(expected, now, maxAge) {
+		return policy.Ack{}, ErrInvalidStatus
+	}
+	return ack, nil
+}
