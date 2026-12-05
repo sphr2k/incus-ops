@@ -16,6 +16,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const WorkerFlag = "-management-upgrade-worker"
@@ -65,8 +66,7 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		return errUpgrade
 	}
 	p.FromImage = reconciler.Config["volatile.base_image"]
-	if !validBootstrapMarker(root, p, p.From) || c.Writer.CheckVolumeProject(ctx) != nil ||
-		c.Writer.LocalOCIImage(ctx, p.FromImage, p.Architecture, true) != nil {
+	if !policy.ValidDigest(p.FromImage) || !validBootstrapMarker(root, p, p.From) || c.Writer.CheckVolumeProject(ctx) != nil {
 		return errUpgrade
 	}
 	source := image.Source.OCI.NativePublicSource()

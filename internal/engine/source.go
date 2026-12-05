@@ -94,10 +94,15 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		}
 		s.metrics.Source(last.Fresh, time.Now())
 		r.ResetRestartBackoff()
+		var handoff <-chan time.Time
+		if last.Reason == "management_upgrade_pending" {
+			handoff = time.After(2 * time.Second)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+		case <-handoff:
 		}
 	}
 }
