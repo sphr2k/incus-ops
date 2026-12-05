@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
@@ -113,6 +115,7 @@ type policyStatus struct {
 	Source   journal.Revision
 	Revision policy.Revision
 	Reason   string
+	Refresh  journal.Digest
 }
 
 func (s policyStatus) DeepCopy() policyStatus { return s }
@@ -126,11 +129,12 @@ func (policyExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type policyResource = typed.Resource[policyStatus, policyExtension]
 
 type policyController struct {
-	store   *journal.Journal
-	native  policyInstanceReader
-	volumes *policyVolumes
-	st      state.State
-	epoch   uuid.UUID
+	store     *journal.Journal
+	native    policyInstanceReader
+	volumes   *policyVolumes
+	st        state.State
+	epoch     uuid.UUID
+	startupGC policy.Revision
 }
 
 type policyInstanceReader interface {
@@ -226,7 +230,15 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 			return status
 		}
 	}
+	if report, err := policy.ReadRefreshReport(c.volumes.incoming); err == nil &&
+		report.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
+		data, _ := json.Marshal(report.Results)
+		status.Refresh = journal.Hash(data)
+	}
 	status.Reason = "policy_acknowledged"
+	if c.startupGC != prepared.Revision && c.volumes.retainStartupIntents(snapshot.Bundle.Bindings) == nil {
+		c.startupGC = prepared.Revision
+	}
 	if blockedReason != "" {
 		status.Reason = blockedReason
 	}
@@ -263,6 +275,9 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		grant := policy.Binding{
 			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env, Files: files,
 			Outputs: n.binding.Spec.Outputs,
+		}
+		if n.instance != nil && n.instance.Spec.SecretRefresh != nil && n.instance.Spec.PowerState == "Running" {
+			grant.RefreshInterval, _ = time.ParseDuration(n.instance.Spec.SecretRefresh.Interval)
 		}
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&
@@ -308,6 +323,36 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		grants = append(grants, grant)
 	}
 	return grants, blockedReason, nil
+}
+
+func (v *policyVolumes) retainStartupIntents(bindings []policy.Binding) error {
+	active := make(map[string]bool)
+	for _, binding := range bindings {
+		if binding.RefreshInterval > 0 {
+			active[policy.StartupFile(binding.ID)] = true
+		}
+	}
+	dir, err := v.outgoing.Open(".")
+	if err != nil {
+		return err
+	}
+	names, readErr := dir.Readdirnames(-1)
+	if err := errors.Join(readErr, dir.Close()); err != nil {
+		return err
+	}
+	for _, name := range names {
+		binding, ok := strings.CutPrefix(name, "startup-")
+		if !ok {
+			continue
+		}
+		binding, ok = strings.CutSuffix(binding, ".json")
+		if ok && policy.ValidBindingID(binding) && !active[name] {
+			if err := policy.RemoveFile(v.outgoing, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func sameOutputSelectors(a, b map[string]policy.Projection) bool {

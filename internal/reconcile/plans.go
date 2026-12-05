@@ -286,6 +286,12 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
+	return a.powerWithHook(ctx, key, rev, desired, check, nil)
+}
+
+func (a *Applier) powerWithHook(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
+	check func(resourceState) bool, before func(context.Context) error,
+) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
@@ -316,6 +322,14 @@ func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.
 		Key: key, Revision: rev, Live: live.live(), Action: journal.Power,
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
+	}
+	if before != nil {
+		if err := a.authorize(ctx, key, rev); err != nil {
+			return err
+		}
+		if err := before(ctx); err != nil {
+			return err
+		}
 	}
 	return a.execute(ctx, plan{request: request, priorPower: current, check: check, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)

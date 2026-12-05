@@ -5,6 +5,7 @@ import "unicode/utf8"
 const (
 	ResolvePath       = "/v1/resolve"
 	MaxResolutionBody = 256 << 10
+	MaxExecString     = 128 << 10
 
 	BindingRevoked      = "BINDING_REVOKED"
 	PolicyUnavailable   = "POLICY_UNAVAILABLE"
@@ -16,11 +17,12 @@ const (
 
 // Resolution is the versioned workload response. Env and Files have separate target namespaces.
 type Resolution struct {
-	Version    int               `json:"version"`
-	BindingID  string            `json:"bindingId"`
-	Generation uint64            `json:"generation"`
-	Env        map[string]string `json:"env"`
-	Files      map[string]string `json:"files,omitempty"`
+	Version        int               `json:"version"`
+	BindingID      string            `json:"bindingId"`
+	Generation     uint64            `json:"generation"`
+	Env            map[string]string `json:"env"`
+	Files          map[string]string `json:"files,omitempty"`
+	StartupReceipt string            `json:"-"`
 }
 
 type ResolveFailure struct {

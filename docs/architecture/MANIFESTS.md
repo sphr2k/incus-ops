@@ -374,7 +374,7 @@ Die `Instance` wählt aus einem `Workload`-Secret einzelne Ausgaben über `spec.
 
 `SecretProvider.spec.maxAge` akzeptiert für `type: doppler` eine positive Go-Dauer wie `"1m"`. Der erste autorisierte Abruf lädt die deklarierte Doppler-Config in den RAM des Brokers. Ein Snapshot ist bis `maxAge` nach dem erfolgreichen Abruf nutzbar. Der erste Abruf danach lädt neu. Ohne `maxAge` fragt der Broker die ausgewählten Provider-Keys bei jedem Abruf online ab. Die Grant-Ausgaben der Instanz bestimmen in beiden Fällen, welche Werte ausgeliefert werden.
 
-Der geplante periodische Abruf verwendet `Instance.spec.secretRefresh`. Ein positives Zeitintervall wie `interval: "5m"` aktiviert den Abruf. `restartOnChange` ist optional und standardmäßig `false`. Der Wert `true` erfordert ein Intervall und unterliegt den [Lifecycle-Regeln für Rotation](SECRETS.md#refresh-und-rotation).
+Der periodische Abruf verwendet `Instance.spec.secretRefresh`. Ein positives Zeitintervall wie `interval: "5m"` aktiviert den Abruf. Ein fälliger Check verlangt einen erfolgreichen Online-Abruf für die laufende Prüfrunde, auch bei einem noch gültigen Provider-Snapshot. `restartOnChange` ist optional und standardmäßig `false`. Der Wert `true` erfordert ein Intervall und unterliegt den [Lifecycle-Regeln für Rotation](SECRETS.md#refresh-und-rotation).
 
 Für den Übergang werden vorhandene `SecretBinding`-Manifeste und Fixtures auf ein eigenständiges `Secret` und Referenzen in der `Instance` migriert. Im [Zielvertrag in #75](https://github.com/sphr2k/incus-ops/issues/75) entfällt das Manifest-Kind `SecretBinding`. Der pro Instanz kompilierte Broker-Grant bleibt ein interner Laufzeitdatensatz.
 

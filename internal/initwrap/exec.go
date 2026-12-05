@@ -34,6 +34,10 @@ func Run(ctx context.Context, path string) error {
 		defer cleanup()
 	}
 	env := inject(os.Environ(), contract.ExpectedEnv, values.Env)
+	confirmStartup(ctx, contract, values.StartupReceipt)
+	if ctx.Err() != nil {
+		return ErrUnavailable
+	}
 	return replaceProcess(program, contract.Argv, env)
 }
 
