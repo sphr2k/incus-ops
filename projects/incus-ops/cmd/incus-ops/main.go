@@ -33,6 +33,7 @@ Commands:
   run           Reconcile Incus resources from Git
   observe       Read Incus inventory and events
   validate      Validate local resource manifests
+  render        Preview rendered local resource manifests
   validate-git  Validate a Git snapshot
 `
 
@@ -83,7 +84,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if role == "reconcile" && len(args) > 1 {
 			switch args[1] {
 			case "validate":
-				return validateManifests(args[2:], stdout, stderr)
+				return localManifests(args[2:], stdout, stderr, false)
+			case "render":
+				return localManifests(args[2:], stdout, stderr, true)
 			case "validate-git":
 				return validateGit(args[2:], stdout, stderr)
 			case "run":

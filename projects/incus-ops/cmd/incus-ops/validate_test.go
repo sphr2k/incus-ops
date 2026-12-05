@@ -29,3 +29,24 @@ spec:
 	}
 	checkRun(t, []string{"reconcile", "validate", "-project", "test", path}, 0, "Validated 1 manifest(s)")
 }
+
+func TestRenderDeploymentDirectory(t *testing.T) {
+	root := filepath.Join("..", "..", "examples", "platform-config")
+	checkRun(t, []string{"reconcile", "validate", "-project", "test", root}, 0, "Validated 3 manifest(s)")
+	checkRun(t, []string{"reconcile", "render", "-project", "test", root}, 0, "https://*.homelab.example.test")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.yaml.gotmpl")
+	if err := os.WriteFile(path, []byte("kind: {{ .Platform.missing }}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkRun(t, []string{"reconcile", "render", dir}, 1, "evaluation failed")
+	if err := os.WriteFile(path, []byte("kind: Unexpected\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkRun(t, []string{"reconcile", "render", dir}, 1, "unsupported apiVersion")
+	if err := os.Symlink(path, filepath.Join(dir, "link.gotmpl")); err != nil {
+		t.Fatal(err)
+	}
+	checkRun(t, []string{"reconcile", "validate", dir}, 1, "not a regular file")
+}

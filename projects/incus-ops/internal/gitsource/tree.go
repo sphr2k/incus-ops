@@ -24,7 +24,7 @@ type manifestBlob struct {
 	hash plumbing.Hash
 }
 
-func (revision fetchedRevision) readTree(ctx context.Context, directory string) ([][]byte, error) {
+func (revision fetchedRevision) readTree(ctx context.Context, directory string) ([]manifest.SourceFile, error) {
 	tree, err := revision.commit.Tree()
 	if err != nil {
 		return nil, errors.New("unable to read Git manifest tree")
@@ -42,7 +42,7 @@ func (revision fetchedRevision) readTree(ctx context.Context, directory string) 
 	}
 	slices.SortFunc(collect.blobs, func(a, b manifestBlob) int { return strings.Compare(a.name, b.name) })
 	remaining := manifest.MaxInputBytes
-	files := make([][]byte, 0, len(collect.blobs))
+	files := make([]manifest.SourceFile, 0, len(collect.blobs))
 	for _, entry := range collect.blobs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -61,7 +61,7 @@ func (revision fetchedRevision) readTree(ctx context.Context, directory string) 
 			return nil, errors.New("unable to read Git manifest files within size limit")
 		}
 		remaining -= len(data)
-		files = append(files, data)
+		files = append(files, manifest.SourceFile{Name: entry.name, Data: data})
 	}
 	return files, nil
 }
@@ -122,10 +122,9 @@ func (collect *treeCollector) walk(ctx context.Context, tree *object.Tree, direc
 				return err
 			}
 		case filemode.Regular, filemode.Executable:
-			switch path.Ext(name) {
-			case ".kyaml", ".yaml", ".yml", ".json":
+			if manifest.IsSourceFile(name) {
 				collect.blobs = append(collect.blobs, manifestBlob{name, entry.Hash})
-				if len(collect.blobs) > 128 {
+				if len(collect.blobs) > manifest.MaxSourceFiles {
 					return errors.New("configured Git manifest tree exceeds 128 files")
 				}
 			}

@@ -1,0 +1,5 @@
+network:
+  baseDomain: homelab.example.test
+
+storage:
+  defaultPool: local
