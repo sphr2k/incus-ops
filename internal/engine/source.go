@@ -49,13 +49,14 @@ func metadata(kind resource.Type, id resource.ID) resource.Metadata {
 }
 
 type sourceController struct {
-	git      *gitsource.Source
-	store    *journal.Journal
-	project  string
-	pools    []string
-	interval time.Duration
-	metrics  *telemetry.Reconcile
-	launch   reconcile.LaunchConfig
+	git                *gitsource.Source
+	store              *journal.Journal
+	project            string
+	pools              []string
+	interval           time.Duration
+	metrics            *telemetry.Reconcile
+	launch             reconcile.LaunchConfig
+	managementIdentity string
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -121,7 +122,7 @@ func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
 	if err != nil {
 		return sourceSpec{}, journal.ErrWrongJournal
 	}
-	active.graph, err = compileGraph(set, s.project, s.pools, s.launch)
+	active.graph, err = s.compile(set)
 	if err != nil {
 		active.Reason = "stored_snapshot_out_of_scope"
 	}
@@ -134,7 +135,7 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active
 	}
-	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	g, err := s.compile(set)
 	if err != nil {
 		return active
 	}
@@ -146,6 +147,19 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	active.Revision, active.graph = revision, g
 	active.Fresh, active.Reason = true, ""
 	return active
+}
+
+func (s *sourceController) compile(set manifest.Set) (*graph, error) {
+	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	if err != nil || s.managementIdentity == "" {
+		return g, err
+	}
+	identity, err := set.ManagementIdentity()
+	if err != nil || identity != s.managementIdentity {
+		return nil, errManagementUnavailable
+	}
+	g.handedOff = true
+	return g, nil
 }
 
 func publishSource(ctx context.Context, r controller.Runtime, current sourceSpec) error {

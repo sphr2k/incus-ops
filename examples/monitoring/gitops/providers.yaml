@@ -7,6 +7,8 @@ spec:
   localFile:
     volume: ops-reconcile-keys
     directory: private
+    uid: 65532
+    gid: 65532
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -17,6 +19,8 @@ spec:
   localFile:
     volume: ops-broker-keys
     directory: private
+    uid: 65532
+    gid: 65532
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Secret

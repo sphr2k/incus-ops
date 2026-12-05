@@ -30,12 +30,22 @@ type eventKey struct {
 }
 
 type graph struct {
-	nodes    map[resource.ID]node
-	routes   map[eventKey][]resource.ID
-	launch   reconcile.LaunchConfig
-	pools    map[string]manifest.StoragePool
-	project  *manifest.Project
-	incusOps *manifest.IncusOps
+	nodes     map[resource.ID]node
+	routes    map[eventKey][]resource.ID
+	launch    reconcile.LaunchConfig
+	pools     map[string]manifest.StoragePool
+	project   *manifest.Project
+	incusOps  *manifest.IncusOps
+	handedOff bool
+}
+
+func (g *graph) managementPending() bool {
+	return g.incusOps != nil && !g.handedOff
+}
+
+func (g *graph) managementRole(key manifest.Identity) bool {
+	return g.incusOps != nil && key.Kind == manifest.InstanceKind && key.Project == g.incusOps.Metadata.Project &&
+		(key.Name == g.incusOps.Spec.ReconcilerRef.Name || key.Name == g.incusOps.Spec.BrokerRef.Name)
 }
 
 func nativeID(key manifest.Identity) resource.ID {

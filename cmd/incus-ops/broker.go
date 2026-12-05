@@ -31,6 +31,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&token, "token-file", "", "absolute path to the private Doppler service token file")
 	flags.StringVar(&config.CredentialsDir, "credentials-dir", "", "Absolute root with read-only mounts named by declared credential volume")
 	flags.BoolVar(&config.InitializeState, "initialize-state", false, "bootstrap an empty private state and socket volume")
+	flags.StringVar(&config.BootstrapIdentity, "bootstrap-identity", "", "Record broker readiness for this management configuration")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

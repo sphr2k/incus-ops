@@ -16,7 +16,7 @@ Roles:
   init       Inject workload secrets and execute the application
 
 Setup:
-  bootstrap  Validate the GitOps bootstrap snapshot
+  bootstrap  Plan or apply the GitOps bootstrap snapshot
 
 Options:
   -h, --help  Show help

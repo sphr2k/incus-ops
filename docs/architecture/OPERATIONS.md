@@ -37,6 +37,12 @@ Nach der Übergabe verwaltet genau ein Reconciler das deklarierte Projekt, seine
 
 ### Veröffentlichtes Verfahren
 
+Der Planaufruf `incus-ops bootstrap -url URL -ref refs/heads/main -path PFAD` liest den Snapshot und zeigt Revision, Projekt, Rollen und benötigte Pools. Für ein privates Repository kommt `-token-file DATEI` aus der lokalen Konfiguration dazu. `-apply` verwendet dieselben Git-Parameter und erwartet die geprüfte Revision in `-revision SHA`. Das Management-Image muss auf den Digest eines signaturgeprüften Releases zeigen.
+
+Apply erwartet `-endpoint`, `-server-cert`, `-client-cert`, `-client-key`, `-network`, `-state-dir` und je benanntem Doppler-Provider `-broker-token-file provider=/pfad/zur/datei`. Das Netz ist ein bereits vorhandenes Incus-Netz, über das beide Rollen ihr Ziel erreichen. Der Reconciler braucht die Incus-API und Git. Der Broker prüft die Doppler-Ziel-Config über die zwei von Doppler bereitgestellten Metadatenwerte `DOPPLER_PROJECT` und `DOPPLER_CONFIG`. Der lokale Wrapper kann die Credential-Dateien mit der lokalen Doppler-CLI bereitstellen. Schlüssel und Tokens erfordern private Dateien. Das Checkpoint-Verzeichnis hat Modus `0700` und bleibt für Wiederaufnahme und Pool-Übernahme erhalten. Bei einem vorhandenen unverwalteten Pool zeigt Apply den Übernahme-Digest zur Prüfung für `-approve-pool-adoption`.
+
+Der erste Apply-Pfad startet die beiden Standardrollen aus demselben Release-Image. Für die Rollen werden Rootdisk und Bootstrap-Mounts angelegt. Zusätzliche Rollen-Mounts, Profile sowie der Rollout einer geänderten Management-Revision sind Teil der weiteren Abnahme in #75. Bei einer geänderten Rollendefinition hält der bisherige Reconciler neue Änderungen an. Apply meldet Erfolg, sobald der Reconciler die Schreibfreigabe besitzt und der Broker seine erste Policy bestätigt hat.
+
 See the [management recovery runbook](../runbooks/management-recovery.md) for the operator sequence and checkpoint checks.
 
 MVP: manuelles/runbook-gestütztes Bootstrap über offiziellen Incus CLI/Go Client von Mac/vertrauenswürdigem Admin; kein vierter Daemon. IncusOS kann ausschließlich über API administriert werden; Incus-Anwendung verlangt mindestens ein trusted client certificate im Install-Preseed. Admin-Zertifikat offline sicher aufbewahren. Preseed ohne Klartext-Doppler/Git-Token. Fingerprints out-of-band verifizieren; DHCP/static reservation + DNS; API nicht öffentlich exponieren. IncusOS-eigene Management API und Incus-REST-Zugriff unterscheiden. Host-TLS nicht mit Workload-Identity-PKI verwechseln.

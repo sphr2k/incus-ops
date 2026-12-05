@@ -21,6 +21,9 @@ func (q *workQueue) reconcilePool(ctx context.Context, id resource.ID, active so
 	if !exists {
 		return "", nil
 	}
+	if active.graph.managementPending() {
+		return "", errManagementUnavailable
+	}
 	if !active.Fresh {
 		return "", errDependency
 	}
