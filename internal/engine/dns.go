@@ -1,0 +1,161 @@
+package engine
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/controller"
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/instancedns"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const dnsStatusType = "DNSStatuses.incus-ops.io"
+
+type dnsPlan struct {
+	config  manifest.CloudflareDNSSpec
+	desired manifest.Set
+}
+type dnsStatus struct{ Revision, Reason string }
+
+func (s dnsStatus) DeepCopy() dnsStatus { return s }
+
+type dnsExtension struct{}
+
+func (dnsExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
+	return spec.ResourceDefinitionSpec{Type: dnsStatusType, DefaultNamespace: observer.Namespace}
+}
+
+type dnsResource = typed.Resource[dnsStatus, dnsExtension]
+type dnsController struct {
+	store   *journal.Journal
+	st      state.State
+	volumes *policyVolumes
+	epoch   uuid.UUID
+}
+
+func (*dnsController) Name() string { return "DNSController" }
+func (*dnsController) Inputs() []controller.Input {
+	return []controller.Input{
+		{Namespace: observer.Namespace, Type: sourceType, Kind: controller.InputWeak},
+		{Namespace: observer.Namespace, Type: brokerPolicyType, Kind: controller.InputWeak},
+	}
+}
+func (*dnsController) Outputs() []controller.Output {
+	return []controller.Output{{Type: dnsStatusType, Kind: controller.OutputExclusive}}
+}
+
+func (c *dnsController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	previous := make(map[string]dnsStatus)
+	for ctx.Err() == nil {
+		current := c.sync(ctx)
+		for provider, status := range current {
+			if previous[provider] == status {
+				continue
+			}
+			empty := typed.NewResource[dnsStatus, dnsExtension](metadata(dnsStatusType, provider), dnsStatus{})
+			if err := r.Modify(ctx, empty, func(value resource.Resource) error {
+				*value.(*dnsResource).TypedSpec() = status
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		for provider := range previous {
+			if _, ok := current[provider]; !ok {
+				if err := r.Destroy(ctx, metadata(dnsStatusType, provider)); err != nil && !state.IsNotFoundError(err) {
+					return err
+				}
+			}
+		}
+		previous = current
+		r.ResetRestartBackoff()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-r.EventCh():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
+	statuses := make(map[string]dnsStatus)
+	active, err := readSource(ctx, c.st)
+	if err != nil || active.graph == nil {
+		return statuses
+	}
+	prepared, policyErr := c.store.PreparedPolicy(ctx, c.epoch)
+	ack, ackErr := policy.ReadAck(c.volumes.incoming)
+	for _, provider := range slices.Sorted(maps.Keys(active.graph.dnsPlans)) {
+		plan := active.graph.dnsPlans[provider]
+		reason := "dns_waiting_for_source"
+		if active.Fresh && !active.graph.managementPending() {
+			reason = "dns_waiting_for_broker"
+			if len(plan.desired.Instances) == 0 {
+				reason = "dns_idle"
+			} else if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
+				ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
+				reason = c.reconcileProvider(ctx, provider, plan, prepared)
+			}
+		}
+		statuses[provider] = dnsStatus{Revision: active.Revision.Commit, Reason: reason}
+	}
+	return statuses
+}
+
+func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan dnsPlan, prepared journal.PolicyPublication) string {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cfg := plan.config
+	token, err := instancedns.BrokerToken(ctx, c.volumes.incoming.Name(), policy.DNSCredentialRequest{
+		Revision: prepared.Revision, Provider: name, ZoneID: cfg.ZoneID,
+	})
+	if err != nil {
+		return "dns_credential_unavailable"
+	}
+	api := instancedns.NewExternalDNS(cfg.ZoneID, cfg.Zone, token)
+	if err := api.CheckZone(ctx, cfg.Zone); err != nil {
+		return "dns_zone_unavailable"
+	}
+	guarded := dnsWriter{Records: api, submit: func(write func() error) error {
+		return c.store.SubmitDNSPolicy(ctx, prepared, func() error {
+			ack, err := policy.ReadAck(c.volumes.incoming)
+			if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
+				return instancedns.ErrCredentialUnavailable
+			}
+			return write()
+		})
+	}}
+	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner}, plan.desired, guarded, true)
+	if err != nil {
+		return "dns_reconcile_blocked"
+	}
+	return "dns_ready"
+}
+
+type dnsWriter struct {
+	instancedns.Records
+	submit func(func() error) error
+}
+
+func (w dnsWriter) Create(ctx context.Context, record instancedns.Record) error {
+	return w.submit(func() error { return w.Records.Create(ctx, record) })
+}
+func (w dnsWriter) Update(ctx context.Context, id string, record instancedns.Record) error {
+	return w.submit(func() error { return w.Records.Update(ctx, id, record) })
+}

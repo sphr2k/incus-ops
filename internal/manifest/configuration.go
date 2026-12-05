@@ -37,6 +37,10 @@ func (spec *SecretSpec) normalize() error {
 		if spec.Scope != nil {
 			return errors.New("workload secrets cannot declare registry scope")
 		}
+	case "DNSAuth":
+		if spec.Scope != nil || len(spec.Keys) != 1 {
+			return errors.New("DNSAuth requires one credential output")
+		}
 	case "RegistryAuth":
 		if !spec.validRegistryScope() {
 			return errors.New("RegistryAuth requires scoped username and password outputs")

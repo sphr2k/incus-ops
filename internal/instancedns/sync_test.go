@@ -95,8 +95,8 @@ spec:
 			t.Fatalf("accepted noncanonical name %q", name)
 		}
 	}
-	if _, err := manifest.Decode("test", strings.NewReader(fmt.Sprintf(document, "web.example.net"))); err != nil {
-		t.Fatal(err)
+	if _, err := manifest.Decode("test", strings.NewReader(fmt.Sprintf(document, "web.example.net"))); err == nil {
+		t.Fatal("accepted publication without a DNSProvider")
 	}
 }
 

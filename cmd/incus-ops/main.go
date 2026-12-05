@@ -16,7 +16,6 @@ Roles:
   init       Inject workload secrets and execute the application
 
 Setup:
-  dns sync          Reconcile opt-in Cloudflare DNS records
   bootstrap         Plan or apply the GitOps bootstrap snapshot
   bootstrap enroll  Establish first Incus HTTPS access on Kairos
 
@@ -55,12 +54,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, version)
 			return 0
 		}
-	case "dns":
-		if len(args) > 1 && args[1] == "sync" {
-			return runDNS(args[2:], stdout, stderr)
-		}
-		_, _ = fmt.Fprintln(stderr, "Usage: incus-ops dns sync [options]")
-		return 2
 	case "bootstrap":
 		if len(args) > 1 && args[1] == "enroll" {
 			return runEnroll(args[2:], stdout, stderr)

@@ -26,6 +26,7 @@ const (
 	SecretProviderKind Kind = "SecretProvider"
 	IncusOpsKind       Kind = "IncusOps"
 	ImageKind          Kind = "Image"
+	DNSProviderKind    Kind = "DNSProvider"
 	NetworkKind        Kind = "Network"
 )
 

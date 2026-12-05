@@ -40,11 +40,12 @@ type Set struct {
 	Providers      []SecretProvider
 	Images         []Image
 	Networks       []Network
+	DNSProviders   []DNSProvider
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images) + len(set.Networks)
+		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images) + len(set.Networks) + len(set.DNSProviders)
 	if set.Project != nil {
 		count++
 	}
@@ -223,6 +224,12 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 			return errors.New("invalid SecretProvider")
 		}
 		set.Providers = append(set.Providers, SecretProvider{env.APIVersion, env.Kind, env.Metadata, spec})
+	case DNSProviderKind:
+		var spec DNSProviderSpec
+		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("invalid DNSProvider")
+		}
+		set.DNSProviders = append(set.DNSProviders, DNSProvider{env.APIVersion, env.Kind, env.Metadata, spec})
 	case NetworkKind:
 		var spec NetworkSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {

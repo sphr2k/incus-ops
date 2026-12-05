@@ -9,6 +9,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
@@ -31,6 +32,8 @@ type eventKey struct {
 }
 
 type graph struct {
+	dns       map[string]policy.DNSGrant
+	dnsPlans  map[string]dnsPlan
 	nodes     map[resource.ID]node
 	routes    map[eventKey][]resource.ID
 	launch    reconcile.LaunchConfig
@@ -71,6 +74,21 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	grants, err := set.InstanceGrants()
 	if err != nil {
 		return nil, err
+	}
+	g.dns, err = set.DNSGrants(project)
+	if err != nil {
+		return nil, err
+	}
+	g.dnsPlans = make(map[string]dnsPlan, len(set.DNSProviders))
+	for _, provider := range set.DNSProviders {
+		g.dnsPlans[provider.Metadata.Name] = dnsPlan{config: *provider.Spec.Cloudflare}
+	}
+	for _, instance := range set.Instances {
+		if request := instance.Spec.PublicDNS; request != nil {
+			plan := g.dnsPlans[request.ProviderRef]
+			plan.desired.Instances = append(plan.desired.Instances, instance)
+			g.dnsPlans[request.ProviderRef] = plan
+		}
 	}
 	images, err := set.ValidateImageReferences()
 	if err != nil {

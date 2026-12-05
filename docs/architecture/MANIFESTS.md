@@ -91,7 +91,6 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
   },
   spec: {
     powerState: "Running",
-    publicDNS: {hostname: "app.example.net"},
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
@@ -423,10 +422,10 @@ Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Ima
 
 ## Öffentlicher DNS-Hostname einer Instance
 
-`Instance.spec.publicDNS.hostname` aktiviert DNS für genau einen vollqualifizierten Hostnamen. Der Hostname verwendet Kleinbuchstaben, liegt unter der beim DNS-Lauf konfigurierten Zone und kommt im Snapshot genau einmal vor. Reconciler und Broker dürfen keinen öffentlichen Hostnamen deklarieren.
+Eine Instance aktiviert DNS über `spec.publicDNS.hostname` und `spec.publicDNS.providerRef`. Der Name ist ein kanonischer Hostname unter der Zone des referenzierten `DNSProvider` im selben Projekt. Reconciler und Broker dürfen keine Veröffentlichung deklarieren.
 
-Der separate DNS-Lauf schreibt in die konfigurierte Cloudflare-Zone und verwendet dasselbe konfigurierte Ingress-Ziel für alle aktivierten Instances. Ein IPv4-Ziel erzeugt einen A-Record, IPv6 einen AAAA-Record und ein DNS-Name einen CNAME. Alle Records sind DNS-only. Das Routing der Hostnamen und die TLS-Terminierung liegen beim Ingress.
+Ein `DNSProvider` mit `spec.type: cloudflare` deklariert in `spec.cloudflare` die Felder `zoneID`, `zone`, `target`, `owner` und `tokenRef`. Der Target-Typ bestimmt A, AAAA oder CNAME. Cloudflare liefert die Records als DNS-only. Routing und TLS liegen beim Ingress.
 
-`incus-ops dns sync` validiert den Git-Snapshot und zeigt standardmäßig einen Plan. Derselbe Aufruf mit `-apply` schreibt die Änderungen. `-project` begrenzt den validierten Snapshot, `-zone` und `-zone-id` bezeichnen dieselbe Cloudflare-Zone. Der DNS-Token wird über `-dns-token-file` bereitgestellt und braucht Zone Read sowie DNS Write für diese Zone. Der DNS-Lauf ist auch im veröffentlichten statischen incus-ops-Image ausführbar. Das Image enthält nur das Go-Binary und die Basisdateien für TLS. Die offizielle `cf`-CLI benötigt dort zusätzlich die Node.js-Laufzeit und ihr npm-Paket. Für den DNS-Lauf im Release-Image verwendet das Go-Programm deshalb die dokumentierte Cloudflare-DNS-API direkt für die Eigentumsprüfung und Updates. Für manuelle DNS-Operationen bleibt `cf` der vorgesehene CLI-Weg. Der Incus-Reconciler braucht den Cloudflare-Token nicht. [Cloudflare-DNS-API](https://developers.cloudflare.com/api/resources/dns/)
+`tokenRef: {name: cf-dns, key: token}` wählt den einzelnen Output eines `DNSAuth`-Secrets. Sein SecretProvider muss im Broker freigegeben sein. Der Token braucht Zone Read und DNS Write für diese Zone. Der Reconciler erhält ihn über die bestätigte Broker-Policy und einen Unix-Socket auf dem bestehenden ACK-Volume.
 
-Verwende einen stabilen `-owner` und genau einen Writer pro Gruppe verwalteter Hostnamen. Ein eindeutiger Kommentar bindet jeden Record an Owner, Projekt und Instance. Bei Konflikten mit fremden Records hält die Planung vor dem ersten Write an. Bei einer entfernten Deklaration bleibt der Record erhalten. Plane Löschungen und Umbenennungen explizit.
+Der DNS-Controller läuft nach dem Handoff im bestehenden Reconciler. Er plant anhand der frischen Git-Revision und prüft Zone und Ownership vor Schreibzugriffen. Ein Cloudflare-Kommentar bindet den Record an Owner, Projekt und Instance. Fremde oder mehrdeutige Einträge blockieren den betroffenen Provider. Bei Opt-out bleibt der Record erhalten. Ein fehlender Token oder ein Cloudflare-Fehler blockiert den DNS-Abgleich für den betroffenen Provider.
