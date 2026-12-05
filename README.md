@@ -62,4 +62,4 @@ bin/incus-ops init --help
 
 ## CI
 
-GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.
+GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. The OCI binary reports its full source commit with `--version`. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.
