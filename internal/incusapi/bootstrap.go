@@ -215,3 +215,20 @@ func (w *Writer) EnsureBootstrapGuestMount(ctx context.Context, name, target str
 		Content: strings.NewReader(""), Type: "directory", Mode: 0755, UID: 0, GID: 0,
 	})
 }
+
+// RemoveManagementWorker removes only the owned, stopped upgrade helper. Its
+// persistent state lives on a custom volume that this call cannot remove.
+func (w *Writer) RemoveManagementWorker(ctx context.Context, name string, owner uuid.UUID, revision string) (uuid.UUID, error) {
+	if name != "ops-management-upgrade" || owner == uuid.Nil || revision == "" {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	live, _, err := w.GetInstance(ctx, name)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Stopped ||
+		live.Config[BootstrapOwnerKey] != owner.String() || live.Config["user.incus-ops.upgrade-revision"] != revision {
+		return uuid.Nil, ErrBootstrapResource
+	}
+	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
+}

@@ -1,0 +1,171 @@
+package management
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/kballard/go-shellquote"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+)
+
+type native interface {
+	GetInstance(context.Context, string) (*api.Instance, string, error)
+	GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error)
+	CheckVolumeProject(context.Context) error
+	CheckRebuild(context.Context, string) error
+	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
+	ImportOCIImage(context.Context, api.InstanceSource, string, bool) (string, error)
+	LocalOCIImage(context.Context, string, string, bool) error
+	CreateInstance(context.Context, api.InstancesPost) (uuid.UUID, error)
+	RemoveManagementWorker(context.Context, string, uuid.UUID, string) (uuid.UUID, error)
+	ChangePower(context.Context, string, string) (uuid.UUID, error)
+	RebuildInstance(context.Context, string, string, string) (uuid.UUID, error)
+	UpdateInstance(context.Context, string, string, api.InstancePut) (uuid.UUID, error)
+	WaitOperation(context.Context, uuid.UUID) (*api.Operation, error)
+	EnsureBootstrapGuestMount(context.Context, string, string) error
+}
+
+type role struct {
+	name string
+	hash string
+	mode string
+}
+
+func (p Plan) roles() [2]role {
+	return [2]role{{p.Reconciler, p.ReconcilerSpec, "reconcile"}, {p.Broker, p.BrokerSpec, "broker"}}
+}
+
+func readRole(ctx context.Context, w native, p Plan, r role) (*api.Instance, string, error) {
+	live, tag, err := w.GetInstance(ctx, r.name)
+	if err != nil {
+		return nil, "", err
+	}
+	if live == nil || live.Name != r.name || live.Ephemeral || live.Stateful ||
+		live.Type != string(api.InstanceTypeContainer) || live.Architecture != p.Architecture ||
+		live.Config["image.type"] != "oci" || len(live.Profiles) != 0 ||
+		live.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() {
+		return nil, "", errUpgrade
+	}
+	id := live.Config[incusapi.BootstrapIdentityKey]
+	image := live.Config["volatile.base_image"]
+	if (id != p.From || image != p.FromImage) && (image != p.ToImage || (id != p.From && id != p.To)) {
+		return nil, "", errUpgrade
+	}
+	hash, err := roleHash(live, p, r.mode)
+	if err != nil || (r.hash != "" && hash != r.hash) {
+		return nil, "", errUpgrade
+	}
+	return live, tag, nil
+}
+
+func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
+	config := maps.Clone(live.Config)
+	for key := range config {
+		if strings.HasPrefix(key, "volatile.") || strings.HasPrefix(key, "image.") {
+			delete(config, key)
+		}
+	}
+	argv, err := roleArgs(live, mode)
+	if err != nil {
+		return "", err
+	}
+	if mode == "reconcile" {
+		if argv, err = replaceArg(argv, "-management-identity", config[incusapi.BootstrapIdentityKey], p.From); err != nil {
+			return "", err
+		}
+	}
+	config["oci.entrypoint"] = shellquote.Join(argv...)
+	config[incusapi.BootstrapIdentityKey] = p.From
+	data, err := json.Marshal(struct {
+		Config  api.ConfigMap
+		Devices api.DevicesMap
+	}{config, live.Devices})
+	return digest(data), err
+}
+
+func roleArgs(live *api.Instance, mode string) ([]string, error) {
+	argv, err := shellquote.Split(live.Config["oci.entrypoint"])
+	if err != nil || len(argv) < 3 || !slices.Equal(argv[:3], []string{incusapi.BootstrapBinary, mode, "run"}) {
+		return nil, errUpgrade
+	}
+	return argv, nil
+}
+
+func replaceArg(argv []string, name, from, to string) ([]string, error) {
+	i := slices.Index(argv, name)
+	if i < 3 || i+1 >= len(argv) || argv[i+1] != from || slices.Contains(argv[i+2:], name) {
+		return nil, errUpgrade
+	}
+	argv[i+1] = to
+	return argv, nil
+}
+
+func wait(ctx context.Context, w native, id uuid.UUID, err error) error {
+	if err != nil {
+		return err
+	}
+	op, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	if op == nil || op.StatusCode != api.Success {
+		return errors.New("native management operation did not succeed")
+	}
+	return nil
+}
+
+func power(ctx context.Context, w native, live *api.Instance, desired api.StatusCode, op string) error {
+	if live.StatusCode == desired {
+		return nil
+	}
+	if live.StatusCode != api.Running && live.StatusCode != api.Stopped {
+		return errUpgrade
+	}
+	id, err := w.ChangePower(ctx, live.Name, op)
+	return wait(ctx, w, id, err)
+}
+
+func verifyVolumes(ctx context.Context, w native, p Plan, live *api.Instance) error {
+	for _, d := range live.Devices {
+		switch {
+		case d["type"] == "nic" && d["network"] != "":
+		case d["type"] == "disk" && d["pool"] != "" && d["source"] == "" && d["path"] == "/":
+		case d["type"] == "disk" && d["pool"] != "" && strings.HasPrefix(d["path"], "/ops-") &&
+			strings.HasPrefix(d["source"], "ops-"):
+			volume, _, err := w.GetCustomVolume(ctx, d["pool"], d["source"])
+			if err != nil || volume == nil || volume.Name != d["source"] || volume.Type != "custom" ||
+				volume.ContentType != "filesystem" || volume.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() ||
+				volume.Config["security.shifted"] != "true" {
+				return errUpgrade
+			}
+		default:
+			return errUpgrade
+		}
+	}
+	return nil
+}
+
+func mountTargets(ctx context.Context, w native, live *api.Instance) error {
+	for _, d := range live.Devices {
+		target := d["path"]
+		if strings.HasPrefix(target, "/ops-") {
+			base, _, _ := strings.Cut(target[1:], "/")
+			if err := w.EnsureBootstrapGuestMount(ctx, live.Name, "/"+base); err != nil {
+				return err
+			}
+			if target != "/"+base {
+				if err := w.EnsureBootstrapGuestMount(ctx, live.Name, target); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

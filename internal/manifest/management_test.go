@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,5 +26,33 @@ func TestManifestsExcludeManagementNamespace(t *testing.T) {
 				t.Fatal("management namespace accepted in a workload manifest")
 			}
 		})
+	}
+}
+
+func TestManagementUpgradeRequiresSharedDigestChange(t *testing.T) {
+	set := Set{Project: &Project{Metadata: Metadata{Name: "monitoring"}},
+		IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
+			Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
+	for _, name := range []string{"reconciler", "broker"} {
+		set.Instances = append(set.Instances, Instance{Metadata: Metadata{Name: name, Project: "monitoring"},
+			Spec: InstanceSpec{ImageRef: &NamedReference{Name: "release"}}})
+	}
+	oldSource := OCIImageSource{Registry: "https://ghcr.io", Repository: "example/release", Digest: "sha256:" + strings.Repeat("a", 64)}
+	set.Images = []Image{{Metadata: Metadata{Name: "release", Project: "monitoring"},
+		Spec: ImageSpec{Architecture: "x86_64", Source: ImageSourceSpec{OCI: &oldSource}}}}
+	next := set
+	next.Images = slices.Clone(set.Images)
+	newSource := oldSource
+	newSource.Digest = "sha256:" + strings.Repeat("b", 64)
+	next.Images[0].Spec.Source.OCI = &newSource
+	if upgrade, err := next.ManagementUpgrade(set); err != nil || upgrade.Source.OCI.Digest != newSource.Digest {
+		t.Fatalf("shared digest change rejected: %v", err)
+	}
+	if next.Images[0].Spec.Source.OCI.Digest == oldSource.Digest {
+		t.Fatal("management upgrade mutated the candidate")
+	}
+	next.Images[0].Spec.Architecture = "aarch64"
+	if _, err := next.ManagementUpgrade(set); err == nil {
+		t.Fatal("architecture change admitted as a digest upgrade")
 	}
 }

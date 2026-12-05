@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"strings"
 )
 
 // ManagementIdentity binds the role definitions and credential declarations
@@ -74,4 +76,62 @@ func (set Set) ManagementIdentity() (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// ManagementUpgrade recognizes a change to the single public OCI image shared
+// by both management roles. All other bootstrap inputs must remain equivalent.
+func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
+	before, err := previous.managementImage()
+	if err != nil {
+		return ImageSpec{}, err
+	}
+	after, err := set.managementImage()
+	if err != nil {
+		return ImageSpec{}, err
+	}
+	noUpgrade := errors.New("management upgrade requires a digest change on the shared image")
+	if before.Metadata.Name != after.Metadata.Name || before.Metadata.Project != after.Metadata.Project || before.Spec.Source.OCI.Digest == after.Spec.Source.OCI.Digest {
+		return ImageSpec{}, noUpgrade
+	}
+
+	// Copy the slice and OCI source before substituting the old digest.
+	withoutDigest := set
+	withoutDigest.Images = append([]Image(nil), set.Images...)
+	for i := range withoutDigest.Images {
+		image := &withoutDigest.Images[i]
+		if image.Metadata.Name == after.Metadata.Name && image.Metadata.Project == after.Metadata.Project {
+			source := *image.Spec.Source.OCI
+			source.Digest = before.Spec.Source.OCI.Digest
+			image.Spec.Source.OCI = &source
+		}
+	}
+	oldIdentity, err := previous.ManagementIdentity()
+	if err != nil {
+		return ImageSpec{}, err
+	}
+	sameIdentity, err := withoutDigest.ManagementIdentity()
+	if err != nil || sameIdentity != oldIdentity {
+		return ImageSpec{}, noUpgrade
+	}
+	return after.Spec, nil
+}
+
+func (set Set) managementImage() (Image, error) {
+	roles, err := set.managementInstances()
+	if err != nil {
+		return Image{}, err
+	}
+	if roles.Reconciler.Spec.ImageRef != nil && roles.Broker.Spec.ImageRef != nil &&
+		*roles.Reconciler.Spec.ImageRef == *roles.Broker.Spec.ImageRef {
+		for _, image := range set.Images {
+			if image.Metadata.Name == roles.Reconciler.Spec.ImageRef.Name &&
+				image.Metadata.Project == roles.Reconciler.Metadata.Project && image.Spec.Source.OCI != nil &&
+				image.Spec.Source.OCI.PullSecretRef == nil &&
+				image.Spec.Source.OCI.Digest != "sha256:"+strings.Repeat("0", 64) {
+				image.Metadata = identityMetadata(image.Metadata)
+				return image, nil
+			}
+		}
+	}
+	return Image{}, errors.New("management roles must share a published public OCI image")
 }

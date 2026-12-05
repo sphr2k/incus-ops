@@ -1,0 +1,245 @@
+package management
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kballard/go-shellquote"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+type upgradeWorker struct {
+	Coordinator
+	root      *os.Root
+	policyDir *os.Root
+	ackDir    *os.Root
+	epoch     uuid.UUID
+}
+
+// RunWorker continues the checkpoint independently of both management
+// containers. It keeps polling through transient API and readiness failures.
+func (c Coordinator) RunWorker(ctx context.Context, policyDir, ackDir string, epoch uuid.UUID, output io.Writer) error {
+	worker := upgradeWorker{Coordinator: c, epoch: epoch}
+	for _, item := range []struct {
+		path string
+		root **os.Root
+	}{{c.Dir, &worker.root}, {policyDir, &worker.policyDir}, {ackDir, &worker.ackDir}} {
+		root, err := os.OpenRoot(item.path)
+		if err != nil {
+			return errUpgrade
+		}
+		defer func() { _ = root.Close() }()
+		*item.root = root
+	}
+	lock, err := policy.LockWriter(worker.root)
+	if err != nil {
+		return errUpgrade
+	}
+	defer func() { _ = lock.Close() }()
+	p, err := ReadPlan(worker.root)
+	if err != nil || p.Owner != c.Owner || p.From != c.Identity || p.Bootstrap != c.Bootstrap || epoch == uuid.Nil {
+		return errUpgrade
+	}
+	if _, err := c.readWorker(ctx, p); err != nil {
+		return errUpgrade
+	}
+	if _, err := p.Desired(); err != nil {
+		return err
+	}
+	last := ""
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 90*time.Second)
+		next, err := worker.step(attempt, p)
+		cancel()
+		message := string(p.Phase)
+		if err != nil {
+			message += " (waiting for native operation or readiness)"
+		}
+		if message != last {
+			_, _ = fmt.Fprintln(output, "management upgrade", message)
+			last = message
+		}
+		if err == nil && next != p.Phase {
+			p, err = ReadPlan(worker.root)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if p.Phase == complete {
+			// The successor has write authority and stops the helper.
+			<-ctx.Done()
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return nil
+}
+
+func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
+	save := func(next phase) (phase, error) {
+		p.Phase = next
+		return next, writePlan(w.root, p)
+	}
+	switch p.Phase {
+	case complete:
+		return complete, nil
+	case staged:
+		if !validBootstrapMarker(w.root, p, p.From) || w.Writer.LocalOCIImage(ctx, p.ToImage, p.Architecture, true) != nil ||
+			w.Writer.CheckVolumeProject(ctx) != nil {
+			return p.Phase, errUpgrade
+		}
+		for _, r := range p.roles() {
+			live, _, err := readRole(ctx, w.Writer, p, r)
+			if err != nil || live.Config["volatile.base_image"] != p.FromImage ||
+				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
+				return p.Phase, errUpgrade
+			}
+		}
+		// Check policy before fencing. Pending policy writes are quiesced by
+		// stopping the old process and its last policy is read again below.
+		bundle, err := policy.ReadBundle(w.policyDir)
+		if err != nil || bundle.Revision.Epoch != w.epoch {
+			return p.Phase, errUpgrade
+		}
+		return save(fenced)
+	case fenced:
+		for _, r := range p.roles() {
+			live, _, err := readRole(ctx, w.Writer, p, r)
+			if err != nil {
+				return p.Phase, err
+			}
+			if err := power(ctx, w.Writer, live, api.Stopped, "stop"); err != nil {
+				return p.Phase, err
+			}
+		}
+		p.BrokerStopped = time.Now().UTC()
+		return save(broker)
+	case broker:
+		// The old process might have been started by Incus during recovery.
+		// The durable fence prevents it from reopening the journal.
+		reconciler, _, err := readRole(ctx, w.Writer, p, p.roles()[0])
+		if err != nil {
+			return p.Phase, err
+		}
+		if err := power(ctx, w.Writer, reconciler, api.Stopped, "stop"); err != nil {
+			return p.Phase, err
+		}
+		live, err := w.replaceRoot(ctx, p, p.roles()[1])
+		if err != nil {
+			return p.Phase, err
+		}
+		if err := power(ctx, w.Writer, live, api.Running, "start"); err != nil {
+			return p.Phase, err
+		}
+		if !w.acknowledged(p) {
+			return p.Phase, errUpgrade
+		}
+		if _, err := w.replaceRoot(ctx, p, p.roles()[0]); err != nil {
+			return p.Phase, err
+		}
+		if err := policy.WriteFile(w.root, bootstrap.HandoffFile, marker(p, p.To), 0600); err != nil {
+			return p.Phase, err
+		}
+		return save(released)
+	case released:
+		b, _, err := readRole(ctx, w.Writer, p, p.roles()[1])
+		if err != nil || b.Config[incusapi.BootstrapIdentityKey] != p.To {
+			return p.Phase, errUpgrade
+		}
+		if err := power(ctx, w.Writer, b, api.Running, "start"); err != nil || !w.acknowledged(p) {
+			return p.Phase, errUpgrade
+		}
+		r, _, err := readRole(ctx, w.Writer, p, p.roles()[0])
+		if err != nil || r.Config[incusapi.BootstrapIdentityKey] != p.To {
+			return p.Phase, errUpgrade
+		}
+		if r.StatusCode != api.Running {
+			return p.Phase, power(ctx, w.Writer, r, api.Running, "start")
+		}
+		if !online(w.root, p) {
+			return p.Phase, errUpgrade
+		}
+		return save(complete)
+	default:
+		return p.Phase, errUpgrade
+	}
+}
+
+func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.Instance, error) {
+	live, etag, err := readRole(ctx, w.Writer, p, r)
+	if err != nil {
+		return nil, err
+	}
+	if live.Config["volatile.base_image"] != p.ToImage || live.Config[incusapi.BootstrapIdentityKey] != p.To {
+		if live.StatusCode != api.Stopped || verifyVolumes(ctx, w.Writer, p, live) != nil {
+			return nil, errUpgrade
+		}
+		if live.Config["volatile.base_image"] != p.ToImage {
+			id, err := w.Writer.RebuildInstance(ctx, r.name, p.ToImage, p.Architecture)
+			if err := wait(ctx, w.Writer, id, err); err != nil {
+				return nil, err
+			}
+			live, etag, err = readRole(ctx, w.Writer, p, r)
+			if err != nil || live.Config["volatile.base_image"] != p.ToImage {
+				return nil, errUpgrade
+			}
+		}
+		if err := mountTargets(ctx, w.Writer, live); err != nil {
+			return nil, err
+		}
+		config := live.Writable()
+		config.Config[incusapi.BootstrapIdentityKey] = p.To
+		if r.mode == "reconcile" {
+			argv, err := roleArgs(live, r.mode)
+			if err != nil {
+				return nil, err
+			}
+			argv, err = replaceArg(argv, "-management-identity", p.From, p.To)
+			if err != nil {
+				return nil, err
+			}
+			config.Config["oci.entrypoint"] = shellquote.Join(argv...)
+		}
+		// Broker keeps the original startup marker. Its epoch and high-water
+		// state remain read by the same arguments on the original volume.
+		id, err := w.Writer.UpdateInstance(ctx, r.name, etag, config)
+		if err := wait(ctx, w.Writer, id, err); err != nil {
+			return nil, err
+		}
+		live, _, err = readRole(ctx, w.Writer, p, r)
+		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To {
+			return nil, errUpgrade
+		}
+	}
+	return live, nil
+}
+
+func marker(p Plan, identity string) []byte {
+	return []byte(p.Bootstrap + "\n" + identity + "\n")
+}
+
+func validBootstrapMarker(root *os.Root, p Plan, identity string) bool {
+	raw, err := policy.ReadFile(root, bootstrap.HandoffFile, 128)
+	return err == nil && string(raw) == string(marker(p, identity))
+}
+
+func (w upgradeWorker) acknowledged(p Plan) bool {
+	current, err := policy.ReadBundle(w.policyDir)
+	if err != nil || current.Revision.Epoch != w.epoch {
+		return false
+	}
+	ack, err := policy.ReadAck(w.ackDir)
+	return err == nil && ack.RefreshedAt.After(p.BrokerStopped) && ack.Current(current.Revision, time.Now(), 20*time.Second)
+}
