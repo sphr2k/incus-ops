@@ -35,7 +35,7 @@ type fetchedRevision struct {
 	store    *memory.Storage
 }
 
-func (source *Source) fetch(ctx context.Context) (fetchedRevision, error) {
+func (source *Source) fetch(ctx context.Context, verifiedRevision string) (fetchedRevision, error) {
 	var result fetchedRevision
 	var auth transport.AuthMethod
 	if source.config.TokenFile != "" {
@@ -85,8 +85,8 @@ func (source *Source) fetch(ctx context.Context) (fetchedRevision, error) {
 	if hash.IsZero() {
 		return result, errors.New("requested Git ref was not advertised")
 	}
-	if !pinned && hash.String() == source.snapshot.Revision {
-		return fetchedRevision{revision: source.snapshot.Revision}, nil
+	if !pinned && hash.String() == verifiedRevision {
+		return fetchedRevision{revision: verifiedRevision}, nil
 	}
 
 	pack, err := requestPack(ctx, session, refs, hash)

@@ -119,11 +119,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	active, err := r.store.Active(ctx)
-	if err != nil {
-		return err
-	}
-	cfg.Git.AcceptedRevision = active.Commit
 	r.git, err = gitsource.New(ctx, cfg.Git)
 	if err != nil {
 		return err

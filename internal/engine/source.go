@@ -78,7 +78,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
-		result, err := s.git.Poll(ctx)
+		result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
 		if ctx.Err() != nil {
 			return nil
 		}

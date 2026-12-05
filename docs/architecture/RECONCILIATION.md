@@ -39,6 +39,8 @@ incus-ops reconcile validate-git \
 
 Der Befehl prüft einen Commit ohne Incus-Verbindung. Der integrierte go-git-Client nutzt Git Smart HTTP über TLS, optional mit einem Read-only-Token aus einer Datei und eigener CA. Redirects sind gesperrt. Branch- und Tag-Refs sowie erreichbare SHA-1-Commit-IDs werden unterstützt. Git-Objekte werden für jede neue Revision mit begrenzter Downloadgröße, Objektanzahl und entpackter Größe im Speicher geprüft. Der Decoder liest Ressourcenblobs mit den Endungen `.yaml`, `.yml` und `.json` rekursiv aus dem gewählten Verzeichnis und prüft ihre KYAML-Syntax. Symlinks und Submodule im Manifestbaum führen zur Ablehnung. Ein SSH-Transport bleibt offen.
 
+Im laufenden Reconciler prüft jeder Abruf die Git-Abstammung gegen den aktiven Commit im Journal. Damit kann eine korrigierte Revision vom letzten aktiven Commit ausgehen, wenn eine Kandidatenrevision nach der Manifestprüfung abgelehnt wurde. Eine Änderung der bereits aktivierten Historie bleibt gesperrt.
+
 Die Git-Quelle behält beim wiederholten Polling den zuletzt statisch validierten Satz im Speicher. Ein unveränderter Commit erneuert die Quellfrische. Ein Fehler oder eine standardmäßig abgelehnte Änderung der Historie lässt die letzte Revision erhalten und markiert die Quelle als nicht frisch. Beim Neustart dient der zuletzt im Journal akzeptierte Commit als Anker für die Abstammungsprüfung. Ein fehlender oder nicht belegbarer Vorfahr lässt die Quelle unverifiziert. `validate-git -accepted-revision` prüft diese Bedingung auch offline gegenüber Incus. Der laufende Reconciler übernimmt den Anker beim Öffnen des Journals.
 
 

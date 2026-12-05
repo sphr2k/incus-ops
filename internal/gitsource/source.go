@@ -32,7 +32,7 @@ type Config struct {
 	CAFile              string
 	Timeout             time.Duration
 	AllowNonFastForward bool
-	// AcceptedRevision is the source-bound commit recovered from the journal.
+	// AcceptedRevision supplies the initial history anchor for Poll.
 	AcceptedRevision string
 }
 
@@ -58,13 +58,14 @@ type Result struct {
 	Changed         bool
 }
 
-// Source serializes fetches and holds the last accepted snapshot in memory.
+// Source serializes fetches and holds the last statically verified snapshot in memory.
 type Source struct {
-	gate       chan struct{}
-	config     Config
-	closed     bool
-	snapshot   Snapshot
-	verifiedAt time.Time
+	gate         chan struct{}
+	config       Config
+	closed       bool
+	snapshot     Snapshot
+	verifiedAt   time.Time
+	verifiedFrom string
 }
 
 func New(ctx context.Context, config Config) (*Source, error) {
@@ -114,10 +115,22 @@ func (config Config) validate() error {
 
 // Poll performs one bounded fetch. On failure it returns the last verified
 // snapshot, if any, with Fresh=false. Cancellation while waiting for another
-// poll returns the context error before accessing the source. Freshness here
-// is about the Git source;
-// activation still requires the reconciler's capability and ownership checks.
+// poll returns the context error before accessing the source. Activation still
+// requires the reconciler's capability and ownership checks.
 func (source *Source) Poll(ctx context.Context) (Result, error) {
+	return source.poll(ctx, nil)
+}
+
+// PollFromAccepted verifies ancestry against the caller's active commit.
+// An empty commit means the caller has not accepted a revision yet.
+func (source *Source) PollFromAccepted(ctx context.Context, accepted string) (Result, error) {
+	if accepted != "" && !objectID.MatchString(accepted) {
+		return Result{}, errors.New("accepted revision must be a SHA-1 commit ID")
+	}
+	return source.poll(ctx, &accepted)
+}
+
+func (source *Source) poll(ctx context.Context, accepted *string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, source.config.Timeout)
 	defer cancel()
 	select {
@@ -127,8 +140,18 @@ func (source *Source) Poll(ctx context.Context) (Result, error) {
 		return Result{}, ctx.Err()
 	}
 	result := Result{Snapshot: source.snapshot, VerifiedAt: source.verifiedAt}
+	previous := source.snapshot.Revision
+	if previous == "" {
+		previous = source.config.AcceptedRevision
+	}
+	if accepted != nil {
+		previous = *accepted
+	}
+	if source.config.AllowNonFastForward {
+		previous = ""
+	}
 
-	revision, files, err := source.poll(ctx)
+	revision, files, err := source.candidate(ctx, previous)
 	result.CheckedAt = time.Now().UTC()
 	result.FetchedRevision = revision
 	if err != nil {
@@ -143,37 +166,35 @@ func (source *Source) Poll(ctx context.Context) (Result, error) {
 	}
 
 	source.verifiedAt = result.CheckedAt
+	source.verifiedFrom = previous
 	result.Snapshot = source.snapshot
 	result.VerifiedAt = source.verifiedAt
 	result.Fresh = true
 	return result, nil
 }
 
-func (source *Source) poll(ctx context.Context) (string, [][]byte, error) {
+func (source *Source) candidate(ctx context.Context, previous string) (string, [][]byte, error) {
 	if source.closed {
 		return "", nil, errors.New("source is closed")
 	}
-	fetched, err := source.fetch(ctx)
+	var verifiedRevision string
+	if source.snapshot.Revision == previous || source.verifiedFrom == previous {
+		verifiedRevision = source.snapshot.Revision
+	}
+	fetched, err := source.fetch(ctx, verifiedRevision)
 	if err != nil {
 		return "", nil, err
 	}
 	revision := fetched.revision
-	if revision == source.snapshot.Revision {
+	if revision == verifiedRevision {
 		return revision, nil, nil
-	}
-	previous := source.snapshot.Revision
-	if previous == "" {
-		previous = source.config.AcceptedRevision
-	}
-	if source.config.AllowNonFastForward {
-		previous = ""
 	}
 	ancestor, err := fetched.verifyHistory(ctx, previous)
 	if err != nil {
 		return revision, nil, err
 	}
 	if !ancestor {
-		return revision, nil, errors.New("fetched revision does not descend from the last verified revision")
+		return revision, nil, errors.New("fetched revision does not descend from its history anchor")
 	}
 
 	files, err := fetched.readTree(ctx, source.config.Path)

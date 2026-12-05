@@ -387,3 +387,46 @@ func TestPollAnchorsHistoryAfterRestart(t *testing.T) {
 		}
 	})
 }
+
+func TestPollUsesAcceptedHistoryAfterRejectedCandidate(t *testing.T) {
+	ctx := t.Context()
+	fixture := newGitFixture(t)
+	source := fixture.source()
+	active := fixture.git("rev-parse", "HEAD")
+	first, err := source.PollFromAccepted(ctx, "")
+	if err != nil || !first.Fresh || first.Snapshot.Revision != active {
+		t.Fatalf("initial poll: %+v, %v", first, err)
+	}
+
+	// This is valid KYAML but its storage pool is outside the runtime's scope.
+	rejected := fixture.commit("manifests/data.yaml", strings.Replace(volume, `pool: "local"`, `pool: "other"`, 1))
+	candidate, err := source.PollFromAccepted(ctx, active)
+	if err != nil || !candidate.Fresh || candidate.Snapshot.Revision != rejected {
+		t.Fatalf("statically verified candidate: %+v, %v", candidate, err)
+	}
+
+	// Replace the rejected branch tip without rewriting active history.
+	fixture.git("reset", "--hard", active)
+	corrected := fixture.commit("manifests/data.yaml", strings.Replace(volume, `name: "data"`, `name: "corrected"`, 1))
+	next, err := source.PollFromAccepted(ctx, active)
+	if err != nil || !next.Fresh || !next.Changed || next.Snapshot.Revision != corrected {
+		t.Fatalf("corrected revision descending from active history: %+v, %v", next, err)
+	}
+
+	// The same advertised hash still needs a history check when the anchor
+	// changes to one the cached verification never established.
+	diverged, err := source.PollFromAccepted(ctx, rejected)
+	if err == nil || diverged.Fresh || diverged.FetchedRevision != corrected {
+		t.Fatalf("cached revision accepted against a diverged anchor: %+v, %v", diverged, err)
+	}
+	unchanged, err := source.PollFromAccepted(ctx, corrected)
+	if err != nil || !unchanged.Fresh || unchanged.Changed || unchanged.Snapshot.Revision != corrected {
+		t.Fatalf("unchanged active revision: %+v, %v", unchanged, err)
+	}
+
+	fixture.git("reset", "--hard", active)
+	rewound, err := source.PollFromAccepted(ctx, corrected)
+	if err == nil || rewound.Fresh || rewound.FetchedRevision != active || rewound.Snapshot.Revision != corrected {
+		t.Fatalf("rewind of active history accepted: %+v, %v", rewound, err)
+	}
+}
