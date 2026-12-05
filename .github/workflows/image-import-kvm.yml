@@ -1,0 +1,28 @@
+name: Image import KVM
+on:
+  pull_request:
+    paths:
+      - .github/workflows/image-import-kvm.yml
+      - experiments/image-import-acceptance/**
+permissions:
+  contents: read
+jobs:
+  kvm:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify usable x86 KVM
+        run: |
+          sudo python3 - <<'PY'
+          import fcntl, os
+          with open("/dev/kvm", "rb+") as device:
+              assert fcntl.ioctl(device, 0xAE00) == 12
+              vm = fcntl.ioctl(device, 0xAE01, 0)
+              os.close(vm)
+          print("KVM_CREATE_VM succeeded")
+          PY
+      - name: Check pinned Incus packages
+        run: |
+          curl -fsSL https://pkgs.zabbly.com/incus/stable/dists/noble/main/binary-amd64/Packages.gz |
+            gzip -dc | awk '/^Package: incus$/ {found=1} found && /^Version: / {print; found=0}'
