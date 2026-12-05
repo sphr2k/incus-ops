@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+incus() { sudo incus "$@"; }
+project=rpc-lifecycle
+bridge=rpc-fixture-net
+address=172.29.197.1
+fixture=$(mktemp -d "$RUNNER_TEMP/rpc-lifecycle.XXXXXX")
+origin="https://$address"
+endpoint="$origin:8443"
+root_dir=$PWD
+failure() {
+  result=$?
+  if ((result != 0)); then
+    incus list --project "$project" || true
+    if incus file pull --project "$project" incus-ops-reconcile/ko-app/incus-ops "$fixture/staged-binary"; then
+      stat -c "Staged binary mode=%a and size=%s" "$fixture/staged-binary"
+    fi
+    for role in incus-ops-broker incus-ops-reconcile ops-management-upgrade; do
+      incus info "$role" --project "$project" --show-log 2>/dev/null | tail -45 || true
+      incus console "$role" --project "$project" --show-log 2>/dev/null | tail -35 || true
+    done
+    tail -40 "$fixture/service.log" 2>/dev/null || true
+  fi
+}
+trap failure EXIT
+
+incus network create "$bridge" ipv4.address="$address/24" ipv4.nat=false ipv6.address=none \
+  raw.dnsmasq="address=/api.doppler.com/$address"
+incus config set core.https_address "$address:8443"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=incus-rpc-fixture-ca -addext basicConstraints=critical,CA:TRUE \
+  -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -subj /CN=incus-rpc-fixture -keyout "$fixture/server.key" -out "$fixture/server.csr"
+printf 'subjectAltName=IP:%s,DNS:api.doppler.com\nextendedKeyUsage=serverAuth\n' "$address" > "$fixture/server.ext"
+openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
+  -CAcreateserial -days 1 -extfile "$fixture/server.ext" -out "$fixture/server.crt"
+sudo install -m 0644 "$fixture/ca.crt" /usr/local/share/ca-certificates/incus-rpc-fixture.crt
+sudo update-ca-certificates
+sudo systemctl restart incus
+incus admin waitready --timeout 30
+sudo cat /var/lib/incus/server.crt > "$fixture/incus.crt"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=incus-rpc-fixture-client -keyout "$fixture/client.key" -out "$fixture/client.crt"
+incus config trust add-certificate "$fixture/client.crt"
+
+printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
+chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
+stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
+cp "$RUNNER_TEMP/incus-ops" "$fixture/incus-ops"
+mkdir "$fixture/repos"
+git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
+sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" > "$fixture/service.log" 2>&1 &
+for try in $(seq 1 30); do
+  test ! -f "$fixture/digests" || break
+  sleep 1
+done
+readarray -t digests < "$fixture/digests"
+[[ ${#digests[@]} == 2 && ${digests[0]} != "${digests[1]}" ]]
+
+git init -q --initial-branch=main "$fixture/desired"
+cd "$fixture/desired"
+git config user.name "Incus CI fixture"
+git config user.email "fixture@example.test"
+cat > project.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: Project
+metadata: {name: $project}
+spec:
+  incus:
+    config:
+      restricted.devices.disk: managed
+      restricted.networks.access: $bridge
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: StoragePool
+metadata: {name: rpc-lifecycle-pool}
+spec:
+  incus: {driver: dir}
+YAML
+sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
+  -e '/^    git-token: git-token$/d' "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
+sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
+  -e 's@sha256:0\{64\}@'"${digests[0]}"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
+  -e '/^    gitToken:/d' "$root_dir/examples/monitoring/gitops/management.yaml" > management.yaml
+git add .
+git commit -qm bootstrap
+revision=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+
+"$RUNNER_TEMP/incus-ops" bootstrap -apply -broker-control-rpc \
+  -url "$origin/git/desired.git" -ref refs/heads/main -ca-file "$fixture/ca.crt" \
+  -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge" \
+  -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt" \
+  -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token"
+
+epoch=$(jq -er .Epoch "$fixture/checkpoint/bootstrap.json")
+incus_project() { incus --project "$project" "$@"; }
+reconciler=incus-ops-reconcile
+broker=incus-ops-broker
+status() {
+  incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
+  incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
+}
+read -r old_session old_generation old_hash <<<"$(status)"
+old_image=$(incus_project config get "$reconciler" volatile.base_image)
+test "$old_image" = "$(incus_project config get "$broker" volatile.base_image)"
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project file pull "$role/fixture-version" -)" = before
+done
+printf 'kept on the original journal volume\n' > "$fixture/marker"
+incus_project file push "$fixture/marker" "$reconciler/ops-journal/fixture-marker" --uid=65532 --gid=65532 --mode=0600
+printf 'kept on the original broker state volume\n' > "$fixture/broker-marker"
+incus_project file push "$fixture/broker-marker" "$broker/ops-state/private/fixture-marker" --uid=65532 --gid=65532 --mode=0600
+
+sed -i "s/${digests[0]}/${digests[1]}/g" management.yaml
+git add management.yaml
+git commit -qm upgrade
+upgrade=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+
+for try in $(seq 1 150); do
+  plan=$(incus_project file pull "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null || true)
+  if jq -e --arg revision "$upgrade" '.Phase == "complete" and .Commit == $revision' <<<"$plan" >/dev/null; then
+    break
+  fi
+  sleep 2
+done
+jq -e --arg revision "$upgrade" --arg image "$old_image" --arg session "$old_session" \
+  --argjson generation "$old_generation" --arg hash "$old_hash" '
+  .Commit == $revision and .Phase == "complete" and .FromImage == $image and
+  .ToImage != $image and .ControlSession == $session and
+  .ControlRevision.generation == $generation and .ControlRevision.hash == $hash
+' <<<"$plan" >/dev/null
+new_image=$(jq -er .ToImage <<<"$plan")
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
+  test "$(incus_project file pull "$role/fixture-version" -)" = after
+done
+incus_project file pull "$reconciler/ops-journal/fixture-marker" - | cmp "$fixture/marker"
+incus_project file pull "$broker/ops-state/private/fixture-marker" - | cmp "$fixture/broker-marker"
+test "$(incus_project file pull "$reconciler/ops-handoff/management-online" -)" = "$upgrade"
+read -r new_session new_generation new_hash <<<"$(status)"
+test "$old_session" != "$new_session"
+test "$new_generation" -ge "$old_generation"
+if [[ "$new_generation" == "$old_generation" ]]; then
+  test "$new_hash" = "$old_hash"
+fi
+echo "Verified native bootstrap handoff, Git-driven Rootfs rebuild of both management roles, preserved volumes and a new broker session."

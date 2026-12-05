@@ -1,0 +1,40 @@
+name: Broker RPC on Incus
+on:
+  pull_request:
+    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml']
+  push:
+    branches: [main]
+    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml']
+  workflow_dispatch:
+defaults:
+  run:
+    working-directory: projects/incus-ops
+permissions:
+  contents: read
+jobs:
+  broker-rpc:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - name: Build candidate and runtime test helpers
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops"
+          go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
+          go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
+          go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
+      - name: Run Unix socket checks on Incus 7.7
+        run: bash .ci/broker-control-rpc/shifted-volume.sh
+      - name: Verify legacy policy migration and rollback refusal
+        run: bash .ci/broker-control-rpc/migrate.sh
+      - name: Bootstrap and upgrade fresh management containers through Incus
+        run: bash .ci/broker-control-rpc/lifecycle/run

@@ -66,8 +66,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBootstrap(args[1:], stdout, stderr)
 	case "reconcile", "broker", "init":
 		role := args[0]
-		if role == "broker" && len(args) > 1 && args[1] == "run" {
-			return runBroker(args[2:], stdout, stderr)
+		if role == "broker" && len(args) > 1 {
+			switch args[1] {
+			case "run":
+				return runBroker(args[2:], stdout, stderr)
+			case "ready":
+				return runBrokerReady(args[2:], stderr)
+			}
 		}
 		if role == "reconcile" && len(args) > 1 {
 			switch args[1] {

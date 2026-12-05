@@ -232,3 +232,25 @@ func (w *Writer) RemoveManagementWorker(ctx context.Context, name string, owner 
 	}
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
+
+// ProbeBrokerControl executes only the pinned management binary's read-only
+// readiness command. No shell, output recording, or credential transport.
+func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, gid uint32, epoch uuid.UUID) (bool, error) {
+	if instance == "" || uid == 0 || gid == 0 || epoch == uuid.Nil {
+		return false, ErrBootstrapResource
+	}
+	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
+		Command: []string{BootstrapBinary, "broker", "ready", "-control-dir", "/ops-broker-control", "-epoch", epoch.String()},
+		User:    uid, Group: gid,
+	}, nil)
+	id, err := operationID(op, err)
+	if err != nil {
+		return false, err
+	}
+	result, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	code, ok := result.Metadata["return"].(float64)
+	return result.StatusCode == api.Success && ok && code == 0, nil
+}

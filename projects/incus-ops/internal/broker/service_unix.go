@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -26,7 +28,7 @@ const (
 )
 
 var (
-	errVolumes   = errors.New("broker requires four distinct trusted volume directories")
+	errVolumes   = errors.New("broker requires distinct trusted volume directories")
 	errHighWater = errors.New("broker high-water state unavailable")
 	errPolicy    = errors.New("broker policy unavailable")
 	errListeners = errors.New("broker listeners unavailable")
@@ -36,8 +38,10 @@ var (
 type highWater struct {
 	Version int `json:"version"`
 	policy.Revision
-	Bindings map[string]string `json:"bindings"`
-	Retired  map[string]bool   `json:"retired"`
+	Bindings  map[string]string `json:"bindings"`
+	Retired   map[string]bool   `json:"retired"`
+	Transport string            `json:"transport,omitempty"`
+	Policy    []byte            `json:"policy,omitempty"`
 }
 
 type service struct {
@@ -49,6 +53,12 @@ type service struct {
 	session                                uuid.UUID
 	dnsServer                              *http.Server
 	dnsDone                                chan struct{}
+	mu                                     sync.Mutex
+	rpcOnly                                bool
+	fenced                                 bool
+	fatal                                  error
+	lastReloadErr                          error
+	controlRoot                            *os.Root
 }
 
 func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
@@ -70,11 +80,29 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		}
 	}
 
+	var hub *brokercontrol.StatusHub
+	if cfg.ControlDir != "" {
+		hub = brokercontrol.NewStatusHub(service.session)
+		closeControl, err := service.startControl(ctx, cfg, hub)
+		if err != nil {
+			return err
+		}
+		defer closeControl()
+	}
+
 	ticker := time.NewTicker(policyPoll)
 	defer ticker.Stop()
 	var previous string
 	for ctx.Err() == nil {
-		err := service.reload()
+		service.mu.Lock()
+		var err error
+		if service.rpcOnly {
+			err = service.reloadRPC()
+		} else {
+			err = service.reload()
+		}
+		service.publishControl(hub, err)
+		service.mu.Unlock()
 		if errors.Is(err, errHighWater) {
 			return errHighWater
 		}
@@ -101,7 +129,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
 		return nil, errHighWater
 	}
-	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}
+	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New(), rpcOnly: cfg.ControlDir != ""}
 	s.resolver.metrics = cfg.Metrics
 	if cfg.CredentialsDir != "" {
 		if !filepath.IsAbs(cfg.CredentialsDir) {
@@ -114,8 +142,15 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 			s.closeFiles()
 		}
 	}()
-	names := []string{cfg.PolicyDir, cfg.AckDir, cfg.StateDir, cfg.SocketDir}
-	roots := []**os.Root{&s.policyDir, &s.ackDir, &s.stateDir, &s.socketDir}
+	if (s.rpcOnly && (cfg.PolicyDir != "" || cfg.AckDir != "")) || (!s.rpcOnly && (cfg.PolicyDir == "" || cfg.AckDir == "" || cfg.ImportPolicyDir != "")) {
+		return nil, errVolumes
+	}
+	names := []string{cfg.StateDir, cfg.SocketDir}
+	roots := []**os.Root{&s.stateDir, &s.socketDir}
+	if !s.rpcOnly {
+		names = append(names, cfg.PolicyDir, cfg.AckDir)
+		roots = append(roots, &s.policyDir, &s.ackDir)
+	}
 	infos := make([]os.FileInfo, 0, len(names))
 	for i, path := range names {
 		if !filepath.IsAbs(path) {
@@ -147,18 +182,28 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		infos = append(infos, info)
 	}
-	if !ownedDirectory(infos[1], 0o022) || !ownedDirectory(infos[2], 0o077) || !ownedDirectory(infos[3], 0o022) {
+	if !ownedDirectory(infos[0], 0o077) || !ownedDirectory(infos[1], 0o022) || (!s.rpcOnly && !ownedDirectory(infos[3], 0o022)) {
 		return nil, errVolumes
 	}
 	for _, root := range []*os.Root{s.ackDir, s.stateDir, s.socketDir} {
+		if root == nil {
+			continue
+		}
 		lock, err := policy.LockWriter(root)
 		if err != nil {
 			return nil, errVolumes
 		}
 		s.locks = append(s.locks, lock)
 	}
-	if errors.Join(policy.RemoveFile(s.ackDir, policy.AckFile), policy.RemoveFile(s.ackDir, policy.RefreshFile)) != nil {
+	if s.ackDir != nil && errors.Join(policy.RemoveFile(s.ackDir, policy.AckFile), policy.RemoveFile(s.ackDir, policy.RefreshFile)) != nil {
 		return nil, errAck
+	}
+	if s.rpcOnly {
+		var err error
+		s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := s.openState(cfg); err != nil {
 		return nil, errHighWater
@@ -205,9 +250,13 @@ func (s *service) close() {
 		_ = s.dnsServer.Close()
 		<-s.dnsDone
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_ = s.stopAll()
-	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
-	_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
+	if s.ackDir != nil {
+		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+		_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
+	}
 	s.closeFiles()
 }
 
@@ -215,7 +264,7 @@ func (s *service) closeFiles() {
 	for _, file := range s.locks {
 		_ = file.Close()
 	}
-	for _, root := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir} {
+	for _, root := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir, s.controlRoot} {
 		if root != nil {
 			_ = root.Close()
 		}
@@ -234,12 +283,55 @@ func (s *service) openState(cfg ServiceConfig) error {
 			Version: policy.Version, Revision: policy.Revision{Epoch: cfg.Epoch},
 			Bindings: make(map[string]string), Retired: make(map[string]bool),
 		}
+		if s.rpcOnly {
+			s.current.Transport = "rpc"
+		}
 		return s.saveState(s.current)
 	}
 	if err != nil || policy.DecodeStrict(raw, &s.current) != nil || !s.current.valid(cfg.Epoch) {
 		return errHighWater
 	}
-	return nil
+	if !s.rpcOnly {
+		if s.current.Transport != "" {
+			return errHighWater
+		}
+		return nil
+	}
+	if s.current.Transport == "rpc" {
+		return nil
+	}
+	// A legacy state is imported only explicitly, against the exact
+	// accepted revision. No reset or recovery from a stale policy file.
+	if cfg.ImportPolicyDir == "" || !filepath.IsAbs(cfg.ImportPolicyDir) {
+		return errHighWater
+	}
+	importPath, err := filepath.EvalSymlinks(cfg.ImportPolicyDir)
+	if err != nil {
+		return errHighWater
+	}
+	for _, other := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
+		if other != nil && pathsOverlap(importPath, other.Name()) {
+			return errHighWater
+		}
+	}
+	dir, err := os.OpenRoot(importPath)
+	if err != nil {
+		return errHighWater
+	}
+	defer func() { _ = dir.Close() }()
+	if s.current.Generation != 0 {
+		raw, err := policy.ReadFile(dir, policy.BundleFile, policy.MaxBundleSize)
+		snapshot, decodeErr := policy.DecodeBundle(raw)
+		if err != nil || decodeErr != nil || snapshot.Revision != s.current.Revision {
+			return errHighWater
+		}
+		if _, err := s.next(snapshot); err != nil {
+			return errHighWater
+		}
+		s.current.Policy = raw
+	}
+	s.current.Transport = "rpc"
+	return s.saveState(s.current)
 }
 
 func emptyDirectory(root *os.Root) bool {
@@ -253,14 +345,25 @@ func emptyDirectory(root *os.Root) bool {
 }
 
 func (state highWater) valid(epoch uuid.UUID) bool {
-	if state.Version != policy.Version || state.Epoch != epoch || state.Bindings == nil || state.Retired == nil {
+	if state.Version != policy.Version || state.Epoch != epoch || state.Bindings == nil || state.Retired == nil || (state.Transport != "" && state.Transport != "rpc") || (state.Transport == "" && len(state.Policy) != 0) {
 		return false
 	}
 	if state.Generation == 0 {
-		return state.Hash == "" && len(state.Bindings) == 0 && len(state.Retired) == 0
+		return state.Hash == "" && len(state.Bindings) == 0 && len(state.Retired) == 0 && len(state.Policy) == 0
 	}
 	if !state.Valid() {
 		return false
+	}
+	if state.Transport == "rpc" {
+		snapshot, err := policy.DecodeBundle(state.Policy)
+		if err != nil || snapshot.Revision != state.Revision || len(snapshot.Bundle.Bindings) != len(state.Bindings) {
+			return false
+		}
+		for _, grant := range snapshot.Bundle.Bindings {
+			if state.Bindings[grant.ID] != grant.Fingerprint() {
+				return false
+			}
+		}
 	}
 	for id, fingerprint := range state.Bindings {
 		if !policy.ValidBindingID(id) || !policy.ValidDigest(fingerprint) || state.Retired[id] {
@@ -300,7 +403,7 @@ func (s *service) next(snapshot policy.Snapshot) (highWater, error) {
 		}
 		return current, nil
 	}
-	next := highWater{Version: policy.Version, Revision: snapshot.Revision, Bindings: make(map[string]string), Retired: make(map[string]bool)}
+	next := highWater{Version: policy.Version, Revision: snapshot.Revision, Transport: current.Transport, Bindings: make(map[string]string), Retired: make(map[string]bool)}
 	for _, binding := range snapshot.Bundle.Bindings {
 		if _, err := bindingKeys(binding.Env, binding.Files); err != nil {
 			return highWater{}, errPolicy
@@ -327,6 +430,10 @@ func (s *service) reload() error {
 	if err != nil {
 		return s.reject()
 	}
+	return s.applySnapshot(snapshot, nil)
+}
+
+func (s *service) applySnapshot(snapshot policy.Snapshot, data []byte) error {
 	next, err := s.next(snapshot)
 	if err != nil {
 		_ = s.reject()
@@ -342,17 +449,20 @@ func (s *service) reload() error {
 		stopErr = errors.Join(stopErr, live.stop())
 	}
 	if changed {
+		if s.rpcOnly {
+			next.Policy = slices.Clone(data)
+		}
 		// Persist revocations before granting any new listener, including on restart.
 		if err := s.saveState(next); err != nil {
 			_ = s.stopAll()
-			_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+			s.clearAck()
 			return errHighWater
 		}
 		s.current = next
 		s.resolver.snapshots.retain(snapshot.Bundle.Bindings)
 	}
 	if stopErr != nil {
-		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+		s.clearAck()
 		return errListeners
 	}
 	for _, binding := range snapshot.Bundle.Bindings {
@@ -360,7 +470,7 @@ func (s *service) reload() error {
 		if live == nil {
 			live, err = s.listen(binding, next.Generation)
 			if err != nil {
-				_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+				s.clearAck()
 				return errListeners
 			}
 			s.listeners[binding.ID] = live
@@ -371,24 +481,35 @@ func (s *service) reload() error {
 			live.generation = next.Generation
 		}
 	}
+	if s.rpcOnly {
+		return nil
+	}
 	if err := s.publishRefresh(next.Revision); err != nil {
-		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+		s.clearAck()
 		return err
 	}
 	if err := s.ack(next); err != nil {
 		return err
 	}
 	if len(snapshot.Bundle.DNS) != 0 {
-		_ = s.startDNSListener()
+		_ = s.startDNSListener(s.ackDir)
 	}
 	return nil
 }
 
 func (s *service) reject() error {
 	_ = s.stopAll()
-	_ = policy.RemoveFile(s.ackDir, policy.AckFile)
-	_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
+	s.clearAck()
+	if s.ackDir != nil {
+		_ = policy.RemoveFile(s.ackDir, policy.RefreshFile)
+	}
 	return errPolicy
+}
+
+func (s *service) clearAck() {
+	if s.ackDir != nil {
+		_ = policy.RemoveFile(s.ackDir, policy.AckFile)
+	}
 }
 
 func (s *service) stopAll() error {

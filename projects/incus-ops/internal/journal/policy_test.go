@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -147,5 +148,68 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	}
 	if latest := prepare(reopened, next, grant); bindingID(latest) == bindingID(rotated) {
 		t.Fatal("a removed binding ID was reused")
+	}
+}
+
+func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
+	ctx := t.Context()
+	j, path, source := newJournal(t)
+	source, err := j.ActivateSnapshotWithBindings(ctx, source, source.Commit, 1, []manifest.Identity{testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := prepare(t, j, request(source, Create))
+	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Verify(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch := uuid.New()
+	pub, err := j.PreparePolicy(ctx, source, epoch, []policy.Binding{{Project: testKey.Project, Instance: testKey.Name, ResourceID: intent.Marker.Resource, Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"}, RefreshInterval: time.Minute}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := policy.DecodeBundle(pub.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := snapshot.Bundle.Bindings[0].ID
+	session, startup, event := uuid.New(), uuid.New(), uuid.New()
+	claim, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = Open(ctx, path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	if err != nil || retry != claim {
+		t.Fatalf("claim not recovered: %v", err)
+	}
+	if ok, err := j.ConsumeRefreshClaim(ctx, source, id, claim); err != nil || !ok {
+		t.Fatalf("claim not consumed: %v", err)
+	}
+	if ok, err := j.ConsumeRefreshClaim(ctx, source, id, claim); err != nil || ok {
+		t.Fatalf("claim consumed twice: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = Open(ctx, path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	retry, err = j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	if err != nil || !retry.Consumed || retry.ID != claim.ID {
+		t.Fatalf("consumption not recovered: %v", err)
 	}
 }

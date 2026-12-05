@@ -68,6 +68,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	flags.StringVar(&cfg.BrokerPolicy.ControlDir, "control-dir", "", "Read-only broker management socket volume")
 	flags.StringVar(&cfg.BrokerPolicy.PolicyDir, "policy-dir", "", "Writable broker policy volume")
 	flags.StringVar(&cfg.BrokerPolicy.AckDir, "ack-dir", "", "Read-only broker acknowledgment volume")
 	flags.StringVar(&cfg.Launch.Pool, "launch-pool", "", "Pool with bootstrap-managed launch volumes")
@@ -122,10 +123,10 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg.ControllerID = id
-	if *policyEpoch != "" || cfg.BrokerPolicy.PolicyDir != "" || cfg.BrokerPolicy.AckDir != "" {
+	if *policyEpoch != "" || cfg.BrokerPolicy.PolicyDir != "" || cfg.BrokerPolicy.AckDir != "" || cfg.BrokerPolicy.ControlDir != "" {
 		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
-		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.PolicyDir == "" || cfg.BrokerPolicy.AckDir == "" {
-			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires both volumes and an epoch UUID")
+		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || (cfg.BrokerPolicy.ControlDir != "" && (cfg.BrokerPolicy.PolicyDir != "" || cfg.BrokerPolicy.AckDir != "")) || (cfg.BrokerPolicy.ControlDir == "" && (cfg.BrokerPolicy.PolicyDir == "" || cfg.BrokerPolicy.AckDir == "")) {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires a control socket or both legacy volumes, and an epoch UUID")
 			return 2
 		}
 	}
@@ -161,7 +162,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 				if err == nil {
 					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
 						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity}
-					err = upgrade.RunWorker(ctx, cfg.BrokerPolicy.PolicyDir, cfg.BrokerPolicy.AckDir, cfg.BrokerPolicy.Epoch, stdout)
+					err = upgrade.RunWorker(ctx, cfg.BrokerPolicy.PolicyDir, cfg.BrokerPolicy.AckDir, cfg.BrokerPolicy.ControlDir, cfg.BrokerPolicy.Epoch, stdout)
 				}
 			}
 			if err != nil {

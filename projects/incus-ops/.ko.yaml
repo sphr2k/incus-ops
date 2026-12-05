@@ -8,4 +8,4 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -X main.version={{if .Git.FullCommit}}{{.Git.FullCommit}}{{if .Git.IsDirty}}-dirty{{end}}{{else}}dev{{end}}
+      - -s -w -X main.version={{if .Git.FullCommit}}{{.Git.FullCommit}}{{if .Git.IsDirty}}-dirty{{end}}{{else}}dev{{end}}

@@ -15,19 +15,19 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-func (s *service) startDNSListener() error {
+func (s *service) startDNSListener(root *os.Root) error {
 	if s.dnsServer != nil {
 		return nil
 	}
-	if err := removeNamedSocket(s.ackDir, policy.DNSCredentialSocket); err != nil {
+	if err := removeNamedSocket(root, policy.DNSCredentialSocket); err != nil {
 		return err
 	}
-	address := filepath.Join(s.ackDir.Name(), policy.DNSCredentialSocket)
+	address := filepath.Join(root.Name(), policy.DNSCredentialSocket)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: address, Net: "unix"})
 	if err != nil {
 		return err
 	}
-	if err := s.ackDir.Chmod(policy.DNSCredentialSocket, 0o600); err != nil {
+	if err := root.Chmod(policy.DNSCredentialSocket, 0o600); err != nil {
 		_ = listener.Close()
 		return err
 	}
@@ -58,11 +58,22 @@ func removeNamedSocket(root *os.Root, name string) error {
 }
 
 func (s *service) currentDNSGrant(request policy.DNSCredentialRequest) (policy.DNSGrant, bool) {
-	ack, err := policy.ReadAck(s.ackDir)
-	if err != nil || !ack.Current(request.Revision, time.Now(), 20*time.Second) {
-		return policy.DNSGrant{}, false
+	var snapshot policy.Snapshot
+	var err error
+	if s.rpcOnly {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.fenced || s.fatal != nil || s.lastReloadErr != nil || s.current.Revision != request.Revision {
+			return policy.DNSGrant{}, false
+		}
+		snapshot, err = policy.DecodeBundle(s.current.Policy)
+	} else {
+		ack, ackErr := policy.ReadAck(s.ackDir)
+		if ackErr != nil || !ack.Current(request.Revision, time.Now(), 20*time.Second) {
+			return policy.DNSGrant{}, false
+		}
+		snapshot, err = policy.ReadBundle(s.policyDir)
 	}
-	snapshot, err := policy.ReadBundle(s.policyDir)
 	if err != nil || snapshot.Revision != request.Revision {
 		return policy.DNSGrant{}, false
 	}
