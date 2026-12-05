@@ -209,7 +209,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
-		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch,
+		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch, controlDir: cfg.BrokerPolicy.ControlDir,
 			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
 		}); err != nil {
 			return err

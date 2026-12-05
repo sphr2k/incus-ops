@@ -69,9 +69,50 @@ Beim Wechsel von `kind: Image` und `imageRef` werden die bisherigen Quellen und 
 
 Journal, Controller-ID, Broker-Epoch, High-Water-Mark, Credentials und Laufzeit-Volumes bleiben erhalten. Während des Broker-Wechsels pausieren neue Secret-Abrufe. Laufende Workloads behalten ihre Volumes und ihren bisherigen Launch-Wrapper. Ein unterbrochener Rollenwechsel setzt vom persistenten Übergabestand fort. Inkompatible Releases oder fehlerhafte Zustands-Volumes blockieren die Übergabe. Das Verfahren setzt einen bereits upgradefähigen Reconciler voraus. Für die einmalige Umstellung älterer Installationen und für inkompatible Downgrades gilt der [manuelle Recovery-Pfad](../runbooks/management-recovery.md#roll-back-a-management-binary). IncusOS-Updates haben einen eigenen Backup- und Healthcheck-Ablauf.
 
+### Broker-Control-RPC-Migration
+
+Ein neues Bootstrap kann nach Prüfung des gepinnten Release mit
+`-broker-control-rpc` ausgeführt werden. Der Bootstrap-Checkpoint bindet
+den gewählten Transport; der Schalter ist keine In-place-Migration.
+Der Bootstrap prüft Live-Readiness per Incus-Exec des gepinnten
+`broker ready`-Kommandos im Reconciler unter dessen UID/GID, ohne
+Ausgabeaufzeichnung. Ein Management-Release-Wechsel im RPC-Modus speichert
+nach dem Stopp des alten Reconcilers die akzeptierte Revision und
+Broker-Session im vorhandenen Übergabe-Checkpoint. Erst ein neuer Broker
+mit passender Revision und frischer Session gibt den Nachfolger frei.
+
+Bestehende Dateimodus-Installationen benötigen einen explizit freigegebenen
+Cutover. Vorher den konsistenten Management-Checkpoint sichern und bei
+gestopptem Reconciler die letzte veröffentlichte und vom Broker akzeptierte
+Revision (Epoch, Generation, Hash) vergleichen; bei Abweichung abbrechen.
+Beide Managementrollen stoppen, unveränderte Journal-, Broker-State-,
+Credential-, Wrapper- und Workload-Volumes erhalten. Das neue
+`ops-broker-control`-Volume gehört ausschließlich den Managementrollen,
+mit gleicher effektiver UID/GID wie die gepinnten Release-Prozesse;
+Broker RW, Reconciler RO. Legacy-Policy einmalig RO für den Broker
+verfügbar halten und den neuen Broker mit
+`-control-dir /ops-broker-control -import-policy-dir /ops-policy`
+anstelle der beiden alten IPC-Flags starten. Initialisierung darf keinen
+bestehenden State ersetzen. Der Import akzeptiert nur die exakte vorhandene
+High-Water-Revision und erhält die retired IDs. Nach erfolgreicher
+Konvertierung ist `-import-policy-dir` nicht mehr erforderlich.
+Der neue Reconciler nutzt ausschließlich `-control-dir /ops-broker-control`
+und dieselbe Epoch und dasselbe Journal. Alte ACK-/Policy-Volumes erst
+nach erfolgreicher Prüfung aus den Managementrollen entfernen; zunächst
+als Recovery-Artefakt aufbewahren. Alte Startup-/Refresh-Nachweise sind
+nicht migrationsfähig; eine neue Broker-Session erfordert neue Baselines.
+
+Kein Rückwechsel auf den Dateitransport mit bereits konvertiertem Broker-State.
+Der alte Decoder weist das neue State-Format zurück, der neue Broker
+verweigert den Dateimodus ebenfalls. Eine Recovery erfordert den
+unabhängigen Nachweis der aktuellen Generation und aller Widerrufe;
+keine Rücksicherung eines älteren High-Water-Mark als Shortcut.
+Automatische Live-Konvertierung und der reale Incus-Kompatibilitätsnachweis
+sind nicht Bestandteil einer gewöhnlichen Release-Aktualisierung.
+
 ## 4. Backup und Recovery
 
-Für Kairos das geprüfte Installationsmedium oder seine reproduzierbaren Build-Inputs, die private Cloud-Config und die Konfiguration für persistente Speicherung und Managementzugriff sichern. Auf beiden Plattformen Incus-Instanzen und Custom Volumes, die HAOS-Rootdisk, native Anwendungsbackups und einen konsistenten Management-Checkpoint getrennt sichern. Zum Checkpoint gehören Journal, Policy, Broker-Zustand und private Credentials oder ein verifizierter Wiederbeschaffungsweg. Socket- und Wrapper-Volumes lassen sich aus aktueller Policy und geprüftem Release rekonstruieren. Offsite-Backups verschlüsseln und den Wiederherstellungsschlüssel getrennt aufbewahren. Eine IncusOS-Systembackup-Datei enthält Systemeinstellungen und Schlüssel. Die Incus-Instanzen und Custom Volumes benötigen weiterhin eigene Exporte. [IncusOS-Systembackup](https://linuxcontainers.org/incus-os/docs/main/reference/system/backup/)
+Für Kairos das geprüfte Installationsmedium oder seine reproduzierbaren Build-Inputs, die private Cloud-Config und die Konfiguration für persistente Speicherung und Managementzugriff sichern. Auf beiden Plattformen Incus-Instanzen und Custom Volumes, die HAOS-Rootdisk, native Anwendungsbackups und einen konsistenten Management-Checkpoint getrennt sichern. Zum Checkpoint gehören Journal, Policy (im RPC-Modus im privaten Broker-Zustand), Broker-Zustand und private Credentials oder ein verifizierter Wiederbeschaffungsweg. Socket- und Wrapper-Volumes lassen sich aus aktueller Policy und geprüftem Release rekonstruieren. Offsite-Backups verschlüsseln und den Wiederherstellungsschlüssel getrennt aufbewahren. Eine IncusOS-Systembackup-Datei enthält Systemeinstellungen und Schlüssel. Die Incus-Instanzen und Custom Volumes benötigen weiterhin eigene Exporte. [IncusOS-Systembackup](https://linuxcontainers.org/incus-os/docs/main/reference/system/backup/)
 
 Auf einem Ersatzhost zuerst die gewählte Plattform, den privaten API-Zugriff und den persistenten Storage wiederherstellen. Workload- und Management-Backups importieren und Serveridentität, Projekt und Journalbindung prüfen. Ein neuer Server-Schlüssel oder ein fehlendes Journal erfordert eine explizite Prüfung der Ownership vor der Adoption. Die Aktualität von Policy und Broker-Generation unabhängig vom Backup belegen, bevor der Broker wieder Secrets ausliefert. Den Reconciler zunächst lesend starten und Schreibzugriff erst nach geprüftem Soll- und Ist-Zustand freigeben. Aufgeräumt wird nach dem Restore nur mit expliziter Freigabe. HAOS und VPN unabhängig wiederherstellen und die Identität des Zigbee-Geräts prüfen. Restore-Zeit und den jüngsten wiederherstellbaren Datenstand in einer Übung messen. Vor einer Abschaltung des bisherigen Systems die Wiederherstellung von HAOS und der Managementrollen vollständig prüfen. [Backup-Entscheidung in ADR-013](../adr/013-backup.md)
 

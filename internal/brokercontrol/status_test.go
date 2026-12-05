@@ -16,7 +16,7 @@ func TestAckRejectsStaleAndInvalidStatus(t *testing.T) {
 	id := "b-" + strings.Repeat("a", 32)
 	h := NewStatusHub(session)
 	a := policy.Ack{Version: policy.Version, Revision: r, Ready: []string{id}, RefreshedAt: now}
-	h.Publish(session, r, a, policy.RefreshReport{}, now)
+	h.Publish(session, r, a, policy.RefreshReport{}, nil, now)
 	status, _ := h.GetStatus(t.Context(), nil)
 	if _, err := Ack(status, r, now, time.Second); err != nil {
 		t.Fatal(err)

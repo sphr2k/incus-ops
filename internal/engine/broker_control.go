@@ -47,3 +47,17 @@ func watchBroker(ctx context.Context, rpc *brokercontrol.Client, updates chan<- 
 		delay = min(2*delay, 5*time.Second)
 	}
 }
+
+func readBrokerRefresh(ctx context.Context, rpc *brokercontrol.Client, legacy *os.Root, expected policy.Revision) (policy.RefreshReport, error) {
+	if legacy != nil {
+		return policy.ReadRefreshReport(legacy)
+	}
+	if rpc == nil {
+		return policy.RefreshReport{}, brokercontrol.ErrInvalidStatus
+	}
+	status, err := rpc.GetStatus(ctx)
+	if err != nil {
+		return policy.RefreshReport{}, brokercontrol.ErrInvalidStatus
+	}
+	return brokercontrol.RefreshReport(status, expected, time.Now(), brokerAckMaxAge)
+}

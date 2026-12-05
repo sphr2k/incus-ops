@@ -8,7 +8,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
 )
 
-func (h *StatusHub) Handler() http.Handler {
+func Handler(h controlpbconnect.BrokerControlHandler) http.Handler {
 	server := connect.NewServer()
 	controlpbconnect.RegisterBrokerControlHandler(server, h)
 	mux := http.NewServeMux()
