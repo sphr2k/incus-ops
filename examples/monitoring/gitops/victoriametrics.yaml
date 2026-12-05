@@ -57,6 +57,7 @@ spec:
   updatePolicy: Manual
   deletionPolicy: Retain
   imageRef: {name: victoriametrics}
+  networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   mounts:
     data:

@@ -111,7 +111,14 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		req.Profiles = []string{}
 		req.Config["security.idmap.isolated"] = "true"
 		req.Architecture = image.Architecture
-		req.Devices["ops-network"] = map[string]string{"type": "nic", "network": cfg.Network, "name": "eth0"}
+		if instance.Spec.NetworkRef != nil {
+			req.Devices["eth0"] = (*instance.Spec.WithNetwork().Devices)["eth0"]
+		} else {
+			if cfg.Network == "" {
+				return l, errors.New("bootstrap requires a Network reference in each management role or an existing -network")
+			}
+			req.Devices["ops-network"] = map[string]string{"type": "nic", "network": cfg.Network, "name": "eth0"}
+		}
 		l.roles[i] = req
 	}
 

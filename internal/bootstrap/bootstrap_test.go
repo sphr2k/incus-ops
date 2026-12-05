@@ -20,7 +20,7 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Options{Network: "uplink", ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
 		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
 	if _, err := makeLayout(set, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
@@ -52,7 +52,7 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	if _, found := reconciler.Devices["ops-broker-keys"]; found {
 		t.Fatal("broker credentials were attached to the reconciler")
 	}
-	if got := broker.Devices["ops-network"]["network"]; got != "uplink" {
+	if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
 		t.Fatalf("wrong assigned network: %s", got)
 	}
 	for _, role := range d.layout.roles {

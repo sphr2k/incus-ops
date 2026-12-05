@@ -34,6 +34,7 @@ type graph struct {
 	routes    map[eventKey][]resource.ID
 	launch    reconcile.LaunchConfig
 	pools     map[string]manifest.StoragePool
+	networks  map[string]manifest.Network
 	project   *manifest.Project
 	incusOps  *manifest.IncusOps
 	handedOff bool
@@ -62,7 +63,7 @@ func observation(key manifest.Identity) observer.Key {
 
 func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
-		pools: make(map[string]manifest.StoragePool), project: set.Project, incusOps: set.IncusOps}
+		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps}
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}
@@ -86,6 +87,16 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			return nil, errSnapshotScope
 		}
 		contents[manifestFileKey{file.Metadata.Project, file.Metadata.Name}] = *file.Spec.Content
+	}
+	for name, network := range g.networks {
+		if network.Spec.Project != "default" && network.Spec.Project != project {
+			return nil, errSnapshotScope
+		}
+		id := networkID(name)
+		if ref := network.Spec.UplinkRef; ref != nil {
+			g.route(eventKey{statusType, networkID(ref.Name)}, id)
+		}
+		g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: name}, id)
 	}
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
@@ -132,6 +143,15 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 					}, Name: device["source"]})
 				}
 			}
+		}
+		if ref := instance.Spec.NetworkRef; ref != nil {
+			network := g.networks[ref.Name]
+			if network.Metadata.Name == "" {
+				return nil, errSnapshotScope
+			}
+			instance.Spec.Incus = instance.Spec.WithNetwork()
+			g.route(eventKey{statusType, networkID(ref.Name)}, nativeID(key))
+			g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: ref.Name}, nativeID(key))
 		}
 		if err := g.addNode(n, project); err != nil {
 			return nil, err

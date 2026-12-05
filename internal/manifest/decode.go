@@ -39,11 +39,12 @@ type Set struct {
 	IncusOps       *IncusOps
 	Providers      []SecretProvider
 	Images         []Image
+	Networks       []Network
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images)
+		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Images) + len(set.Networks)
 	if set.Project != nil {
 		count++
 	}
@@ -141,7 +142,7 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 	if env.APIVersion != Version {
 		return errors.New("unsupported apiVersion")
 	}
-	if env.Kind == StoragePoolKind || env.Kind == ProjectKind {
+	if env.Kind == StoragePoolKind || env.Kind == ProjectKind || env.Kind == NetworkKind {
 		if env.Metadata.Project != "" || !validName(env.Metadata.Name) {
 			return errors.New("server-scoped resource requires a valid name and no project")
 		}
@@ -222,6 +223,15 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 			return errors.New("invalid SecretProvider")
 		}
 		set.Providers = append(set.Providers, SecretProvider{env.APIVersion, env.Kind, env.Metadata, spec})
+	case NetworkKind:
+		var spec NetworkSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Network spec: %w", err)
+		}
+		if err := spec.normalize(); err != nil {
+			return err
+		}
+		set.Networks = append(set.Networks, Network{env.APIVersion, env.Kind, env.Metadata, spec})
 	case ImageKind:
 		var spec ImageSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {

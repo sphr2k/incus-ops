@@ -90,6 +90,15 @@ func (spec *ProjectSpec) normalize() error {
 			if value == "true" {
 				continue
 			}
+		case "restricted.networks.access", "restricted.networks.uplinks":
+			names := strings.Split(value, ",")
+			valid := value != ""
+			for _, name := range names {
+				valid = valid && validName(name) && !ManagementName(name)
+			}
+			if valid {
+				continue
+			}
 		case "restricted.devices.disk":
 			if value == "managed" || value == "block" {
 				continue

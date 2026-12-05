@@ -16,7 +16,8 @@ Roles:
   init       Inject workload secrets and execute the application
 
 Setup:
-  bootstrap  Plan or apply the GitOps bootstrap snapshot
+  bootstrap         Plan or apply the GitOps bootstrap snapshot
+  bootstrap enroll  Establish first Incus HTTPS access on Kairos
 
 Options:
   -h, --help  Show help
@@ -54,6 +55,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	case "bootstrap":
+		if len(args) > 1 && args[1] == "enroll" {
+			return runEnroll(args[2:], stdout, stderr)
+		}
 		return runBootstrap(args[1:], stdout, stderr)
 	case "reconcile", "broker", "init":
 		role := args[0]

@@ -50,9 +50,9 @@ type deployment struct {
 var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 func (cfg Options) Validate() error {
-	if !gitRevision.MatchString(cfg.Revision) || !filepath.IsAbs(cfg.StateDir) || !networkName.MatchString(cfg.Network) ||
+	if !gitRevision.MatchString(cfg.Revision) || !filepath.IsAbs(cfg.StateDir) || (cfg.Network != "" && !networkName.MatchString(cfg.Network)) ||
 		cfg.Endpoint == "" || !filepath.IsAbs(cfg.ServerCert) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {
-		return errors.New("apply requires an exact revision, absolute state and TLS paths, Incus endpoint and existing network")
+		return errors.New("apply requires an exact revision, absolute state and TLS paths and an Incus endpoint")
 	}
 	return nil
 }
@@ -66,6 +66,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	if !result.Fresh || result.Snapshot.Revision != cfg.Revision {
 		return errors.New("the Git snapshot does not match the authorized bootstrap revision")
+	}
+	if plan.Reconciler.Spec.NetworkRef != nil && plan.Broker.Spec.NetworkRef != nil {
+		cfg.Network = ""
 	}
 	project := set.Project.Metadata.Name
 	identity, err := set.ManagementIdentity()
@@ -223,6 +226,24 @@ func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifes
 				return fmt.Errorf("prepare pool %s: %w", pool.Metadata.Name, err)
 			}
 		}
+	}
+	for _, network := range plan.Networks {
+		if d.state.Authorized {
+			if !d.writer.NetworkReady(ctx, network, d.state.Owner) {
+				return fmt.Errorf("verify network %s: %w", network.Metadata.Name, incusapi.ErrManagedNetwork)
+			}
+		} else if err := d.writer.EnsureNetwork(ctx, network, d.state.Owner, ctx.Err); err != nil {
+			return fmt.Errorf("prepare network %s: %w", network.Metadata.Name, err)
+		}
+	}
+	index := set.NetworkIndex()
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		if ref := role.Spec.NetworkRef; ref != nil && !d.writer.NetworkUsable(ctx, index[ref.Name], d.state.Owner) {
+			return fmt.Errorf("network %s is unavailable in the declared project", ref.Name)
+		}
+	}
+	if cfg.Network == "" {
+		return nil
 	}
 	network, _, err := d.writer.GetNetwork(ctx, cfg.Network)
 	if err != nil || network == nil || network.Name != cfg.Network || !network.Managed {

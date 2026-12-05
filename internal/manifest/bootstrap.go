@@ -12,6 +12,7 @@ type BootstrapPlan struct {
 	Reconciler Instance
 	Broker     Instance
 	Pools      []string
+	Networks   []Network
 }
 
 func (set Set) validateIncusOps() error {
@@ -34,6 +35,7 @@ func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
 	if authenticatedGit && set.IncusOps.Spec.Credentials.GitToken == nil {
 		return BootstrapPlan{}, errors.New("authenticated Git requires an IncusOps Git credential reference")
 	}
+	plan.Networks = set.managementNetworks(plan)
 	plan.Pools, err = set.managementPools(plan)
 	return plan, err
 }
@@ -161,4 +163,25 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 		}
 	}
 	return slices.Sorted(maps.Keys(pools)), nil
+}
+
+func (set Set) managementNetworks(plan BootstrapPlan) []Network {
+	index := set.NetworkIndex()
+	var ordered []Network
+	seen := make(map[string]bool)
+	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+		if role.Spec.NetworkRef == nil {
+			continue
+		}
+		network := index[role.Spec.NetworkRef.Name]
+		if uplink := network.Spec.UplinkRef; uplink != nil && !seen[uplink.Name] {
+			ordered = append(ordered, index[uplink.Name])
+			seen[uplink.Name] = true
+		}
+		if !seen[network.Metadata.Name] {
+			ordered = append(ordered, network)
+			seen[network.Metadata.Name] = true
+		}
+	}
+	return ordered
 }
