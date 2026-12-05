@@ -413,15 +413,75 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision, commit string,
 	set manifest.Set, bindings []manifest.Identity,
 ) (Revision, error) {
+	data, count, err := desiredSnapshot(set)
+	if err != nil {
+		return Revision{}, err
+	}
+	return j.activate(ctx, previous, commit, count, bindings, data)
+}
+
+// CheckDesiredSnapshot applies the activation rules without changing the
+// journal. It lets an offline handoff reject a candidate before cutting over.
+func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, commit string,
+	set manifest.Set, bindings []manifest.Identity,
+) error {
+	data, count, err := desiredSnapshot(set)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	return checkActivation(h, previous, commit, count, bindings, data)
+}
+
+func desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
 	if count == 0 {
-		return Revision{}, ErrUnsafe
+		return nil, 0, ErrUnsafe
 	}
 	data, err := manifest.EncodeSnapshot(set)
 	if err != nil {
-		return Revision{}, ErrUnsafe
+		return nil, 0, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, bindings, data)
+	return data, count, nil
+}
+
+func checkActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, snapshot json.RawMessage) error {
+	if !commitPattern.MatchString(commit) {
+		return ErrUnsafe
+	}
+	if h == nil {
+		return ErrWrongJournal
+	}
+	if h.Active != previous {
+		return ErrStale
+	}
+	for _, key := range bindings {
+		if !validPolicyTarget(key) {
+			return ErrUnsafe
+		}
+	}
+	if h.Active.Commit == commit {
+		if len(snapshot) > 0 && len(h.Snapshot) > 0 && !bytes.Equal(h.Snapshot, snapshot) ||
+			count > 0 && h.SnapshotSize != 0 && h.SnapshotSize != count {
+			return ErrWrongJournal
+		}
+		return nil
+	}
+	if count > 0 && count < h.SnapshotSize-count {
+		return ErrSnapshotShrink
+	}
+	if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
+		return ErrRegression
+	}
+	return nil
 }
 
 func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int,
@@ -437,41 +497,23 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 	var revision Revision
 	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
 		h := doc.Header
-		if h == nil {
-			return ErrWrongJournal
-		}
-		if h.Active != previous {
-			return ErrStale
+		if err := checkActivation(h, previous, commit, count, bindings, snapshot); err != nil {
+			return err
 		}
 		for _, key := range bindings {
-			if !validPolicyTarget(key) {
-				return ErrUnsafe
-			}
 			if !slices.Contains(h.Bound, key) {
 				h.Bound = append(h.Bound, key)
 			}
 		}
 		if h.Active.Commit == commit {
 			if len(snapshot) > 0 {
-				if len(h.Snapshot) > 0 && !bytes.Equal(h.Snapshot, snapshot) {
-					return ErrWrongJournal
-				}
 				h.Snapshot = snapshot
 			}
 			if count > 0 {
-				if h.SnapshotSize != 0 && h.SnapshotSize != count {
-					return ErrWrongJournal
-				}
 				h.SnapshotSize = count
 			}
 			revision = previous
 			return nil
-		}
-		if count > 0 && count < h.SnapshotSize-count {
-			return ErrSnapshotShrink
-		}
-		if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
-			return ErrRegression
 		}
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)

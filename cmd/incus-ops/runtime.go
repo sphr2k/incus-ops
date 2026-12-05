@@ -14,7 +14,9 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/engine"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
@@ -58,6 +60,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	policyEpoch := flags.String("policy-epoch", "", "Broker policy epoch UUID")
 	controllerID := flags.String("controller-id", "", "Stable private UUID for this reconciler")
 	bootstrapDir := flags.String("bootstrap-state-dir", "", "Management handoff volume")
+	upgradeWorker := flags.Bool("management-upgrade-worker", false, "Internal managed image handoff process")
 	bootstrapRevision := flags.String("bootstrap-revision", "", "Initial Git revision authorized for management handoff")
 	flags.StringVar(&cfg.ManagementIdentity, "management-identity", "", "Bootstrap management configuration digest")
 	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
@@ -130,6 +133,29 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "management handoff requires apply mode and a valid state directory, revision and identity")
 			return 2
 		}
+		cfg.ManagementDir, cfg.BootstrapRevision = *bootstrapDir, *bootstrapRevision
+		if *upgradeWorker {
+			cli, err := incusapi.Connect(ctx, cfg.Incus)
+			if err == nil {
+				defer cli.Close()
+				var w *incusapi.Writer
+				w, err = incusapi.NewWriter(cli)
+				if err == nil {
+					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
+						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity}
+					err = upgrade.RunWorker(ctx, cfg.BrokerPolicy.PolicyDir, cfg.BrokerPolicy.AckDir, cfg.BrokerPolicy.Epoch, stdout)
+				}
+			}
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "management upgrade worker could not resume")
+				return 1
+			}
+			return 0
+		}
+		if err := management.MayOpenJournal(*bootstrapDir, cfg.ControllerID, cfg.ManagementIdentity); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
 		cfg.Git.Project = cfg.Incus.Project
 		cfg.Git.AcceptedRevision = *bootstrapRevision
 		if _, err := os.Lstat(cfg.JournalPath); err == nil {
@@ -138,6 +164,10 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "cannot initialize a missing or unreadable journal after management readiness")
 			return 1
 		}
+	}
+	if *upgradeWorker {
+		_, _ = fmt.Fprintln(stderr, "management upgrade worker requires bootstrap runtime configuration")
+		return 2
 	}
 	if *metricsAddress != "" {
 		cfg.Metrics = telemetry.NewReconcile()
@@ -150,6 +180,9 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	if cfg.ManagementIdentity != "" {
 		err := bootstrap.AwaitHandoff(ctx, *bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity,
 			func() error { return runtime.PrepareBootstrap(ctx, *bootstrapRevision) })
+		if err == nil {
+			err = runtime.ResumeManagement(ctx)
+		}
 		if err != nil {
 			_ = runtime.Close()
 			_, _ = fmt.Fprintln(stderr, err)

@@ -1,0 +1,250 @@
+package management
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/kballard/go-shellquote"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const WorkerFlag = "-management-upgrade-worker"
+
+type Coordinator struct {
+	Writer    native
+	Dir       string
+	Owner     uuid.UUID
+	Bootstrap string
+	Identity  string
+}
+
+// Schedule consumes a candidate that has already passed the source's Git
+// history check and the engine's graph validation.
+func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string, previous, desired manifest.Set) error {
+	image, err := desired.ManagementUpgrade(previous)
+	if err != nil {
+		return err
+	}
+	from, err := previous.ManagementIdentity()
+	if err != nil || from != c.Identity {
+		return errUpgrade
+	}
+	to, err := desired.ManagementIdentity()
+	if err != nil {
+		return err
+	}
+	snapshot, err := manifest.EncodeSnapshot(desired)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	p, err := ReadPlan(root)
+	if (!errors.Is(err, os.ErrNotExist) && err != nil) || (err == nil && (p.Owner != c.Owner || p.Phase != complete || p.To != from)) {
+		return errUpgrade
+	}
+	layout := desired.IncusOps.Spec
+	p = Plan{Owner: c.Owner, Bootstrap: c.Bootstrap, From: from, To: to,
+		PreviousCommit: previousCommit, Commit: commit, Snapshot: snapshot, Architecture: image.Architecture,
+		Reconciler: layout.ReconcilerRef.Name, Broker: layout.BrokerRef.Name, Phase: staged}
+	reconciler, _, err := c.Writer.GetInstance(ctx, p.Reconciler)
+	if err != nil || reconciler == nil {
+		return errUpgrade
+	}
+	p.FromImage = reconciler.Config["volatile.base_image"]
+	if !policy.ValidDigest(p.FromImage) || !validBootstrapMarker(root, p, p.From) || c.Writer.CheckVolumeProject(ctx) != nil {
+		return errUpgrade
+	}
+	source := image.Source.OCI.NativePublicSource()
+	p.ToImage, err = c.Writer.ImportOCIImage(ctx, api.InstanceSource{
+		Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias,
+	}, p.Architecture, true)
+	if err != nil {
+		return err
+	}
+	process, err := c.Writer.OCIImageProcess(ctx, p.ToImage)
+	if err != nil || process.User.UID == 0 || process.User.GID == 0 {
+		return errUpgrade
+	}
+	defaults := process.Defaults()
+	hashes := []*string{&p.ReconcilerSpec, &p.BrokerSpec}
+	for i, r := range p.roles() {
+		live, _, err := readRole(ctx, c.Writer, p, r)
+		if err != nil || live.StatusCode != api.Running || live.Config["volatile.base_image"] != p.FromImage ||
+			live.Config["oci.uid"] != defaults["oci.uid"] || live.Config["oci.gid"] != defaults["oci.gid"] ||
+			live.Config["oci.cwd"] != defaults["oci.cwd"] || verifyVolumes(ctx, c.Writer, p, live) != nil ||
+			c.Writer.CheckRebuild(ctx, r.name) != nil {
+			return errUpgrade
+		}
+		*hashes[i], err = roleHash(live, p, r.mode)
+		if err != nil {
+			return err
+		}
+	}
+	// Check the helper's exact config before scheduling a durable transition.
+	if _, err := workerPayload(reconciler, p); err != nil {
+		return err
+	}
+	if err := writePlan(root, p); err != nil {
+		return err
+	}
+	return c.ensureWorker(ctx, p)
+}
+
+// Maintain resumes a staged handoff or retires a completed helper. An old
+// controller must never accept another Git snapshot while a cutover is armed.
+func (c Coordinator) Maintain(ctx context.Context) (bool, error) {
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	p, err := ReadPlan(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || p.Owner != c.Owner || p.Bootstrap != c.Bootstrap {
+		return false, errUpgrade
+	}
+	switch {
+	case p.From == c.Identity && p.Phase == staged:
+		return true, c.ensureWorker(ctx, p)
+	case p.From == c.Identity:
+		return true, nil
+	case p.To == c.Identity && p.Phase == released:
+		return true, nil
+	case p.To == c.Identity && p.Phase == complete:
+		return false, c.removeWorker(ctx, p)
+	default:
+		return false, errUpgrade
+	}
+}
+
+func (c Coordinator) ensureWorker(ctx context.Context, p Plan) error {
+	reconciler, _, err := readRole(ctx, c.Writer, p, p.roles()[0])
+	if err != nil {
+		return err
+	}
+	req, err := workerPayload(reconciler, p)
+	if err != nil {
+		return err
+	}
+	live, err := c.readWorker(ctx, p)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		id, createErr := c.Writer.CreateInstance(ctx, req)
+		if err := wait(ctx, c.Writer, id, createErr); err != nil {
+			return err
+		}
+		live, err = c.readWorker(ctx, p)
+	}
+	if err != nil {
+		return err
+	}
+	if !maps.EqualFunc(live.Devices, req.Devices, maps.Equal[map[string]string]) {
+		return errUpgrade
+	}
+	for key, value := range req.Config {
+		if live.Config[key] != value {
+			return errUpgrade
+		}
+	}
+	if live.StatusCode == api.Stopped {
+		if err := mountTargets(ctx, c.Writer, live); err != nil {
+			return err
+		}
+	}
+	return power(ctx, c.Writer, live, api.Running, "start")
+}
+
+func (c Coordinator) readWorker(ctx context.Context, p Plan) (*api.Instance, error) {
+	live, _, err := c.Writer.GetInstance(ctx, workerName)
+	if err != nil {
+		return nil, err
+	}
+	if live == nil || live.Name != workerName || live.Architecture != p.Architecture ||
+		live.Type != string(api.InstanceTypeContainer) || live.Ephemeral || live.Stateful || len(live.Profiles) != 0 ||
+		live.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() || live.Config[workerKey] != p.Commit ||
+		live.Config["volatile.base_image"] != p.ToImage {
+		return nil, errUpgrade
+	}
+	return live, nil
+}
+
+func (c Coordinator) removeWorker(ctx context.Context, p Plan) error {
+	live, err := c.readWorker(ctx, p)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := power(ctx, c.Writer, live, api.Stopped, "stop"); err != nil {
+		return err
+	}
+	id, err := c.Writer.RemoveManagementWorker(ctx, workerName, p.Owner, p.Commit)
+	return wait(ctx, c.Writer, id, err)
+}
+
+func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
+	argv, err := roleArgs(live, "reconcile")
+	if err != nil || slices.Contains(argv, WorkerFlag) {
+		return api.InstancesPost{}, errUpgrade
+	}
+	// The worker uses the pinned Incus identity and read-only policy data. It
+	// has no journal, broker state, workload volume, or writable policy mount.
+	required := []string{"/ops-handoff", "/ops-policy", "/ops-ack", "/ops-inputs"}
+	for _, flag := range []string{"-client-cert", "-client-key", "-server-cert"} {
+		idx := slices.Index(argv, flag)
+		if idx < 3 || idx+1 >= len(argv) || !path.IsAbs(argv[idx+1]) {
+			return api.InstancesPost{}, errUpgrade
+		}
+		required = append(required, path.Clean(argv[idx+1]))
+	}
+	devices := make(api.DevicesMap)
+	var roots, nics int
+	for name, d := range live.Devices {
+		switch {
+		case d["type"] == "nic" && d["network"] != "":
+			nics++
+			devices[name] = map[string]string{"type": "nic", "network": d["network"], "name": d["name"]}
+		case d["type"] == "disk" && d["path"] == "/" && d["pool"] != "" && d["source"] == "":
+			roots++
+			devices[name] = map[string]string{"type": "disk", "path": "/", "pool": d["pool"]}
+		case d["type"] == "disk" && d["pool"] != "" && strings.HasPrefix(d["path"], "/ops-"):
+			target := d["path"]
+			n := len(required)
+			required = slices.DeleteFunc(required, func(file string) bool { return file == target || strings.HasPrefix(file, target+"/") })
+			if len(required) < n {
+				devices[name] = maps.Clone(d)
+				if target != "/ops-handoff" {
+					devices[name]["readonly"] = "true"
+				}
+			}
+		}
+	}
+	if roots != 1 || nics != 1 || len(required) != 0 {
+		return api.InstancesPost{}, errUpgrade
+	}
+	return api.InstancesPost{Name: workerName, Type: api.InstanceTypeContainer,
+		Source: api.InstanceSource{Type: "image", Fingerprint: p.ToImage},
+		InstancePut: api.InstancePut{Architecture: p.Architecture, Devices: devices, Profiles: []string{},
+			Config: api.ConfigMap{"oci.entrypoint": shellquote.Join(append(argv, WorkerFlag)...),
+				"oci.uid": live.Config["oci.uid"], "oci.gid": live.Config["oci.gid"], "security.idmap.isolated": "true",
+				"boot.autostart": "true", "boot.autorestart": "true",
+				incusapi.BootstrapOwnerKey: p.Owner.String(), workerKey: p.Commit}},
+	}, nil
+}
