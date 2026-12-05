@@ -2,6 +2,8 @@
 
 Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Under development.**
 
+The deployment target is Incus 7.7 on Debian 13 with Kairos. IncusOS has a separate compatibility and acceptance path.
+
 One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix sockets), `init` (startup injection and exec). Native Incus resource types with versioned Kubernetes-style YAML envelopes; no Kubernetes, Compose dependency, host modifications, or external database.
 
 - [Architecture](docs/architecture/ARCHITECTURE.md)
