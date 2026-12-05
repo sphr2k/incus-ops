@@ -69,6 +69,8 @@ Beim Wechsel von `kind: Image` und `imageRef` werden die bisherigen Quellen und 
 
 Journal, Controller-ID, Broker-Epoch, High-Water-Mark, Credentials und Laufzeit-Volumes bleiben erhalten. Während des Broker-Wechsels pausieren neue Secret-Abrufe. Laufende Workloads behalten ihre Volumes und ihren bisherigen Launch-Wrapper. Ein unterbrochener Rollenwechsel setzt vom persistenten Übergabestand fort. Inkompatible Releases oder fehlerhafte Zustands-Volumes blockieren die Übergabe. Das Verfahren setzt einen bereits upgradefähigen Reconciler voraus. Für die einmalige Umstellung älterer Installationen und für inkompatible Downgrades gilt der [manuelle Recovery-Pfad](../runbooks/management-recovery.md#roll-back-a-management-binary). IncusOS-Updates haben einen eigenen Backup- und Healthcheck-Ablauf.
 
+Für den GitHub-Actions-Readback veröffentlicht der Reconciler bei aktiviertem Incus-Metrik-Socket auf demselben privaten Volume einen separaten Unix-Socket. Die Abfrage liefert nur die aktive Management-Identität, wenn beide verwalteten Rollen laufen, dasselbe native Image nutzen und der Handoff-Worker verschwunden ist. Ein Readback-Dienst hinter dem TLS-Ingress erhält das Volume ausschließlich lesend. Seine OIDC-Prüfung bindet den Token an die Audience, die unveränderliche Repository-ID, den exakten Workflow auf `main` und GitHub-hosted Actions. Der Readback-Dienst benötigt keine Incus-Zugangsdaten.
+
 ### Broker-Control-RPC-Migration
 
 Ein neues Bootstrap kann nach Prüfung des gepinnten Release mit

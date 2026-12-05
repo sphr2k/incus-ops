@@ -35,6 +35,7 @@ const (
 	IncusMetricsVolumePrefix = "ops-incus-metrics-"
 	IncusMetricsMount        = "/ops-incus-metrics"
 	IncusMetricsSocket       = IncusMetricsMount + "/metrics.sock"
+	ManagementReadbackSocket = IncusMetricsMount + "/management-readback.sock"
 )
 
 // IncusMetricsVolume keeps a different consumer on a separate socket mount.

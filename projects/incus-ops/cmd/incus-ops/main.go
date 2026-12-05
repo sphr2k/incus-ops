@@ -55,6 +55,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, version)
 			return 0
 		}
+	case "management-readback":
+		return runManagementReadback(args[1:], stderr)
 	case "prepare-oci":
 		return prepareOCI(args[1:], stderr)
 	case "prepare-disk":

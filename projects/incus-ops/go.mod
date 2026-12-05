@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	connectrpc.com/connect/v2 v2.0.1
 	github.com/cloudflare/cloudflare-go/v7 v7.7.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/cosi-project/runtime v1.17.1
 	github.com/dave/dst v0.28.0
 	github.com/external-secrets/external-secrets/providers/v1/doppler v0.0.0-20261204174805-a7f3a6d0a097

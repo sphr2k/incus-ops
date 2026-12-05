@@ -14,6 +14,11 @@ import (
 // StartIncusSocket serves only project metrics. The caller must provision
 // the parent directory as an exclusive, read-only mount for the scraper.
 func StartIncusSocket(ctx context.Context, socket string, collect func(context.Context) ([]byte, error), log io.Writer) func() {
+	return StartReadSocket(ctx, socket, "/metrics", "text/plain; version=0.0.4; charset=utf-8", collect, log)
+}
+
+// StartReadSocket serves one fixed read-only path from an isolated Unix socket.
+func StartReadSocket(ctx context.Context, socket, path, contentType string, collect func(context.Context) ([]byte, error), log io.Writer) func() {
 	listener, err := listenIncusSocket(ctx, socket)
 	if err != nil {
 		_, _ = io.WriteString(log, "Incus metrics socket unavailable\n")
@@ -21,7 +26,7 @@ func StartIncusSocket(ctx context.Context, socket string, collect func(context.C
 	}
 	busy := make(chan struct{}, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI != "/metrics" {
+		if r.RequestURI != path {
 			http.NotFound(w, r)
 			return
 		}
@@ -44,7 +49,7 @@ func StartIncusSocket(ctx context.Context, socket string, collect func(context.C
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.Header().Set("Content-Type", contentType)
 		_, _ = w.Write(data)
 	})
 	return serve(ctx, listener, handler, 7*time.Second, log)

@@ -211,11 +211,15 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	if cfg.Metrics != nil {
 		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
 	}
-	stopMetrics := func() {}
+	stopMetrics, stopReadback := func() {}, func() {}
 	if *incusMetrics {
 		stopMetrics = runtime.ServeIncusMetrics(ctx, stderr)
+		if cfg.ManagementIdentity != "" {
+			stopReadback = runtime.ServeManagementReadback(ctx, cfg.ControllerID, cfg.ManagementIdentity, stderr)
+		}
 	}
 	runErr := runtime.Run(ctx, stdout)
+	stopReadback()
 	stopMetrics()
 	closeErr := runtime.Close()
 	if runErr != nil || closeErr != nil {
