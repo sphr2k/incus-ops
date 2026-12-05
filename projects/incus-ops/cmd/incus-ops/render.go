@@ -50,6 +50,7 @@ func renderDirectory(path string) ([][]byte, error) {
 		}
 		remaining -= len(data)
 		files = append(files, manifest.SourceFile{Name: name, Data: data})
+		return nil
 	})
 	if err != nil {
 		return nil, err
