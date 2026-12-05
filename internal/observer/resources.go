@@ -4,6 +4,8 @@ package observer
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,7 +63,14 @@ type VolumeSpec struct {
 	ContentType string
 }
 
-type ProfileSpec struct{ Observation }
+type StorageMount struct {
+	Pool, Source string
+}
+
+type ProfileSpec struct {
+	Observation
+	StorageMounts []StorageMount
+}
 
 type NetworkSpec struct {
 	Observation
@@ -84,7 +93,10 @@ type CoverageSpec struct {
 
 func (s InstanceSpec) DeepCopy() InstanceSpec { return s }
 func (s VolumeSpec) DeepCopy() VolumeSpec     { return s }
-func (s ProfileSpec) DeepCopy() ProfileSpec   { return s }
+func (s ProfileSpec) DeepCopy() ProfileSpec {
+	s.StorageMounts = slices.Clone(s.StorageMounts)
+	return s
+}
 func (s NetworkSpec) DeepCopy() NetworkSpec   { return s }
 func (s CoverageSpec) DeepCopy() CoverageSpec { return s }
 
@@ -168,7 +180,14 @@ func profileItem(key Key, value api.Profile) (resource.Resource, error) {
 	fields := value.Writable()
 	fields.Config = stableConfig(fields.Config)
 	digest, err := digestFields(fields)
-	return typed.NewResource[ProfileSpec, profileExtension](key.Pointer(), ProfileSpec{Observation{key, digest}}), err
+	profile := ProfileSpec{Observation: Observation{key, digest}}
+	for _, name := range slices.Sorted(maps.Keys(fields.Devices)) {
+		device := fields.Devices[name]
+		if device["type"] == "disk" && device["pool"] != "" && device["source"] != "" {
+			profile.StorageMounts = append(profile.StorageMounts, StorageMount{Pool: device["pool"], Source: device["source"]})
+		}
+	}
+	return typed.NewResource[ProfileSpec, profileExtension](key.Pointer(), profile), err
 }
 
 func networkItem(key Key, value api.Network) (resource.Resource, error) {

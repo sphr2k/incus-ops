@@ -101,7 +101,7 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 }
 
 func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
-	if q.launch == nil || key.Kind != manifest.InstanceKind {
+	if q.launch == nil || key.Kind != manifest.InstanceKind || manifest.ManagementName(key.Name) {
 		return false, nil
 	}
 	entry, err := q.store.Get(ctx, key)

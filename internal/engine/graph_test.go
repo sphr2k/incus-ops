@@ -10,6 +10,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 const sample = `apiVersion: incus-ops.io/v1alpha1
@@ -36,7 +37,7 @@ func TestSnapshotGraphMapsObservedVolumeAndStatusToDependentInstance(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	graph, err := compileGraph(set, "test", []string{"local"})
+	graph, err := compileGraph(set, "test", []string{"local"}, reconcile.LaunchConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +54,10 @@ func TestSnapshotGraphMapsObservedVolumeAndStatusToDependentInstance(t *testing.
 	if routes := graph.routes[eventKey{observer.CoverageType, observedVolume.Scope.CoveragePointer().ID()}]; len(routes) != 2 {
 		t.Fatalf("volume coverage maps to %v", routes)
 	}
-	if _, err := compileGraph(set, "another-project", []string{"local"}); !errors.Is(err, errSnapshotScope) {
+	if _, err := compileGraph(set, "another-project", []string{"local"}, reconcile.LaunchConfig{}); !errors.Is(err, errSnapshotScope) {
 		t.Fatalf("unconfigured project accepted: %v", err)
 	}
-	if _, err := compileGraph(set, "test", []string{"different-pool"}); !errors.Is(err, errSnapshotScope) {
+	if _, err := compileGraph(set, "test", []string{"different-pool"}, reconcile.LaunchConfig{}); !errors.Is(err, errSnapshotScope) {
 		t.Fatalf("unconfigured pool accepted: %v", err)
 	}
 }
@@ -74,12 +75,40 @@ func TestSnapshotBlocksUnwiredSecretBinding(t *testing.T) {
 			},
 		}},
 	}
-	graph, err := compileGraph(set, "test", nil)
+	graph, err := compileGraph(set, "test", nil, reconcile.LaunchConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := nativeID(manifest.Identity{Kind: manifest.InstanceKind, Project: "test", Name: "workload"})
 	if !graph.nodes[id].bound {
 		t.Fatal("secret-bound workload was left eligible to start")
+	}
+}
+
+func TestGraphProtectsConfiguredLaunchVolumesAndProfileMounts(t *testing.T) {
+	set, err := manifest.Decode("test", strings.NewReader(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reserved := range []reconcile.LaunchConfig{
+		{Pool: "local", Wrapper: "data"},
+		{Pool: "local", Contracts: "data"},
+		{Pool: "local", Sockets: "data"},
+	} {
+		if _, err := compileGraph(set, "test", []string{"local"}, reserved); !errors.Is(err, errManagementStorage) {
+			t.Fatalf("configured management alias accepted in snapshot: %v", err)
+		}
+	}
+	graph := &graph{launch: reconcile.LaunchConfig{Pool: "local", Wrapper: "wrapped"}}
+	for _, disk := range []observer.StorageMount{
+		{Pool: "local", Source: "wrapped/file"},
+		{Pool: "another-pool", Source: "ops-fixture"},
+	} {
+		if !graph.protectedProfile(&observer.ProfileSpec{StorageMounts: []observer.StorageMount{disk}}) {
+			t.Fatal("profile containing management storage passed authorization")
+		}
+	}
+	if graph.protectedProfile(&observer.ProfileSpec{StorageMounts: []observer.StorageMount{{Pool: "another-pool", Source: "wrapped"}}}) {
+		t.Fatal("launch volume alias incorrectly reserved in a different pool")
 	}
 }

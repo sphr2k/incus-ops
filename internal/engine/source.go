@@ -15,6 +15,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
@@ -53,6 +54,7 @@ type sourceController struct {
 	pools    []string
 	interval time.Duration
 	metrics  *telemetry.Reconcile
+	launch   reconcile.LaunchConfig
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -108,7 +110,7 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active
 	}
-	g, err := compileGraph(set, s.project, s.pools)
+	g, err := compileGraph(set, s.project, s.pools, s.launch)
 	if err != nil {
 		return active
 	}

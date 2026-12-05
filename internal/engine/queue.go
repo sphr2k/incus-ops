@@ -26,10 +26,11 @@ const statusType = "ActionStatuses.incus-ops.io"
 const intentType = "ResourceIntents.incus-ops.io"
 
 var (
-	errDependency = errors.New("dependency is not ready")
-	errBinding    = errors.New("secret binding is not ready")
-	errRevoked    = errors.New("secret launch revoked")
-	errPaused     = errors.New("native writes are paused")
+	errDependency        = errors.New("dependency is not ready")
+	errBinding           = errors.New("secret binding is not ready")
+	errRevoked           = errors.New("secret launch revoked")
+	errPaused            = errors.New("native writes are paused")
+	errManagementStorage = errors.New("workload references management storage")
 )
 
 type actionStatus struct {
@@ -232,6 +233,9 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if !q.apply {
 		return errPaused
 	}
+	if manifest.ManagementName(key.Name) {
+		return errManagementStorage
+	}
 	active, err := readSource(ctx, q.st)
 	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return reconcile.ErrGuard
@@ -273,6 +277,13 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		dependencyKind := manifest.InstanceKind
 		switch dep.Kind {
 		case observer.ProfileType:
+			profile, ok := live.(*observer.ObservedProfile)
+			if !ok {
+				return errDependency
+			}
+			if active.graph.protectedProfile(profile.TypedSpec()) {
+				return errManagementStorage
+			}
 			continue
 		case observer.VolumeType:
 			dependencyKind = manifest.StorageVolumeKind
@@ -317,6 +328,8 @@ func statusReason(err error) string {
 		return "secret_launch_mount_unavailable"
 	case errors.Is(err, reconcile.ErrLaunch):
 		return "secret_launch_unavailable"
+	case errors.Is(err, errManagementStorage):
+		return "management_storage_protected"
 	case errors.Is(err, errDependency):
 		return "dependency_pending"
 	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):

@@ -22,6 +22,11 @@ func validName(name string) bool {
 	return len(name) <= 255 && resourceName.MatchString(name)
 }
 
+// ManagementName identifies the namespace owned by external bootstrap.
+func ManagementName(name string) bool {
+	return strings.HasPrefix(strings.ToLower(name), "ops-")
+}
+
 func (spec *InstanceSpec) normalize() error {
 	switch spec.Incus.Type {
 	case api.InstanceTypeContainer, api.InstanceTypeVM:
@@ -96,6 +101,9 @@ func (spec *InstanceSpec) normalize() error {
 			if present && !validName(source) {
 				return errors.New("disk source must name a storage pool volume")
 			}
+			if ManagementName(source) {
+				return errors.New("disk source is reserved for external management")
+			}
 			if (device["path"] == "/") == present {
 				return errors.New("root disks omit source and data disks require a volume source")
 			}
@@ -109,7 +117,7 @@ func (spec *InstanceSpec) normalize() error {
 	if spec.Incus.Profiles != nil {
 		seen := map[string]bool{}
 		for _, profile := range *spec.Incus.Profiles {
-			if !validName(profile) || seen[profile] {
+			if !validName(profile) || ManagementName(profile) || seen[profile] {
 				return errors.New("invalid or duplicate profile name")
 			}
 			seen[profile] = true
@@ -182,7 +190,7 @@ func defaultString(value, fallback string) string {
 
 func (ref Reference) identity(project string) (Identity, error) {
 	project = defaultString(ref.Project, project)
-	if !validName(ref.Name) || !validName(project) {
+	if !validName(ref.Name) || ManagementName(ref.Name) || !validName(project) {
 		return Identity{}, errors.New("reference requires a valid name and project")
 	}
 	switch ref.Kind {
@@ -204,6 +212,9 @@ func (set Set) validate() error {
 	graph := make(map[Identity][]Identity)
 	var order []Identity
 	add := func(id Identity, refs []Reference) error {
+		if ManagementName(id.Name) {
+			return errors.New("resource name is reserved for external management")
+		}
 		if _, exists := graph[id]; exists {
 			return fmt.Errorf("duplicate %s identity", id.Kind)
 		}

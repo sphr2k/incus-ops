@@ -2,11 +2,13 @@ package engine
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/cosi-project/runtime/pkg/resource"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type node struct {
@@ -26,6 +28,7 @@ type eventKey struct {
 type graph struct {
 	nodes  map[resource.ID]node
 	routes map[eventKey][]resource.ID
+	launch reconcile.LaunchConfig
 }
 
 func nativeID(key manifest.Identity) resource.ID {
@@ -40,8 +43,8 @@ func observation(key manifest.Identity) observer.Key {
 	return observer.Key{Scope: observer.Scope{Kind: kind, Project: key.Project, Pool: key.Pool}, Name: key.Name}
 }
 
-func compileGraph(set manifest.Set, project string, pools []string) (*graph, error) {
-	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID)}
+func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
+	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch}
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 		n := node{key: key, instance: &instance}
@@ -61,6 +64,9 @@ func compileGraph(set manifest.Set, project string, pools []string) (*graph, err
 					return nil, errSnapshotScope
 				}
 				if device["source"] != "" {
+					if g.protectedVolume(device["pool"], device["source"]) {
+						return nil, errManagementStorage
+					}
 					n.addRequirement(observer.Key{Scope: observer.Scope{
 						Kind: observer.VolumeType, Project: project, Pool: device["pool"],
 					}, Name: device["source"]})
@@ -76,6 +82,9 @@ func compileGraph(set manifest.Set, project string, pools []string) (*graph, err
 			Pool: volume.Spec.Pool, Name: volume.Metadata.Name}
 		if !slices.Contains(pools, key.Pool) {
 			return nil, errSnapshotScope
+		}
+		if g.protectedVolume(key.Pool, key.Name) {
+			return nil, errManagementStorage
 		}
 		n := node{key: key, volume: &volume}
 		if err := n.references(volume.Spec.DependsOn, project, pools); err != nil {
@@ -131,8 +140,26 @@ func (n *node) addRequirement(dep observer.Key) {
 	}
 }
 
+func (g *graph) protectedVolume(pool, source string) bool {
+	name, _, _ := strings.Cut(source, "/")
+	return manifest.ManagementName(name) || (pool == g.launch.Pool && name != "" &&
+		(name == g.launch.Wrapper || name == g.launch.Contracts || name == g.launch.Sockets))
+}
+
+func (g *graph) protectedProfile(profile *observer.ProfileSpec) bool {
+	if manifest.ManagementName(profile.Name) {
+		return true
+	}
+	for _, disk := range profile.StorageMounts {
+		if g.protectedVolume(disk.Pool, disk.Source) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *graph) addNode(n node, project string) error {
-	if n.key.Project != project || !n.key.IsNativeResource() {
+	if n.key.Project != project || !n.key.IsNativeResource() || manifest.ManagementName(n.key.Name) {
 		return errSnapshotScope
 	}
 	id := nativeID(n.key)

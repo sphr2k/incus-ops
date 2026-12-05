@@ -8,6 +8,8 @@ IncusOS installiert lokale ZFS-basierte Datenhaltung und verschlüsseltes Storag
 
 ## 2. Bootstrap (extern, einmalig)
 
+See the [management recovery runbook](../runbooks/management-recovery.md) for the operator sequence and checkpoint checks.
+
 MVP: manuelles/runbook-gestütztes Bootstrap über offiziellen Incus CLI/Go Client von Mac/vertrauenswürdigem Admin; kein vierter Daemon. IncusOS kann ausschließlich über API administriert werden; Incus-Anwendung verlangt mindestens ein trusted client certificate im Install-Preseed. Admin-Zertifikat offline sicher aufbewahren. Preseed ohne Klartext-Doppler/Git-Token. Fingerprints out-of-band verifizieren; DHCP/static reservation + DNS; API nicht öffentlich exponieren. IncusOS-eigene Management API und Incus-REST-Zugriff unterscheiden. Host-TLS nicht mit Workload-Identity-PKI verwechseln.
 
 Sequenz:
