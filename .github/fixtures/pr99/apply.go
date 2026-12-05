@@ -22,15 +22,18 @@ func main() {
 func apply() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, err := brokercontrol.NewClient(os.Args[1])
-	if err != nil {
-		return err
-	}
-	defer client.Close()
 	bundle := policy.Bundle{Version: policy.Version, Epoch: uuid.MustParse(os.Args[2]), Generation: 1, Bindings: []policy.Binding{}}
 	data, revision, err := bundle.Encode()
 	if err != nil {
 		return err
 	}
+	if len(os.Args) > 3 && os.Args[3] == "legacy" {
+		return os.WriteFile(os.Args[1], data, 0600)
+	}
+	client, err := brokercontrol.NewClient(os.Args[1])
+	if err != nil {
+		return err
+	}
+	defer client.Close()
 	return client.ApplyPolicy(ctx, data, revision)
 }

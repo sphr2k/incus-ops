@@ -14,8 +14,9 @@ func validateManifests(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("validate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	project := flags.String("project", "", "default project for manifests that omit metadata.project")
+	identity := flags.Bool("management-identity", false, "Print the validated management configuration digest")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: incus-ops reconcile validate [-project name] <manifest>...")
+		_, _ = fmt.Fprintln(flags.Output(), "Usage: incus-ops reconcile validate [-project name] [-management-identity] <manifest>...")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -50,6 +51,15 @@ func validateManifests(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if *identity {
+		digest, err := set.ManagementIdentity()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, digest)
+		return 0
 	}
 	_, _ = fmt.Fprintf(stdout, "Validated %d manifest(s)\n", set.Count())
 	return 0
