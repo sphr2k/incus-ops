@@ -203,10 +203,11 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			err = incusapi.ErrManagedProject
 		case active.graph.managementPending():
 			err = errManagementUnavailable
-		case q.checkNetwork(ctx, active, n) != nil:
-			err = incusapi.ErrManagedNetwork
 		case active.graph.managementRole(n.key):
-			err = q.managementRoleReady(ctx, n.key)
+			err = q.checkNetwork(ctx, active, n)
+			if err == nil {
+				err = q.managementRoleReady(ctx, n.key)
+			}
 		case n.imageImportRequired:
 			err = errImageImporterUnavailable
 		case q.adopter != nil:
@@ -215,7 +216,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		case n.binding != nil:
 			if q.stager == nil {
 				err = errBinding
-			} else {
+			} else if err = q.checkNetwork(ctx, active, n); err == nil {
 				err = q.reconcileBound(ctx, n, active.Revision)
 			}
 		case n.instance != nil:
@@ -224,7 +225,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			if err == nil && revoked {
 				err = errRevoked
 			} else if err == nil {
-				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
+				if err = q.checkNetwork(ctx, active, n); err == nil {
+					n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
+				}
 				if err == nil {
 					err = q.applier.Instance(ctx, *n.instance, active.Revision)
 				}
