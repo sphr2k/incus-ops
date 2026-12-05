@@ -55,6 +55,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, version)
 			return 0
 		}
+	case "prepare-oci":
+		return prepareOCI(args[1:], stderr)
 	case "prepare-disk":
 		return prepareDisk(args[1:], stdout, stderr)
 	case "bootstrap":
