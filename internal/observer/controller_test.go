@@ -68,8 +68,9 @@ type fixture struct {
 }
 
 const (
-	nullInventory  = 1
-	emptyInventory = 2
+	nullInventory = iota + 1
+	nullInventoryEntry
+	emptyInventory
 )
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +93,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}, http.StatusOK)
 	case "/1.0/profiles":
 		f.replyInventory(w, ProfileType, []api.Profile{{Name: "default"}})
-	case "/1.0/storage-pools/test-pool/volumes":
+	case "/1.0/storage-pools/test-pool/volumes/custom":
 		f.replyInventory(w, VolumeType, []api.StorageVolume{{Name: "scratch", Type: "custom"}})
 	case "/1.0/networks":
 		if r.URL.Query().Get("recursion") != "" {
@@ -163,6 +164,8 @@ func (f *fixture) replyInventory(w http.ResponseWriter, kind resource.Type, entr
 		switch f.listFault.Load() {
 		case nullInventory:
 			entries = nil
+		case nullInventoryEntry:
+			entries = json.RawMessage(`[null]`)
 		case emptyInventory:
 			entries = json.RawMessage(`[]`)
 		}
@@ -457,16 +460,20 @@ func TestObserverRejectsNullInventory(t *testing.T) {
 
 			f.listFault.Store(nullInventory)
 			send(t, stream, api.EventLifecycleInstanceRenamed, "service", nil)
-			await(t, func() bool {
+			for _, fault := range []int32{nullInventory, nullInventoryEntry} {
+				f.listFault.Store(fault)
+				await(t, func() bool {
+					coverage := coverageOf(t, st, key.Scope)
+					return coverage.Failures > before.Failures || coverage.Resyncs > before.Resyncs
+				})
 				coverage := coverageOf(t, st, key.Scope)
-				return coverage.Failures > before.Failures || coverage.Resyncs > before.Resyncs
-			})
-			coverage := coverageOf(t, st, key.Scope)
-			if coverage.Complete || !coverage.LastSuccess.Equal(before.LastSuccess) {
-				t.Fatal("null metadata was treated as a complete inventory")
-			}
-			if _, err := st.Get(t.Context(), key.Pointer()); err != nil {
-				t.Fatalf("null metadata removed the previous observation: %v", err)
+				if coverage.Complete || !coverage.LastSuccess.Equal(before.LastSuccess) {
+					t.Fatal("null metadata or entry was treated as a complete inventory")
+				}
+				if _, err := st.Get(t.Context(), key.Pointer()); err != nil {
+					t.Fatalf("null metadata or entry removed the previous observation: %v", err)
+				}
+				before = coverage
 			}
 
 			f.listFault.Store(emptyInventory)

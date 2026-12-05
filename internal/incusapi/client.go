@@ -176,17 +176,7 @@ func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.Stor
 	if !c.server.HasExtension("storage") {
 		return nil, errors.New("server is missing the Incus storage API extension")
 	}
-	volumes, err := listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes", true)
-	if err != nil {
-		return nil, err
-	}
-	custom := make([]api.StorageVolume, 0, len(volumes))
-	for _, volume := range volumes {
-		if volume.Type == "custom" {
-			custom = append(custom, volume)
-		}
-	}
-	return custom, nil
+	return listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
 }
 
 func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.StorageVolume, string, error) {
