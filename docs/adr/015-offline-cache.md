@@ -9,3 +9,15 @@ If implemented, the broker can use a separate COSI state with an encrypted backi
 Tests: encrypted storage inspected for plaintext, wrong/missing key, restart, cache expiry, provider outage, provider 401/403/404, policy revocation/change, stale incarnation, clock rollback, crash-safe invalidation, and restore. Check encryption coverage of metadata/keys and avoid putting sensitive values in resource IDs or metadata. Validate COSI version and serialization requirements in a small standalone PoC.
 
 References: https://pkg.go.dev/github.com/cosi-project/runtime/pkg/state/impl/store/bolt ; https://pkg.go.dev/github.com/cosi-project/runtime/pkg/state/impl/store/encryption
+
+## PoC result
+
+Run `go test -race -count=1 ./experiments/offline-cache ./internal/broker`. The experiment uses synthetic data and runs separately from the broker. The broker tests check the HTTP response classification used by the experiment.
+
+The COSI marshaler encrypted the resource payload and its serialized metadata. A raw bbolt backup exposed the namespace, resource type and opaque database key. The provider scope, binding data, key names, values and encryption key were absent from the raw backup. Use random record IDs and generic namespace and type names. [Pinned COSI bolt implementation](https://github.com/cosi-project/runtime/blob/v1.17.1/pkg/state/impl/store/bolt/bbolt.go)
+
+Reopen and restore succeeded with the matching key. Missing and incorrect keys failed closed. Key rotation succeeded by copying validated records into a fresh database encrypted with a new key. The COSI cipher caches its AEAD and keeps using its original key while the instance is open. A production rotation would need a crash-safe procedure that switches the database and key reference together. [Pinned COSI encryption implementation](https://github.com/cosi-project/runtime/blob/v1.17.1/pkg/state/impl/store/encryption/marshaler.go)
+
+The test gate rejected expired records, a clock earlier than a supplied floor, explicit provider denial for HTTP 401/403/404, missing keys, changed policies, old epochs, stale incarnations and removed opt-ins. After restoring a backup, an independent newer policy rejected the older record. Restoring both the cache and its policy witness within the TTL made the old record usable again. A production design would require a separately protected witness for policy and time. A remote revocation that occurs during an outage can remain invisible until connectivity returns or the cache expires.
+
+Keep the broker online-only pending an explicit decision on the TTL, protected policy and time witness, key provisioning and recovery. The experiment adds no cache flag or production behavior.
