@@ -1,17 +1,4 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: Image
-metadata:
-  name: incus-ops-release
-spec:
-  architecture: x86_64
-  source:
-    oci:
-      registry: https://ghcr.io
-      repository: sphr2k/incus-ops
-      # Replace this placeholder with the verified release digest.
-      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
----
-apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
 metadata:
   name: incus-ops
@@ -29,12 +16,18 @@ kind: Instance
 metadata:
   name: incus-ops-reconcile
 spec:
-  imageRef: {name: incus-ops-release}
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/incus-ops
+      # Replace this placeholder with the verified release digest.
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:
     type: container
+    architecture: x86_64
     config:
       boot.autostart: "false"
       oci.entrypoint: /ko-app/incus-ops reconcile run
@@ -44,12 +37,18 @@ kind: Instance
 metadata:
   name: incus-ops-broker
 spec:
-  imageRef: {name: incus-ops-release}
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/incus-ops
+      # Replace this placeholder with the verified release digest.
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   networkRef: {kind: Network, name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:
     type: container
+    architecture: x86_64
     config:
       boot.autostart: "false"
       oci.entrypoint: /ko-app/incus-ops broker run

@@ -95,10 +95,6 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			g.dnsPlans[name] = plan
 		}
 	}
-	images, err := set.ValidateImageReferences()
-	if err != nil {
-		return nil, err
-	}
 	g.registries, err = set.RegistryGrants()
 	if err != nil {
 		return nil, err
@@ -129,16 +125,14 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 		n := node{key: key, instance: &instance}
-		if ref := instance.Spec.ImageRef; ref != nil {
-			image := images[manifest.MetadataKey{Project: key.Project, Name: ref.Name}]
+		if image, ok := instance.Spec.ImportImage(); ok {
 			if source := image.Source.OCI; source != nil {
 				native := *source
 				native.PullSecretRef = nil
 				instance.Spec.Incus.Source = native.NativePublicSource()
-				instance.Spec.Incus.Architecture = &image.Architecture
 				if source.PullSecretRef != nil {
 					instance.Spec.RegistryTarget = &policy.RegistryTarget{
-						Project: key.Project, Image: ref.Name, Secret: source.PullSecretRef.Name,
+						Project: key.Project, Image: key.Name, Secret: source.PullSecretRef.Name,
 						Registry: source.Registry, Repository: source.Repository, Digest: source.Digest,
 					}
 				}

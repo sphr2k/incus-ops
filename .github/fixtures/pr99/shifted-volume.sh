@@ -56,3 +56,20 @@ incus exec workload -- test ! -e /ops-control
 incus exec broker -- sh -c 'test "$(stat -c %a /ops-control/control.sock)" = 660; test "$(stat -c %a /ops-control/dns-credential.sock)" = 600'
 incus exec broker -- sh -c 'for f in /proc/net/tcp /proc/net/tcp6; do if test -r "$f"; then awk '"'"'$4 == "0A" {exit 1}'"'"' "$f" || exit $?; fi; done'
 echo 'Verified broker RPC, read-only shifted mount, different user namespaces, unrelated UID denial, workload isolation and absence of a TCP listener.'
+
+incus exec broker -- sh -c 'kill -KILL "$(cat /tmp/broker.pid)"'
+incus exec broker -- test -S /ops-control/control.sock
+if incus exec reconciler --user 65532 --group 65532 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"; then
+  echo 'Unexpectedly ready after broker crash' >&2
+  exit 1
+fi
+incus exec broker --user 65532 --group 65532 -- sh -c 'incus-ops broker run -control-dir /ops-control -state-dir /ops-state -socket-dir /ops-socket -credentials-dir /ops-credentials -epoch "$1" </dev/null >/tmp/broker.log 2>&1 & echo $! >/tmp/broker.pid' sh "$epoch"
+for try in $(seq 1 30); do
+  if incus exec reconciler --user 65532 --group 65532 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"; then
+    echo 'Verified stale socket recovery and restored readiness from private broker state.'
+    exit 0
+  fi
+  sleep 1
+done
+incus exec broker -- cat /tmp/broker.log
+exit 1

@@ -19,23 +19,16 @@ func (set Set) ManagementIdentity() (string, error) {
 		Metadata  Metadata
 		Spec      IncusOpsSpec
 		Roles     map[string]InstanceSpec
-		Images    map[string]ImageSpec
 		Providers map[string]SecretProviderSpec
 		Secrets   map[string]SecretSpec
 		Networks  map[string]NetworkSpec `json:",omitempty"`
 	}{
 		Metadata: identityMetadata(set.IncusOps.Metadata), Spec: set.IncusOps.Spec,
-		Roles: make(map[string]InstanceSpec), Images: make(map[string]ImageSpec),
+		Roles:     make(map[string]InstanceSpec),
 		Providers: make(map[string]SecretProviderSpec), Secrets: make(map[string]SecretSpec),
 	}
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = role.Spec
-		for _, image := range set.Images {
-			if role.Spec.ImageRef != nil && image.Metadata.Name == role.Spec.ImageRef.Name &&
-				image.Metadata.Project == config.Metadata.Project {
-				config.Images[image.Metadata.Name] = image.Spec
-			}
-		}
 	}
 	for _, network := range set.managementNetworks(roles) {
 		if config.Networks == nil {
@@ -90,19 +83,20 @@ func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
 		return ImageSpec{}, err
 	}
 	noUpgrade := errors.New("management upgrade requires a digest change on the shared image")
-	if before.Metadata.Name != after.Metadata.Name || before.Metadata.Project != after.Metadata.Project || before.Spec.Source.OCI.Digest == after.Spec.Source.OCI.Digest {
+	if before.Source.OCI.Digest == after.Source.OCI.Digest {
 		return ImageSpec{}, noUpgrade
 	}
 
-	// Copy the slice and OCI source before substituting the old digest.
 	withoutDigest := set
-	withoutDigest.Images = append([]Image(nil), set.Images...)
-	for i := range withoutDigest.Images {
-		image := &withoutDigest.Images[i]
-		if image.Metadata.Name == after.Metadata.Name && image.Metadata.Project == after.Metadata.Project {
-			source := *image.Spec.Source.OCI
-			source.Digest = before.Spec.Source.OCI.Digest
-			image.Spec.Source.OCI = &source
+	withoutDigest.Instances = append([]Instance(nil), set.Instances...)
+	for i := range withoutDigest.Instances {
+		instance := &withoutDigest.Instances[i]
+		name := instance.Metadata.Name
+		if instance.Metadata.Project == set.IncusOps.Metadata.Project &&
+			(name == set.IncusOps.Spec.ReconcilerRef.Name || name == set.IncusOps.Spec.BrokerRef.Name) {
+			source := *instance.Spec.Source.OCI
+			source.Digest = before.Source.OCI.Digest
+			instance.Spec.Source = &ImageSourceSpec{OCI: &source}
 		}
 	}
 	oldIdentity, err := previous.ManagementIdentity()
@@ -113,25 +107,21 @@ func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
 	if err != nil || sameIdentity != oldIdentity {
 		return ImageSpec{}, noUpgrade
 	}
-	return after.Spec, nil
+	return after, nil
 }
 
-func (set Set) managementImage() (Image, error) {
+func (set Set) managementImage() (ImageSpec, error) {
 	roles, err := set.managementInstances()
 	if err != nil {
-		return Image{}, err
+		return ImageSpec{}, err
 	}
-	if roles.Reconciler.Spec.ImageRef != nil && roles.Broker.Spec.ImageRef != nil &&
-		*roles.Reconciler.Spec.ImageRef == *roles.Broker.Spec.ImageRef {
-		for _, image := range set.Images {
-			if image.Metadata.Name == roles.Reconciler.Spec.ImageRef.Name &&
-				image.Metadata.Project == roles.Reconciler.Metadata.Project && image.Spec.Source.OCI != nil &&
-				image.Spec.Source.OCI.PullSecretRef == nil &&
-				image.Spec.Source.OCI.Digest != "sha256:"+strings.Repeat("0", 64) {
-				image.Metadata = identityMetadata(image.Metadata)
-				return image, nil
-			}
-		}
+	reconciler, ok := roles.Reconciler.Spec.ImportImage()
+	broker, brokerOK := roles.Broker.Spec.ImportImage()
+	if ok && brokerOK && reconciler.Source.OCI != nil && broker.Source.OCI != nil &&
+		reconciler.Source.OCI.PullSecretRef == nil && broker.Source.OCI.PullSecretRef == nil &&
+		reconciler.Architecture == broker.Architecture && *reconciler.Source.OCI == *broker.Source.OCI &&
+		reconciler.Source.OCI.Digest != "sha256:"+strings.Repeat("0", 64) {
+		return reconciler, nil
 	}
-	return Image{}, errors.New("management roles must share a published public OCI image")
+	return ImageSpec{}, errors.New("management roles must use the same published public OCI image")
 }

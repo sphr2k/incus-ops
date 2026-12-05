@@ -40,23 +40,20 @@ func startGitFixture(addr, pool string, localFile bool) (gitFixture, error) {
 	manifest := fmt.Sprintf(`---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "StorageVolume",metadata: {name: "app-data"},spec: {pool: "%s"}}
 ---
-{apiVersion: "incus-ops.io/v1alpha1",kind: "Image",metadata: {name: "fixture-image"},spec: {
-architecture: "x86_64",source: {oci: {registry: "https://registry-1.docker.io",repository: "%s",digest: "%s"}}}}
----
 {apiVersion: "incus-ops.io/v1alpha1",kind: "Instance",metadata: {name: "%s"},spec: {
 powerState: "Running",rootLifecycle: "Disposable",allowRestart: true,
 storagePool: "%s",mounts: {data: {volume: "app-data",path: "/keep"}},
-imageRef: {name: "fixture-image"},
+source: {oci: {registry: "https://registry-1.docker.io",repository: "%s",digest: "%s"}},
 secretEnv: {APP_KEY: {name: "fixture-secret",key: "proof"}},
 files: {"/fixture-config.txt": {fileRef: "fixture-config"}, "/run/incus-ops/secrets/proof": {secretRef: {name: "fixture-secret",key: "proof"}}},
 incus: {
- type: "container",profiles: [],config: {limits.cpu: "1",oci.entrypoint: %q},
+ type: "container",architecture: "x86_64",profiles: [],config: {limits.cpu: "1",oci.entrypoint: %q},
 }}}
 ---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "Secret",metadata: {name: "fixture-secret"},spec: {provider: "doppler",keys: {proof: "%s"}}}
 ---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "File",metadata: {name: "fixture-config"},spec: {content: "git-projected-config"}}
-`, pool, repository, digest, workload, pool, entrypoint, fixtureKey)
+`, pool, workload, pool, repository, digest, entrypoint, fixtureKey)
 	if localFile {
 		manifest = strings.Replace(manifest, `provider: "doppler"`, `provider: "fixture-local"`, 1)
 		manifest += `---

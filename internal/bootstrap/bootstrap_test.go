@@ -27,10 +27,8 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 		t.Fatalf("placeholder must be rejected, got %v", err)
 	}
 
-	for _, image := range set.Images {
-		if image.Metadata.Name == plan.Broker.Spec.ImageRef.Name {
-			image.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
-		}
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {
@@ -73,10 +71,8 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, image := range set.Images {
-		if image.Metadata.Name == plan.Broker.Spec.ImageRef.Name {
-			image.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
-		}
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
 	cfg := Options{BrokerControlRPC: true, ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")

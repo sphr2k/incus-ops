@@ -25,7 +25,6 @@ const (
 	ProjectKind        Kind = "Project"
 	SecretProviderKind Kind = "SecretProvider"
 	IncusOpsKind       Kind = "IncusOps"
-	ImageKind          Kind = "Image"
 	DNSProviderKind    Kind = "DNSProvider"
 	NetworkKind        Kind = "Network"
 )
@@ -147,7 +146,7 @@ type InstanceSpec struct {
 	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
 	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
 	RegistryTarget *policy.RegistryTarget     `json:"-"` // Resolved only from an accepted graph.
-	ImageRef       *NamedReference            `json:"imageRef,omitempty"`
+	Source         *ImageSourceSpec           `json:"source,omitempty"`
 	NetworkRef     *NetworkReference          `json:"networkRef,omitempty"`
 	IPv4Address    string                     `json:"ipv4Address,omitempty"`
 	IPv6Address    string                     `json:"ipv6Address,omitempty"`
