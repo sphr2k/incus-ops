@@ -13,6 +13,8 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 type native interface {
@@ -134,15 +136,26 @@ func power(ctx context.Context, w native, live *api.Instance, desired api.Status
 
 func verifyVolumes(ctx context.Context, w native, p Plan, live *api.Instance) error {
 	for _, d := range live.Devices {
+		bootstrapVolume := strings.HasPrefix(d["source"], "ops-")
+		legacyMetrics := !bootstrapVolume && live.Name == p.Reconciler &&
+			d["source"] != "" && d["path"] == manifest.IncusMetricsMount
 		switch {
 		case d["type"] == "nic" && d["network"] != "":
 		case d["type"] == "disk" && d["pool"] != "" && d["source"] == "" && d["path"] == "/":
 		case d["type"] == "disk" && d["pool"] != "" && strings.HasPrefix(d["path"], "/ops-") &&
-			strings.HasPrefix(d["source"], "ops-"):
+			(bootstrapVolume || legacyMetrics):
 			volume, _, err := w.GetCustomVolume(ctx, d["pool"], d["source"])
 			if err != nil || volume == nil || volume.Name != d["source"] || volume.Type != "custom" ||
-				volume.ContentType != "filesystem" || volume.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() ||
-				volume.Config["security.shifted"] != "true" {
+				volume.ContentType != "filesystem" || volume.Config["security.shifted"] != "true" {
+				return errUpgrade
+			}
+			if legacyMetrics {
+				argv, argsErr := roleArgs(live, "reconcile")
+				marker, err := journal.ReadMarker(volume.Config)
+				if argsErr != nil || !slices.Contains(argv, "-incus-metrics") || err != nil || marker.Controller != p.Owner {
+					return errUpgrade
+				}
+			} else if volume.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() {
 				return errUpgrade
 			}
 		default:
