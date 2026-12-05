@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -127,6 +128,9 @@ type Live struct {
 }
 
 type Request struct {
+	RestartOnCrash  *bool
+	StartAt         time.Time
+	PowerTarget     string
 	Key             manifest.Identity
 	Revision        Revision
 	Action          Action
@@ -163,6 +167,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	PowerTarget   string `json:",omitempty"`
 	ID            uuid.UUID
 	Revision      Revision
 	Action        Action
@@ -189,23 +194,28 @@ type Applied struct {
 }
 
 type Entry struct {
-	Key     manifest.Identity
-	Pending *Intent  `json:",omitempty"`
-	Applied *Applied `json:",omitempty"`
-	Launch  *Launch  `json:",omitempty"`
+	StartAttempts uint8     `json:",omitempty"`
+	LastStart     time.Time `json:",omitzero"`
+	Started       bool      `json:",omitempty"`
+	Key           manifest.Identity
+	Pending       *Intent  `json:",omitempty"`
+	Applied       *Applied `json:",omitempty"`
+	Launch        *Launch  `json:",omitempty"`
 }
 
 var (
-	ErrUnavailable    = errors.New("operation journal is unavailable")
-	ErrWrongJournal   = errors.New("journal schema or identity does not match")
-	ErrStale          = errors.New("revision is no longer active")
-	ErrSnapshotShrink = errors.New("candidate removes more than half of the accepted resources")
-	ErrRegression     = errors.New("revision was already retired")
-	ErrPending        = errors.New("an operation is pending recovery for this object")
-	ErrOwnership      = errors.New("native ownership or adoption precondition does not match")
-	ErrUnsafe         = errors.New("operation violates the object lifecycle or preconditions")
-	ErrTransition     = errors.New("invalid or stale operation transition")
-	ErrUncertain      = errors.New("native operation outcome is uncertain")
+	ErrRestartBackoff  = errors.New("instance start is in backoff")
+	ErrRestartDisabled = errors.New("instance crash restart is disabled")
+	ErrUnavailable     = errors.New("operation journal is unavailable")
+	ErrWrongJournal    = errors.New("journal schema or identity does not match")
+	ErrStale           = errors.New("revision is no longer active")
+	ErrSnapshotShrink  = errors.New("candidate removes more than half of the accepted resources")
+	ErrRegression      = errors.New("revision was already retired")
+	ErrPending         = errors.New("an operation is pending recovery for this object")
+	ErrOwnership       = errors.New("native ownership or adoption precondition does not match")
+	ErrUnsafe          = errors.New("operation violates the object lifecycle or preconditions")
+	ErrTransition      = errors.New("invalid or stale operation transition")
+	ErrUncertain       = errors.New("native operation outcome is uncertain")
 	// ErrNotSubmitted reports that the callback proved Incus never accepted
 	// the mutation. Timeouts and other ambiguous failures use ordinary errors.
 	ErrNotSubmitted = errors.New("native mutation was not submitted")

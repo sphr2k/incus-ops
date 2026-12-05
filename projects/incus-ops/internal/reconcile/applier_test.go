@@ -774,3 +774,36 @@ func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
 	volume.Spec.Incus.Description = &description
 	testRetry(2)
 }
+
+func TestConfirmedStartFollowedByCrashSettlesBeforeBackoff(t *testing.T) {
+	a, daemon, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	restart := true
+	instance.Spec.RestartOnCrash = &restart
+	daemon.change(func(f *fixture) {
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/")
+			if !ok || !f.operations[id] || f.workload == nil || f.workload.StatusCode != api.Running {
+				return false
+			}
+			f.workload.StatusCode = api.Stopped
+			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Success})
+			return true
+		}
+	})
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrStartExited) {
+		t.Fatalf("start followed by crash returned %v", err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Pending != nil || !entry.Started {
+		t.Fatalf("confirmed start was not settled: %+v, %v", entry, err)
+	}
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, journal.ErrRestartBackoff) {
+		t.Fatalf("immediate restart bypassed backoff: %v", err)
+	}
+	restart = false
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, journal.ErrRestartDisabled) {
+		t.Fatalf("restart opt-out was bypassed: %v", err)
+	}
+}

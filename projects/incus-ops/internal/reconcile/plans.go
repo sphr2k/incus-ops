@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -73,6 +74,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		maps.Copy(config, *spec.Config)
 	}
 	config["boot.autostart"] = "false"
+	config["boot.autorestart"] = "false"
 	instance.Spec.Incus.Config = &config
 	request.DesiredHash, err = digest(instance.Spec)
 	if err != nil {
@@ -174,6 +176,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			return err
 		}
 	}
+	restart := instance.Spec.RestartOnCrash
 	if live.instance == nil {
 		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
@@ -223,6 +226,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 				return err
 			}
+			restart = nil // The explicit file update authorizes this restart.
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
@@ -242,7 +246,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.power(ctx, key, rev, state, nil)
+	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
@@ -330,11 +334,11 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
-	return a.powerWithHook(ctx, key, rev, desired, check, nil)
+	return a.powerWithPolicy(ctx, key, rev, desired, check, nil, nil)
 }
 
-func (a *Applier) powerWithHook(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error,
+func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
+	check func(resourceState) bool, before func(context.Context) error, restart *bool,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -352,6 +356,9 @@ func (a *Applier) powerWithHook(ctx context.Context, key manifest.Identity, rev 
 	}
 	current := live.instance.StatusCode
 	if current == target {
+		if restart != nil && (entry.Started != (target == api.Running) || (target == api.Stopped && !entry.LastStart.IsZero())) {
+			return a.journal.RecordPower(ctx, key, rev, live.marker, target == api.Running)
+		}
 		return nil
 	}
 	if current != api.Running && current != api.Stopped {
@@ -366,6 +373,12 @@ func (a *Applier) powerWithHook(ctx context.Context, key manifest.Identity, rev 
 		Key: key, Revision: rev, Live: live.live(), Action: journal.Power,
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
+	}
+	if restart != nil {
+		request.PowerTarget = desired
+		if target == api.Running {
+			request.RestartOnCrash, request.StartAt = restart, time.Now()
+		}
 	}
 	if before != nil {
 		if err := a.authorize(ctx, key, rev); err != nil {
@@ -389,7 +402,7 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 	}
 	hot := func(key string) bool {
 		switch key {
-		case "boot.autostart", "security.protection.delete":
+		case "boot.autostart", "boot.autorestart", "security.protection.delete":
 			return true
 		default:
 			return live.Type == string(api.InstanceTypeContainer) && hotContainerLimit(key)

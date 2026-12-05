@@ -48,13 +48,14 @@ func main() {
 	binary := flag.String("binary", "", "Linux/amd64 release binary to run as each role")
 	tokenFile := flag.String("token-file", "", "private, read-only service token file for a disposable Doppler config")
 	localFile := flag.Bool("local-file", false, "inject a synthetic value from a declared localFile provider")
+	recovery := flag.String("recovery", "", "disposable VM only: restart or opt-out; requires -local-file")
 	flag.Parse()
 	target, err := url.Parse(*endpoint)
-	if flag.NArg() != 0 || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" || (*localFile && *tokenFile != "") {
+	if flag.NArg() != 0 || (*recovery != "" && (!*localFile || (*recovery != "restart" && *recovery != "opt-out"))) || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" || (*localFile && *tokenFile != "") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	check(run(target.String(), *binary, *tokenFile, *localFile))
+	check(run(target.String(), *binary, *tokenFile, *localFile, *recovery))
 }
 
 func check(err error) {
@@ -88,8 +89,8 @@ func probeProvider(mode string) error {
 	return nil
 }
 
-func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string) (result error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	positive := tokenFile != ""
 	credential := []byte("dp.st." + strings.ReplaceAll(uuid.NewString(), "-", "") + "deadbeef")
@@ -113,11 +114,16 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) 
 	if err != nil {
 		return err
 	}
-	if server.Environment.ServerVersion != "7.7" || server.Environment.OSVersion != "13" ||
-		!strings.Contains(server.Environment.OSName, "Debian") || server.Environment.ServerClustered {
-		return errors.New("expected standalone Incus 7.7 on Debian 13")
+	if server.Environment.ServerVersion != "7.7" || server.Environment.ServerClustered {
+		return errors.New("expected standalone Incus 7.7")
 	}
-	fmt.Printf("Native Incus %s on Debian 13, Linux %s (%s), dir storage.\n",
+	if recovery == "" && (server.Environment.OSVersion != "13" || !strings.Contains(server.Environment.OSName, "Debian")) {
+		return errors.New("expected Debian 13 for the original acceptance fixture")
+	}
+	if recovery != "" && server.Environment.ServerName != "issue17-incus" {
+		return errors.New("recovery fixture requires the dedicated disposable issue17-incus VM")
+	}
+	fmt.Printf("Native Incus %s, Linux %s (%s), dir storage.\n",
 		server.Environment.ServerVersion, server.Environment.KernelVersion, server.Environment.KernelArchitecture)
 	pin, err := os.ReadFile("/var/lib/incus/server.crt")
 	if err != nil {
@@ -191,7 +197,7 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) 
 			result = errors.Join(result, wait(native.DeleteInstance(name)))
 		}
 	}()
-	source, err := startGitFixture(subnet.Addr().String(), pool, localFile)
+	source, err := startGitRecoveryFixture(subnet.Addr().String(), pool, localFile, recovery)
 	if err != nil {
 		return err
 	}
@@ -240,6 +246,14 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) 
 	if err := role.start("reconcile"); err != nil {
 		return err
 	}
+	if recovery == "opt-out" {
+		if err := await(ctx, 35*time.Second, func() bool {
+			return instanceFileMatches(native, workload, "/tmp/fixture-ready", "ready")
+		}); err != nil {
+			return explain(native, "one-shot application start", err)
+		}
+		return proveRecovery(ctx, native, recovery)
+	}
 	if err := await(ctx, 40*time.Second, func() bool {
 		value, _, err := native.GetInstance(workload)
 		return err == nil && value.StatusCode == api.Stopped && value.Config["boot.autostart"] == "false" && value.ExpandedDevices["ops-socket"] == nil
@@ -263,6 +277,7 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) 
 		return err
 	}
 	fmt.Println("Verified exact broker ACK, launch contract and isolated read-only socket for the staged binding.")
+
 	if err := await(ctx, 10*time.Second, func() bool {
 		return instanceFileMatches(native, workload, fixtureConfigPath, fixtureConfig)
 	}); err != nil {
@@ -327,6 +342,11 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool) (result error) 
 	for _, part := range data {
 		if bytes.Contains(part, credential) || bytes.Contains(part, []byte(fixtureValue)) || bytes.Contains(part, []byte(source.token)) {
 			return errors.New("test value or credential present in a checked non-credential artifact")
+		}
+	}
+	if recovery != "" {
+		if err := proveRecovery(ctx, native, recovery); err != nil {
+			return err
 		}
 	}
 	fmt.Printf("Checked native config, contract, role logs, journal, policy, acknowledgment and broker state for leakage. Git fixture revision %s.\n", source.revision)

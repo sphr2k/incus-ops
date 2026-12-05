@@ -25,6 +25,7 @@ var (
 	ErrUnsupported  = errors.New("native change is unsupported under the active lifecycle policy")
 	ErrImageChanged = errors.New("different root image requires an explicit lifecycle operation")
 	ErrRecovery     = errors.New("native operation needs recovery")
+	ErrStartExited  = errors.New("instance exited after confirmed start")
 	ErrOperation    = errors.New("native operation ended without a confirmed effect")
 )
 
@@ -259,11 +260,23 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	case journal.Verified:
 		return a.journal.Commit(ctx, entry.Key, pending.ID)
 	}
+	confirmed := false
 	if pending.Operation != uuid.Nil {
-		if err := a.waitOperation(ctx, pending.Operation); err != nil {
-			if errors.Is(err, ErrOperation) {
-				return pendingRecovery(pending, "native_operation_failed", err)
+		var err error
+		confirmed, err = a.waitOperation(ctx, pending.Operation)
+		if errors.Is(err, ErrOperation) {
+			if pending.PowerTarget == "Running" {
+				live, readErr := a.read(ctx, entry.Key)
+				if readErr == nil && live.instance != nil && live.instance.StatusCode == api.Stopped &&
+					live.marker == pending.Marker && live.live().Fingerprint == pending.Before {
+					if err := a.journal.ConfirmRejected(ctx, entry.Key, pending.ID, pending.Operation, pending.Before); err == nil {
+						return ErrOperation
+					}
+				}
 			}
+			return pendingRecovery(pending, "native_operation_failed", err)
+		}
+		if err != nil {
 			return pendingRecovery(pending, "native_operation_unavailable", err)
 		}
 	}
@@ -287,31 +300,44 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 		// The full projection still verifies intents written by earlier versions.
 		actual, err = powerProjection(live.instance, fields, live.instance.StatusCode)
 	}
+	// A confirmed native start can complete before the OCI process exits.
+	// Verify the same owned configuration with the operation's proven power
+	// state. An expired or missing operation cannot establish that fact.
+	exited := confirmed && pending.PowerTarget == "Running" && live.instance != nil && live.instance.StatusCode == api.Stopped
+	if exited {
+		actual, err = powerProjection(live.instance, fields, api.Running)
+	}
 	if err != nil || actual != pending.Postcondition {
 		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}
 	if err := a.journal.Verify(ctx, entry.Key, pending.ID, live.marker, actual); err != nil {
 		return err
 	}
-	return a.journal.Commit(ctx, entry.Key, pending.ID)
+	if err := a.journal.Commit(ctx, entry.Key, pending.ID); err != nil {
+		return err
+	}
+	if exited {
+		return ErrStartExited
+	}
+	return nil
 }
 
-func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) error {
+func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	op, err := a.native.WaitOperation(ctx, id)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		// Incus expires operation records. Recovery requires the exact
 		// live marker and expected postcondition in that case.
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return errors.Join(ErrRecovery, ctx.Err())
+		return false, errors.Join(ErrRecovery, ctx.Err())
 	}
 	if op.StatusCode != api.Success {
-		return ErrOperation
+		return false, ErrOperation
 	}
-	return nil
+	return true, nil
 }
 
 func appliedFields(entry journal.Entry) []ownership.Field {

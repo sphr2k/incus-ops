@@ -136,7 +136,33 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-Client prüfen; für reproduzierbare Produktion Digest-Referenz statt Tag. `type` ist Incus `container` oder `virtual-machine`, nicht `oci`; OCI ergibt sich aus der Image-Quelle und dem beobachteten Image-Typ. Nicht `protocol: oci` für Systemcontainer verwenden. Für HAOS ist `source` entweder beim manuellen Import angelegt oder per vorab importiertem nativen Image adressiert; keine hypothetische HAOS-Registry erfinden.
 
-`powerState`: `Running`, `Stopped` oder `Unmanaged` (default Unmanaged, sofern nicht explizit gesetzt). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. Native Autostart-Optionen nicht gleichzeitig widersprüchlich zur Power Policy setzen; bei `Stopped` und explizitem `boot.autostart=true` Validierungsfehler. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+`powerState`: `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. Native Autostart-Optionen nicht gleichzeitig widersprüchlich zur Power Policy setzen; bei `Stopped` und explizitem `boot.autostart=true` Validierungsfehler. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+
+Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
+`v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
+Power Policy; das Upgrade der Binärdatei startet sie nicht ungeplant.
+Eine Umstellung auf v1alpha2 ist eine explizite Manifeständerung. Für ein
+bisher unverwaltetes Objekt muss dabei `powerState: "Unmanaged"` gesetzt werden,
+wenn es unverwaltet bleiben soll.
+
+Bei v1alpha2 und `Running` startet der Reconciler nach einem Prozessende
+erneut. Der Abstand zwischen schnellen Startversuchen wächst von zwei
+Sekunden auf höchstens eine Minute. Nach zwei Minuten ohne Startversuch
+beginnt der Backoff wieder von vorn. Die Versuche und die Information über
+den bereits beobachteten Start liegen im Journal. Mit
+`restartOnCrash: false` bleibt ein einmal gestarteter und danach beendeter
+Dienst gestoppt. Ein expliziter Wechsel auf `Stopped` und anschließend
+zurück auf `Running` erlaubt wieder einen Start. Secret-gebundene
+Instanzen verwenden bei jedem Start die aktuelle Broker-Freigabe.
+
+`health.mode` ist in v1alpha2 standardmäßig `Instance`. Die Probe prüft
+den nativen Incus-Status unter einem aktuell verifizierten Sollstand.
+`TCP` prüft zusätzlich einen Listener auf `health.port` an der dem
+Workload zugeordneten privaten statischen IPv4-Adresse eines verwalteten
+Netzes. `Disabled` schaltet die Probe aus. Der Reconciler gibt
+Statuswechsel als `health`-Ereignisse mit `Up`, `Down` oder `Unknown`
+aus. Health beeinflusst weder die Power Policy noch die Secret-Freigabe.
+
 
 `rootLifecycle`: `Persistent` (default) oder `Disposable`; `updatePolicy`: `Manual` (default), `RecreateRoot` nur für ausdrücklich disposable OCI, nicht VM/Systemcontainer. Native `incus.source` ist Create-/Image-Intent, keine wiederholt auszuführende Aktion. Für Adoption existierender Instanzen darf source fehlen; keine Erstellung ohne Quelle bzw. explizite Empty-Policy. Zulässige Source-Varianten im MVP: image/local fingerprint und OCI registry; `migration`, `copy`, Snapshot-Restore/Backup-Import etc. nur außerhalb kontinuierlicher Reconciliation. VM-/Systemcontainer-OS-Updates innerhalb des Guests, Image-Manifest nicht als Update-Anweisung. Native `ephemeral: true`, `restore`, `disk_only`, `start` als User-Spec, `volatile.*`, `image.*` und `stateful`-Operationen ablehnen. `architecture`, `type`, Root-Pool/Source und nicht live-updatable Konfigurationsfelder getrennt klassifizieren; bei Unsicherheit blockieren statt neu erstellen. `incus.config`/`devices` standardmäßig explizite verwaltete Felder, nicht volle PUT-Replacement-Semantik; siehe Reconciliation.
 

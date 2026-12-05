@@ -375,6 +375,10 @@ func TestJournalRebuildApprovalIsBoundToCurrentPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := j.RecordPower(t.Context(), req.Key, rev, created.Marker, true); err != nil {
+		t.Fatal(err)
+	}
+
 	req.Action = Rebuild
 	req.Live = Live{Present: true, Marker: created.Marker, Fingerprint: Hash([]byte("previous read"))}
 	req.RebuildSubject = Hash([]byte("previous approved native state"))
@@ -389,6 +393,22 @@ func TestJournalRebuildApprovalIsBoundToCurrentPlan(t *testing.T) {
 	if intent.Marker.Resource != created.Marker.Resource || intent.Before != req.Live.Fingerprint {
 		t.Fatalf("incorrect rebuild intent %+v", intent)
 	}
+	if err := j.Submit(t.Context(), req.Key, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Verify(t.Context(), req.Key, intent.ID, intent.Marker, intent.Postcondition); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(t.Context(), req.Key, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	entry := readEntry(t, j)
+	if err := admitStart(&entry, time.Now(), false); err != nil {
+		t.Fatalf("approved rebuild did not re-arm one-shot startup: %v", err)
+	}
+
 }
 
 func TestJournalReplansAfterProvenRejection(t *testing.T) {
