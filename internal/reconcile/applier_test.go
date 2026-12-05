@@ -46,6 +46,8 @@ type fixture struct {
 	rejectUpdate    bool
 	loseResponse    bool
 	inherited       bool
+	projectImages   bool
+	createdFrom     api.InstanceSource
 	projectReads    int
 	failProjectRead int
 	beforeMutation  func(*http.Request)
@@ -60,12 +62,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.Method != http.MethodGet && f.beforeMutation != nil {
+	if r.Method != http.MethodGet && r.URL.Path != "/1.0/images" && f.beforeMutation != nil {
 		f.beforeMutation(r)
 	}
 	switch r.URL.Path {
 	case "/1.0":
-		reply(w, http.StatusOK, map[string]any{"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"}})
+		reply(w, http.StatusOK, map[string]any{
+			"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"},
+			"environment": map[string]any{"architectures": []string{"x86_64"}},
+		})
 	case "/1.0/projects/" + project:
 		f.projectReads++
 		if f.projectReads == f.failProjectRead {
@@ -73,7 +78,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, http.StatusOK, map[string]any{"name": project, "config": map[string]string{
-			"features.storage.volumes": fmt.Sprint(!f.inherited),
+			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": fmt.Sprint(f.projectImages),
 		}})
 	case "/1.0/instances":
 		payload := decode[api.InstancesPost](f.t, r)
@@ -90,8 +95,13 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusConflict)
 			return
 		}
+		f.createdFrom = payload.Source
 		f.workload = &api.Instance{InstancePut: payload.InstancePut, Name: name, Project: project,
 			Type: string(payload.Type), StatusCode: api.Stopped}
+		if f.projectImages && payload.Source.Fingerprint != "" {
+			f.workload.Config["image.type"] = "oci"
+			f.workload.ExpandedConfig = f.workload.Config
+		}
 		f.etag++
 		f.changeCount++
 		f.accept(w)

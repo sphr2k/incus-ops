@@ -277,30 +277,19 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		op, err := a.native.Operation(ctx, id)
-		if api.StatusErrorCheck(err, http.StatusNotFound) {
-			// Incus expires operation records. Recovery requires the exact
-			// live marker and expected postcondition in that case.
-			return nil
-		}
-		if err != nil || op == nil || op.ID != id.String() {
-			return ErrRecovery
-		}
-		if op.StatusCode == api.Success {
-			return nil
-		}
-		if op.StatusCode.IsFinal() {
-			return ErrOperation
-		}
-		select {
-		case <-ctx.Done():
-			return errors.Join(ErrRecovery, ctx.Err())
-		case <-ticker.C:
-		}
+	op, err := a.native.WaitOperation(ctx, id)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		// Incus expires operation records. Recovery requires the exact
+		// live marker and expected postcondition in that case.
+		return nil
 	}
+	if err != nil {
+		return errors.Join(ErrRecovery, ctx.Err())
+	}
+	if op.StatusCode != api.Success {
+		return ErrOperation
+	}
+	return nil
 }
 
 func appliedFields(entry journal.Entry) []ownership.Field {

@@ -35,10 +35,11 @@ type Config struct {
 // Client provides concurrent, cancellable reads in one project. Close it once
 // the caller no longer needs it and cancel subscriptions through their contexts.
 type Client struct {
-	server    *incus.ProtocolIncus
-	dial      func(context.Context) (*incus.ProtocolIncus, error)
-	project   string
-	clustered bool
+	server        *incus.ProtocolIncus
+	dial          func(context.Context) (*incus.ProtocolIncus, error)
+	project       string
+	clustered     bool
+	architectures []string
 }
 
 // Connect verifies the pinned server and checks that Incus trusts the client.
@@ -81,7 +82,10 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		server.Disconnect()
 		return nil, errors.New("client identity was not authenticated by Incus")
 	}
-	return &Client{server: server, dial: dial, project: config.Project, clustered: info.Environment.ServerClustered}, nil
+	return &Client{
+		server: server, dial: dial, project: config.Project,
+		clustered: info.Environment.ServerClustered, architectures: info.Environment.Architectures,
+	}, nil
 }
 
 type pinnedTransport struct{ base *http.Transport }

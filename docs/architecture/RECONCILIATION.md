@@ -150,6 +150,8 @@ Der Journal-Eintrag einer Instanz bindet die gewählte Image-Quelle an die Owner
 
 ## 6. Image- und Power-Lifecycle
 
+In einem Projekt mit eigenem Image-Speicher importiert Incus den gepinnten OCI-Digest vor dem Create-Intent. Der Reconciler prüft den nativen Fingerprint und erstellt die Instanz daraus. Bereits vorhandene Image-Einträge verwendet er unter ihrem exakten Fingerprint, ohne deren Freigabe- oder Update-Einstellungen zu ändern. Ein fehlgeschlagener Import liefert `image_import_unavailable` und lässt eine korrigierte Git-Revision erneut planen. Für Projekte mit geerbten Images bleibt der native Pull beim Erstellen erhalten. Dort prüft Incus die Berechtigung am effektiven Image-Projekt anders als beim separaten Import.
+
 Git enthält gewünschte immutable OCI image digest; Renovate oder CI aktualisiert Referenz. Tag-only im Dev zulässig, im MVP keine periodische Tag-Überwachung: Image-Version folgt Git, nicht Registry Drift; native Incus Image Cache/Auto-Update nicht als Workload-Rollout interpretieren. Resolve platform digest und nativen image fingerprint, persist mapping; Registry auth ausschließlich Reconciler-/Incus-seitig, kein Secret in API Source-URL oder Manifest. Private Registry-Pull als separater PoC; initial public images. Bei Image-Wechsel gilt:
 
 1. `Manual` oder persistent root: report `ImageUpdatePending`, keine Rootdisk-Änderung. HAOS Guest-Updates nicht gegen ursprüngliches Image zurückrollen.

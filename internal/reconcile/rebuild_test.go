@@ -11,6 +11,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 )
 
@@ -33,7 +34,7 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	oldImage := strings.Repeat("d", 64)
 	newImage := strings.Repeat("e", 64)
 	var rebuilds int
-	var snapshots bool
+	var snapshots, autoUpdate bool
 	daemon.change(func(f *fixture) {
 		f.workload.Architecture = "x86_64"
 		f.workload.Config["image.type"] = "oci"
@@ -52,7 +53,7 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 			switch r.URL.Path {
 			case "/1.0/images/" + newImage:
 				reply(w, http.StatusOK, api.Image{Fingerprint: newImage, Architecture: "x86_64", Type: "container",
-					ImagePut: api.ImagePut{Properties: map[string]string{"type": "oci"}}})
+					ImagePut: api.ImagePut{AutoUpdate: autoUpdate, Properties: map[string]string{"type": "oci"}}})
 			case "/1.0/images/" + oldImage + "/export":
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/old"],"cwd":"/","user":{"uid":0,"gid":0}}}`)
 			case "/1.0/images/" + newImage + "/export":
@@ -102,6 +103,11 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	if err := journalStore.RecordStagedImage(ctx, next, imageKey, journal.Digest(newImage)); err != nil {
 		t.Fatal(err)
 	}
+	daemon.change(func(_ *fixture) { autoUpdate = true })
+	if err := a.Instance(ctx, desired, next); !errors.Is(err, incusapi.ErrOCIImage) {
+		t.Fatalf("auto-updating image must not authorize a root replacement: %v", err)
+	}
+	daemon.change(func(_ *fixture) { autoUpdate = false })
 	getApproval := func() journal.Digest {
 		t.Helper()
 		var needed *RebuildApprovalRequired
