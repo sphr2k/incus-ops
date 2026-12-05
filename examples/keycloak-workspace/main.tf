@@ -23,6 +23,11 @@ resource "keycloak_realm" "workspace" {
   registration_allowed     = false
   reset_password_allowed   = false
   login_with_email_allowed = false
+
+  lifecycle {
+    # Hosted deployments can assign their own login theme.
+    ignore_changes = [login_theme]
+  }
 }
 
 resource "keycloak_authentication_flow" "browser" {
