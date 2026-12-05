@@ -71,32 +71,38 @@ func (h *healthController) sample(ctx context.Context, rt controller.Runtime) er
 	if err != nil || active.graph == nil {
 		return err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	live := make(map[string]api.Instance)
-	if active.Fresh {
-		instances, err := h.client.ListInstances(probeCtx)
+	targets := make(map[resource.ID]node)
+	for id, n := range active.graph.nodes {
+		if n.instance != nil && n.instance.Spec.Health != nil && n.instance.Spec.Health.Mode != "Disabled" {
+			targets[id] = n
+		}
+	}
+	var live map[string]api.Instance
+	if active.Fresh && len(targets) > 0 {
+		inventoryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		instances, err := h.client.ListInstances(inventoryCtx)
+		cancel()
 		if err == nil {
+			live = make(map[string]api.Instance, len(instances))
 			for _, instance := range instances {
 				live[instance.Name] = instance
 			}
-		} else {
-			live = nil
 		}
-	} else {
-		live = nil
 	}
-	for id, n := range active.graph.nodes {
-		if n.instance == nil || n.instance.Spec.Health == nil || n.instance.Spec.Health.Mode == "Disabled" {
-			continue
+	// Publish observations first. Network probes have independent dial
+	// deadlines and cannot exhaust the inventory deadline or delay this pass.
+	for id, n := range targets {
+		if n.instance.Spec.Health.Mode != "TCP" {
+			if err := publishHealth(ctx, rt, id, h.check(ctx, n, live)); err != nil {
+				return err
+			}
 		}
-		health := h.check(probeCtx, n, live)
-		value := typed.NewResource[healthSpec, healthExtension](metadata(healthType, id), healthSpec{})
-		if err := rt.Modify(ctx, value, func(value resource.Resource) error {
-			*value.(*healthResource).TypedSpec() = health
-			return nil
-		}); err != nil {
-			return err
+	}
+	for id, n := range targets {
+		if n.instance.Spec.Health.Mode == "TCP" {
+			if err := publishHealth(ctx, rt, id, h.check(ctx, n, live)); err != nil {
+				return err
+			}
 		}
 	}
 	existing, err := rt.List(ctx, metadata(healthType, ""))
@@ -104,14 +110,21 @@ func (h *healthController) sample(ctx context.Context, rt controller.Runtime) er
 		return err
 	}
 	for _, item := range existing.Items {
-		n := active.graph.nodes[item.Metadata().ID()]
-		if n.instance == nil || n.instance.Spec.Health == nil || n.instance.Spec.Health.Mode == "Disabled" {
+		if _, keep := targets[item.Metadata().ID()]; !keep {
 			if err := rt.Destroy(ctx, item.Metadata()); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func publishHealth(ctx context.Context, rt controller.Runtime, id resource.ID, health healthSpec) error {
+	value := typed.NewResource[healthSpec, healthExtension](metadata(healthType, id), healthSpec{})
+	return rt.Modify(ctx, value, func(value resource.Resource) error {
+		*value.(*healthResource).TypedSpec() = health
+		return nil
+	})
 }
 
 func (h *healthController) check(ctx context.Context, n node, live map[string]api.Instance) healthSpec {

@@ -257,7 +257,10 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 		if err != nil {
 			return err
 		}
-		if pending.PowerTarget != "" {
+		if pending.Action == Rebuild {
+			// A verified replacement may be started even if the old root opted out of crash recovery.
+			recordPower(entry, false)
+		} else if pending.PowerTarget != "" {
 			recordPower(entry, pending.PowerTarget == "Running")
 		}
 		entry.Applied = &Applied{
