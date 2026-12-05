@@ -3,6 +3,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
@@ -434,4 +437,207 @@ func TestControlRetryAfterLostAcceptanceReceipt(t *testing.T) {
 	if err != nil || ack.Confirm(revision, record.ID, now, time.Minute) != nil {
 		t.Fatalf("binding was not ready after receipt retry: %v", err)
 	}
+}
+
+func TestControlFencesConflictingPolicyAndKeepsHighWater(t *testing.T) {
+	cfg := rpcControlFixture(t)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	s := openBroker(t, cfg, provider)
+	defer s.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stop, err := s.startControl(ctx, cfg, brokercontrol.NewStatusHub(s.session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	record := testRecord(bindingA, "alpha")
+	valid, accepted := rpcBundle(t, cfg, 2, record)
+	foreign := cfg
+	foreign.Epoch = uuid.New()
+	wrongEpoch, wrongEpochRevision := rpcBundle(t, foreign, 3, record)
+	equivocated, equivocatedRevision := rpcBundle(t, cfg, 2)
+	older, olderRevision := rpcBundle(t, cfg, 1, record)
+	for _, test := range []struct {
+		name     string
+		data     []byte
+		revision policy.Revision
+	}{
+		{"older generation", older, olderRevision},
+		{"foreign epoch", wrongEpoch, wrongEpochRevision},
+		{"same generation different digest", equivocated, equivocatedRevision},
+		{"wire digest differs from policy", equivocated, accepted},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := client.ApplyPolicy(ctx, valid, accepted); err != nil {
+				t.Fatal(err)
+			}
+			before, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.ApplyPolicy(ctx, test.data, test.revision); err == nil {
+				t.Fatal("conflicting policy accepted")
+			}
+			status, err := client.GetStatus(ctx)
+			if err != nil || status.Ready || status.Active != nil || status.GetAccepted().GetHash() != accepted.Hash {
+				t.Fatalf("conflicting policy did not fence the retained revision: %v", err)
+			}
+			after, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("conflicting policy changed durable high-water state: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(cfg.SocketDir, record.ID, policy.SocketFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("conflicting policy left the old workload socket active: %v", err)
+			}
+		})
+	}
+}
+
+func TestControlRestartFailsClosedWithoutValidState(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		name := "corrupt policy in high-water"
+		if missing {
+			name = "missing high-water"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := rpcControlFixture(t)
+			provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+			s := openBroker(t, cfg, provider)
+			record := testRecord(bindingA, "alpha")
+			data, rev := rpcBundle(t, cfg, 1, record)
+			rpc := &rpcControl{StatusHub: brokercontrol.NewStatusHub(s.session), s: s}
+			_, err := rpc.ApplyPolicy(t.Context(), &pb.PolicyRequest{Revision: brokercontrol.Revision(rev), CanonicalBundle: data})
+			if err != nil {
+				s.close()
+				t.Fatal(err)
+			}
+			if missing {
+				err = s.stateDir.Remove(stateFile)
+			} else {
+				state := s.current
+				// Keep the accepted revision and replace only the stored canonical bytes.
+				state.Policy, _ = rpcBundle(t, cfg, 1)
+				err = s.saveState(state)
+			}
+			s.close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.InitializeState = false
+			other, err := openService(cfg, provider)
+			if other != nil {
+				other.close()
+			}
+			if other != nil || !errors.Is(err, errHighWater) {
+				t.Fatalf("invalid state did not prevent RPC broker startup: %v", err)
+			}
+		})
+	}
+}
+
+func TestControlStalledWatchWriteDoesNotBlockPolicy(t *testing.T) {
+	cfg := rpcControlFixture(t)
+	s := openBroker(t, cfg, providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil }))
+	defer s.close()
+	socket := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := brokercontrol.NewStatusHub(s.session)
+	handler := brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s})
+	blocked := make(chan struct{})
+	var stall atomic.Bool
+	stall.Store(true)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == controlpbconnect.BrokerControlWatchStatusProcedure && stall.Swap(false) {
+			handler.ServeHTTP(&stalledWatchWriter{ResponseWriter: w, ctx: r.Context(), blocked: blocked}, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	defer func() {
+		_ = server.Close()
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	client, err := brokercontrol.NewClient(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	watchCtx, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	done := make(chan error, 1)
+	go func() { done <- client.Watch(watchCtx, func(*pb.BrokerStatus) {}) }()
+	select {
+	case <-blocked:
+	case err := <-done:
+		t.Fatalf("watch exited before the server write stalled: %v", err)
+	case <-ctx.Done():
+		t.Fatal("watch never reached the stalled server write")
+	}
+
+	record := testRecord(bindingA, "alpha")
+	data, revision := rpcBundle(t, cfg, 1, record)
+	if err := client.ApplyPolicy(ctx, data, revision); err != nil {
+		t.Fatalf("stalled watch blocked policy publication: %v", err)
+	}
+	status, err := client.GetStatus(ctx)
+	if err != nil || !status.GetReady() || status.GetActive().GetHash() != revision.Hash {
+		t.Fatalf("stalled watch blocked current status: %v", err)
+	}
+	disconnect()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("watch did not stop on disconnect: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stalled watch did not stop")
+	}
+
+	nextCtx, stopNext := context.WithCancel(ctx)
+	defer stopNext()
+	var initial *pb.BrokerStatus
+	err = client.Watch(nextCtx, func(snapshot *pb.BrokerStatus) {
+		initial = snapshot
+		stopNext()
+	})
+	if !errors.Is(err, context.Canceled) || !initial.GetReady() || initial.GetActive().GetHash() != revision.Hash {
+		t.Fatalf("watch reconnect failed to deliver the current ready snapshot: %v", err)
+	}
+}
+
+type stalledWatchWriter struct {
+	http.ResponseWriter
+	ctx     context.Context
+	blocked chan struct{}
+}
+
+func (w *stalledWatchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *stalledWatchWriter) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *stalledWatchWriter) Write([]byte) (int, error) {
+	select {
+	case <-w.blocked:
+	default:
+		close(w.blocked)
+	}
+	<-w.ctx.Done()
+	return 0, w.ctx.Err()
 }
