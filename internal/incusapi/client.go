@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -159,7 +160,7 @@ func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
 }
 
 func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
-	return c.server.WithContext(ctx).GetInstances(api.InstanceTypeAny)
+	return listInventory[api.Instance](ctx, c, "/1.0/instances", true)
 }
 
 func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, string, error) {
@@ -172,17 +173,10 @@ func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, s
 }
 
 func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.StorageVolume, error) {
-	volumes, err := c.server.WithContext(ctx).GetStoragePoolVolumes(pool)
-	if err != nil {
-		return nil, err
+	if !c.server.HasExtension("storage") {
+		return nil, errors.New("server is missing the Incus storage API extension")
 	}
-	custom := make([]api.StorageVolume, 0, len(volumes))
-	for _, volume := range volumes {
-		if volume.Type == "custom" {
-			custom = append(custom, volume)
-		}
-	}
-	return custom, nil
+	return listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
 }
 
 func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.StorageVolume, string, error) {
@@ -190,7 +184,7 @@ func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.S
 }
 
 func (c *Client) ListProfiles(ctx context.Context) ([]api.Profile, error) {
-	return c.server.WithContext(ctx).GetProfiles()
+	return listInventory[api.Profile](ctx, c, "/1.0/profiles", true)
 }
 
 func (c *Client) GetProfile(ctx context.Context, name string) (*api.Profile, string, error) {
@@ -202,7 +196,49 @@ func (c *Client) ListNetworks(ctx context.Context) ([]api.Network, error) {
 }
 
 func (c *Client) ListNetworkNames(ctx context.Context) ([]string, error) {
-	return c.server.WithContext(ctx).GetNetworkNames()
+	if !c.server.HasExtension("network") {
+		return nil, errors.New("server is missing the Incus network API extension")
+	}
+	const path = "/1.0/networks"
+	links, err := listInventory[string](ctx, c, path, false)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(links))
+	for _, link := range links {
+		address, err := url.Parse(link)
+		if err != nil || address.IsAbs() || address.Host != "" || address.Fragment != "" {
+			return nil, errors.New("invalid Incus network inventory link")
+		}
+		name, found := strings.CutPrefix(address.Path, path+"/")
+		if !found || name == "" || strings.Contains(name, "/") {
+			return nil, errors.New("invalid Incus network inventory link")
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func listInventory[T any](ctx context.Context, c *Client, path string, recursive bool) ([]T, error) {
+	query := url.Values{"project": {c.project}}
+	if recursive {
+		query.Set("recursion", "1")
+	}
+	response, _, err := c.server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
+	if err != nil {
+		return nil, err
+	}
+
+	// The SDK's typed lists can normalize null metadata to an empty slice.
+	// Only an actual empty array is evidence of an empty native inventory.
+	var items []T
+	if err := json.Unmarshal(response.Metadata, &items); err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return nil, errors.New("null Incus inventory metadata")
+	}
+	return items, nil
 }
 
 func (c *Client) GetNetwork(ctx context.Context, name string) (*api.Network, string, error) {

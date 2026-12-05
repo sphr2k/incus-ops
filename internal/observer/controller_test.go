@@ -63,7 +63,15 @@ type fixture struct {
 	streamCount atomic.Int64
 	firstList   chan struct{}
 	releaseList chan struct{}
+	listFault   atomic.Int32
+	faultKind   resource.Type
 }
+
+const (
+	nullInventory = iota + 1
+	nullInventoryEntry
+	emptyInventory
+)
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet || r.URL.Query().Get("project") != projectName || r.Header.Get("X-Incus-authenticated") != "true" {
@@ -75,16 +83,25 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/1.0":
 		nativeReply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"instances", "projects", "storage", "network"}}, http.StatusOK)
 	case "/1.0/projects/" + projectName:
+		config := api.ConfigMap{"features.profiles": "true", "features.storage.volumes": "true"}
+		if f.faultKind == NetworkType {
+			config["features.networks"] = "true"
+		}
 		nativeReply(w, api.Project{
-			Name: projectName,
-			ProjectPut: api.ProjectPut{Config: api.ConfigMap{
-				"features.profiles": "true", "features.storage.volumes": "true",
-			}},
+			Name:       projectName,
+			ProjectPut: api.ProjectPut{Config: config},
 		}, http.StatusOK)
 	case "/1.0/profiles":
-		nativeReply(w, []api.Profile{{Name: "default"}}, http.StatusOK)
-	case "/1.0/storage-pools/test-pool/volumes":
-		nativeReply(w, []api.StorageVolume{{Name: "scratch", Type: "custom"}}, http.StatusOK)
+		f.replyInventory(w, ProfileType, []api.Profile{{Name: "default"}})
+	case "/1.0/storage-pools/test-pool/volumes/custom":
+		f.replyInventory(w, VolumeType, []api.StorageVolume{{Name: "scratch", Type: "custom"}})
+	case "/1.0/networks":
+		if r.URL.Query().Get("recursion") != "" {
+			f.t.Errorf("expected network links before reading individual networks: %s", r.URL)
+		}
+		f.replyInventory(w, NetworkType, []string{"/1.0/networks/isolated"})
+	case "/1.0/networks/isolated":
+		nativeReply(w, api.Network{Name: "isolated", Type: "bridge", Managed: true}, http.StatusOK)
 	case "/1.0/events":
 		upgrader := websocket.Upgrader{}
 		socket, err := upgrader.Upgrade(w, r, nil)
@@ -119,7 +136,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		nativeReply(w, instances, status)
+		if status == http.StatusOK {
+			f.replyInventory(w, InstanceType, instances)
+		} else {
+			nativeReply(w, nil, status)
+		}
 	default:
 		if name, ok := strings.CutPrefix(r.URL.Path, "/1.0/instances/"); ok {
 			f.gets.Add(1)
@@ -136,6 +157,20 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("unexpected route %s", r.URL)
 		nativeReply(w, nil, http.StatusBadRequest)
 	}
+}
+
+func (f *fixture) replyInventory(w http.ResponseWriter, kind resource.Type, entries any) {
+	if kind == f.faultKind {
+		switch f.listFault.Load() {
+		case nullInventory:
+			entries = nil
+		case nullInventoryEntry:
+			entries = json.RawMessage(`[null]`)
+		case emptyInventory:
+			entries = json.RawMessage(`[]`)
+		}
+	}
+	nativeReply(w, entries, http.StatusOK)
 }
 
 func nativeReply(w http.ResponseWriter, metadata any, status int) {
@@ -403,6 +438,51 @@ func TestObserverRejectsPartialInventoryAfterAmbiguousEvent(t *testing.T) {
 	await(t, func() bool {
 		return coverageOf(t, st, instanceScope).Complete && powerOf(t, st, service) == 0
 	})
+}
+
+func TestObserverRejectsNullInventory(t *testing.T) {
+	for _, key := range []Key{
+		service,
+		{Scope{projectName, ProfileType, ""}, "default"},
+		{Scope{projectName, VolumeType, "test-pool"}, "scratch"},
+		{Scope{projectName, NetworkType, ""}, "isolated"},
+	} {
+		t.Run(key.Kind, func(t *testing.T) {
+			f := newFixture(t)
+			f.faultKind = key.Kind
+			st, _ := startObserver(t, f, Options{Pools: []string{"test-pool"}})
+			stream := next(t, f.streams)
+			await(t, func() bool { return coverageOf(t, st, key.Scope).Complete })
+			before := coverageOf(t, st, key.Scope)
+			if _, err := st.Get(t.Context(), key.Pointer()); err != nil {
+				t.Fatal(err)
+			}
+
+			f.listFault.Store(nullInventory)
+			send(t, stream, api.EventLifecycleInstanceRenamed, "service", nil)
+			for _, fault := range []int32{nullInventory, nullInventoryEntry} {
+				f.listFault.Store(fault)
+				await(t, func() bool {
+					coverage := coverageOf(t, st, key.Scope)
+					return coverage.Failures > before.Failures || coverage.Resyncs > before.Resyncs
+				})
+				coverage := coverageOf(t, st, key.Scope)
+				if coverage.Complete || !coverage.LastSuccess.Equal(before.LastSuccess) {
+					t.Fatal("null metadata or entry was treated as a complete inventory")
+				}
+				if _, err := st.Get(t.Context(), key.Pointer()); err != nil {
+					t.Fatalf("null metadata or entry removed the previous observation: %v", err)
+				}
+				before = coverage
+			}
+
+			f.listFault.Store(emptyInventory)
+			await(t, func() bool { return coverageOf(t, st, key.Scope).Complete })
+			if _, err := st.Get(t.Context(), key.Pointer()); !state.IsNotFoundError(err) {
+				t.Fatalf("authorized empty list retained the previous observation: %v", err)
+			}
+		})
+	}
 }
 
 func TestFileReadDoesNotInvalidateInventory(t *testing.T) {

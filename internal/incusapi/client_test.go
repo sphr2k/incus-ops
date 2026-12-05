@@ -101,7 +101,7 @@ func connectTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 
 func TestProjectReads(t *testing.T) {
 	resources := map[string]string{
-		"/1.0/instances": "service", "/1.0/storage-pools/test-pool/volumes": "scratch",
+		"/1.0/instances": "service", "/1.0/storage-pools/test-pool/volumes/custom": "scratch",
 		"/1.0/profiles": "test-profile", "/1.0/networks": "test-network",
 	}
 	client := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -115,18 +115,10 @@ func TestProjectReads(t *testing.T) {
 				if r.URL.Query().Get("recursion") != "1" {
 					t.Errorf("inventory request not recursive: %s", r.URL)
 				}
-				list := []map[string]string{resource}
-				if name == "scratch" {
-					list = append(list, map[string]string{"name": "root", "type": "container"})
-				}
-				reply(w, list)
+				reply(w, []map[string]string{resource})
 				return
 			}
-			target := path + "/" + name
-			if name == "scratch" {
-				target = path + "/custom/" + name
-			}
-			if r.URL.Path == target {
+			if r.URL.Path == path+"/"+name {
 				reply(w, resource)
 				return
 			}
