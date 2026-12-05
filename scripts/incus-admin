@@ -26,8 +26,14 @@ trap 'exit 129' HUP
 fetch() {
     doppler secrets get "$1" --plain --raw
 }
-if ! fetch INCUS_ADMIN_CRT > "$stage/client.crt" 2>/dev/null ||
-   ! fetch INCUS_ADMIN_KEY > "$stage/client.key" 2>/dev/null; then
+if fetch INCUS_ADMIN_CREDENTIALS > "$stage/credentials.json" 2>/dev/null; then
+    if ! jq -er '.clientCertificate | select(type == "string" and length > 0)' "$stage/credentials.json" > "$stage/client.crt" 2>/dev/null ||
+       ! jq -er '.clientKey | select(type == "string" and length > 0)' "$stage/credentials.json" > "$stage/client.key" 2>/dev/null; then
+        printf '%s\n' 'Invalid INCUS_ADMIN_CREDENTIALS bundle.' >&2
+        exit 1
+    fi
+elif ! fetch INCUS_ADMIN_CRT > "$stage/client.crt" 2>/dev/null ||
+     ! fetch INCUS_ADMIN_KEY > "$stage/client.key" 2>/dev/null; then
     printf '%s\n' 'Unable to retrieve Incus admin credentials from Doppler. Check login and project/config.' >&2
     exit 1
 fi
