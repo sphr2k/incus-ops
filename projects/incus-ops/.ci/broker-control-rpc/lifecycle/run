@@ -103,7 +103,7 @@ status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
   incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
 }
-old_status=$(status)
+read -r old_session old_generation old_hash <<<"$(status)"
 old_image=$(incus_project config get "$reconciler" volatile.base_image)
 test "$old_image" = "$(incus_project config get "$broker" volatile.base_image)"
 for role in "$reconciler" "$broker"; do
@@ -127,9 +127,11 @@ for try in $(seq 1 150); do
   fi
   sleep 2
 done
-jq -e --arg revision "$upgrade" --arg image "$old_image" '
+jq -e --arg revision "$upgrade" --arg image "$old_image" --arg session "$old_session" \
+  --argjson generation "$old_generation" --arg hash "$old_hash" '
   .Commit == $revision and .Phase == "complete" and .FromImage == $image and
-  .ToImage != $image and .ControlSession != null and .ControlRevision.Generation > 0
+  .ToImage != $image and .ControlSession == $session and
+  .ControlRevision.generation == $generation and .ControlRevision.hash == $hash
 ' <<<"$plan" >/dev/null
 new_image=$(jq -er .ToImage <<<"$plan")
 for role in "$reconciler" "$broker"; do
@@ -139,7 +141,10 @@ done
 incus_project file pull "$reconciler/ops-journal/fixture-marker" - | cmp "$fixture/marker"
 incus_project file pull "$broker/ops-state/private/fixture-marker" - | cmp "$fixture/broker-marker"
 test "$(incus_project file pull "$reconciler/ops-handoff/management-online" -)" = "$upgrade"
-new_status=$(status)
-test "${old_status%% *}" = "$(jq -er .ControlSession <<<"$plan")"
-test "${old_status%% *}" != "${new_status%% *}"
+read -r new_session new_generation new_hash <<<"$(status)"
+test "$old_session" != "$new_session"
+test "$new_generation" -ge "$old_generation"
+if [[ "$new_generation" == "$old_generation" ]]; then
+  test "$new_hash" = "$old_hash"
+fi
 echo "Verified native bootstrap handoff, Git-driven Rootfs rebuild of both management roles, preserved volumes and a new broker session."
