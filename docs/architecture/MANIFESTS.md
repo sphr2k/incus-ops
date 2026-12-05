@@ -91,6 +91,7 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
   },
   spec: {
     powerState: "Running",
+    publicDNS: {hostname: "app.example.net"},
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
@@ -419,3 +420,13 @@ Der Befehl prüft die angegebenen Dateien als gemeinsamen Satz ohne Serververbin
 Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `boot.autostart`, `security.protection.delete`, `oci.entrypoint` und `oci.cwd` bei Instanzen sowie `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
 
 `incus-ops render` zeigt kanonische desired Manifeste; `plan` zeigt create/update/no-op/block/prune mit redacted Diff, niemals secret-bearing Felder oder komplette native GETs ausgeben. Später `import` native Instance/Volume in Manifest (nur lesend; Credentials/volatile/image/restore entfernen; explizite Adoption separat). Optionaler Compose-Importer als Übersetzer, keine Runtime-Abhängigkeit und kein eigener Stack-Kind im MVP. Verzeichnisse als Gruppierung, Source-Pfad explizit. Kustomize später nur ohne ausführbare Plugins.
+
+## Öffentlicher DNS-Hostname einer Instance
+
+`Instance.spec.publicDNS.hostname` aktiviert DNS für genau einen vollqualifizierten Hostnamen. Der Hostname verwendet Kleinbuchstaben, liegt unter der beim DNS-Lauf konfigurierten Zone und kommt im Snapshot genau einmal vor. Reconciler und Broker dürfen keinen öffentlichen Hostnamen deklarieren.
+
+Der separate DNS-Lauf schreibt in die konfigurierte Cloudflare-Zone und verwendet dasselbe konfigurierte Ingress-Ziel für alle aktivierten Instances. Ein IPv4-Ziel erzeugt einen A-Record, IPv6 einen AAAA-Record und ein DNS-Name einen CNAME. Alle Records sind DNS-only. Das Routing der Hostnamen und die TLS-Terminierung liegen beim Ingress.
+
+`incus-ops dns sync` validiert den Git-Snapshot und zeigt standardmäßig einen Plan. Derselbe Aufruf mit `-apply` schreibt die Änderungen. `-project` begrenzt den validierten Snapshot, `-zone` und `-zone-id` bezeichnen dieselbe Cloudflare-Zone. Der DNS-Token wird über `-dns-token-file` bereitgestellt und braucht Zone Read sowie DNS Write für diese Zone. Der DNS-Lauf ist auch im veröffentlichten statischen incus-ops-Image ausführbar. Das Image enthält nur das Go-Binary und die Basisdateien für TLS. Die offizielle `cf`-CLI benötigt dort zusätzlich die Node.js-Laufzeit und ihr npm-Paket. Für den DNS-Lauf im Release-Image verwendet das Go-Programm deshalb die dokumentierte Cloudflare-DNS-API direkt für die Eigentumsprüfung und Updates. Für manuelle DNS-Operationen bleibt `cf` der vorgesehene CLI-Weg. Der Incus-Reconciler braucht den Cloudflare-Token nicht. [Cloudflare-DNS-API](https://developers.cloudflare.com/api/resources/dns/)
+
+Verwende einen stabilen `-owner` und genau einen Writer pro Gruppe verwalteter Hostnamen. Ein eindeutiger Kommentar bindet jeden Record an Owner, Projekt und Instance. Bei Konflikten mit fremden Records hält die Planung vor dem ersten Write an. Bei einer entfernten Deklaration bleibt der Record erhalten. Plane Löschungen und Umbenennungen explizit.

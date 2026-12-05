@@ -28,6 +28,9 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalize() error {
+	if spec.PublicDNS != nil && !ValidDNSName(spec.PublicDNS.Hostname) {
+		return errors.New("publicDNS requires a canonical fully qualified hostname")
+	}
 	if err := spec.validateNetworkAttachment(); err != nil {
 		return err
 	}
@@ -224,6 +227,9 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate() error {
+	if err := set.validatePublicDNS(); err != nil {
+		return err
+	}
 	if err := set.validateNetworks(); err != nil {
 		return err
 	}
