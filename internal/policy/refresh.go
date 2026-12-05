@@ -74,7 +74,7 @@ func ReadRefreshReport(root *os.Root) (RefreshReport, error) {
 	if err != nil {
 		return report, err
 	}
-	if DecodeStrict(raw, &report) != nil || !report.Revision.Valid() || report.Session == uuid.Nil || report.RefreshedAt.IsZero() {
+	if DecodeStrict(raw, &report) != nil || !report.Valid() || report.Session == uuid.Nil || report.RefreshedAt.IsZero() {
 		return RefreshReport{}, ErrMalformed
 	}
 	for id, result := range report.Results {
