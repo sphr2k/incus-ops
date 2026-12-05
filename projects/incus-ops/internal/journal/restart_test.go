@@ -34,3 +34,18 @@ func TestCrashRestartBackoffAndOptOut(t *testing.T) {
 		t.Fatalf("explicit stop did not rearm one-shot start: %v", err)
 	}
 }
+
+func TestCrashRestartBackoffAfterClockMovesBackwards(t *testing.T) {
+	now := time.Unix(1000, 0)
+	entry := Entry{LastStart: now.Add(time.Minute), StartAttempts: 2}
+
+	if err := admitStart(&entry, now, true); err != nil {
+		t.Fatalf("first start with corrected wall time: %v", err)
+	}
+	if err := admitStart(&entry, now.Add(3*time.Second), true); !errors.Is(err, ErrRestartBackoff) {
+		t.Fatalf("clock correction dropped the previous retry delay: %v", err)
+	}
+	if err := admitStart(&entry, now.Add(4*time.Second), true); err != nil {
+		t.Fatalf("retry remained blocked after the delay: %v", err)
+	}
+}
