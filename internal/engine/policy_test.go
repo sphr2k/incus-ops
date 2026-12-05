@@ -200,6 +200,31 @@ func TestRemovedBindingAllowsRetentionButNotOrdinaryPower(t *testing.T) {
 	}
 }
 
+func TestIncusOpsSnapshotWaitsForHandoffBeforePolicyPublication(t *testing.T) {
+	ctx := t.Context()
+	store := newPolicyJournal(t)
+	revision, err := store.ActivateSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := state.WrapCore(inmem.NewState())
+	item := typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), sourceSpec{
+		Fresh: true, Revision: revision, graph: &graph{incusOps: &manifest.IncusOps{}},
+	})
+	if err := cache.Create(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	controller := &policyController{st: cache, store: store, epoch: uuid.New()}
+	status := controller.sync(ctx)
+	if status.Source != revision || status.Reason != "management_handoff_unavailable" || status.Revision.Valid() {
+		t.Fatalf("unexpected policy status before handoff: %+v", status)
+	}
+	publication, err := store.PreparedPolicy(ctx, controller.epoch)
+	if err != nil || publication.Revision.Valid() {
+		t.Fatalf("policy publication changed before handoff: %v", err)
+	}
+}
+
 func newPolicyJournal(t *testing.T) *journal.Journal {
 	t.Helper()
 	store, err := journal.Initialize(t.Context(), filepath.Join(t.TempDir(), "journal"),

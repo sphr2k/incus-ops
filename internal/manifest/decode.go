@@ -36,7 +36,7 @@ type Set struct {
 	Files          []File
 	StoragePools   []StoragePool
 	Project        *Project
-	Management     *ManagementDeployment
+	IncusOps       *IncusOps
 	Providers      []SecretProvider
 	Images         []Image
 }
@@ -47,7 +47,7 @@ func (set Set) Count() int {
 	if set.Project != nil {
 		count++
 	}
-	if set.Management != nil {
+	if set.IncusOps != nil {
 		count++
 	}
 	return count
@@ -104,7 +104,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool,
 	if err := set.validate(); err != nil {
 		return Set{}, err
 	}
-	if err := set.validateManagement(); err != nil {
+	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
 	}
 	return set, nil
@@ -210,12 +210,12 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 			return errors.New("expected exactly one valid non-default managed Project")
 		}
 		set.Project = &Project{env.APIVersion, env.Kind, env.Metadata, spec}
-	case ManagementDeploymentKind:
-		var spec ManagementDeploymentSpec
-		if set.Management != nil || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("expected exactly one valid ManagementDeployment")
+	case IncusOpsKind:
+		var spec IncusOpsSpec
+		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("expected exactly one valid IncusOps")
 		}
-		set.Management = &ManagementDeployment{env.APIVersion, env.Kind, env.Metadata, spec}
+		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
 	case SecretProviderKind:
 		var spec SecretProviderSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {

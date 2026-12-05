@@ -192,7 +192,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		switch {
 		case q.checkProject(ctx, active) != nil:
 			err = incusapi.ErrManagedProject
-		case active.graph.management != nil:
+		case active.graph.incusOps != nil:
 			err = errManagementUnavailable
 		case n.imageImportRequired:
 			err = errImageImporterUnavailable
@@ -309,7 +309,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if err := q.checkProject(ctx, active); err != nil {
 		return err
 	}
-	if active.graph.management != nil {
+	if active.graph.incusOps != nil {
 		return errManagementUnavailable
 	}
 	if !q.covered(ctx, observation(key).Scope) {

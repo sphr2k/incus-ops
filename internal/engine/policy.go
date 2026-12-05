@@ -172,6 +172,10 @@ func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap
 func (c *policyController) sync(ctx context.Context) policyStatus {
 	active, sourceErr := readSource(ctx, c.st)
 	status := policyStatus{Source: active.Revision, Reason: "policy_waiting_for_source"}
+	if sourceErr == nil && active.graph != nil && active.graph.incusOps != nil {
+		status.Reason = statusReason(errManagementUnavailable)
+		return status
+	}
 	prepared, err := c.store.PreparedPolicy(ctx, c.epoch)
 	if err != nil {
 		status.Reason = "policy_journal_unavailable"

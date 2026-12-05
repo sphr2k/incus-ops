@@ -17,15 +17,17 @@ Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß desse
 | Ressource | Voraussetzung |
 |---|---|
 | `Project` | Genau ein verwaltetes Projekt mit nativen Features und Restrictions |
-| `ManagementDeployment` | Genau ein Deployment mit gepinntem Release, `storagePool`, `brokerProviders` und Credential-Referenzen für die beiden Rollen |
-| `StoragePool` | Der in `ManagementDeployment.spec.storagePool` referenzierte Pool ist im selben Snapshot deklariert |
+| `IncusOps` | Genau eine Ressource mit unterschiedlichen `reconcilerRef`- und `brokerRef`-Referenzen, `brokerProviders` und den Credential-Referenzen |
+| `Instance` | Je eine normale OCI-Instanz für Reconciler und Broker. Bootstrap braucht beide mit `powerState: Running`, `imageRef` und expliziter Rootdisk. |
+| `Image` | Die Image-Referenzen beider Management-Instanzen lösen im selben Projekt auf. Der gepinnte OCI-Release ist vor dem ersten Broker-Start abrufbar. Beide Rollen dürfen dasselbe Image verwenden. |
+| `StoragePool` und `StorageVolume` | Die Pools für die Rootdisks und weitere direkt oder über Volumes referenzierte Storage-Ressourcen stehen im selben Snapshot. |
 | `SecretProvider` und `Secret` | Alle Referenzen aus `spec.brokerProviders` und `spec.credentials` lösen im selben Projekt auf. Ein Doppler-Provider zieht den referenzierten Token und dessen `localFile`-Provider als weitere Abhängigkeiten nach. |
 
 Bootstrap bestimmt die Installationsmenge über diese Referenzen. Weitere Pools, Volumes, Images und Workloads dürfen im selben Snapshot stehen und werden nach der Übergabe vom Reconciler angewandt. Die Verzeichnisstruktur dient der Organisation der Dateien.
 
 #### Lokale Credential-Quellen
 
-Der erste private Git-Abruf, die eigene Incus-Identität des Reconcilers und die Runtime-Tokens der benannten Broker-Provider haben lokale, explizite Credential-Quellen. Ein Doppler-Selektor enthält Projekt, Config und Key. Diese Selektoren stehen in der lokalen Bootstrap-Konfiguration und sind unabhängig von der Ziel-Config, die ein `SecretProvider` im GitOps-Repo für den späteren Broker-Abruf deklariert. Für authentifiziertes Git gehört auch die dauerhafte Git-Token-Referenz in die `ManagementDeployment`-Ressource. Das gepinnte Incus-Serverzertifikat ist ein eigener lokaler Vertrauensanker.
+Der erste private Git-Abruf, die eigene Incus-Identität des Reconcilers und die Runtime-Tokens der benannten Broker-Provider haben lokale, explizite Credential-Quellen. Ein Doppler-Selektor enthält Projekt, Config und Key. Diese Selektoren stehen in der lokalen Bootstrap-Konfiguration. Der `SecretProvider` im GitOps-Repo deklariert die Ziel-Config für den späteren Broker-Abruf. Bei authentifiziertem Git steht die dauerhafte Git-Token-Referenz in `IncusOps.spec.credentials`. Das gepinnte Incus-Serverzertifikat ist ein eigener lokaler Vertrauensanker.
 
 Bootstrap verwendet die lokale, mit `doppler login` authentifizierte CLI für die ausdrücklich ausgewählten Schlüssel. Den Git-Zugang braucht es vor dem ersten Abruf. Danach überträgt es die Werte ohne Ausgabe in die vorgesehenen geschützten `localFile`-Einträge und prüft die Zugänge der Rollen. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe. Die menschliche CLI-Session bleibt lokal.
 

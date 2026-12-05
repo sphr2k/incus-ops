@@ -30,12 +30,12 @@ type eventKey struct {
 }
 
 type graph struct {
-	nodes      map[resource.ID]node
-	routes     map[eventKey][]resource.ID
-	launch     reconcile.LaunchConfig
-	pools      map[string]manifest.StoragePool
-	project    *manifest.Project
-	management *manifest.ManagementDeployment
+	nodes    map[resource.ID]node
+	routes   map[eventKey][]resource.ID
+	launch   reconcile.LaunchConfig
+	pools    map[string]manifest.StoragePool
+	project  *manifest.Project
+	incusOps *manifest.IncusOps
 }
 
 func nativeID(key manifest.Identity) resource.ID {
@@ -52,7 +52,7 @@ func observation(key manifest.Identity) observer.Key {
 
 func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
-		pools: make(map[string]manifest.StoragePool), project: set.Project, management: set.Management}
+		pools: make(map[string]manifest.StoragePool), project: set.Project, incusOps: set.IncusOps}
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}

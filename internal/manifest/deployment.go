@@ -12,7 +12,7 @@ import (
 )
 
 type Project = Object[ProjectSpec]
-type ManagementDeployment = Object[ManagementDeploymentSpec]
+type IncusOps = Object[IncusOpsSpec]
 type SecretProvider = Object[SecretProviderSpec]
 
 type NamedReference struct {
@@ -28,9 +28,9 @@ type ProjectFields struct {
 	Config      api.ConfigMap `json:"config"`
 }
 
-type ManagementDeploymentSpec struct {
-	Release         OCIImageSource        `json:"release"`
-	StoragePool     string                `json:"storagePool"`
+type IncusOpsSpec struct {
+	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
+	BrokerRef       NamedReference        `json:"brokerRef"`
 	BrokerProviders []string              `json:"brokerProviders"`
 	Credentials     ManagementCredentials `json:"credentials"`
 }
@@ -114,11 +114,13 @@ func (spec *ProjectSpec) normalize() error {
 	return nil
 }
 
-func (spec *ManagementDeploymentSpec) normalize() error {
-	if spec.Release.PullSecretRef != nil || spec.Release.normalize() != nil ||
-		!validName(spec.StoragePool) || !spec.Credentials.IncusClientCertificate.valid() ||
-		!spec.Credentials.IncusClientKey.valid() || (spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {
-		return errors.New("management requires a pinned public release, storage pool and Incus client credential references")
+func (spec *IncusOpsSpec) normalize() error {
+	if !validName(spec.ReconcilerRef.Name) || !validName(spec.BrokerRef.Name) || spec.ReconcilerRef == spec.BrokerRef {
+		return errors.New("two distinct Instance references are required for reconciler and broker")
+	}
+	if !spec.Credentials.IncusClientCertificate.valid() || !spec.Credentials.IncusClientKey.valid() ||
+		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {
+		return errors.New("management requires valid Incus client and optional Git credential references")
 	}
 	if len(spec.BrokerProviders) == 0 || len(spec.BrokerProviders) > 64 {
 		return errors.New("management must declare its broker providers")
@@ -128,17 +130,6 @@ func (spec *ManagementDeploymentSpec) normalize() error {
 		if !validName(name) || (idx > 0 && name == spec.BrokerProviders[idx-1]) {
 			return errors.New("invalid or duplicate management broker provider")
 		}
-	}
-	return nil
-}
-
-// ValidateBootstrap adds the entry-point requirements to a decoded Git snapshot.
-func (set Set) ValidateBootstrap(authenticatedGit bool) error {
-	if set.Project == nil || set.Management == nil {
-		return errors.New("bootstrap requires one Project and one ManagementDeployment in the verified snapshot")
-	}
-	if authenticatedGit && set.Management.Spec.Credentials.GitToken == nil {
-		return errors.New("authenticated Git requires a ManagementDeployment Git credential reference")
 	}
 	return nil
 }
@@ -186,8 +177,8 @@ func (set *Set) bindProject(configured string) error {
 	metadata = appendMetadata(metadata, set.Secrets)
 	metadata = appendMetadata(metadata, set.Providers)
 	metadata = appendMetadata(metadata, set.Images)
-	if set.Management != nil {
-		metadata = append(metadata, &set.Management.Metadata)
+	if set.IncusOps != nil {
+		metadata = append(metadata, &set.IncusOps.Metadata)
 	}
 	for _, meta := range metadata {
 		meta.Project = defaultString(meta.Project, project)

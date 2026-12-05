@@ -137,8 +137,8 @@ func (set Set) ValidateImageReferences() (map[MetadataKey]ImageSpec, error) {
 				!slices.Contains(secret.Scope.Repositories, source.Repository) {
 				return nil, errors.New("OCI pull must reference a RegistryAuth Secret in scope")
 			}
-			if set.Management != nil && !slices.Contains(set.Management.Spec.BrokerProviders, secret.Provider) {
-				return nil, errors.New("RegistryAuth Secret provider must be listed by the ManagementDeployment")
+			if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, secret.Provider) {
+				return nil, errors.New("RegistryAuth Secret provider must be listed by the IncusOps")
 			}
 		}
 		images[key] = item.Spec

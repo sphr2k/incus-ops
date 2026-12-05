@@ -16,16 +16,16 @@ const Version = "incus-ops.io/v1alpha1"
 type Kind string
 
 const (
-	InstanceKind             Kind = "Instance"
-	StorageVolumeKind        Kind = "StorageVolume"
-	SecretBindingKind        Kind = "SecretBinding"
-	SecretKind               Kind = "Secret"
-	FileKind                 Kind = "File"
-	StoragePoolKind          Kind = "StoragePool"
-	ProjectKind              Kind = "Project"
-	SecretProviderKind       Kind = "SecretProvider"
-	ManagementDeploymentKind Kind = "ManagementDeployment"
-	ImageKind                Kind = "Image"
+	InstanceKind       Kind = "Instance"
+	StorageVolumeKind  Kind = "StorageVolume"
+	SecretBindingKind  Kind = "SecretBinding"
+	SecretKind         Kind = "Secret"
+	FileKind           Kind = "File"
+	StoragePoolKind    Kind = "StoragePool"
+	ProjectKind        Kind = "Project"
+	SecretProviderKind Kind = "SecretProvider"
+	IncusOpsKind       Kind = "IncusOps"
+	ImageKind          Kind = "Image"
 )
 
 type Metadata struct {

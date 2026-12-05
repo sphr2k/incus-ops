@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 )
@@ -49,11 +50,12 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if err := desired.ValidateBootstrap(config.TokenFile != ""); err != nil {
+	plan, err := desired.PlanBootstrap(config.TokenFile != "")
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, management deployment %s and required pool %s\n",
-		result.Snapshot.Revision, desired.Project.Metadata.Name, desired.Management.Metadata.Name, desired.Management.Spec.StoragePool)
+	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, reconciler %s, broker %s and required pools %s\n",
+		result.Snapshot.Revision, desired.Project.Metadata.Name, plan.Reconciler.Metadata.Name, plan.Broker.Metadata.Name, strings.Join(plan.Pools, ", "))
 	return 0
 }

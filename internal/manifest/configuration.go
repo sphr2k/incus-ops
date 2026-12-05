@@ -125,8 +125,8 @@ func (set Set) InstanceGrants() (map[Identity]SecretBinding, error) {
 
 	grants := make(map[Identity]SecretBinding)
 	var brokerProviders []string
-	if set.Management != nil {
-		brokerProviders = set.Management.Spec.BrokerProviders
+	if set.IncusOps != nil {
+		brokerProviders = set.IncusOps.Spec.BrokerProviders
 	}
 	for _, item := range set.Instances {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
@@ -176,7 +176,7 @@ func resolveInstanceGrant(item Instance, files map[MetadataKey]bool, secrets map
 			return "", errors.New("workloads cannot select a protected management credential")
 		}
 		if len(brokerProviders) != 0 && !slices.Contains(brokerProviders, secret.Provider) {
-			return "", errors.New("workload Secret provider must be listed by the ManagementDeployment")
+			return "", errors.New("workload Secret provider must be listed by the IncusOps")
 		}
 		provider := providers[MetadataKey{item.Metadata.Project, secret.Provider}]
 		if provider.Type == "" && output.Key != "" {

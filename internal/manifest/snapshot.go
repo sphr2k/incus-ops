@@ -25,8 +25,8 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
-	if set.Management != nil {
-		item := *set.Management
+	if set.IncusOps != nil {
+		item := *set.IncusOps
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}

@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -10,27 +9,6 @@ import (
 type providerKey struct {
 	provider MetadataKey
 	filename string
-}
-
-func (set Set) validateManagement() error {
-	if _, err := set.ValidateImageReferences(); err != nil {
-		return err
-	}
-	if set.Management != nil {
-		if set.Project == nil || set.Management.Metadata.Project != set.Project.Metadata.Name {
-			return errors.New("ManagementDeployment requires the single managed Project")
-		}
-		if !slices.ContainsFunc(set.StoragePools, func(pool StoragePool) bool {
-			return pool.Metadata.Name == set.Management.Spec.StoragePool
-		}) {
-			return errors.New("management storage pool must be declared in the same snapshot")
-		}
-		if set.Project.Spec.Incus.Config["features.storage.volumes"] != "true" {
-			return errors.New("management credentials require project-local storage volumes")
-		}
-	}
-	_, _, err := set.providerReferences()
-	return err
 }
 
 func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[providerKey]bool, error) {
@@ -83,9 +61,9 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 			return nil, nil, errors.New("the Doppler token must select a direct same-project localFile output")
 		}
 	}
-	if set.Management != nil {
-		project := set.Management.Metadata.Project
-		credentials := set.Management.Spec.Credentials
+	if set.IncusOps != nil {
+		project := set.IncusOps.Metadata.Project
+		credentials := set.IncusOps.Spec.Credentials
 		if !protect(project, credentials.IncusClientCertificate) || !protect(project, credentials.IncusClientKey) ||
 			(credentials.GitToken != nil && !protect(project, *credentials.GitToken)) {
 			return nil, nil, errors.New("management credentials must select direct same-project localFile outputs")
@@ -99,7 +77,7 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 			secret := secrets[MetadataKey{project, ref.Name}]
 			managementVolumes[providers[MetadataKey{project, secret.Provider}].LocalFile.Volume] = true
 		}
-		for _, alias := range set.Management.Spec.BrokerProviders {
+		for _, alias := range set.IncusOps.Spec.BrokerProviders {
 			provider, exists := providers[MetadataKey{project, alias}]
 			if !exists {
 				return nil, nil, errors.New("management broker provider must be declared in the same project")

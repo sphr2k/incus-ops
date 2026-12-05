@@ -5,25 +5,35 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
+func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, []byte) []byte) []io.Reader {
+	t.Helper()
+	files := []string{"storage.yaml", "providers.yaml", "management.yaml", "project.yaml"}
+	if includeWorkload {
+		files = append(files, "victoriametrics.yaml")
+	}
 	var inputs []io.Reader
-	for _, file := range []string{"storage.yaml", "providers.yaml", "management.yaml", "victoriametrics.yaml", "project.yaml"} {
+	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
 		if err != nil {
 			t.Fatal(err)
 		}
+		if edit != nil {
+			data = edit(file, data)
+		}
 		inputs = append(inputs, bytes.NewReader(data))
 	}
-	set, err := Decode("", inputs...)
-	if err != nil || set.Count() != 13 {
+	return inputs
+}
+
+func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
+	set, err := Decode("", monitoringManifests(t, true, nil)...)
+	if err != nil || set.Count() != 16 {
 		t.Fatalf("VictoriaMetrics example does not validate: %v", err)
-	}
-	if err := set.ValidateBootstrap(true); err != nil {
-		t.Fatal(err)
 	}
 	snapshot, err := EncodeSnapshot(set)
 	if err != nil {
@@ -37,10 +47,23 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(snapshot, again) {
 		t.Fatalf("managed storage and configuration did not round-trip: %v", err)
 	}
-	instance := restored.Instances[0]
-	devices := *instance.Spec.Incus.Devices
+	plan, err := restored.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Reconciler.Metadata.Name != "incus-ops-reconcile" || plan.Broker.Metadata.Name != "incus-ops-broker" ||
+		plan.Reconciler.Spec.ImageRef == nil || plan.Broker.Spec.ImageRef == nil ||
+		*plan.Reconciler.Spec.ImageRef != *plan.Broker.Spec.ImageRef || !slices.Equal(plan.Pools, []string{"metrics"}) {
+		t.Fatalf("incorrect management Instance references or required pools")
+	}
+	var devices map[string]map[string]string
+	for _, instance := range restored.Instances {
+		if instance.Metadata.Name == "victoriametrics" {
+			devices = *instance.Spec.Incus.Devices
+		}
+	}
 	if devices["root"]["pool"] != "metrics" || devices["data"]["source"] != "victoriametrics-data" {
-		t.Fatalf("unexpected normalized devices: %v", devices)
+		t.Fatalf("unexpected normalized Victoriametrics devices: %v", devices)
 	}
 	grants, err := restored.InstanceGrants()
 	if err != nil || len(grants) != 1 {
@@ -49,55 +72,76 @@ func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
 	id := Identity{Kind: InstanceKind, Project: "monitoring", Name: "victoriametrics"}
 	grant := grants[id].Spec
 	if len(grant.Env) != 0 || len(grant.Files) != 3 || len(grant.Outputs) != 3 ||
-		restored.Project == nil || restored.Management == nil || len(restored.Images) != 1 {
+		restored.Project == nil || restored.IncusOps == nil || len(restored.Images) != 2 {
 		t.Fatalf("expected three file-only outputs, got %+v", grant)
 	}
 }
 
 func TestBootstrapRequiresManagedRootsAndGitCredential(t *testing.T) {
-	var inputs []io.Reader
-	for _, file := range []string{"project.yaml", "storage.yaml", "providers.yaml", "management.yaml"} {
-		data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
-		if err != nil {
-			t.Fatal(err)
+	const unrelated = `---
+apiVersion: incus-ops.io/v1alpha1
+kind: StoragePool
+metadata: {name: unrelated}
+spec: {incus: {driver: dir}}
+`
+	set, err := Decode("", monitoringManifests(t, false, func(file string, data []byte) []byte {
+		switch file {
+		case "management.yaml":
+			return bytes.ReplaceAll(data, []byte("    gitToken: {name: reconcile-inputs, key: git-token}\n"), nil)
+		case "storage.yaml":
+			return append(data, unrelated...)
+		default:
+			return data
 		}
-		if file == "management.yaml" {
-			data = bytes.ReplaceAll(data, []byte("    gitToken: {name: reconcile-inputs, key: git-token}\n"), nil)
-		}
-		inputs = append(inputs, bytes.NewReader(data))
-	}
-	set, err := Decode("", inputs...)
+	})...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := set.ValidateBootstrap(false); err != nil {
-		t.Fatalf("bootstrap should not require application workloads or a credential for public Git: %v", err)
+	plan, err := set.PlanBootstrap(false)
+	if err != nil || !slices.Equal(plan.Pools, []string{"metrics"}) {
+		t.Fatalf("bootstrap should require only the management dependencies for public Git: %v", err)
 	}
-	if set.ValidateBootstrap(true) == nil {
+	if _, err := set.PlanBootstrap(true); err == nil {
 		t.Fatal("authenticated source accepted without a runtime Git credential")
 	}
-	set.Management = nil
-	if set.ValidateBootstrap(false) == nil {
-		t.Fatal("bootstrap accepted a snapshot without a ManagementDeployment")
+	for i := range set.Instances {
+		if set.Instances[i].Metadata.Name == plan.Broker.Metadata.Name {
+			set.Instances[i].Spec.PowerState = "Stopped"
+		}
+	}
+	if _, err := set.PlanBootstrap(false); err == nil {
+		t.Fatal("bootstrap accepted a stopped broker")
+	}
+	set.IncusOps = nil
+	if _, err := set.PlanBootstrap(false); err == nil {
+		t.Fatal("bootstrap accepted a snapshot without IncusOps")
 	}
 }
 
-func TestManagementRejectsMissingOrReconcilerBrokerProvider(t *testing.T) {
-	for _, invalid := range []string{"unknown-provider", "reconcile-files"} {
-		t.Run(invalid, func(t *testing.T) {
-			var inputs []io.Reader
-			for _, file := range []string{"project.yaml", "storage.yaml", "providers.yaml", "management.yaml"} {
-				data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
-				if err != nil {
-					t.Fatal(err)
-				}
+func TestIncusOpsRejectsInvalidRoleAndProviderReferences(t *testing.T) {
+	for _, test := range []struct{ name, field, invalid string }{
+		{"missing-provider", "brokerProviders: [doppler]", "brokerProviders: [unknown-provider]"},
+		{"reconciler-provider", "brokerProviders: [doppler]", "brokerProviders: [reconcile-files]"},
+		{"missing-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: missing}"},
+		{"same-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: incus-ops-reconcile}"},
+		{"foreign-role", "  name: incus-ops-broker\n", "  name: incus-ops-broker\n  project: foreign\n"},
+		{"missing-image", "imageRef: {name: incus-ops-release}", "imageRef: {name: unknown-image}"},
+		{"missing-pool", "storagePool: metrics", "storagePool: missing"},
+		{"broker-dependent-credential", "storagePool: metrics", "storagePool: metrics\n  secretEnv: {TOKEN: {name: victoriametrics-tls, key: metrics.crt}}"},
+		{"old-envelope", "kind: IncusOps", "kind: ManagementDeployment"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inputs := monitoringManifests(t, true, func(file string, data []byte) []byte {
 				if file == "management.yaml" {
-					data = bytes.ReplaceAll(data, []byte("brokerProviders: [doppler]"), []byte("brokerProviders: ["+invalid+"]"))
+					if !bytes.Contains(data, []byte(test.field)) {
+						t.Fatalf("fixture is missing field %q", test.field)
+					}
+					return bytes.Replace(data, []byte(test.field), []byte(test.invalid), 1)
 				}
-				inputs = append(inputs, bytes.NewReader(data))
-			}
+				return data
+			})
 			if _, err := Decode("", inputs...); err == nil {
-				t.Fatal("management accepted an unavailable or unauthorized broker provider")
+				t.Fatal("bootstrap accepted an invalid declaration")
 			}
 		})
 	}
