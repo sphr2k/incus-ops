@@ -16,7 +16,7 @@ variables {
   incus_url             = "https://incus.example.net"
   grafana_url           = "https://grafana.example.net"
   workspace_domain      = "example.net"
-  workspace_admin_group = "fixture-group"
+  workspace_admin_group = "fixture-admins@example.net"
 }
 
 run "workspace_contract" {
@@ -44,9 +44,13 @@ run "workspace_contract" {
   assert {
     condition = (
       output.incus_config["authorization.client.oidc"] == "scriptlet" &&
-      keycloak_generic_protocol_mapper.workspace_admin.config["workspace.group"] == "fixture-group"
+      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["groupNameSource"] == "email" &&
+      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["groupEmailFilter"] == "fixture-admins@example\\.net" &&
+      keycloak_custom_identity_provider_mapper.workspace_admin.extra_config["syncMode"] == "FORCE" &&
+      keycloak_openid_group_membership_protocol_mapper.incus.full_path &&
+      strcontains(output.incus_config["authorization.scriptlet"], "/google-workspace/fixture-admins@example.net")
     )
-    error_message = "Incus authorization must use the live Workspace group mapper and scriptlet."
+    error_message = "Incus authorization must use the exact Workspace group email, full group path and scriptlet."
   }
 
   assert {
