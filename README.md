@@ -21,25 +21,9 @@ VictoriaMetrics/Grafana, native human OIDC and private MCP portal integration ar
 
 incus-ops is licensed under [Apache-2.0](LICENSE). The release image carries [third-party license notices and source references](docs/third-party-notices.md).
 
-## Local tooling and admin client
+## Local tooling
 
-Install [mise](https://mise.jdx.dev/), then run `mise trust` and `mise install` in this checkout. The Go, native Incus and Doppler clients are version-pinned; `mise.lock` covers Linux and macOS (amd64/arm64).
-
-The admin helper uses the native client, not the incus-ops runtime binary. Authenticate to Doppler and configure the project/config locally once:
-
-```sh
-mise exec -- doppler login
-mise exec -- doppler setup --project YOUR_ADMIN_PROJECT --config YOUR_CONFIG
-mise run incus remote list
-mise run incus remote add home https://INCUS_HOST:8443
-mise run incus list home:
-```
-
-Verify the server fingerprint when adding a remote. The helper fetches only `INCUS_ADMIN_CRT` and `INCUS_ADMIN_KEY` at each invocation, verifies the certificate and matching private key using OpenSSL, and invokes the native client with unchanged arguments and exit status. It requires OpenSSL on PATH. The separate configuration directory defaults to `$XDG_CONFIG_HOME/incus-ops/admin` (or `~/.config/incus-ops/admin`); override with the absolute path in `INCUS_ADMIN_CONF`. Remote configuration and trusted server certificates persist there. The refreshed PEM files also remain there with owner-only permissions (0600, directory 0700); this is not a memory-only credential helper. Use a dedicated directory, not the standard Incus config. A failed fetch or invalid pair blocks the invocation; do not use the raw client as a fallback to cached credentials. The admin credential must never be readable by the runtime broker. Actual project names, credentials and endpoints are local settings, not repository configuration.
-
-For fully direct argument forwarding, including arguments that mise itself might interpret, use `mise exec -- ./scripts/incus-admin ...`. The unwrapped client remains available through `mise exec -- incus ...` without fetching credentials.
-
-Test the wrapper without real credentials using `mise run test:incus-admin`.
+Install [mise](https://mise.jdx.dev/), then run `mise trust` and `mise install` in this checkout. `mise.lock` covers Linux and macOS (amd64/arm64).
 
 ## Read-only observer
 

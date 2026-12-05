@@ -8,8 +8,6 @@ go = "1.27.4"
 ko = "0.19.1"
 gotestsum = "1.13.0"
 golangci-lint = "2.15.0"
-"aqua:lxc/incus" = "7.7.0"
-doppler = "3.77.1"
 
 [tasks.test]
 run = "gotestsum -- -race -count=1 ./..."
@@ -19,11 +17,3 @@ run = "golangci-lint run"
 depends = ["test", "lint"]
 [tasks.build]
 run = "go build -trimpath -o bin/incus-ops ./cmd/incus-ops"
-
-[tasks.incus]
-description = "Run native Incus CLI with Doppler-backed admin identity"
-run = "./scripts/incus-admin"
-
-[tasks."test:incus-admin"]
-description = "Test the admin client wrapper using synthetic credentials"
-run = "./scripts/test-incus-admin"
