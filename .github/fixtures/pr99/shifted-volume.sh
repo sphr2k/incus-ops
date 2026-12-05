@@ -34,7 +34,7 @@ incus exec broker -- chown 65532:65532 /ops-control
 incus exec broker -- chmod 0750 /ops-control
 incus file push "$RUNNER_TEMP/apply-policy" reconciler/usr/local/bin/apply-policy --mode=0755
 epoch=52679d4c-686d-4c36-abb8-4276c45f9c5e
-incus exec broker --uid 65532 --gid 65532 -- sh -c 'incus-ops broker run -control-dir /ops-control -state-dir /ops-state -socket-dir /ops-socket -credentials-dir /ops-credentials -initialize-state -epoch "$1" </dev/null >/tmp/broker.log 2>&1 & echo $! >/tmp/broker.pid' sh "$epoch"
+incus exec broker --user 65532 --group 65532 -- sh -c 'incus-ops broker run -control-dir /ops-control -state-dir /ops-state -socket-dir /ops-socket -credentials-dir /ops-credentials -initialize-state -epoch "$1" </dev/null >/tmp/broker.log 2>&1 & echo $! >/tmp/broker.pid' sh "$epoch"
 for try in $(seq 1 30); do
   if incus exec broker -- test -S /ops-control/control.sock; then
     break
@@ -42,13 +42,13 @@ for try in $(seq 1 30); do
   sleep 1
 done
 incus exec broker -- test -S /ops-control/control.sock || { incus exec broker -- cat /tmp/broker.log; exit 1; }
-incus exec reconciler --uid 65532 --gid 65532 -- apply-policy /ops-control/control.sock "$epoch"
-incus exec reconciler --uid 65532 --gid 65532 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"
+incus exec reconciler --user 65532 --group 65532 -- apply-policy /ops-control/control.sock "$epoch"
+incus exec reconciler --user 65532 --group 65532 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"
 if incus exec reconciler -- touch /ops-control/write-probe; then
   echo 'Unexpectedly wrote through the reconciler mount' >&2
   exit 1
 fi
-if incus exec reconciler --uid 65531 --gid 65531 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"; then
+if incus exec reconciler --user 65531 --group 65531 -- incus-ops broker ready -control-dir /ops-control -epoch "$epoch"; then
   echo 'Unexpected socket access by unrelated UID' >&2
   exit 1
 fi
