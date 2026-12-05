@@ -28,7 +28,7 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: |
-          go build -trimpath -o "$RUNNER_TEMP/incus-ops" ./cmd/incus-ops
+          scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops"
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle

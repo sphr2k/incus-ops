@@ -13,4 +13,4 @@ case "$1" in
 esac
 
 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-    -ldflags "-X main.version=$1" -o "$2" ./cmd/incus-ops
+    -ldflags "-s -w -X main.version=$1" -o "$2" ./cmd/incus-ops
