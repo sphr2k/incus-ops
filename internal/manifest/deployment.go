@@ -116,6 +116,10 @@ func (spec *ProjectSpec) normalize() error {
 			if valid {
 				continue
 			}
+		case "restricted.snapshots":
+			if value == "allow" || value == "block" {
+				continue
+			}
 		case "restricted.devices.disk":
 			if value == "managed" || value == "block" {
 				continue
