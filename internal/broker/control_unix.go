@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -28,7 +30,7 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	if err != nil {
 		return nil, errVolumes
 	}
-	for _, other := range []string{cfg.PolicyDir, cfg.AckDir, cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir} {
+	for _, other := range []string{cfg.PolicyDir, cfg.AckDir, cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir, cfg.ImportPolicyDir} {
 		if other == "" {
 			continue
 		}
@@ -47,6 +49,9 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 		return fail()
 	}
 	for _, other := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir} {
+		if other == nil {
+			continue
+		}
 		otherInfo, err := other.Stat(".")
 		if err != nil || os.SameFile(info, otherInfo) {
 			return fail()
@@ -61,9 +66,15 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 }
 
 func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brokercontrol.StatusHub) (func(), error) {
-	root, err := s.openControl(cfg.ControlDir, cfg)
-	if err != nil {
-		return nil, err
+	root := s.controlRoot
+	if root == nil {
+		var err error
+		root, err = s.openControl(cfg.ControlDir, cfg)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		s.controlRoot = nil
 	}
 	name := brokercontrol.SocketName
 	path := filepath.Join(root.Name(), name)
@@ -107,7 +118,7 @@ func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brok
 	}
 	var connections atomic.Int32
 	server := &http.Server{
-		Handler: hub.Handler(), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
+		Handler: brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
 		// Finite stream lifetime also bounds blocked writes by slow clients.
 		WriteTimeout: 30 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog:    log.New(io.Discard, "", 0),
@@ -133,17 +144,17 @@ func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brok
 	}, nil
 }
 
-// Status is observational only in the first migration phase. The existing
-// single policy writer and file ACK/startup contracts remain authoritative.
+// Publish a live observation of the exclusive RPC control plane.
 func (s *service) publishControl(hub *brokercontrol.StatusHub, reloadErr error) {
 	if hub == nil {
 		return
 	}
+	s.lastReloadErr = reloadErr
 	var ack policy.Ack
 	var report policy.RefreshReport
+	var armed map[string]uuid.UUID
 	if reloadErr == nil {
-		ack, _ = policy.ReadAck(s.ackDir)
-		report, _ = policy.ReadRefreshReport(s.ackDir)
+		ack, report, armed = s.rpcStatus()
 	}
-	hub.Publish(s.session, s.current.Revision, ack, report, time.Now())
+	hub.Publish(s.session, s.current.Revision, ack, report, armed, time.Now())
 }

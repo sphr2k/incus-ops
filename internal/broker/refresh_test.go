@@ -117,3 +117,54 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 		check(policy.RefreshUnchanged)
 	})
 }
+
+func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		value := "initial"
+		calls := 0
+		var failure error
+		resolver := NewResolver(providerFunc(func(context.Context, []string) (map[string]string, error) {
+			calls++
+			return map[string]string{"SELECTED": value}, failure
+		}))
+		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
+		b.configureRefresh(time.Minute, uuid.New(), nil)
+		request := func(path, receipt string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+			req.Header.Set(policy.StartupHeader, receipt)
+			response := httptest.NewRecorder()
+			b.ServeHTTP(response, req)
+			return response
+		}
+		startup := uuid.New()
+		if !b.armStartup(uuid.Nil, startup, time.Now()) {
+			t.Fatal("arm failed")
+		}
+		response := request(policy.ResolvePath, "")
+		if request(policy.ConfirmPath, response.Header().Get(policy.StartupHeader)).Code != http.StatusNoContent {
+			t.Fatal("confirm failed")
+		}
+		value = "rotated"
+		time.Sleep(time.Minute)
+		_, _ = b.refreshRound(time.Now())
+		synctest.Wait()
+		change, _ := b.refreshRound(time.Now())
+		if change.State != policy.RefreshChanged {
+			t.Fatalf("unexpected state: %s", change.State)
+		}
+		claim := uuid.New()
+		if !b.claimRefresh(startup, change.Event, claim, time.Now()) || !b.claimRefresh(startup, change.Event, claim, time.Now()) || b.claimRefresh(startup, change.Event, uuid.New(), time.Now()) {
+			t.Fatal("claim not idempotent")
+		}
+		next := uuid.New()
+		if !b.armStartup(startup, next, time.Now()) || b.armStartup(startup, uuid.New(), time.Now()) {
+			t.Fatal("startup CAS failed")
+		}
+		failure = errors.New("synthetic outage")
+		before := calls
+		response = request(policy.ResolvePath, "")
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "rotated") || calls != before {
+			t.Fatal("claimed candidate not reused")
+		}
+	})
+}

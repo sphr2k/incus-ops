@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -23,7 +25,8 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
-	flags.StringVar(&config.ControlDir, "control-dir", "", "optional dedicated broker management status socket volume")
+	flags.StringVar(&config.ControlDir, "control-dir", "", "dedicated broker management socket volume")
+	flags.StringVar(&config.ImportPolicyDir, "import-policy-dir", "", "explicit read-only legacy policy import for RPC migration")
 	flags.StringVar(&config.PolicyDir, "policy-dir", "", "read-only policy volume")
 	flags.StringVar(&config.AckDir, "ack-dir", "", "writable acknowledgment volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
@@ -43,9 +46,17 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	for _, path := range []string{config.PolicyDir, config.AckDir, config.StateDir, config.SocketDir} {
+	paths := []string{config.StateDir, config.SocketDir}
+	if config.ControlDir != "" && (config.PolicyDir != "" || config.AckDir != "") {
+		_, _ = fmt.Fprintln(stderr, "broker control and legacy policy/ack volumes are mutually exclusive")
+		return 2
+	}
+	if config.ControlDir == "" {
+		paths = append(paths, config.PolicyDir, config.AckDir)
+	}
+	for _, path := range paths {
 		if !filepath.IsAbs(path) {
-			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its four volumes and credential file")
+			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its configured volumes")
 			return 2
 		}
 	}
@@ -84,6 +95,37 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// The bootstrap workstation invokes this fixed exit-code-only readiness probe
+// inside the reconciler as its configured non-root UID/GID.
+func runBrokerReady(args []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("broker ready", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	dir := flags.String("control-dir", "", "absolute broker control directory")
+	rawEpoch := flags.String("epoch", "", "expected policy epoch")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	epoch, err := uuid.Parse(*rawEpoch)
+	if err != nil || epoch == uuid.Nil || !filepath.IsAbs(*dir) || flags.NArg() != 0 {
+		return 2
+	}
+	client, err := brokercontrol.NewClient(filepath.Join(*dir, brokercontrol.SocketName))
+	if err != nil {
+		return 1
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	status, err := client.GetStatus(ctx)
+	if err != nil {
+		return 1
+	}
+	if _, _, err := brokercontrol.Current(status, epoch, time.Now(), 20*time.Second); err != nil {
 		return 1
 	}
 	return 0

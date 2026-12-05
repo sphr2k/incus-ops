@@ -46,6 +46,10 @@ type BrokerPolicyConfig struct {
 	Epoch      uuid.UUID
 }
 
+func (cfg BrokerPolicyConfig) rpcOnly() bool {
+	return cfg.ControlDir != ""
+}
+
 func (cfg BrokerPolicyConfig) enabled() bool {
 	return cfg != (BrokerPolicyConfig{})
 }
@@ -66,6 +70,14 @@ func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
 		}
 	}()
 	var err error
+	if cfg.rpcOnly() {
+		volumes.rpc, err = brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
+		if err != nil {
+			return nil, err
+		}
+		failed = false
+		return volumes, nil
+	}
 	volumes.outgoing, err = os.OpenRoot(cfg.PolicyDir)
 	if err != nil {
 		return nil, errors.New("cannot open the writable broker policy volume")
@@ -82,12 +94,6 @@ func openPolicyVolumes(cfg BrokerPolicyConfig) (*policyVolumes, error) {
 	volumes.lock, err = policy.LockWriter(volumes.outgoing)
 	if err != nil {
 		return nil, errors.New("cannot establish exclusive broker policy publication")
-	}
-	if cfg.ControlDir != "" {
-		volumes.rpc, err = brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
-		if err != nil {
-			return nil, err
-		}
 	}
 	failed = false
 	return volumes, nil
@@ -230,7 +236,12 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		return status
 	}
 	status.Revision = prepared.Revision
-	err = c.store.PublishPreparedPolicy(ctx, prepared, c.volumes.publish)
+	err = c.store.PublishPreparedPolicy(ctx, prepared, func(p journal.PolicyPublication) error {
+		if c.volumes.outgoing == nil {
+			return c.volumes.rpc.ApplyPolicy(ctx, p.Data, p.Revision)
+		}
+		return c.volumes.publish(p)
+	})
 	if err != nil {
 		status.Reason = "policy_publish_blocked"
 		return status
@@ -249,13 +260,13 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 			return status
 		}
 	}
-	if report, err := policy.ReadRefreshReport(c.volumes.incoming); err == nil &&
+	if report, err := readBrokerRefresh(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision); err == nil &&
 		report.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 		data, _ := json.Marshal(report.Results)
 		status.Refresh = journal.Hash(data)
 	}
 	status.Reason = "policy_acknowledged"
-	if c.startupGC != prepared.Revision && c.volumes.retainStartupIntents(snapshot.Bundle.Bindings) == nil {
+	if c.volumes.outgoing != nil && c.startupGC != prepared.Revision && c.volumes.retainStartupIntents(snapshot.Bundle.Bindings) == nil {
 		c.startupGC = prepared.Revision
 	}
 	if blockedReason != "" {
@@ -387,5 +398,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir) && (cfg.ControlDir == "" || filepath.IsAbs(cfg.ControlDir))
+	return cfg.Epoch != uuid.Nil && (cfg.ControlDir == "" || filepath.IsAbs(cfg.ControlDir)) && (cfg.rpcOnly() && cfg.PolicyDir == "" && cfg.AckDir == "" || !cfg.rpcOnly() && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir))
 }

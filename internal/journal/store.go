@@ -34,15 +34,16 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
-	Schema       int
-	Binding      Binding
-	Active       Revision
-	Retired      []string
-	SnapshotSize int                 `json:",omitempty"`
-	Snapshot     json.RawMessage     `json:",omitempty"`
-	Policy       *PolicyPublication  `json:",omitempty"`
-	Bound        []manifest.Identity `json:",omitempty"`
-	Images       map[Digest]Digest   `json:",omitempty"`
+	Schema        int
+	Binding       Binding
+	Active        Revision
+	Retired       []string
+	SnapshotSize  int                     `json:",omitempty"`
+	Snapshot      json.RawMessage         `json:",omitempty"`
+	RefreshClaims map[string]RefreshClaim `json:",omitempty"`
+	Policy        *PolicyPublication      `json:",omitempty"`
+	Bound         []manifest.Identity     `json:",omitempty"`
+	Images        map[Digest]Digest       `json:",omitempty"`
 }
 
 type document struct {
@@ -78,6 +79,7 @@ func (d document) DeepCopy() document {
 		c.Snapshot = slices.Clone(c.Snapshot)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
+		c.RefreshClaims = maps.Clone(c.RefreshClaims)
 		if c.Policy != nil {
 			p := *c.Policy
 			p.Data = slices.Clone(p.Data)

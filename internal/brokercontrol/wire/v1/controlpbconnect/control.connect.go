@@ -24,6 +24,13 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// BrokerControlApplyPolicyProcedure is the procedure name of the BrokerControl's ApplyPolicy RPC.
+	BrokerControlApplyPolicyProcedure = "/incusops.brokercontrol.v1.BrokerControl/ApplyPolicy"
+	// BrokerControlClaimRefreshProcedure is the procedure name of the BrokerControl's ClaimRefresh RPC.
+	BrokerControlClaimRefreshProcedure = "/incusops.brokercontrol.v1.BrokerControl/ClaimRefresh"
+	// BrokerControlPrepareStartupProcedure is the procedure name of the BrokerControl's PrepareStartup
+	// RPC.
+	BrokerControlPrepareStartupProcedure = "/incusops.brokercontrol.v1.BrokerControl/PrepareStartup"
 	// BrokerControlGetStatusProcedure is the procedure name of the BrokerControl's GetStatus RPC.
 	BrokerControlGetStatusProcedure = "/incusops.brokercontrol.v1.BrokerControl/GetStatus"
 	// BrokerControlWatchStatusProcedure is the procedure name of the BrokerControl's WatchStatus RPC.
@@ -31,6 +38,27 @@ const (
 )
 
 var (
+	brokerControlApplyPolicySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wire_v1_control_proto.Services().ByName("BrokerControl").Methods().ByName("ApplyPolicy"),
+			Procedure:  BrokerControlApplyPolicyProcedure,
+		}
+	})
+	brokerControlClaimRefreshSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wire_v1_control_proto.Services().ByName("BrokerControl").Methods().ByName("ClaimRefresh"),
+			Procedure:  BrokerControlClaimRefreshProcedure,
+		}
+	})
+	brokerControlPrepareStartupSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wire_v1_control_proto.Services().ByName("BrokerControl").Methods().ByName("PrepareStartup"),
+			Procedure:  BrokerControlPrepareStartupProcedure,
+		}
+	})
 	brokerControlGetStatusSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -49,6 +77,9 @@ var (
 
 // BrokerControlClient is a client for the incusops.brokercontrol.v1.BrokerControl service.
 type BrokerControlClient interface {
+	ApplyPolicy(context.Context, *v1.PolicyRequest) (*v1.PolicyReceipt, error)
+	ClaimRefresh(context.Context, *v1.ClaimRequest) (*v1.ClaimReceipt, error)
+	PrepareStartup(context.Context, *v1.StartupRequest) (*v1.StartupReceipt, error)
 	GetStatus(context.Context, *v1.StatusRequest) (*v1.BrokerStatus, error)
 	WatchStatus(context.Context, *v1.StatusRequest) (BrokerControlWatchStatusClientStream, error)
 }
@@ -82,6 +113,9 @@ func (s BrokerControlWatchStatusClientStream) Close() error {
 
 // BrokerControlHandler is an implementation of the incusops.brokercontrol.v1.BrokerControl service.
 type BrokerControlHandler interface {
+	ApplyPolicy(context.Context, *v1.PolicyRequest) (*v1.PolicyReceipt, error)
+	ClaimRefresh(context.Context, *v1.ClaimRequest) (*v1.ClaimReceipt, error)
+	PrepareStartup(context.Context, *v1.StartupRequest) (*v1.StartupReceipt, error)
 	GetStatus(context.Context, *v1.StatusRequest) (*v1.BrokerStatus, error)
 	WatchStatus(context.Context, *v1.StatusRequest, BrokerControlWatchStatusServerStream) error
 }
@@ -91,6 +125,9 @@ type BrokerControlHandler interface {
 func RegisterBrokerControlHandler(server *connect.Server, svc BrokerControlHandler) {
 	adapter := brokerControlHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: brokerControlApplyPolicySpec(), Handler: adapter.applyPolicy},
+		connect.Method{Spec: brokerControlClaimRefreshSpec(), Handler: adapter.claimRefresh},
+		connect.Method{Spec: brokerControlPrepareStartupSpec(), Handler: adapter.prepareStartup},
 		connect.Method{Spec: brokerControlGetStatusSpec(), Handler: adapter.getStatus},
 		connect.Method{Spec: brokerControlWatchStatusSpec(), Handler: adapter.watchStatus},
 	)
@@ -115,6 +152,18 @@ func (s BrokerControlWatchStatusServerStream) Send(res *v1.BrokerStatus) error {
 // UnimplementedBrokerControlHandler returns CodeUnimplemented from all methods.
 type UnimplementedBrokerControlHandler struct{}
 
+func (UnimplementedBrokerControlHandler) ApplyPolicy(context.Context, *v1.PolicyRequest) (*v1.PolicyReceipt, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.ApplyPolicy is not implemented")
+}
+
+func (UnimplementedBrokerControlHandler) ClaimRefresh(context.Context, *v1.ClaimRequest) (*v1.ClaimReceipt, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.ClaimRefresh is not implemented")
+}
+
+func (UnimplementedBrokerControlHandler) PrepareStartup(context.Context, *v1.StartupRequest) (*v1.StartupReceipt, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.PrepareStartup is not implemented")
+}
+
 func (UnimplementedBrokerControlHandler) GetStatus(context.Context, *v1.StatusRequest) (*v1.BrokerStatus, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.GetStatus is not implemented")
 }
@@ -125,6 +174,30 @@ func (UnimplementedBrokerControlHandler) WatchStatus(context.Context, *v1.Status
 
 type brokerControlClient struct {
 	client *connect.Client
+}
+
+func (c *brokerControlClient) ApplyPolicy(ctx context.Context, req *v1.PolicyRequest) (*v1.PolicyReceipt, error) {
+	var res v1.PolicyReceipt
+	if err := c.client.CallUnary(ctx, brokerControlApplyPolicySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *brokerControlClient) ClaimRefresh(ctx context.Context, req *v1.ClaimRequest) (*v1.ClaimReceipt, error) {
+	var res v1.ClaimReceipt
+	if err := c.client.CallUnary(ctx, brokerControlClaimRefreshSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *brokerControlClient) PrepareStartup(ctx context.Context, req *v1.StartupRequest) (*v1.StartupReceipt, error) {
+	var res v1.StartupReceipt
+	if err := c.client.CallUnary(ctx, brokerControlPrepareStartupSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *brokerControlClient) GetStatus(ctx context.Context, req *v1.StatusRequest) (*v1.BrokerStatus, error) {
@@ -144,6 +217,42 @@ func (c *brokerControlClient) WatchStatus(ctx context.Context, req *v1.StatusReq
 }
 
 type brokerControlHandler struct{ svc BrokerControlHandler }
+
+func (h brokerControlHandler) applyPolicy(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PolicyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApplyPolicy(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h brokerControlHandler) claimRefresh(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ClaimRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ClaimRefresh(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h brokerControlHandler) prepareStartup(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.StartupRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PrepareStartup(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h brokerControlHandler) getStatus(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.StatusRequest
