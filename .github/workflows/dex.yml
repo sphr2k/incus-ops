@@ -10,11 +10,16 @@ on:
       - 'projects/dex/**'
       - '.github/workflows/dex.yml'
 
+concurrency:
+  group: dex-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
   token-tests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -36,6 +41,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -60,6 +66,7 @@ jobs:
     if: github.event_name == 'push'
     needs: [token-tests, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       packages: write
     env:

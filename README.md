@@ -21,9 +21,17 @@ VictoriaMetrics/Grafana, native human OIDC and private MCP portal integration ar
 
 incus-ops is licensed under [Apache-2.0](LICENSE). The release image carries [third-party license notices and source references](docs/third-party-notices.md).
 
+## Projects
+
+| Project | Source | GitHub Actions |
+| --- | --- | --- |
+| Incus Ops | [Go module, examples and acceptance fixtures](projects/incus-ops/) | Incus Ops, Image import KVM |
+| Dex | [OIDC workload](projects/dex/README.md) | Dex OCI |
+| Kairos | [Incus installation medium](projects/kairos/README.md) | Kairos install media |
+
 ## Local tooling
 
-Install [mise](https://mise.jdx.dev/), then run `mise trust` and `mise install` in this checkout. `mise.lock` covers Linux and macOS (amd64/arm64).
+Install [mise](https://mise.jdx.dev/), then run `mise trust` and `mise install` in `projects/incus-ops`. Run the Go commands below from that directory. `mise.lock` covers Linux and macOS (amd64/arm64).
 
 ## Read-only observer
 
@@ -49,4 +57,4 @@ bin/incus-ops init --help
 
 ## CI
 
-GitHub Actions uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) via the Copier-generated caller. Run `mise run check` for the template's local Go checks. The OCI binary reports its full source commit with `--version`. To update the template or workflow, follow the shared repo's existing-project adoption instructions and review the new commit pin in `.copier-answers.yml` and the caller.
+GitHub Actions routes changes by project path. Incus Ops uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) with the Go module directory as input. The workflow also covers changes to the shared license and the manifest documentation used by Go tests. Run `mise run check` inside the module. The OCI binary reports its full source commit with `--version`.

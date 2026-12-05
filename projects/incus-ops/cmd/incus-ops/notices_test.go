@@ -97,7 +97,7 @@ func checkDistributionNotices(t *testing.T, binary string) {
 			t.Fatal(err)
 		}
 	}
-	wantLicense, err := os.ReadFile("../../LICENSE")
+	wantLicense, err := os.ReadFile("../../../../LICENSE")
 	if err != nil {
 		t.Fatal(err)
 	}

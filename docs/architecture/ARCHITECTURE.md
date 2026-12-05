@@ -39,6 +39,8 @@ Der Reconciler enthält verbindlich einen `IncusObserverController` als alleinig
 
 ## 4. Modulstruktur
 
+Modulwurzel: `projects/incus-ops/`.
+
 ```text
 cmd/incus-ops/              CLI und Rollen-Wiring
 api/v1alpha1/              Envelope, Spec, Validierung, Schema

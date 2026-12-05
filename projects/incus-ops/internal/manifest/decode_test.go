@@ -30,7 +30,7 @@ func instanceFixture(incusFields, specFields string) string {
 }
 
 func TestDocumentedExamples(t *testing.T) {
-	doc, err := os.ReadFile("../../docs/architecture/MANIFESTS.md")
+	doc, err := os.ReadFile("../../../../docs/architecture/MANIFESTS.md")
 	if err != nil {
 		t.Fatal(err)
 	}

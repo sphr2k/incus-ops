@@ -3,9 +3,9 @@ set -euo pipefail
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-repo=$(git rev-parse --show-toplevel)
+project_dir=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 export KVM_FIXTURE_DIR="$root"
-cd "$repo"
+cd "$project_dir"
 test -c /dev/kvm
 test "$(sudo incus version | sed -n 's/^Server version: //p')" = 7.7
 
