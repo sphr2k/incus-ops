@@ -1,5 +1,7 @@
 package broker
 
+//go:generate go run ./dopplergen ../../third_party/eso-doppler/client/client.go
+
 import (
 	"context"
 	"errors"
@@ -7,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -17,11 +18,12 @@ import (
 
 	strictjson "sigs.k8s.io/json"
 
+	dopplerclient "github.com/external-secrets/external-secrets/providers/v1/doppler/client"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const (
-	dopplerEndpoint   = "https://api.doppler.com/v3/configs/config/secrets/download"
+	dopplerEndpoint   = "https://api.doppler.com"
 	maxResponseBytes  = policy.MaxResolutionBody
 	maxSelectionBytes = 8 << 10
 	providerTimeout   = 8 * time.Second
@@ -119,49 +121,53 @@ func (d *Doppler) Resolve(ctx context.Context, keys []string) (map[string]string
 	if err != nil {
 		return nil, err
 	}
-	query := url.Values{
-		"format":                  {"json"},
-		"include_dynamic_secrets": {"false"},
-		"secrets":                 {strings.Join(selection, ",")},
-	}
-	if d.project != "" {
-		query.Set("project", d.project)
-		query.Set("config", d.config)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.endpoint+"?"+query.Encode(), nil)
+	client, err := dopplerclient.NewDopplerClient(d.token, d.client, maxResponseBytes)
 	if err != nil {
 		return nil, ErrProviderUnavailable
 	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+d.token)
-	response, err := d.client.Do(request)
+	if d.endpoint != dopplerEndpoint {
+		if err := client.SetBaseURL(d.endpoint); err != nil {
+			return nil, ErrProviderUnavailable
+		}
+	}
+	response, err := client.GetSecrets(ctx, dopplerclient.SecretsRequest{
+		Project: d.project,
+		Config:  d.config,
+		Format:  "json",
+		Keys:    selection,
+	})
 	if err != nil {
+		return nil, dopplerFailure(ctx, err)
+	}
+	if !response.Modified {
+		return nil, ErrProviderUnavailable
+	}
+	defer clear(response.Body)
+	return decodeSecrets(response.Body, selection)
+}
+
+func dopplerFailure(ctx context.Context, err error) error {
+	if errors.Is(err, dopplerclient.ErrResponseTooLarge) {
+		return ErrProviderResponse
+	}
+	var apiError *dopplerclient.APIError
+	if !errors.As(err, &apiError) {
+		return ErrProviderUnavailable
+	}
+	switch apiError.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return ErrProviderDenied
+	case http.StatusTooManyRequests:
+		return ErrProviderRateLimited
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return ErrProviderTransient
+	case 0:
 		var networkError net.Error
 		if ctx.Err() == nil && errors.As(err, &networkError) && networkError.Timeout() {
-			return nil, ErrProviderTransient
+			return ErrProviderTransient
 		}
-		return nil, ErrProviderUnavailable
 	}
-	defer func() { _ = response.Body.Close() }()
-
-	switch response.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return nil, ErrProviderDenied
-	case http.StatusTooManyRequests:
-		return nil, ErrProviderRateLimited
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return nil, ErrProviderTransient
-	default:
-		return nil, ErrProviderUnavailable
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, ErrProviderUnavailable
-	}
-	defer clear(raw)
-	return decodeSecrets(raw, selection)
+	return ErrProviderUnavailable
 }
 
 func decodeSecrets(raw []byte, keys []string) (map[string]string, error) {
