@@ -246,8 +246,8 @@ def main():
     base_image = re.search(
         r"^defaultBaseImage:\s*(\S+)\s*$", Path(".ko.yaml").read_text(), re.M
     )
-    if not base_image or not re.fullmatch(r".+@sha256:[a-f0-9]{64}", base_image[1]):
-        raise ValueError("the ko base image must be pinned by digest")
+    if not base_image:
+        raise ValueError("missing ko base image configuration")
     inventory["projectLicense"] = "Apache-2.0"
     inventory["ociBase"] = {
         "image": base_image[1],
@@ -259,7 +259,7 @@ def main():
         "incus-ops is licensed under Apache-2.0. See LICENSE.\n"
         "go-modules, go-toolchain and generated-sources contain upstream notices.\n"
         "manifest.json lists exact upstream sources for Go modules and the toolchain.\n"
-        "oci-base preserves the SPDX files provided with the pinned base image.\n"
+        "oci-base preserves the SPDX files from the inspected OCI layers.\n"
     ).encode()
     write_archive(args.out, archive)
     print(f"{len(inventory['modules'])} linked Go modules, {len(inventory['ociBase']['platforms'])} OCI platforms, {len(archive)} files")
