@@ -109,7 +109,7 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	inputKind := input.Type()
 	if inputKind == brokerPolicyType {
 		for id, node := range active.graph.nodes {
-			if node.binding != nil && q.launch != nil {
+			if (node.binding != nil && q.launch != nil) || (node.instance != nil && node.instance.Spec.RegistryTarget != nil) {
 				mapped = append(mapped, metadata(intentType, id))
 			}
 		}
@@ -205,8 +205,6 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			err = errManagementUnavailable
 		case active.graph.managementRole(n.key):
 			err = q.managementRoleReady(ctx, n.key)
-		case n.imageImportRequired:
-			err = errImageImporterUnavailable
 		case q.adopter != nil:
 			target := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
 			result.AdoptionApproval, err = q.adopter.Adopt(ctx, target, active.Revision, q.adoptionApprovals)
@@ -223,7 +221,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 				err = errRevoked
 			} else if err == nil {
 				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
-				if err == nil {
+				if err == nil && n.diskImage != nil {
+					err = q.applier.DiskInstance(ctx, *n.instance, active.Revision, *n.diskImage)
+				} else if err == nil {
 					err = q.applier.Instance(ctx, *n.instance, active.Revision)
 				}
 			}
@@ -422,8 +422,6 @@ func statusReason(err error) string {
 	switch {
 	case errors.Is(err, errManagementUnavailable):
 		return "management_handoff_unavailable"
-	case errors.Is(err, errImageImporterUnavailable):
-		return "image_import_unavailable"
 	case errors.Is(err, incusapi.ErrManagedProject):
 		return "managed_project_unavailable"
 	case errors.Is(err, incusapi.ErrPoolApproval):
@@ -468,12 +466,12 @@ func statusReason(err error) string {
 		return "ownership_conflict"
 	case errors.Is(err, incusapi.ErrRebuildSnapshots):
 		return "image_rebuild_snapshots_present"
-	case errors.Is(err, incusapi.ErrOCIImage):
+	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):
+		return "recovery_required"
+	case errors.Is(err, incusapi.ErrOCIImage), errors.Is(err, incusapi.ErrDiskImage):
 		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
 		return "image_update_pending"
-	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):
-		return "recovery_required"
 	default:
 		return "apply_blocked"
 	}

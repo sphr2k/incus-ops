@@ -14,6 +14,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // StageInstance creates a bound OCI instance with boot disabled. Its separate
@@ -77,7 +78,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
-	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus)
+	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget)
 	if err != nil {
 		return err
 	}
@@ -99,6 +100,22 @@ func (a *Applier) Instance(ctx context.Context, instance manifest.Instance, rev 
 }
 
 func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool) error {
+	return a.instanceWithImage(ctx, instance, rev, wrapped, nil)
+}
+
+func (a *Applier) DiskInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision, image manifest.ImageSpec) error {
+	spec := instance.Spec
+	if image.Source.Disk == nil || spec.Incus.Source != nil || spec.Incus.Type != api.InstanceTypeVM ||
+		spec.RootLifecycle != "Persistent" || spec.UpdatePolicy != "Manual" ||
+		spec.Incus.Architecture == nil || *spec.Incus.Architecture != image.Architecture {
+		return ErrUnsupported
+	}
+	return a.instanceWithImage(ctx, instance, rev, false, &image)
+}
+
+func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool,
+	disk *manifest.ImageSpec,
+) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -132,14 +149,33 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	if err != nil {
 		return err
 	}
-	if spec.Source != nil {
+	if disk != nil {
+		request.RootSource, err = digest(struct {
+			Project string
+			Image   manifest.ImageSpec
+		}{key.Project, *disk})
+		if err != nil {
+			return err
+		}
+		if live.instance != nil && request.RootSource != entry.Applied.RootSource {
+			return ErrImageChanged
+		}
+		if live.instance == nil {
+			fingerprint, err := a.stageDisk(ctx, key, rev, request.RootSource, *disk, a.options.PrepareDisk)
+			if err != nil {
+				return err
+			}
+			spec.Source = &manifest.ImageSource{Type: "image", Fingerprint: fingerprint}
+			request.BaseImage = journal.Digest(fingerprint)
+		}
+	} else if spec.Source != nil {
 		request.RootSource, err = digest(spec.Source)
 		if err != nil {
 			return err
 		}
 	}
 	if live.instance == nil {
-		created, err := a.instanceCreate(ctx, request, spec)
+		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
 			return err
 		}
@@ -209,7 +245,7 @@ func (a *Applier) instance(ctx context.Context, instance manifest.Instance, rev 
 	return a.power(ctx, key, rev, state, nil)
 }
 
-func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields) (plan, error) {
+func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
 	payload, ok := spec.CreatePayload(request.Key.Name)
 	if !ok || !immutableImage(payload.Source) {
 		return plan{}, ErrUnsupported
@@ -229,7 +265,15 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 		return plan{}, err
 	}
 	request.Postcondition = journal.Hash(raw)
-	if payload.Source.Protocol == "oci" {
+	if private != nil {
+		fingerprint, err := a.stagePrivateOCI(ctx, request.Key, request.Revision, payload.Source,
+			request.RootSource, payload.Architecture, *private)
+		if err != nil {
+			return plan{}, err
+		}
+		request.BaseImage = journal.Digest(fingerprint)
+		payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
+	} else if payload.Source.Protocol == "oci" {
 		local, err := a.native.ProjectImages(ctx)
 		if err != nil {
 			return plan{}, err
@@ -253,7 +297,7 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
-	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, intent.Marker)
 		return a.native.CreateInstance(ctx, payload)
 	}}, nil

@@ -9,20 +9,21 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type node struct {
-	imageImportRequired bool
-	key                 manifest.Identity
-	instance            *manifest.Instance
-	volume              *manifest.StorageVolume
-	binding             *manifest.SecretBinding
-	requires            []observer.Key
-	bound               bool
-	files               []desiredFile
-	filePool            string
-	pools               []string
+	diskImage *manifest.ImageSpec
+	key       manifest.Identity
+	instance  *manifest.Instance
+	volume    *manifest.StorageVolume
+	binding   *manifest.SecretBinding
+	requires  []observer.Key
+	bound     bool
+	files     []desiredFile
+	filePool  string
+	pools     []string
 }
 
 type eventKey struct {
@@ -31,14 +32,15 @@ type eventKey struct {
 }
 
 type graph struct {
-	nodes     map[resource.ID]node
-	routes    map[eventKey][]resource.ID
-	launch    reconcile.LaunchConfig
-	pools     map[string]manifest.StoragePool
-	networks  map[string]manifest.Network
-	project   *manifest.Project
-	incusOps  *manifest.IncusOps
-	handedOff bool
+	registries []policy.RegistryGrant
+	nodes      map[resource.ID]node
+	routes     map[eventKey][]resource.ID
+	launch     reconcile.LaunchConfig
+	pools      map[string]manifest.StoragePool
+	networks   map[string]manifest.Network
+	project    *manifest.Project
+	incusOps   *manifest.IncusOps
+	handedOff  bool
 }
 
 func (g *graph) managementPending() bool {
@@ -76,6 +78,10 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	if err != nil {
 		return nil, err
 	}
+	g.registries, err = set.RegistryGrants()
+	if err != nil {
+		return nil, err
+	}
 	for _, pool := range set.StoragePools {
 		if !slices.Contains(pools, pool.Metadata.Name) {
 			return nil, errSnapshotScope
@@ -104,11 +110,19 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		n := node{key: key, instance: &instance}
 		if ref := instance.Spec.ImageRef; ref != nil {
 			image := images[manifest.MetadataKey{Project: key.Project, Name: ref.Name}]
-			if image.Source.OCI != nil && image.Source.OCI.PullSecretRef == nil {
-				instance.Spec.Incus.Source = image.Source.OCI.NativePublicSource()
+			if source := image.Source.OCI; source != nil {
+				native := *source
+				native.PullSecretRef = nil
+				instance.Spec.Incus.Source = native.NativePublicSource()
 				instance.Spec.Incus.Architecture = &image.Architecture
-			} else {
-				n.imageImportRequired = true
+				if source.PullSecretRef != nil {
+					instance.Spec.RegistryTarget = &policy.RegistryTarget{
+						Project: key.Project, Image: ref.Name, Secret: source.PullSecretRef.Name,
+						Registry: source.Registry, Repository: source.Repository, Digest: source.Digest,
+					}
+				}
+			} else if image.Source.Disk != nil {
+				n.diskImage = &image
 			}
 		}
 		if grant, exists := grants[key]; exists {

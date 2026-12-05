@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+revision=$1
+destination=$2
+case "$revision" in
+    1|2) ;;
+    *) exit 2 ;;
+esac
+test ! -e "$destination"
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+gcc -Wall -Wextra -Werror -fpic -fshort-wchar -mno-red-zone -fno-stack-protector \
+    -DEFI_FUNCTION_WRAPPER -DFIXTURE_REVISION="$revision" \
+    -I/usr/include/efi -I/usr/include/efi/x86_64 -c "$source_dir/boot.c" -o "$scratch/boot.o"
+ld -nostdlib -znocombreloc -T /usr/lib/elf_x86_64_efi.lds -shared -Bsymbolic \
+    /usr/lib/crt0-efi-x86_64.o "$scratch/boot.o" -L/usr/lib -lefi -lgnuefi -o "$scratch/boot.so"
+objcopy -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel -j .rela -j .reloc \
+    --target=efi-app-x86_64 "$scratch/boot.so" "$scratch/BOOTX64.EFI"
+
+truncate -s 36M "$scratch/disk"
+parted -s "$scratch/disk" mklabel gpt mkpart ESP fat32 1MiB 35MiB set 1 esp on
+truncate -s 34M "$scratch/esp"
+mkfs.vfat -F 32 "$scratch/esp"
+mmd -i "$scratch/esp" ::EFI ::EFI/BOOT
+mcopy -i "$scratch/esp" "$scratch/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI
+dd if="$scratch/esp" of="$scratch/disk" bs=1M seek=1 conv=notrunc status=none
+qemu-img convert -f raw -O qcow2 "$scratch/disk" "$destination"

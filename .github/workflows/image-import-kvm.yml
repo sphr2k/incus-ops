@@ -1,0 +1,43 @@
+name: Image import KVM
+on:
+  pull_request:
+    paths:
+      - .github/workflows/image-import-kvm.yml
+      - experiments/image-import-acceptance/**
+permissions:
+  contents: read
+jobs:
+  kvm:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify usable x86 KVM
+        run: |
+          sudo python3 - <<'PY'
+          import fcntl, os
+          with open("/dev/kvm", "rb+") as device:
+              assert fcntl.ioctl(device, 0xAE00) == 12
+              vm = fcntl.ioctl(device, 0xAE01, 0)
+              os.close(vm)
+          print("KVM_CREATE_VM succeeded")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Incus 7.7 and fixture tools
+        run: |
+          curl -fsSL https://pkgs.zabbly.com/key.asc -o "$RUNNER_TEMP/incus.asc"
+          test "$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/incus.asc" | awk -F: '$1=="fpr" {print $10; exit}')" = 4EFC590696CB15B87C73A3AD82CC8797C838DCFD
+          sudo install -m 644 "$RUNNER_TEMP/incus.asc" /etc/apt/keyrings/zabbly-incus.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/zabbly-incus.asc] https://pkgs.zabbly.com/incus/stable noble main' | sudo tee /etc/apt/sources.list.d/zabbly-incus.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            'incus=1:7.7-ubuntu24.04-202612010031' gnu-efi dosfstools mtools parted qemu-utils
+          sudo incus admin waitready --timeout 30
+      - name: Boot and restart the tiny QCOW2 fixture
+        run: experiments/image-import-acceptance/run

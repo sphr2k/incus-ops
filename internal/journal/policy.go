@@ -102,6 +102,12 @@ func (j *Journal) PreparedPolicy(ctx context.Context, epoch uuid.UUID) (PolicyPu
 func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uuid.UUID,
 	grants []policy.Binding,
 ) (PolicyPublication, error) {
+	return j.PreparePolicyWithRegistries(ctx, expected, epoch, grants, nil)
+}
+
+func (j *Journal) PreparePolicyWithRegistries(ctx context.Context, expected Revision, epoch uuid.UUID,
+	grants []policy.Binding, registries []policy.RegistryGrant,
+) (PolicyPublication, error) {
 	if epoch == uuid.Nil || expected.Generation == 0 {
 		return PolicyPublication{}, ErrUnsafe
 	}
@@ -132,7 +138,7 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 			prior[policyTarget(existing)] = existing
 		}
 		next := policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: before.Revision.Generation,
-			Bindings: make([]policy.Binding, 0, len(grants))}
+			Bindings: make([]policy.Binding, 0, len(grants)), Registries: registries}
 		for _, grant := range grants {
 			key := policyTarget(grant)
 			if grant.ID != "" || !slices.Contains(h.Bound, key) {

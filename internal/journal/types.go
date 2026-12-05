@@ -138,6 +138,7 @@ type Request struct {
 	DesiredHash     Digest
 	Postcondition   Digest
 	RootSource      Digest
+	BaseImage       Digest
 	OwnedFields     []ownership.Field
 	Lifecycle       Lifecycle
 }
@@ -171,6 +172,7 @@ type Intent struct {
 	Before        Digest
 	Postcondition Digest
 	RootSource    Digest
+	BaseImage     Digest `json:",omitempty"`
 	OwnedFields   []ownership.Field
 	Lifecycle     Lifecycle
 }

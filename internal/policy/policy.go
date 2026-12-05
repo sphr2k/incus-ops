@@ -35,10 +35,11 @@ var (
 )
 
 type Bundle struct {
-	Version    int       `json:"version"`
-	Epoch      uuid.UUID `json:"epoch"`
-	Generation uint64    `json:"generation"`
-	Bindings   []Binding `json:"bindings"`
+	Version    int             `json:"version"`
+	Epoch      uuid.UUID       `json:"epoch"`
+	Generation uint64          `json:"generation"`
+	Bindings   []Binding       `json:"bindings"`
+	Registries []RegistryGrant `json:"registries,omitempty"`
 }
 
 type Binding struct {
@@ -138,7 +139,15 @@ func (bundle Bundle) validate() error {
 		}
 		ids[binding.ID], resources[binding.ResourceID], workloads[workload] = true, true, true
 	}
-	return nil
+	registryImages := make(map[[2]string]bool, len(bundle.Registries))
+	for _, grant := range bundle.Registries {
+		key := [2]string{grant.Target.Project, grant.Target.Image}
+		if registryImages[key] || grant.Validate() != nil {
+			return ErrMalformed
+		}
+		registryImages[key] = true
+	}
+	return CheckRegistryIsolation(bundle.Registries, bundle.Bindings)
 }
 
 // Encode normalizes binding order so publishing the same bundle is idempotent.
@@ -148,6 +157,13 @@ func (bundle Bundle) Encode() ([]byte, Revision, error) {
 	}
 	bundle.Bindings = slices.Clone(bundle.Bindings)
 	slices.SortFunc(bundle.Bindings, func(a, b Binding) int { return strings.Compare(a.ID, b.ID) })
+	bundle.Registries = slices.Clone(bundle.Registries)
+	slices.SortFunc(bundle.Registries, func(a, b RegistryGrant) int {
+		if a.Target.Project != b.Target.Project {
+			return strings.Compare(a.Target.Project, b.Target.Project)
+		}
+		return strings.Compare(a.Target.Image, b.Target.Image)
+	})
 	data, err := json.Marshal(bundle)
 	if err != nil || len(data) > MaxBundleSize {
 		return nil, Revision{}, ErrMalformed

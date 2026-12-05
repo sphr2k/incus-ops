@@ -14,7 +14,8 @@ import (
 // and Submit both fence stale revisions, and only Submit may cross into Incus.
 func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
-		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) {
+		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
+		(req.BaseImage != "" && (req.Action != Create || req.Key.Kind != manifest.InstanceKind || !req.BaseImage.valid())) {
 		return Intent{}, ErrUnsafe
 	}
 	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
@@ -49,7 +50,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 				Resource: resourceID, Desired: req.DesiredHash,
 			},
 			Before: req.Live.Fingerprint, Postcondition: req.Postcondition, RootSource: req.RootSource,
-			OwnedFields: fields, Lifecycle: req.Lifecycle,
+			BaseImage: req.BaseImage, OwnedFields: fields, Lifecycle: req.Lifecycle,
 		}
 		entry.Pending = &intent
 		return nil

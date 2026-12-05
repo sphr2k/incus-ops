@@ -18,6 +18,7 @@ Roles:
 Setup:
   bootstrap         Plan or apply the GitOps bootstrap snapshot
   bootstrap enroll  Establish first Incus HTTPS access on Kairos
+  prepare-disk      Stage a pinned QCOW2 as a split Incus image
 
 Options:
   -h, --help  Show help
@@ -54,6 +55,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, version)
 			return 0
 		}
+	case "prepare-oci":
+		return prepareOCI(args[1:], stderr)
+	case "prepare-disk":
+		return prepareDisk(args[1:], stdout, stderr)
 	case "bootstrap":
 		if len(args) > 1 && args[1] == "enroll" {
 			return runEnroll(args[2:], stdout, stderr)
