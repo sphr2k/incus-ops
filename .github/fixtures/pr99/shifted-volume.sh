@@ -29,9 +29,9 @@ done
 broker_map=$(incus exec broker -- cat /proc/self/uid_map)
 reconciler_map=$(incus exec reconciler -- cat /proc/self/uid_map)
 test "$broker_map" != "$reconciler_map"
-incus exec broker -- install -d -o 65532 -g 65532 -m 0750 /ops-state /ops-socket /ops-credentials
+incus exec broker -- install -d -o 65532 -g 65532 -m 0700 /ops-state /ops-socket /ops-credentials
 incus exec broker -- chown 65532:65532 /ops-control
-incus exec broker -- chmod 0750 /ops-control
+incus exec broker -- chmod 0700 /ops-control
 incus file push "$RUNNER_TEMP/apply-policy" reconciler/usr/local/bin/apply-policy --mode=0755
 epoch=52679d4c-686d-4c36-abb8-4276c45f9c5e
 incus exec broker --user 65532 --group 65532 -- sh -c 'incus-ops broker run -control-dir /ops-control -state-dir /ops-state -socket-dir /ops-socket -credentials-dir /ops-credentials -initialize-state -epoch "$1" </dev/null >/tmp/broker.log 2>&1 & echo $! >/tmp/broker.pid' sh "$epoch"
