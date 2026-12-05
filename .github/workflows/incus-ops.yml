@@ -31,3 +31,17 @@ jobs:
     with:
       directory: projects/incus-ops
       target: ./cmd/incus-ops
+
+  cli:
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+
+    uses: sphr2k/ci/.github/workflows/go-cli.yml@0983ac6f5a6f4a8920c542a67e6537a9a26b4f23
+
+    with:
+      binary: incus-ops
+      directory: projects/incus-ops
+      target: ./cmd/incus-ops
