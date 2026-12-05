@@ -1,6 +1,6 @@
 # Keycloak Workspace SSO
 
-This example creates a dedicated realm, a direct Google Workspace SAML identity provider, one Incus OIDC client for both Web and CLI, and one Grafana OIDC client. It uses Keycloak's built-in SAML group mapper. See [ADR-021](../../docs/adr/021-keycloak-workspace.md) for the trust and revocation model.
+This example creates a dedicated realm, a direct Google Workspace SAML identity provider, and one Incus OIDC client for both Web and CLI. It uses Keycloak's built-in SAML group mapper. See [ADR-021](../../docs/adr/021-keycloak-workspace.md) for the trust and revocation model.
 
 ## Configure Google Workspace
 
@@ -12,7 +12,7 @@ Download the IdP metadata or copy its Entity ID, SSO URL and public signing cert
 
 ## Run OpenTofu from private configuration
 
-Use an access-controlled state backend. The Grafana client secret is stored in state. Define `keycloak_public_url`, `workspace_admin_group`, `incus_url` and `grafana_url` privately.
+Use an access-controlled state backend. Define `keycloak_public_url`, `workspace_admin_group` and `incus_url` privately.
 
 Run from the private copy of this stack. The environment assignment passes the JSON without printing it or placing it in command arguments.
 
@@ -28,4 +28,3 @@ doppler run -- sh -ec '
 ## Connect applications
 
 - Incus uses the settings in the `incus_config` output. Install and confirm the authorization scriptlet and OIDC routing before exposing the OIDC issuer. Test Web and CLI using an administrator, a nonmember, and a user removed from the group. For prompt revocation, remove membership in both Workspace and the synced Keycloak group, then revoke the user's Keycloak sessions. Check that the old access token stops working when it expires and verify TLS recovery. The device flow still requires the Incus device-code confirmation.
-- Grafana uses Generic OAuth with the `grafana` client, the realm's discovery endpoints, and the sensitive `grafana_client_secret` output. Enable `use_pkce` and use the `openid profile email` scopes. This stack does not assign Grafana admin privileges to the Workspace group.

@@ -159,19 +159,6 @@ resource "keycloak_openid_group_membership_protocol_mapper" "incus" {
   add_to_userinfo     = false
 }
 
-resource "keycloak_openid_client" "grafana" {
-  realm_id                     = keycloak_realm.workspace.id
-  client_id                    = "grafana"
-  access_type                  = "CONFIDENTIAL"
-  standard_flow_enabled        = true
-  direct_access_grants_enabled = false
-  implicit_flow_enabled        = false
-  pkce_code_challenge_method   = "S256"
-  valid_redirect_uris          = ["${var.grafana_url}/login/generic_oauth"]
-
-  depends_on = [keycloak_authentication_bindings.workspace]
-}
-
 output "google_saml_service_provider" {
   value = {
     entity_id = local.workspace_issuer
@@ -192,9 +179,4 @@ output "incus_config" {
           return type(groups) == "list" and ${jsonencode(keycloak_group.workspace.path)} in groups
     SCRIPT
   }
-}
-
-output "grafana_client_secret" {
-  sensitive = true
-  value     = keycloak_openid_client.grafana.client_secret
 }

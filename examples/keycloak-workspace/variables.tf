@@ -63,15 +63,6 @@ variable "incus_url" {
   }
 }
 
-variable "grafana_url" {
-  type = string
-
-  validation {
-    condition     = can(regex("^https://[^/?#*@[:space:]]+(/[^/?#*[:space:]]+)*$", var.grafana_url))
-    error_message = "Use an HTTPS Grafana base URL without a trailing slash."
-  }
-}
-
 variable "workspace_admin_group" {
   type        = string
   description = "Exact group value emitted in the Google Workspace SAML groups attribute."

@@ -8,7 +8,7 @@ Manage a dedicated Keycloak realm through OpenTofu. The browser flow reuses a Ke
 
 Trust the exact Workspace SAML issuer and its pinned public signing certificate. Require signed assertions for the dedicated Keycloak service provider. Workspace controls which organizational users can access the SAML app. Keycloak provisions a user on first broker login with no profile review and fails on an existing account collision. The realm has no local login form or self-registration. Keycloak administration authenticates separately.
 
-Incus 7.7 uses one public client ID for its web callback and CLI challenge. Enable authorization code with S256 PKCE and device authorization on that client. Use an exact browser callback and an Incus-specific access-token audience. Grafana uses a separate confidential client with code and S256 PKCE.
+Incus 7.7 uses one public client ID for its web callback and CLI challenge. Enable authorization code with S256 PKCE and device authorization on that client. Use an exact browser callback and an Incus-specific access-token audience.
 
 ## Authorization and revocation
 
@@ -18,6 +18,6 @@ Token refresh and Keycloak cookie SSO can reuse locally synchronized membership.
 
 ## Ownership
 
-The public repository owns the reusable example. Deployment domains, callback URLs, credentials, state and authorization settings belong to private configuration. Protect the OpenTofu backend and plans because provider-managed client secrets are stored in state. Verify issuer, certificate, group attribute, both downstream grants and TLS recovery on a disposable target before a production cutover.
+The public repository owns the reusable example. Deployment domains, callback URLs, credentials, state and authorization settings belong to private configuration. Protect the OpenTofu backend and plans because provider-managed client secrets are stored in state. Verify issuer, certificate, group attribute, both Incus grants and TLS recovery on a disposable target before a production cutover.
 
 Sources [Google Workspace group mapping](https://knowledge.workspace.google.com/admin/apps/about-group-membership-mapping), [Cloud-IAM extension restrictions](https://documentation.cloud-iam.com/faq/customization.html), [Incus 7.7 OIDC](https://github.com/lxc/incus/blob/v7.7.0/internal/server/auth/oidc/oidc.go), [Incus 7.7 authorization](https://github.com/lxc/incus/blob/v7.7.0/doc/authorization.md).

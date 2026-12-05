@@ -14,7 +14,6 @@ variables {
   }
   keycloak_public_url   = "https://keycloak.example.net"
   incus_url             = "https://incus.example.net"
-  grafana_url           = "https://grafana.example.net"
   workspace_admin_group = "fixture-admins"
 }
 
@@ -53,14 +52,5 @@ run "workspace_contract" {
       keycloak_openid_group_membership_protocol_mapper.incus.full_path
     )
     error_message = "Incus authorization must use the exact Workspace SAML group value, full group path and scriptlet."
-  }
-
-  assert {
-    condition = (
-      keycloak_openid_client.grafana.access_type == "CONFIDENTIAL" &&
-      keycloak_openid_client.grafana.pkce_code_challenge_method == "S256" &&
-      !keycloak_openid_client.grafana.direct_access_grants_enabled
-    )
-    error_message = "Grafana must use its own confidential client with code plus PKCE."
   }
 }
