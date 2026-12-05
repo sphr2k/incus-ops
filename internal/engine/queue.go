@@ -13,6 +13,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 	"github.com/siderolabs/gen/optional"
 	"go.uber.org/zap"
 
@@ -59,22 +60,23 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
-	fileOperations    sync.RWMutex
-	filePools         []string
-	native            *incusapi.Writer
-	poolApprovals     []string
-	controller        uuid.UUID
-	st                state.State
-	store             *journal.Journal
-	applier           *reconcile.Applier
-	stager            bindingStager
-	launch            *boundLauncher
-	retainer          *reconcile.Applier
-	adopter           *reconcile.Applier
-	adoptionApprovals []journal.Digest
-	apply             bool
-	project           string
-	metrics           *telemetry.Reconcile
+	fileOperations     sync.RWMutex
+	filePools          []string
+	native             *incusapi.Writer
+	poolApprovals      []string
+	controller         uuid.UUID
+	managementIdentity string
+	st                 state.State
+	store              *journal.Journal
+	applier            *reconcile.Applier
+	stager             bindingStager
+	launch             *boundLauncher
+	retainer           *reconcile.Applier
+	adopter            *reconcile.Applier
+	adoptionApprovals  []journal.Digest
+	apply              bool
+	project            string
+	metrics            *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -192,8 +194,10 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		switch {
 		case q.checkProject(ctx, active) != nil:
 			err = incusapi.ErrManagedProject
-		case active.graph.incusOps != nil:
+		case active.graph.managementPending():
 			err = errManagementUnavailable
+		case active.graph.managementRole(n.key):
+			err = q.managementRoleReady(ctx, n.key)
 		case n.imageImportRequired:
 			err = errImageImporterUnavailable
 		case q.adopter != nil:
@@ -249,6 +253,17 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
 		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
+	}
+	return nil
+}
+
+func (q *workQueue) managementRoleReady(ctx context.Context, key manifest.Identity) error {
+	live, _, err := q.native.GetInstance(ctx, key.Name)
+	if err != nil || live == nil || live.Name != key.Name ||
+		(live.Project != "" && live.Project != key.Project) ||
+		live.Config[incusapi.BootstrapOwnerKey] != q.controller.String() ||
+		live.Config[incusapi.BootstrapIdentityKey] != q.managementIdentity || live.StatusCode != api.Running {
+		return errManagementUnavailable
 	}
 	return nil
 }
@@ -309,7 +324,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if err := q.checkProject(ctx, active); err != nil {
 		return err
 	}
-	if active.graph.incusOps != nil {
+	if active.graph.managementPending() || active.graph.managementRole(key) {
 		return errManagementUnavailable
 	}
 	if !q.covered(ctx, observation(key).Scope) {

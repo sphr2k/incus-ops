@@ -27,22 +27,23 @@ import (
 )
 
 type Config struct {
-	PoolApprovals     []string
-	Incus             incusapi.Config
-	Git               gitsource.Config
-	Observer          observer.Options
-	BrokerPolicy      BrokerPolicyConfig
-	Launch            reconcile.LaunchConfig
-	JournalPath       string
-	ControllerID      uuid.UUID
-	PollInterval      time.Duration
-	InitializeJournal bool
-	Apply             bool
-	AllowPower        bool
-	RebuildApprovals  []journal.Digest
-	PlanAdoption      bool
-	AdoptionApprovals []journal.Digest
-	Metrics           *telemetry.Reconcile
+	ManagementIdentity string
+	PoolApprovals      []string
+	Incus              incusapi.Config
+	Git                gitsource.Config
+	Observer           observer.Options
+	BrokerPolicy       BrokerPolicyConfig
+	Launch             reconcile.LaunchConfig
+	JournalPath        string
+	ControllerID       uuid.UUID
+	PollInterval       time.Duration
+	InitializeJournal  bool
+	Apply              bool
+	AllowPower         bool
+	RebuildApprovals   []journal.Digest
+	PlanAdoption       bool
+	AdoptionApprovals  []journal.Digest
+	Metrics            *telemetry.Reconcile
 }
 
 type Runtime struct {
@@ -50,6 +51,7 @@ type Runtime struct {
 	engine  *cosi.Runtime
 	client  *incusapi.Client
 	git     *gitsource.Source
+	source  *sourceController
 	store   *journal.Journal
 	policy  *policyVolumes
 	launch  *reconcile.LaunchVolumes
@@ -131,7 +133,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	q := &workQueue{st: r.st, native: w, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
+	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
 	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
 	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {
@@ -148,7 +150,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		}
 		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
 	}
-	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval, metrics: cfg.Metrics, launch: cfg.Launch}
+	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
+		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
+	r.source = s
 	if err := r.engine.RegisterController(o); err != nil {
 		return err
 	}
@@ -181,6 +185,33 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		}
 	}
 	return r.engine.RegisterQController(q)
+}
+
+// PrepareBootstrap seeds the exact authorized source in the journal before the
+// runtime starts. Later polls must descend from this revision.
+func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
+	if r.source.managementIdentity == "" {
+		return errManagementUnavailable
+	}
+	result, err := r.git.Poll(ctx)
+	if err != nil || !result.Fresh || result.Snapshot.Revision != revision {
+		return errors.New("reconciler could not verify the authorized bootstrap revision")
+	}
+	current, err := r.source.restore(ctx)
+	if err != nil {
+		return err
+	}
+	if current.Revision.Commit == revision && current.graph != nil {
+		return nil
+	}
+	if current.Revision.Commit != "" {
+		return errManagementUnavailable
+	}
+	accepted := r.source.accept(ctx, current, result.Snapshot)
+	if !accepted.Fresh {
+		return errors.New("reconciler could not journal the authorized bootstrap revision")
+	}
+	return nil
 }
 
 func (r *Runtime) Close() error {

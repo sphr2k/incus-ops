@@ -74,7 +74,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) error {
 	if !q.apply || !active.Fresh || q.native == nil {
 		return nil
 	}
-	if active.graph.incusOps != nil {
+	if active.graph.managementPending() {
 		return nil
 	}
 	if err := q.checkProject(ctx, active); err != nil {

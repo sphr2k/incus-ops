@@ -26,6 +26,9 @@ func (q *workQueue) reconcileProject(ctx context.Context, active sourceSpec) err
 	if project == nil {
 		return nil
 	}
+	if active.graph.managementPending() {
+		return errManagementUnavailable
+	}
 	if !active.Fresh {
 		return errDependency
 	}

@@ -1,0 +1,217 @@
+package incusapi
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+
+	"github.com/google/uuid"
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+const (
+	BootstrapOwnerKey    = "user.incus-ops.bootstrap-owner"
+	BootstrapIdentityKey = "user.incus-ops.bootstrap-identity"
+	BootstrapBinary      = "/ko-app/incus-ops"
+	MaxBootstrapBinary   = 128 << 20
+)
+
+var ErrBootstrapResource = errors.New("cannot verify the bootstrap resource or its ownership")
+
+// BootstrapVolume can only be obtained for an owned, project-local volume.
+type BootstrapVolume struct {
+	writer     *Writer
+	pool, name string
+}
+
+func (w *Writer) BootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID, identity string, create bool) (BootstrapVolume, error) {
+	if owner == uuid.Nil || !ociFingerprint.MatchString(identity) || !strings.HasPrefix(name, "ops-") ||
+		w.CheckVolumeProject(ctx) != nil || !w.server.HasExtension("file_storage_volume") {
+		return BootstrapVolume{}, ErrBootstrapResource
+	}
+	live, _, err := w.GetCustomVolume(ctx, pool, name)
+	if create && api.StatusErrorCheck(err, http.StatusNotFound) {
+		_, createErr := w.CreateVolume(ctx, pool, api.StorageVolumesPost{
+			Name: name, Type: "custom", ContentType: "filesystem",
+			StorageVolumePut: api.StorageVolumePut{Config: api.ConfigMap{
+				BootstrapOwnerKey: owner.String(), BootstrapIdentityKey: identity, "security.shifted": "true",
+			}},
+		})
+		live, _, err = w.GetCustomVolume(ctx, pool, name)
+		if err != nil {
+			return BootstrapVolume{}, errors.Join(ErrBootstrapResource, createErr)
+		}
+	}
+	if err != nil || live == nil || live.Name != name || live.Type != "custom" ||
+		live.ContentType != "filesystem" || live.Config[BootstrapOwnerKey] != owner.String() ||
+		live.Config[BootstrapIdentityKey] != identity || live.Config["security.shifted"] != "true" ||
+		(live.Project != "" && live.Project != w.Project()) {
+		return BootstrapVolume{}, ErrBootstrapResource
+	}
+	return BootstrapVolume{writer: w, pool: pool, name: name}, nil
+}
+
+func (v BootstrapVolume) stat(ctx context.Context, name string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
+	return v.writer.server.WithContext(ctx).GetStorageVolumeFile(v.pool, "custom", v.name, name)
+}
+
+func bootstrapAttributes(info *incus.InstanceFileResponse, kind string, uid, gid uint32, mode int) bool {
+	return info != nil && info.Type == kind && info.UID == int64(uid) && info.GID == int64(gid) && info.Mode&07777 == mode
+}
+
+func safeBootstrapPath(name string) bool {
+	return path.IsAbs(name) && path.Clean(name) == name && !strings.ContainsAny(name, "\\\x00\r\n")
+}
+
+// Directory ensures a directory has the expected permissions before mounting
+// the volume. Owners of directories already in use are never changed.
+func (v BootstrapVolume) Directory(ctx context.Context, name string, uid, gid uint32, mode int) error {
+	if !safeBootstrapPath(name) {
+		return ErrBootstrapResource
+	}
+	body, info, err := v.stat(ctx, name)
+	if body != nil {
+		_ = body.Close()
+	}
+	if err == nil && bootstrapAttributes(info, "directory", uid, gid, mode) {
+		return nil
+	}
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return ErrBootstrapResource
+	}
+	current, _, err := v.writer.GetCustomVolume(ctx, v.pool, v.name)
+	if err != nil || current == nil || len(current.UsedBy) != 0 {
+		return ErrBootstrapResource
+	}
+	server := v.writer.server.WithContext(ctx)
+	if name != "/" {
+		if err := server.CreateStorageVolumeFile(v.pool, "custom", v.name, name, incus.InstanceFileArgs{
+			Content: strings.NewReader(""), Type: "directory", UID: int64(uid), GID: int64(gid), Mode: mode,
+		}); err != nil {
+			return ErrBootstrapResource
+		}
+	} else {
+		fs, err := server.GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
+		if err != nil {
+			return ErrBootstrapResource
+		}
+		defer func() { _ = fs.Close() }()
+		if fs.Chown(name, int(uid), int(gid)) != nil || fs.Chmod(name, os.FileMode(mode)) != nil {
+			return ErrBootstrapResource
+		}
+	}
+	body, info, err = v.stat(ctx, name)
+	if body != nil {
+		_ = body.Close()
+	}
+	if err != nil || !bootstrapAttributes(info, "directory", uid, gid, mode) {
+		return ErrBootstrapResource
+	}
+	return nil
+}
+
+func (v BootstrapVolume) Read(ctx context.Context, name string, uid, gid uint32, mode, limit int) ([]byte, error) {
+	if !safeBootstrapPath(name) {
+		return nil, ErrBootstrapResource
+	}
+	body, info, err := v.stat(ctx, name)
+	if body != nil {
+		defer func() { _ = body.Close() }()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if body == nil || !bootstrapAttributes(info, "file", uid, gid, mode) {
+		return nil, ErrBootstrapResource
+	}
+	data, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	if err != nil || len(data) > limit {
+		return nil, ErrBootstrapResource
+	}
+	return data, nil
+}
+
+// Publish writes an immutable file with its final mode before making it visible.
+func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint32, mode int, data []byte) error {
+	existing, err := v.Read(ctx, name, uid, gid, mode, len(data))
+	if err == nil {
+		defer clear(existing)
+		if bytes.Equal(existing, data) {
+			return nil
+		}
+		return ErrBootstrapResource
+	}
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return ErrBootstrapResource
+	}
+	fs, err := v.writer.server.WithContext(ctx).GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
+	if err != nil {
+		return ErrBootstrapResource
+	}
+	defer func() { _ = fs.Close() }()
+	temporary := path.Join(path.Dir(name), ".bootstrap-"+uuid.NewString())
+	file, err := fs.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return ErrBootstrapResource
+	}
+	defer func() { _ = fs.Remove(temporary) }()
+	if file.Chmod(os.FileMode(mode)) != nil || file.Chown(int(uid), int(gid)) != nil {
+		_ = file.Close()
+		return ErrBootstrapResource
+	}
+	_, writeErr := file.Write(data)
+	var syncErr error
+	if _, ok := fs.HasExtension("fsync@openssh.com"); ok {
+		syncErr = file.Sync()
+	}
+	closeErr := file.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil || fs.Rename(temporary, name) != nil {
+		return ErrBootstrapResource
+	}
+	existing, err = v.Read(ctx, name, uid, gid, mode, len(data))
+	defer clear(existing)
+	if err != nil || !bytes.Equal(existing, data) {
+		return ErrBootstrapResource
+	}
+	return nil
+}
+
+func (w *Writer) ReadBootstrapBinary(ctx context.Context, name string) ([]byte, error) {
+	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, BootstrapBinary)
+	if body != nil {
+		defer func() { _ = body.Close() }()
+	}
+	if err != nil || body == nil || info == nil || info.Type != "file" || info.Mode&0111 == 0 {
+		return nil, ErrBootstrapResource
+	}
+	data, err := io.ReadAll(io.LimitReader(body, MaxBootstrapBinary+1))
+	if err != nil || len(data) == 0 || len(data) > MaxBootstrapBinary {
+		return nil, ErrBootstrapResource
+	}
+	return data, nil
+}
+
+func (w *Writer) EnsureBootstrapGuestMount(ctx context.Context, name, target string) error {
+	if !safeBootstrapPath(target) || !strings.HasPrefix(target, "/ops-") {
+		return ErrBootstrapResource
+	}
+	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, target)
+	if body != nil {
+		_ = body.Close()
+	}
+	if err == nil && bootstrapAttributes(info, "directory", 0, 0, 0755) {
+		return nil
+	}
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return ErrBootstrapResource
+	}
+	return w.server.WithContext(ctx).CreateInstanceFile(name, target, incus.InstanceFileArgs{
+		Content: strings.NewReader(""), Type: "directory", Mode: 0755, UID: 0, GID: 0,
+	})
+}

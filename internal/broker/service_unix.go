@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -52,6 +53,11 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		return err
 	}
 	defer service.close()
+	if cfg.BootstrapIdentity != "" {
+		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(ctx, cfg.BootstrapIdentity) {
+			return errors.New("broker could not verify its bootstrap provider credentials and readiness")
+		}
+	}
 
 	ticker := time.NewTicker(policyPoll)
 	defer ticker.Stop()
@@ -146,6 +152,33 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	return s, nil
 }
 
+func (s *service) bootstrapReady(ctx context.Context, identity string) bool {
+	marker := identity + "\n"
+	raw, err := policy.ReadFile(s.stateDir, bootstrap.ReadyFile, 128)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err == nil && string(raw) == marker
+	}
+	raw, err = policy.ReadFile(s.stateDir, bootstrap.ProvidersFile, 64<<10)
+	var providers []policy.DopplerSource
+	if err != nil || policy.DecodeStrict(raw, &providers) != nil || len(providers) == 0 || len(providers) > 64 {
+		return false
+	}
+	for i := range providers {
+		source := policy.ProviderSource{Doppler: &providers[i]}
+		const configKey = "DOPPLER_CONFIG"
+		const projectKey = "DOPPLER_PROJECT"
+		projection := policy.Projection{Source: source, Key: configKey}
+		if _, err := projection.Plan(); err != nil {
+			return false
+		}
+		values, err := s.resolver.readSource(ctx, source, []string{configKey, projectKey})
+		if err != nil || values[configKey] != providers[i].Config || values[projectKey] != providers[i].Project {
+			return false
+		}
+	}
+	return policy.WriteFile(s.stateDir, bootstrap.ReadyFile, []byte(marker), 0600) == nil
+}
+
 func pathsOverlap(a, b string) bool {
 	a, b = filepath.Clean(a), filepath.Clean(b)
 	separator := string(os.PathSeparator)
@@ -172,9 +205,10 @@ func (s *service) closeFiles() {
 
 func (s *service) openState(cfg ServiceConfig) error {
 	raw, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
-	if cfg.InitializeState {
+	if cfg.InitializeState && (cfg.BootstrapIdentity == "" || errors.Is(err, os.ErrNotExist)) {
 		// An explicit bootstrap cannot reset a previous epoch or reuse a socket volume.
-		if !errors.Is(err, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
+		_, readyErr := s.stateDir.Lstat(bootstrap.ReadyFile)
+		if !errors.Is(err, os.ErrNotExist) || !errors.Is(readyErr, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
 			return errHighWater
 		}
 		s.current = highWater{

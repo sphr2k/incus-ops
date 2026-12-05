@@ -1,0 +1,198 @@
+package bootstrap
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
+	set := monitoringSnapshot(t)
+	plan, err := set.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Options{Network: "uplink", ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
+	if _, err := makeLayout(set, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
+		t.Fatalf("placeholder must be rejected, got %v", err)
+	}
+
+	for _, image := range set.Images {
+		if image.Metadata.Name == plan.Broker.Spec.ImageRef.Name {
+			image.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+	}
+	l, err := makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.files[0]) != 3 || len(l.files[1]) != 1 || len(l.providers) != 1 {
+		t.Fatalf("unexpected input assignment: %d reconciler, %d broker, %d providers", len(l.files[0]), len(l.files[1]), len(l.providers))
+	}
+	d := deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+	reconciler := d.layout.roles[0]
+	broker := d.layout.roles[1]
+	if reconciler.Devices["ops-reconcile-keys"]["readonly"] != "true" || broker.Devices["ops-broker-keys"]["readonly"] != "true" {
+		t.Fatal("management credential mounts must be read only")
+	}
+	if _, found := broker.Devices["ops-reconcile-keys"]; found {
+		t.Fatal("reconciler credentials were attached to the broker")
+	}
+	if _, found := reconciler.Devices["ops-broker-keys"]; found {
+		t.Fatal("broker credentials were attached to the reconciler")
+	}
+	if got := broker.Devices["ops-network"]["network"]; got != "uplink" {
+		t.Fatalf("wrong assigned network: %s", got)
+	}
+	for _, role := range d.layout.roles {
+		command := role.Config["oci.entrypoint"]
+		for _, files := range l.files {
+			for _, file := range files {
+				if strings.Contains(command, string(file.data)) {
+					t.Fatal("bootstrap included a credential value in an entrypoint")
+				}
+			}
+		}
+	}
+}
+
+func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
+	set := monitoringSnapshot(t)
+	original, err := set.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range set.Instances {
+		instance := &set.Instances[i]
+		if instance.Metadata.Name == set.IncusOps.Spec.ReconcilerRef.Name ||
+			instance.Metadata.Name == set.IncusOps.Spec.BrokerRef.Name {
+			continue
+		}
+		instance.Spec.PowerState = "Stopped"
+	}
+	current, err := set.ManagementIdentity()
+	if err != nil || current != original {
+		t.Fatal("workload changes must keep the management authorization")
+	}
+	set.IncusOps.Spec.Credentials.GitToken = nil
+	current, err = set.ManagementIdentity()
+	if err != nil || current == original {
+		t.Fatal("management credential changes must require a new authorization")
+	}
+}
+
+func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
+	root, err := openCheckpoint(filepath.Join(t.TempDir(), "checkpoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	first, err := loadCheckpoint(root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Authorized = true
+	if err := saveCheckpoint(root, first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := loadCheckpoint(root, "first")
+	if err != nil || first != second {
+		t.Fatal("retry changed bootstrap identities or authorization")
+	}
+	if _, err := loadCheckpoint(root, "other"); err == nil {
+		t.Fatal("checkpoint was accepted for a different target")
+	}
+}
+
+func TestHandoffRequiresExactAuthorization(t *testing.T) {
+	const wait = 5 * time.Second
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	revision, identity := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	value := []byte(revision + "\n" + identity + "\n")
+	finished := make(chan error, 1)
+	go func() { finished <- AwaitHandoff(t.Context(), dir, revision, identity, func() error { return nil }) }()
+	deadline := time.Now().Add(wait)
+	for {
+		data, err := policy.ReadFile(root, ReadyFile, 128)
+		if err == nil && bytes.Equal(data, value) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reconciler did not publish readiness")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-finished:
+		t.Fatalf("reconciler was released before authorization: %v", err)
+	default:
+	}
+	if err := policy.WriteFile(root, HandoffFile, value, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(wait):
+		t.Fatal("reconciler stayed paused after correct authorization")
+	}
+	unexpected := errors.New("already verified preparations must be reused")
+	if err := AwaitHandoff(t.Context(), dir, revision, identity, func() error { return unexpected }); err != nil {
+		t.Fatal(err)
+	}
+	if err := AwaitHandoff(t.Context(), dir, strings.Repeat("c", 40), identity, func() error { return unexpected }); err == nil || errors.Is(err, unexpected) {
+		t.Fatal("a different revision was permitted to resume")
+	}
+}
+
+func monitoringSnapshot(t *testing.T) manifest.Set {
+	t.Helper()
+	root := "../../examples/monitoring/gitops"
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs []io.Reader
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".yaml" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, bytes.NewReader(data))
+	}
+	set, err := manifest.Decode("", docs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func testInput(t *testing.T, data string) string {
+	t.Helper()
+	filename := filepath.Join(t.TempDir(), "input")
+	if err := os.WriteFile(filename, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return filename
+}

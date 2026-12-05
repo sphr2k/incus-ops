@@ -9,14 +9,15 @@ import (
 )
 
 type ServiceConfig struct {
-	CredentialsDir  string
-	PolicyDir       string
-	AckDir          string
-	StateDir        string
-	SocketDir       string
-	Epoch           uuid.UUID
-	InitializeState bool
-	Metrics         *telemetry.Broker
+	CredentialsDir    string
+	PolicyDir         string
+	AckDir            string
+	StateDir          string
+	SocketDir         string
+	Epoch             uuid.UUID
+	InitializeState   bool
+	BootstrapIdentity string
+	Metrics           *telemetry.Broker
 }
 
 const (

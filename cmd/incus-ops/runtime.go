@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/engine"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -55,6 +56,9 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Launch.ContractDir, "contract-dir", "", "Writable local mount of the contract volume")
 	policyEpoch := flags.String("policy-epoch", "", "Broker policy epoch UUID")
 	controllerID := flags.String("controller-id", "", "Stable private UUID for this reconciler")
+	bootstrapDir := flags.String("bootstrap-state-dir", "", "Management handoff volume")
+	bootstrapRevision := flags.String("bootstrap-revision", "", "Initial Git revision authorized for management handoff")
+	flags.StringVar(&cfg.ManagementIdentity, "management-identity", "", "Bootstrap management configuration digest")
 	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
 	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
 	flags.BoolVar(&cfg.AllowPower, "allow-power", false, "Enable power changes in a trusted single-writer project")
@@ -120,6 +124,20 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *bootstrapDir != "" || *bootstrapRevision != "" || cfg.ManagementIdentity != "" {
+		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
+			_, _ = fmt.Fprintln(stderr, "management handoff requires apply mode and a valid state directory, revision and identity")
+			return 2
+		}
+		cfg.Git.Project = cfg.Incus.Project
+		cfg.Git.AcceptedRevision = *bootstrapRevision
+		if _, err := os.Lstat(cfg.JournalPath); err == nil {
+			cfg.InitializeJournal = false
+		} else if !errors.Is(err, os.ErrNotExist) || bootstrap.PreparationRecorded(*bootstrapDir) {
+			_, _ = fmt.Fprintln(stderr, "cannot initialize a missing or unreadable journal after management readiness")
+			return 1
+		}
+	}
 	if *metricsAddress != "" {
 		cfg.Metrics = telemetry.NewReconcile()
 	}
@@ -127,6 +145,15 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if cfg.ManagementIdentity != "" {
+		err := bootstrap.AwaitHandoff(ctx, *bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity,
+			func() error { return runtime.PrepareBootstrap(ctx, *bootstrapRevision) })
+		if err != nil {
+			_ = runtime.Close()
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	if cfg.Metrics != nil {
 		defer telemetry.Start(ctx, *metricsAddress, cfg.Metrics.Handler(), stderr)()
