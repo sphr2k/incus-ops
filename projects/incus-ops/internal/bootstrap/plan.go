@@ -47,6 +47,12 @@ func (p LivePlan) Blocked() bool {
 	return slices.ContainsFunc(p.Resources, func(change PlannedChange) bool { return change.Action == "blocked" })
 }
 
+func (p LivePlan) includesNetwork(scope, name string) bool {
+	return slices.ContainsFunc(p.Resources, func(change PlannedChange) bool {
+		return change.Kind == "Network" && change.Scope == scope && change.Name == name
+	})
+}
+
 func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set, plan manifest.BootstrapPlan, pin []byte) LivePlan {
 	review := LivePlan{Revision: cfg.Revision, Endpoint: cfg.Endpoint,
 		ServerPin: digestBytes(pin), Credentials: []string{}}
@@ -82,8 +88,12 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 		if project.Config["features.networks"] != "true" {
 			effectiveScope = api.ProjectDefaultName
 		}
-		add("Network", cfg.Network, effectiveScope, d.writer.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
-			projectState.Action == "create" && effectiveScope == api.ProjectDefaultName))
+		// Platform apply creates declared networks before checking the
+		// fallback. Reuse the same observation when both roles share it.
+		if !review.includesNetwork(effectiveScope, cfg.Network) {
+			add("Network", cfg.Network, effectiveScope, d.writer.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
+				projectState.Action == "create" && effectiveScope == api.ProjectDefaultName))
+		}
 	}
 	volumes := make(map[string]bool)
 	for _, name := range controlVolumes {
