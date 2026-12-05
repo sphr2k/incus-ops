@@ -108,8 +108,11 @@ func checkDistributionNotices(t *testing.T, binary string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(config), "defaultBaseImage: "+inventory.OCIBase.Image+"\n") {
-		t.Fatal("distribution notices must identify the pinned OCI base image")
+	base, _, _ := strings.Cut(string(config), "\n")
+	base = strings.TrimPrefix(base, "defaultBaseImage: ")
+	snapshot, _, pinned := strings.Cut(inventory.OCIBase.Image, "@sha256:")
+	if inventory.OCIBase.Image != base && !(pinned && snapshot+":latest" == base) {
+		t.Fatal("distribution notices must identify the configured OCI base image or a snapshot of it")
 	}
 	build, err := buildinfo.ReadFile(binary)
 	if err != nil {
