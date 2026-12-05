@@ -83,11 +83,12 @@ type File = Object[FileSpec]
 type StoragePool = Object[StoragePoolSpec]
 
 type SecretSpec struct {
-	Type     string                   `json:"type,omitempty"`
-	Provider string                   `json:"provider"`
-	Keys     map[string]SecretOutput  `json:"keys"`
-	Extract  map[string]SecretExtract `json:"extract,omitempty"`
-	Scope    *RegistrySecretScope     `json:"scope,omitempty"`
+	Type         string                   `json:"type,omitempty"`
+	Provider     string                   `json:"provider"`
+	Keys         map[string]SecretOutput  `json:"keys"`
+	Extract      map[string]SecretExtract `json:"extract,omitempty"`
+	Scope        *RegistrySecretScope     `json:"scope,omitempty"`
+	InstanceRefs []NamedReference         `json:"instanceRefs,omitempty"`
 }
 
 type SecretOutput struct {

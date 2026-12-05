@@ -83,3 +83,38 @@ func TestDNSProviderDomainAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDNSCredentialInstanceEnvironmentRequiresExplicitReference(t *testing.T) {
+	secret := SecretSpec{
+		Type: "DNSAuth", Provider: "doppler", Keys: map[string]SecretOutput{"token": {Key: "CF_TOKEN"}},
+	}
+	if err := secret.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	project := "apps"
+	providers := map[MetadataKey]SecretProviderSpec{}
+	instance := Instance{Metadata: Metadata{Name: "edge", Project: project}, Spec: InstanceSpec{
+		Incus:     InstanceFields{Type: "container"},
+		SecretEnv: map[string]SecretReference{"CLOUDFLARE_DNS_TOKEN": {Name: "dns", Key: "token"}},
+	}}
+	resolve := func() (SecretBindingSpec, error) {
+		return resolveInstanceGrant(instance, nil, map[MetadataKey]SecretSpec{{project, "dns"}: secret}, providers, nil, nil)
+	}
+	if _, err := resolve(); err == nil {
+		t.Fatal("gave a DNS credential to an instance without an explicit grant")
+	}
+	secret.InstanceRefs = []NamedReference{{Name: "edge"}}
+	if grant, err := resolve(); err != nil || len(grant.Env) != 1 {
+		t.Fatalf("explicit DNS credential grant: %+v, %v", grant.Env, err)
+	}
+	instance.Metadata.Name = "unrelated"
+	if _, err := resolve(); err == nil {
+		t.Fatal("gave a DNS credential to an unrelated instance")
+	}
+	instance.Metadata.Name = "edge"
+	instance.Spec.SecretEnv = nil
+	instance.Spec.Files = map[string]FileMount{"/run/incus-ops/secrets/token": {SecretRef: &SecretReference{Name: "dns", Key: "token"}}}
+	if _, err := resolve(); err == nil {
+		t.Fatal("exposed a DNS credential as a file")
+	}
+}
