@@ -50,6 +50,15 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&cfg.InitializeJournal, "initialize-journal", false, "Create a new journal on first start")
 	flags.BoolVar(&cfg.Apply, "apply", false, "Enable native Incus mutations")
 	flags.BoolVar(&cfg.AllowPower, "allow-power", false, "Enable power changes in a trusted single-writer project")
+	flags.BoolVar(&cfg.PlanAdoption, "plan-adoption", false, "Review adoption candidates with regular apply paused")
+	flags.Func("approve-adoption", "Approve the exact AdoptionApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.AdoptionApprovals = append(cfg.AdoptionApprovals, digest)
+		return nil
+	})
 	flags.Func("approve-rebuild", "Approve the exact RebuildApproval digest from status (repeatable)", func(value string) error {
 		digest, err := journal.ParseDigest(value)
 		if err != nil {
@@ -66,6 +75,10 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := telemetry.ValidateAddress(*metricsAddress); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if cfg.Apply && (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) {
+		_, _ = fmt.Fprintln(stderr, "adoption requires regular apply to be paused")
 		return 2
 	}
 	id, err := uuid.Parse(*controllerID)

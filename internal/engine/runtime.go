@@ -38,6 +38,8 @@ type Config struct {
 	Apply             bool
 	AllowPower        bool
 	RebuildApprovals  []journal.Digest
+	PlanAdoption      bool
+	AdoptionApprovals []journal.Digest
 	Metrics           *telemetry.Reconcile
 }
 
@@ -56,6 +58,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
+		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
 		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
@@ -140,6 +143,13 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	q.retainer, err = reconcile.New(w, r.store, q.retainGuard, reconcile.Options{})
 	if err != nil {
 		return err
+	}
+	if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
+		q.adopter, err = reconcile.New(w, r.store, q.adoptGuard, reconcile.Options{Metrics: cfg.Metrics})
+		if err != nil {
+			return err
+		}
+		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
 	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval, metrics: cfg.Metrics, launch: cfg.Launch}
 	if err := r.engine.RegisterController(o); err != nil {
@@ -281,17 +291,18 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	case *statusResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {
-			Kind            string
-			ID              string
-			Revision        string
-			Ready           bool
-			Retained        bool
-			Reason          string
-			RebuildApproval journal.Digest `json:",omitempty"`
-			RebuildFrom     string         `json:",omitempty"`
-			RebuildTo       string         `json:",omitempty"`
+			Kind             string
+			ID               string
+			Revision         string
+			Ready            bool
+			Retained         bool
+			Reason           string
+			AdoptionApproval journal.Digest `json:",omitempty"`
+			RebuildApproval  journal.Digest `json:",omitempty"`
+			RebuildFrom      string         `json:",omitempty"`
+			RebuildTo        string         `json:",omitempty"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
 	case *policyResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {

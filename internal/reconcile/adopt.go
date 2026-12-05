@@ -1,0 +1,171 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+)
+
+var ErrAdoptionApproval = errors.New("explicit adoption approval required")
+var ErrAdoptionUnavailable = errors.New("native resource cannot be adopted")
+
+// Adoption reviews or takes ownership of an existing instance or volume. The
+// caller supplies the target from its accepted Git snapshot.
+type Adoption struct {
+	Key      manifest.Identity
+	Instance *manifest.Instance
+	Volume   *manifest.StorageVolume
+	Bound    bool
+}
+
+func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revision, approvals []journal.Digest) (journal.Digest, error) {
+	key := target.Key
+	if err := a.authorize(ctx, key, rev); err != nil {
+		return "", err
+	}
+	entry, err := a.journal.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if entry.Pending != nil {
+		if len(approvals) == 0 || entry.Pending.Action != journal.Adopt {
+			return "", journal.ErrPending
+		}
+		entry, err = a.Recover(ctx, key, rev)
+		if err != nil {
+			return "", err
+		}
+	}
+	live, err := a.read(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if entry.Applied != nil {
+		if live.present() && live.marker == entry.Applied.Marker {
+			return "", nil
+		}
+		return "", journal.ErrOwnership
+	}
+	if !live.present() {
+		return "", ErrAdoptionUnavailable
+	}
+	if live.marker != (journal.Marker{}) {
+		return "", journal.ErrOwnership
+	}
+	p, err := a.adoptionPlan(target, rev, live)
+	if err != nil {
+		return "", err
+	}
+	approval := a.journal.AdoptionConfirmation(p.request)
+	if !slices.Contains(approvals, approval) {
+		return approval, ErrAdoptionApproval
+	}
+	p.request.ConfirmAdopt = approval
+	return "", a.execute(ctx, p)
+}
+
+func (a *Applier) adoptionPlan(target Adoption, rev journal.Revision, live resourceState) (plan, error) {
+	key := target.Key
+	req := journal.Request{Key: key, Revision: rev, Live: live.live(), Action: journal.Adopt, Lifecycle: journal.Persistent}
+	p := plan{}
+	var err error
+	switch {
+	case target.Instance != nil && live.instance != nil:
+		instance := live.instance
+		spec := target.Instance.Spec
+		fields := spec.Incus
+		if instance.Ephemeral || instance.Stateful || (instance.StatusCode != api.Running && instance.StatusCode != api.Stopped) ||
+			spec.RootLifecycle != "Persistent" || instance.Type != string(fields.Type) ||
+			(fields.Architecture != nil && *fields.Architecture != instance.Architecture) {
+			return plan{}, ErrAdoptionUnavailable
+		}
+		if target.Bound && (!HeldOCIInstance(instance) ||
+			instance.ExpandedDevices["ops-launch"] != nil || instance.ExpandedDevices["ops-socket"] != nil) {
+			return plan{}, ErrAdoptionUnavailable
+		}
+		if source := fields.Source; source != nil {
+			if source.Protocol != "" || !hexDigest(source.Fingerprint) || source.Fingerprint != instance.Config["volatile.base_image"] {
+				return plan{}, ErrAdoptionUnavailable
+			}
+			req.RootSource, err = digest(source)
+			if err != nil {
+				return plan{}, err
+			}
+		}
+		payload := instance.Writable()
+		if fields.Config != nil {
+			req.OwnedFields = createFields(*fields.Config, nil, false, false)
+		}
+		var devices api.DevicesMap
+		if fields.Devices != nil {
+			devices = *fields.Devices
+		}
+		req.OwnedFields = append(req.OwnedFields, createFields(nil, devices, fields.Description != nil, fields.Profiles != nil)...)
+		req.DesiredHash, err = digest(spec)
+		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, intent.Marker)
+			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
+		}
+	case target.Volume != nil && live.volume != nil:
+		spec := target.Volume.Spec
+		if live.volume.ContentType != spec.Incus.ContentType {
+			return plan{}, ErrAdoptionUnavailable
+		}
+		var config api.ConfigMap
+		if spec.Incus.Config != nil {
+			config = *spec.Incus.Config
+		}
+		req.OwnedFields = createFields(config, nil, spec.Incus.Description != nil, false)
+		req.DesiredHash, err = digest(spec)
+		payload := live.volume.Writable()
+		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, intent.Marker)
+			return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
+		}
+	default:
+		return plan{}, ErrAdoptionUnavailable
+	}
+	if err != nil {
+		return plan{}, err
+	}
+	req.AdoptionSubject = adoptionSubject(live)
+	if req.AdoptionSubject == "" {
+		return plan{}, ErrAdoptionUnavailable
+	}
+	req.Postcondition, err = live.project(req.OwnedFields, journal.Adopt)
+	p.request = req
+	p.check = func(current resourceState) bool {
+		return adoptionSubject(current) == req.AdoptionSubject
+	}
+	return p, err
+}
+
+func adoptionSubject(live resourceState) journal.Digest {
+	type identity struct {
+		Created     time.Time
+		Description string
+		Stateful    bool
+		Power       api.StatusCode
+	}
+	var native identity
+	switch {
+	case live.instance != nil:
+		v := live.instance
+		native = identity{Created: v.CreatedAt, Description: v.Description, Stateful: v.Stateful, Power: v.StatusCode}
+	case live.volume != nil:
+		v := live.volume
+		native = identity{Created: v.CreatedAt, Description: v.Description}
+	}
+	if native.Created.IsZero() {
+		return ""
+	}
+	value, _ := digest(native)
+	return value
+}

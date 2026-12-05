@@ -18,6 +18,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"--version"}, 0, "dev\n"},
 		{"invalid role", []string{"worker"}, 2, "unknown role"},
 		{"extra global argument", []string{"--version", "extra"}, 2, "unexpected argument"},
+		{"adoption cannot run with normal apply", []string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

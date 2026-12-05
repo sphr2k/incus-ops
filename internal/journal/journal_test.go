@@ -108,11 +108,12 @@ func TestJournalFencesRevisionsAndOwnership(t *testing.T) {
 		t.Fatalf("foreign create collision returned %v", err)
 	}
 	foreign.Action = Adopt
+	foreign.AdoptionSubject = Hash([]byte("native resource identity"))
 	foreign.ConfirmAdopt = Hash([]byte("incus revision 3"))
 	if _, err := j.Prepare(t.Context(), foreign); !errors.Is(err, ErrOwnership) {
 		t.Fatalf("adoption with stale live fingerprint returned %v", err)
 	}
-	foreign.ConfirmAdopt = foreign.Live.Fingerprint
+	foreign.ConfirmAdopt = j.AdoptionConfirmation(foreign)
 	intent := prepare(t, j, foreign)
 	if intent.Marker.Resource == planned.Marker.Resource {
 		t.Fatal("abandoned resource identity was reissued")

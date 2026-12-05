@@ -39,6 +39,7 @@ type actionStatus struct {
 	Retained               bool
 	Reason                 string
 	Observed               uint64
+	AdoptionApproval       journal.Digest
 	RebuildApproval        journal.Digest
 	RebuildFrom, RebuildTo string
 }
@@ -54,15 +55,17 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
-	st       state.State
-	store    *journal.Journal
-	applier  *reconcile.Applier
-	stager   bindingStager
-	launch   *boundLauncher
-	retainer *reconcile.Applier
-	apply    bool
-	project  string
-	metrics  *telemetry.Reconcile
+	st                state.State
+	store             *journal.Journal
+	applier           *reconcile.Applier
+	stager            bindingStager
+	launch            *boundLauncher
+	retainer          *reconcile.Applier
+	adopter           *reconcile.Applier
+	adoptionApprovals []journal.Digest
+	apply             bool
+	project           string
+	metrics           *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -153,6 +156,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			result.Observed = seen.Metadata().Version().Value()
 		}
 		switch {
+		case q.adopter != nil:
+			target := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
+			result.AdoptionApproval, err = q.adopter.Adopt(ctx, target, active.Revision, q.adoptionApprovals)
 		case n.binding != nil && q.stager != nil:
 			err = q.reconcileBound(ctx, n, active.Revision)
 		case n.instance != nil:
@@ -186,7 +192,8 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			return publishErr
 		}
 	}
-	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) && !errors.Is(err, errRevoked) {
+	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
+		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -221,16 +228,21 @@ func (q *workQueue) retainGuard(ctx context.Context, key manifest.Identity, rev 
 	return q.authorize(ctx, key, rev, retainResource)
 }
 
+func (q *workQueue) adoptGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	return q.authorize(ctx, key, rev, adoptResource)
+}
+
 type admission uint8
 
 const (
 	reconcileResource admission = iota
 	stageInstance
 	retainResource
+	adoptResource
 )
 
 func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
-	if !q.apply {
+	if !q.apply && intended != adoptResource {
 		return errPaused
 	}
 	if manifest.ManagementName(key.Name) {
@@ -249,6 +261,9 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	}
 	if !desired || intended == retainResource {
 		return reconcile.ErrGuard
+	}
+	if intended == adoptResource {
+		return nil
 	}
 	if intended == stageInstance {
 		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
@@ -314,6 +329,10 @@ func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
 
 func statusReason(err error) string {
 	switch {
+	case errors.Is(err, reconcile.ErrAdoptionApproval):
+		return "adoption_approval_required"
+	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
+		return "adoption_unavailable"
 	case errors.Is(err, errPaused):
 		return "apply_paused"
 	case errors.Is(err, errBinding):

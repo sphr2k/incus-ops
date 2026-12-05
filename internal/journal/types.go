@@ -127,18 +127,19 @@ type Live struct {
 }
 
 type Request struct {
-	Key            manifest.Identity
-	Revision       Revision
-	Action         Action
-	Live           Live
-	ConfirmAdopt   Digest
-	ConfirmRebuild Digest
-	RebuildSubject Digest
-	DesiredHash    Digest
-	Postcondition  Digest
-	RootSource     Digest
-	OwnedFields    []ownership.Field
-	Lifecycle      Lifecycle
+	Key             manifest.Identity
+	Revision        Revision
+	Action          Action
+	Live            Live
+	ConfirmAdopt    Digest
+	AdoptionSubject Digest
+	ConfirmRebuild  Digest
+	RebuildSubject  Digest
+	DesiredHash     Digest
+	Postcondition   Digest
+	RootSource      Digest
+	OwnedFields     []ownership.Field
+	Lifecycle       Lifecycle
 }
 
 // RebuildConfirmation identifies the exact reviewed disposable-root plan.
@@ -147,6 +148,15 @@ func RebuildConfirmation(req Request) Digest {
 	return Hash([]byte(fmt.Sprintf("rebuild-v2\n%s\n%d\n%s\n%s\n%s\n%s\n%s",
 		req.Revision.Commit, req.Revision.Generation, req.Live.Marker.Resource,
 		req.RebuildSubject, req.DesiredHash, req.RootSource, req.Postcondition)))
+}
+
+// AdoptionConfirmation binds the approval to this journal, native object and
+// accepted Git plan, without exposing the native configuration or ETag.
+func (j *Journal) AdoptionConfirmation(req Request) Digest {
+	return Hash([]byte(fmt.Sprintf("adopt-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%s",
+		j.binding.Controller, j.binding.Server, j.binding.Source,
+		req.Key.Kind, req.Key.Project, req.Key.Pool, req.Key.Name,
+		req.Revision.Commit, req.Revision.Generation, req.Live.Fingerprint, req.AdoptionSubject, req.DesiredHash, req.Postcondition)))
 }
 
 // Intent identifies the persisted operation and its expected result. The
