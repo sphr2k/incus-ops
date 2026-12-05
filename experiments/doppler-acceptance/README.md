@@ -1,6 +1,6 @@
 # Native Doppler acceptance on Debian/Kairos
 
-This fixture exercises the three release roles on a standalone Debian 13/Kairos amd64 host with Incus 7.7. It serves a synthetic KYAML commit over authenticated Git HTTPS, stages a native OCI container, and checks that the broker's ACK allows only the binding's read-only Unix socket mount. The selected Doppler mode determines whether the app runs. [Acceptance issue #15](https://github.com/sphr2k/incus-ops/issues/15)
+This fixture exercises the three release roles on a standalone Debian 13/Kairos amd64 host with Incus 7.7. It serves a synthetic KYAML commit over authenticated Git HTTPS and stages a native OCI container. The fixture compares the exact published policy and broker ACK with the launch contract and the workload's binding-specific read-only Unix socket mount. The selected Doppler mode determines whether the app runs. [Acceptance issue #15](https://github.com/sphr2k/incus-ops/issues/15)
 
 Build both Linux executables from the same checkout using the pinned toolchain.
 
@@ -19,6 +19,6 @@ sudo ./incus-ops-doppler-acceptance -binary ./incus-ops \
 
 The default run generates an invalid token and requires Doppler to deny it over verified TLS. The application marker must stay absent and the broker must record the init request as `provider_unavailable`.
 
-For the positive run, add `-token-file /private/path/to/fixture-token` using a `0600` file and a read-only service token scoped to a disposable Doppler config. Set `INCUS_OPS_PROOF_VALUE` to the synthetic value `synthetic-incus-ops-live-proof` in that config and leave `INCUS_OPS_PROOF_ABSENT` undefined. The fixture expects init to start the app with the selected value and the reconciler to repair CPU drift while preserving an externally set field and retained volume data. Both modes check that the Doppler token, the fixture Git token, and the fixture value are absent from the expanded native config, launch contract, role logs, journal, policy, ACK, and broker high-water state. Revoke the disposable Doppler token when finished.
+For the positive run, add `-token-file /private/path/to/fixture-token` using a `0600` file and a read-only service token scoped to a disposable Doppler config. Set `INCUS_OPS_PROOF_VALUE` to the synthetic value `synthetic-incus-ops-live-proof` in that config and leave `INCUS_OPS_PROOF_ABSENT` undefined. The fixture expects init to start the app with the selected value and the reconciler to repair CPU drift after the reconciler reports the launch settled. The original process, externally set field and retained volume data must survive the correction. Both modes check that the Doppler token, the fixture Git token, and the fixture value are absent from the expanded native config, launch contract, role logs, journal, policy, ACK, and broker high-water state. Revoke the disposable Doppler token when finished.
 
 Capture the tested release binary hash, Incus/kernel version and printed Git revision. The positive run is required for the authorized-secret acceptance. The IncusOS-specific scenarios have a separate acceptance lane in #15.

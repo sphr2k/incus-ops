@@ -18,6 +18,7 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/initwrap"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -247,14 +248,11 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	}); err != nil {
 		return explain(native, "acknowledged binding attachment", err)
 	}
-	ackBytes, err := native.readVolume("ops-broker-ack", "ack.json", 32768)
+	contract, err := verifyBoundLaunch(native, project, epoch)
 	if err != nil {
 		return err
 	}
-	var ack policy.Ack
-	if err := json.Unmarshal(ackBytes, &ack); err != nil || ack.Epoch != epoch || len(ack.Ready) != 1 {
-		return errors.New("real broker did not acknowledge the expected scoped policy")
-	}
+	fmt.Println("Verified exact broker ACK, launch contract and isolated read-only socket for the staged binding.")
 
 	mode, outcome := "deny", "provider_unavailable"
 	if positive {
@@ -273,7 +271,7 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 		if err := await(ctx, 20*time.Second, func() bool { return instanceFileMatches(native, workload, "/tmp/fixture-ready", "ready") }); err != nil {
 			return explain(native, "application injection", err)
 		}
-		if err := proveDrift(ctx, native); err != nil {
+		if err := proveDrift(ctx, native, source.revision); err != nil {
 			return err
 		}
 		fmt.Println("The live binding supplied the expected mapping. Init launched the app and drift correction preserved foreign config and retained data.")
@@ -285,10 +283,6 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 		fmt.Println("Real Doppler denied the invalid fixture token over TLS. The release broker recorded provider_unavailable for wrapper requests and the application did not execute.")
 	}
 	value, _, err := native.GetInstance(workload)
-	if err != nil {
-		return err
-	}
-	contract, err := native.launchContract(value)
 	if err != nil {
 		return err
 	}
@@ -321,7 +315,74 @@ func run(endpoint, binaryPath, tokenFile string) (result error) {
 	return nil
 }
 
-func proveDrift(ctx context.Context, native nativeFixture) error {
+func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID) ([]byte, error) {
+	policyBytes, err := native.readVolume("ops-policy", policy.BundleFile, policy.MaxBundleSize)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := policy.DecodeBundle(policyBytes)
+	if err != nil || len(snapshot.Bundle.Bindings) != 1 || snapshot.Revision.Epoch != epoch {
+		return nil, errors.New("expected exactly one current launch binding")
+	}
+	binding := snapshot.Bundle.Bindings[0]
+	if binding.Project != project || binding.Instance != workload || binding.Provider != policy.Doppler ||
+		len(binding.Env) != 1 || binding.Env["APP_KEY"] != fixtureKey {
+		return nil, errors.New("published policy does not match the fixture mapping")
+	}
+	ackBytes, err := native.readVolume("ops-broker-ack", policy.AckFile, policy.MaxBundleSize)
+	if err != nil {
+		return nil, err
+	}
+	var ack policy.Ack
+	if err := policy.DecodeStrict(ackBytes, &ack); err != nil || len(ack.Ready) != 1 ||
+		ack.Confirm(snapshot.Revision, binding.ID, time.Now(), 20*time.Second) != nil {
+		return nil, errors.New("real broker did not acknowledge the exact published binding")
+	}
+	instance, _, err := native.GetInstance(workload)
+	if err != nil {
+		return nil, err
+	}
+	devices := instance.ExpandedDevices
+	socket := devices["ops-socket"]
+	if len(devices) != 5 || devices["root"]["path"] != "/" || devices["data"]["source"] != "app-data" ||
+		devices["ops-init"]["source"] != "ops-launch-wrapper" || devices["ops-init"]["readonly"] != "true" ||
+		devices["ops-launch"]["readonly"] != "true" || socket["type"] != "disk" ||
+		socket["source"] != "ops-sockets/"+binding.ID || socket["pool"] != native.pool || socket["readonly"] != "true" {
+		return nil, errors.New("workload mounts do not isolate the acknowledged launch binding")
+	}
+	contractBytes, err := native.launchContract(instance)
+	if err != nil {
+		return nil, err
+	}
+	contract, err := initwrap.DecodeContract(contractBytes)
+	if err != nil || contract.BindingID != binding.ID || contract.MinGeneration != snapshot.Revision.Generation ||
+		contract.Socket != socket["path"]+"/"+policy.SocketFile || len(contract.ExpectedEnv) != 1 ||
+		contract.ExpectedEnv[0] != "APP_KEY" {
+		return nil, errors.New("launch contract does not match the acknowledged policy and socket")
+	}
+	return contractBytes, nil
+}
+
+func proveDrift(ctx context.Context, native nativeFixture, revision string) error {
+	if err := await(ctx, 20*time.Second, func() bool {
+		raw, err := instanceFile(native, "ops-reconcile", "/tmp/proof-status.log")
+		if err != nil {
+			return false
+		}
+		var ready bool
+		for line := range bytes.SplitSeq(raw, []byte("\n")) {
+			var status struct {
+				Kind, ID, Revision string
+				Ready              bool
+			}
+			if json.Unmarshal(line, &status) == nil && status.Kind == "action" && strings.HasSuffix(status.ID, "/"+workload) {
+				ready = status.Revision == revision && status.Ready
+			}
+		}
+		return ready
+	}); err != nil {
+		return explain(native, "wait for settled launch before testing drift", err)
+	}
 	if err := native.writeVolume("app-data", "sentinel", []byte("retained-test-data"), 0644, "file"); err != nil {
 		return err
 	}
@@ -329,17 +390,28 @@ func proveDrift(ctx context.Context, native nativeFixture) error {
 	if err != nil {
 		return err
 	}
+	state, _, err := native.GetInstanceState(workload)
+	if err != nil || state.Pid < 1 {
+		return errors.New("expected a running workload before testing drift")
+	}
 	put := current.Writable()
 	put.Config["limits.cpu"] = "2"
 	put.Config["user.foreign"] = "external-test-value"
 	if err := wait(native.UpdateInstance(workload, put, tag)); err != nil {
 		return err
 	}
-	return await(ctx, 20*time.Second, func() bool {
+	if err := await(ctx, 20*time.Second, func() bool {
 		value, _, err := native.GetInstance(workload)
 		return err == nil && value.Config["limits.cpu"] == "1" && value.Config["user.foreign"] == "external-test-value" &&
 			instanceFileMatches(native, workload, "/keep/sentinel", "retained-test-data")
-	})
+	}); err != nil {
+		return explain(native, "reconcile managed drift with retained data", err)
+	}
+	after, _, err := native.GetInstanceState(workload)
+	if err != nil || after.Pid != state.Pid {
+		return errors.New("workload process changed during drift correction")
+	}
+	return nil
 }
 
 func runGuest(native incus.InstanceServer, name string, command []string) error {
