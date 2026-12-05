@@ -56,11 +56,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install Skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
       - name: Build and load the OCI archive
         run: |
           docker buildx create --driver docker-container --use
           projects/dex/build.sh --oci-archive "$RUNNER_TEMP/dex.tar" "$IMAGE:$IMAGE_TAG"
-          docker load --input "$RUNNER_TEMP/dex.tar"
+          # The runner's Docker store loads Docker archives. Publish the original OCI archive.
+          skopeo copy "oci-archive:$RUNNER_TEMP/dex.tar" "docker-archive:$RUNNER_TEMP/docker.tar:$IMAGE:$IMAGE_TAG"
+          docker load --input "$RUNNER_TEMP/docker.tar"
           manifest=$(tar -xOf "$RUNNER_TEMP/dex.tar" index.json | jq -er '
             if .mediaType == "application/vnd.oci.image.index.v1+json" and
               (.manifests | length) == 1
@@ -80,8 +86,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
           skopeo copy --preserve-digests --dest-authfile "$HOME/.docker/config.json" \
             "oci-archive:$RUNNER_TEMP/dex.tar" "docker://$IMAGE:$IMAGE_TAG"
 
