@@ -1,11 +1,11 @@
-# ADR-001 — IncusOS als Single-Host-Appliance
+# ADR-001 — Incus auf einem Single Host
 
-**Status:** Accepted-for-design, hardware-gated.
+**Status:** Zielbetrieb bestätigt.
 
 **Kontext:** Kubernetes wird hauptsächlich für die eigene Plattform betrieben, die eigentlichen Dienste benötigen nur wenig lokale Infrastruktur. HAOS braucht VM, andere Dienste OCI/LXC. IncusOS bietet immutable/API-only Host.
 
-**Entscheidung:** reference host mit IncusOS, lokaler Storage, kein Cluster. HAOS eigene VM; keine HA- oder Ceph-Konstruktion. Keine Host-Hooks oder eigene Pakete. Debian+Incus als bewusstes Fallback bei fehlender Hardware- oder API-Kompatibilität.
+**Entscheidung:** Der Zielhost verwendet Debian 13 mit Kairos und Incus 7.7. Der Incus-Daemon läuft direkt auf dem Host. Reconciler, Broker und OCI-Workloads laufen als native Incus-Instanzen. HAOS erhält eine VM. Das Setup verwendet lokalen Storage auf einem einzelnen Host. IncusOS bleibt ein separater Kompatibilitäts- und Abnahmepfad. Die drei Rollen verwenden die native Incus-API und benötigen weder Host-Hooks noch zusätzliche Host-Pakete.
 
 **Alternativen:** Raspberry Pi 4 (vorhanden, begrenzter RAM/ARM-Kompatibilität), klassisches Debian/Podman/libvirt (flexibel, mehr Host-Betrieb), erneutes Kubernetes (unnötig), HAOS bare metal (weniger universell).
 
-**Folgen:** Hardware- und Feature-Gates, IncusOS Lifecycle beachten, externe Backups zwingend. Keine Verfügbarkeitsgarantie bei Hostdefekt. Kein Hardware-Neukauf bevor reference host getestet ist.
+**Folgen:** Installation und Recovery werden für den Kairos-Zielhost dokumentiert. IncusOS-spezifische Eigenschaften werden separat auf einem tatsächlichen IncusOS-System geprüft. Lokale Daten benötigen externe Backups.

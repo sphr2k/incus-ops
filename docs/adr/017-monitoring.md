@@ -5,14 +5,14 @@ Applies to design-v0.2 and complements OPERATIONS.md and ARCHITECTURE.md. Takes 
 
 ## Context and decision
 
-The owner has selected VictoriaMetrics (VM) and Grafana for basic remote monitoring of the single-host IncusOS environment. Run both as separate native OCI instances on the reference host, declaratively managed by incus-ops once available. Monitoring is a homelab workload, not a dependency or additional role of the incus-ops binary. Publish generic examples only; keep deployment-specific endpoints and credentials private.
+VictoriaMetrics and Grafana provide remote monitoring of the single-host deployment in [ADR-001](001-incusos.md). Run both as separate native OCI instances, managed by incus-ops as ordinary workloads. Publish generic examples and keep deployment-specific endpoints and credentials in private configuration.
 
 Use VictoriaMetrics Single-Node for direct Prometheus-compatible scraping, time-series storage and query API. Grafana uses its Prometheus-compatible data source for visualization. Do not deploy Prometheus, vmagent, an additional metrics exporter for Incus, or distributed VictoriaMetrics components without a demonstrated need. Monitoring must not block workload startup or reconciliation.
 
 ## Data flow
 
 ```text
-IncusOS /1.0/metrics --HTTPS/mTLS--> VictoriaMetrics
+Incus /1.0/metrics ----HTTPS/mTLS---> VictoriaMetrics
 incus-ops reconcile /metrics ------> VictoriaMetrics
 incus-ops broker /metrics ---------> VictoriaMetrics
 Grafana ---------------------------> VictoriaMetrics query API
