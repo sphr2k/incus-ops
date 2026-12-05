@@ -122,6 +122,12 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	if err := reopened.RecordLaunch(ctx, testKey, source, rotated.Revision, launch); !errors.Is(err, ErrOwnership) {
 		t.Fatal("a rotated binding still authorized the old launch")
 	}
+	grant.Files = map[string]string{policy.SecretDirectory + "/config": "FIXTURE_FILE"}
+	withFile := prepare(reopened, source, grant)
+	if bindingID(withFile) == bindingID(rotated) {
+		t.Fatal("changed file grant reused its binding ID")
+	}
+	rotated = withFile
 	next, err := reopened.ActivateSnapshot(ctx, source, strings.Repeat("c", 40), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +138,7 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	}); !errors.Is(err, ErrStale) {
 		t.Fatalf("old source granted publication: %v", err)
 	}
-	if gone := prepare(reopened, next); gone.Revision.Generation != 3 {
+	if gone := prepare(reopened, next); gone.Revision.Generation != rotated.Revision.Generation+1 {
 		t.Fatal("revocation did not advance policy")
 	}
 	bound, err := reopened.BoundInstance(ctx, testKey)

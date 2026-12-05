@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -67,8 +67,6 @@ func (b *Binding) resolveValues(ctx context.Context) (map[string]string, error) 
 	return values, nil
 }
 
-var declaredDopplerTransport = &http.Transport{ForceAttemptHTTP2: true}
-
 func (r *Resolver) readSource(ctx context.Context, source policy.ProviderSource, keys []string) (map[string]string, error) {
 	switch {
 	case source.LocalFile != nil:
@@ -98,9 +96,12 @@ func (r *Resolver) readSource(ctx context.Context, source policy.ProviderSource,
 		if !serviceToken.MatchString(token) {
 			return nil, ErrProviderDenied
 		}
-		provider := newDoppler(dopplerEndpoint, token, declaredDopplerTransport)
+		provider := newDoppler(dopplerEndpoint, token, r.dopplerTransport)
 		provider.project, provider.config = config.Project, config.Config
-		return provider.Resolve(ctx, keys)
+		if config.MaxAge == 0 {
+			return provider.Resolve(ctx, keys)
+		}
+		return r.snapshots.resolve(ctx, *config, provider, keys, time.Time{})
 	case r.provider != nil:
 		return r.provider.Resolve(ctx, keys)
 	default:

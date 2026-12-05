@@ -372,6 +372,8 @@ Jeder Eintrag in `spec.keys` ist ein Provider-Key als String oder ein Objekt mit
 
 Die `Instance` wählt aus einem `Workload`-Secret einzelne Ausgaben über `spec.secretEnv` für Umgebungseinträge oder über `spec.files` mit `secretRef: {name, key}` für Dateiziele. `key` benennt dabei die logische Ausgabe des Secrets. Der Broker führt intern einen Grant pro Instanz und gibt nur die ausgewählten Ausgaben frei. Für Env gelten weiterhin eindeutige POSIX-Namen und die bestehenden Prüfungen für Kollisionen und gefährliche Namen. Init ruft die aktuellen Werte bei jedem autorisierten Start ab.
 
+`SecretProvider.spec.maxAge` akzeptiert für `type: doppler` eine positive Go-Dauer wie `"1m"`. Der erste autorisierte Abruf lädt die deklarierte Doppler-Config in den RAM des Brokers. Ein Snapshot ist bis `maxAge` nach dem erfolgreichen Abruf nutzbar. Der erste Abruf danach lädt neu. Ohne `maxAge` fragt der Broker die ausgewählten Provider-Keys bei jedem Abruf online ab. Die Grant-Ausgaben der Instanz bestimmen in beiden Fällen, welche Werte ausgeliefert werden.
+
 Der geplante periodische Abruf verwendet `Instance.spec.secretRefresh`. Ein positives Zeitintervall wie `interval: "5m"` aktiviert den Abruf. `restartOnChange` ist optional und standardmäßig `false`. Der Wert `true` erfordert ein Intervall und unterliegt den [Lifecycle-Regeln für Rotation](SECRETS.md#refresh-und-rotation).
 
 Für den Übergang werden vorhandene `SecretBinding`-Manifeste und Fixtures auf ein eigenständiges `Secret` und Referenzen in der `Instance` migriert. Im [Zielvertrag in #75](https://github.com/sphr2k/incus-ops/issues/75) entfällt das Manifest-Kind `SecretBinding`. Der pro Instanz kompilierte Broker-Grant bleibt ein interner Laufzeitdatensatz.
