@@ -28,6 +28,11 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalize() error {
+	for _, publication := range spec.DNS {
+		if !ValidDNSName(publication.Hostname) || !validName(publication.ProviderRef.Name) {
+			return errors.New("DNS requires a canonical fully qualified hostname and a provider reference")
+		}
+	}
 	if err := spec.validateNetworkAttachment(); err != nil {
 		return err
 	}
@@ -224,6 +229,9 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate() error {
+	if err := set.validateDNS(); err != nil {
+		return err
+	}
 	if err := set.validateNetworks(); err != nil {
 		return err
 	}

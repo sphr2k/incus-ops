@@ -73,6 +73,10 @@ func (set Set) validateManagementRoles(images map[MetadataKey]ImageSpec) error {
 		return errors.New("management credentials require project-local storage volumes")
 	}
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+		if len(role.Spec.DNS) != 0 {
+			return errors.New("management roles cannot opt into public DNS")
+		}
+
 		if role.Spec.Incus.Type != api.InstanceTypeContainer || role.Spec.ImageRef == nil {
 			return errors.New("management roles must be OCI containers with an imageRef")
 		}

@@ -419,3 +419,28 @@ Der Befehl prüft die angegebenen Dateien als gemeinsamen Satz ohne Serververbin
 Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `boot.autostart`, `security.protection.delete`, `oci.entrypoint` und `oci.cwd` bei Instanzen sowie `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
 
 `incus-ops render` zeigt kanonische desired Manifeste; `plan` zeigt create/update/no-op/block/prune mit redacted Diff, niemals secret-bearing Felder oder komplette native GETs ausgeben. Später `import` native Instance/Volume in Manifest (nur lesend; Credentials/volatile/image/restore entfernen; explizite Adoption separat). Optionaler Compose-Importer als Übersetzer, keine Runtime-Abhängigkeit und kein eigener Stack-Kind im MVP. Verzeichnisse als Gruppierung, Source-Pfad explizit. Kustomize später nur ohne ausführbare Plugins.
+
+## Öffentliche DNS-Hostnamen einer Instance
+
+`Instance.spec.dns` enthält die gewünschten Hostnamen. Jeder Eintrag referenziert einen `DNSProvider` im selben Projekt mit `providerRef.name`. Eine Instance kann mehrere Hostnamen und Provider verwenden. Reconciler und Broker dürfen keine Veröffentlichung deklarieren.
+
+```text
+spec:
+  dns:
+    - hostname: "web.apps.example.net"
+      providerRef:
+        name: "edge"
+    - hostname: "charts.apps.example.net"
+      providerRef:
+        name: "edge"
+```
+
+Der Provider deklariert mit `spec.allowedDomains` eine nichtleere Liste erlaubter Domains. Jede Domain erlaubt ihren eigenen Namen und Subdomains an einer Labelgrenze. Alle erlaubten Domains liegen innerhalb der autoritativen Zone. Für `spec.type: cloudflare` enthält `spec.cloudflare` die Felder `zoneID`, `zone`, `target`, `owner` und `tokenRef`.
+
+Der Target-Typ bestimmt A, AAAA oder CNAME. Pro Zone und Hostname können A und AAAA gleichzeitig existieren. Doppelte Ansprüche auf einen Record-Typ sowie ein CNAME neben einem Adress-Record werden bei der Validierung abgelehnt. Cloudflare liefert die Records als DNS-only. Routing und TLS liegen beim Ingress.
+
+`tokenRef: {name: cf-dns, key: token}` wählt den einzelnen Output eines `DNSAuth`-Secrets. Sein SecretProvider muss im Broker freigegeben sein. Der Token braucht Zone Read und DNS Write für diese Zone. Der Reconciler erhält ihn über die bestätigte Broker-Policy und einen Unix-Socket auf dem bestehenden ACK-Volume. Ein `DNSAuth`-Secret kann denselben Token mit `spec.instanceRefs` gezielt für die Umgebung ausgewählter Instanzen desselben Projekts freigeben. Die Instanz wählt den Output über `spec.secretEnv`. So kann etwa Caddy ACME-DNS-Challenges ausführen. Eine Allowlist des `DNSProvider` begrenzt dessen Records. Die direkt autorisierte Instanz erhält die Berechtigungen des Cloudflare-Tokens.
+
+Der DNS-Controller läuft nach dem Handoff im bestehenden Reconciler. Er plant anhand der frischen Git-Revision und prüft Zone und Ownership vor Schreibzugriffen. Ein Cloudflare-Kommentar bindet den Record an Owner, Projekt und Instance. Fremde oder mehrdeutige Einträge blockieren den betroffenen Provider. Bei Opt-out bleibt der Record erhalten. Ein fehlender Token oder ein Cloudflare-Fehler blockiert den DNS-Abgleich für den betroffenen Provider.
+
+Für manuelle Inspektion und Änderungen unterstützt `cf dns records` die DNS-Operationen. Die CLI stellt keinen einbettbaren Go-Provider bereit. Der Reconciler muss den Token aus dem Broker pro Client übergeben und den Cloudflare-Aufruf innerhalb derselben revisionsgebundenen Schreibfreigabe abbrechen können. Dafür verwendet er den gepinnten ExternalDNS-Cloudflare-Provider mit dem offiziellen Cloudflare Go SDK. `go run ./internal/instancedns/cloudflaregen ./third_party/external-dns-cloudflare` reproduziert den DST-Patch.

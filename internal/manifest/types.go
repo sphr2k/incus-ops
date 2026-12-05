@@ -26,6 +26,7 @@ const (
 	SecretProviderKind Kind = "SecretProvider"
 	IncusOpsKind       Kind = "IncusOps"
 	ImageKind          Kind = "Image"
+	DNSProviderKind    Kind = "DNSProvider"
 	NetworkKind        Kind = "Network"
 )
 
@@ -82,11 +83,12 @@ type File = Object[FileSpec]
 type StoragePool = Object[StoragePoolSpec]
 
 type SecretSpec struct {
-	Type     string                   `json:"type,omitempty"`
-	Provider string                   `json:"provider"`
-	Keys     map[string]SecretOutput  `json:"keys"`
-	Extract  map[string]SecretExtract `json:"extract,omitempty"`
-	Scope    *RegistrySecretScope     `json:"scope,omitempty"`
+	Type         string                   `json:"type,omitempty"`
+	Provider     string                   `json:"provider"`
+	Keys         map[string]SecretOutput  `json:"keys"`
+	Extract      map[string]SecretExtract `json:"extract,omitempty"`
+	Scope        *RegistrySecretScope     `json:"scope,omitempty"`
+	InstanceRefs []NamedReference         `json:"instanceRefs,omitempty"`
 }
 
 type SecretOutput struct {
@@ -132,6 +134,7 @@ type SecretFileRef struct {
 }
 
 type InstanceSpec struct {
+	DNS            []DNSPublication           `json:"dns,omitempty"`
 	PowerState     string                     `json:"powerState"`
 	RootLifecycle  string                     `json:"rootLifecycle"`
 	UpdatePolicy   string                     `json:"updatePolicy"`

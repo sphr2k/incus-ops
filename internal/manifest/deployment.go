@@ -213,6 +213,7 @@ func (set *Set) bindProject(configured string) error {
 	metadata = appendMetadata(metadata, set.SecretBindings)
 	metadata = appendMetadata(metadata, set.Secrets)
 	metadata = appendMetadata(metadata, set.Providers)
+	metadata = appendMetadata(metadata, set.DNSProviders)
 	metadata = appendMetadata(metadata, set.Images)
 	if set.IncusOps != nil {
 		metadata = append(metadata, &set.IncusOps.Metadata)
