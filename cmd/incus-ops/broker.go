@@ -27,6 +27,8 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.AckDir, "ack-dir", "", "writable acknowledgment volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
+	flags.StringVar(&config.RegistrySocketDir, "registry-socket-dir", "", "private management-only RegistryAuth socket volume")
+	flags.StringVar(&config.RegistryAllowlist, "registry-allowlist", "", "private operator allowlist for RegistryAuth projections")
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
 	flags.StringVar(&token, "token-file", "", "absolute path to the private Doppler service token file")
 	flags.StringVar(&config.CredentialsDir, "credentials-dir", "", "Absolute root with read-only mounts named by declared credential volume")

@@ -98,7 +98,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.createdFrom = payload.Source
 		f.workload = &api.Instance{InstancePut: payload.InstancePut, Name: name, Project: project,
 			Type: string(payload.Type), StatusCode: api.Stopped}
-		if f.projectImages != "" && payload.Source.Fingerprint != "" {
+		if payload.Type == api.InstanceTypeVM && payload.Source.Fingerprint != "" {
+			f.workload.Config["volatile.base_image"] = payload.Source.Fingerprint
+		}
+		if f.projectImages != "" && payload.Type == api.InstanceTypeContainer && payload.Source.Fingerprint != "" {
+			f.workload.Config["volatile.base_image"] = payload.Source.Fingerprint
 			f.workload.Config["image.type"] = "oci"
 			f.workload.ExpandedConfig = f.workload.Config
 		}

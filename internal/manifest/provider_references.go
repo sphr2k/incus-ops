@@ -115,7 +115,36 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 			}
 		}
 	}
+	for key, secret := range secrets {
+		if secret.Type != "RegistryAuth" {
+			continue
+		}
+		owner := MetadataKey{key.Project, secret.Provider}
+		provider := providers[owner]
+		if provider.Type == "" {
+			return nil, nil, errors.New("RegistryAuth requires a declared same-project provider")
+		}
+		for _, output := range secret.Keys {
+			plan, err := compileProjection(key.Project, provider, secret, output, providers, secrets).Plan()
+			if err != nil {
+				return nil, nil, err
+			}
+			for alias, candidate := range providers {
+				if alias != owner && !sameDopplerConfig(candidate, provider) {
+					continue
+				}
+				for _, input := range plan.Keys {
+					protected[providerKey{alias, input}] = true
+				}
+			}
+		}
+	}
 	return providers, protected, nil
+}
+
+func sameDopplerConfig(left, right SecretProviderSpec) bool {
+	return left.Doppler != nil && right.Doppler != nil &&
+		left.Doppler.Project == right.Doppler.Project && left.Doppler.Config == right.Doppler.Config
 }
 
 func outputUsesProtected(provider MetadataKey, secret SecretSpec, output SecretOutput, protected map[providerKey]bool) bool {

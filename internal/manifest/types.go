@@ -146,6 +146,7 @@ type InstanceSpec struct {
 	Files          map[string]FileMount       `json:"files,omitempty"`
 	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
 	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
+	RegistryTarget *policy.RegistryTarget     `json:"-"` // Resolved only from an accepted graph.
 	ImageRef       *NamedReference            `json:"imageRef,omitempty"`
 	NetworkRef     *NetworkReference          `json:"networkRef,omitempty"`
 	IPv4Address    string                     `json:"ipv4Address,omitempty"`

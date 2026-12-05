@@ -14,7 +14,6 @@ import (
 
 const managedProjectID = "Project///managed"
 
-var errImageImporterUnavailable = errors.New("image import path unavailable")
 var errManagementUnavailable = errors.New("management deployment handoff unavailable")
 
 func desiredProject(project *manifest.Project) api.ProjectPut {

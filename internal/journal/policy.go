@@ -102,11 +102,11 @@ func (j *Journal) PreparedPolicy(ctx context.Context, epoch uuid.UUID) (PolicyPu
 func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uuid.UUID,
 	grants []policy.Binding,
 ) (PolicyPublication, error) {
-	return j.PreparePolicyWithDNS(ctx, expected, epoch, grants, nil)
+	return j.PreparePolicyWithCredentials(ctx, expected, epoch, grants, nil, nil)
 }
 
-func (j *Journal) PreparePolicyWithDNS(ctx context.Context, expected Revision, epoch uuid.UUID,
-	grants []policy.Binding, dns map[string]policy.DNSGrant,
+func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Revision, epoch uuid.UUID,
+	grants []policy.Binding, registries []policy.RegistryGrant, dns map[string]policy.DNSGrant,
 ) (PolicyPublication, error) {
 	if epoch == uuid.Nil || expected.Generation == 0 {
 		return PolicyPublication{}, ErrUnsafe
@@ -138,7 +138,7 @@ func (j *Journal) PreparePolicyWithDNS(ctx context.Context, expected Revision, e
 			prior[policyTarget(existing)] = existing
 		}
 		next := policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: before.Revision.Generation,
-			Bindings: make([]policy.Binding, 0, len(grants)), DNS: dns}
+			Bindings: make([]policy.Binding, 0, len(grants)), Registries: registries, DNS: dns}
 		for _, grant := range grants {
 			key := policyTarget(grant)
 			if grant.ID != "" || !slices.Contains(h.Bound, key) {

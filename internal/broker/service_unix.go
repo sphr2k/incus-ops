@@ -57,6 +57,13 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		return err
 	}
 	defer service.close()
+	if cfg.RegistrySocketDir != "" {
+		stop, err := service.startRegistryListener(cfg)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	if cfg.BootstrapIdentity != "" {
 		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(ctx, cfg.BootstrapIdentity) {
 			return errors.New("broker could not verify its bootstrap provider credentials and readiness")
@@ -88,6 +95,9 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 }
 
 func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr error) {
+	if (cfg.RegistrySocketDir == "") != (cfg.RegistryAllowlist == "") {
+		return nil, errVolumes
+	}
 	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
 		return nil, errHighWater
 	}
