@@ -32,7 +32,13 @@ For a disposable project test, restrict the metrics certificate to the test proj
 
 Check `/api/v1/targets` and query `up` through the private VictoriaMetrics endpoint. The Incus and both incus-ops scrape jobs should have samples. Using the metrics certificate, confirm Incus metrics are accessible and the administrative Incus API is denied. Sign in to Grafana and check the provisioned dashboard against the same recorded series.
 
-Capture sample timestamps, then restart the workloads and query the same interval. Keep the two data volumes attached through updates and restores. The example uses a 60-second scrape interval and 90-day retention. Measure Incus scrape duration, VictoriaMetrics resource use and storage growth before tuning the reference deployment. Keep a separate backup for any private file-provisioning inputs and protect it with the same access controls as the source files.
+Capture sample timestamps, then restart the workloads and query the same interval. Keep the two data volumes attached through updates and restores. Keep a separate backup for any private file-provisioning inputs and protect it with the same access controls as the source files.
+
+## Measure scrape and storage costs
+
+Record `scrape_duration_seconds`, `scrape_samples_scraped` and `scrape_samples_post_metric_relabeling` for the Incus job over several scrape intervals. Record container CPU time and memory use alongside the retained-volume size before and after the same window. If the storage driver reports zero usage for a populated volume, use the logical file size and label it as such. Include the initial database and provisioning overhead when evaluating the storage budget.
+
+In a disposable project, test the configured retention window by importing synthetic timestamped samples on both sides of the cutoff. Check the raw export and the change in `vm_rows_ignored_total{reason="small_timestamp"}`. Repeat the export of the in-window sample after a normal restart. Physical cleanup depends on the VictoriaMetrics partition and merge schedule. [VictoriaMetrics retention](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#retention)
 
 - [Incus metrics and certificates](https://linuxcontainers.org/incus/docs/main/metrics/)
 - [VictoriaMetrics Single-Node](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/)
