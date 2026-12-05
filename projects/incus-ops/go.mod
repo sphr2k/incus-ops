@@ -3,6 +3,7 @@ module github.com/sphr2k/incus-ops
 go 1.27.4
 
 require (
+	connectrpc.com/connect/v2 v2.0.1
 	github.com/cloudflare/cloudflare-go/v7 v7.7.0
 	github.com/cosi-project/runtime v1.17.1
 	github.com/dave/dst v0.28.0
