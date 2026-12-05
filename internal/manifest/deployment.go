@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -28,11 +30,25 @@ type ProjectFields struct {
 	Config      api.ConfigMap `json:"config"`
 }
 
+// These paths are part of the opt-in Incus metrics mount contract.
+const (
+	IncusMetricsVolumePrefix = "ops-incus-metrics-"
+	IncusMetricsMount        = "/ops-incus-metrics"
+	IncusMetricsSocket       = IncusMetricsMount + "/metrics.sock"
+)
+
+// IncusMetricsVolume keeps a different consumer on a separate socket mount.
+func IncusMetricsVolume(consumer string) string {
+	name := sha256.Sum256([]byte(consumer))
+	return fmt.Sprintf("%s%x", IncusMetricsVolumePrefix, name[:12])
+}
+
 type IncusOpsSpec struct {
 	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
 	BrokerRef       NamedReference        `json:"brokerRef"`
 	BrokerProviders []string              `json:"brokerProviders"`
 	Credentials     ManagementCredentials `json:"credentials"`
+	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -127,6 +143,10 @@ func (spec *ProjectSpec) normalize() error {
 func (spec *IncusOpsSpec) normalize() error {
 	if !validName(spec.ReconcilerRef.Name) || !validName(spec.BrokerRef.Name) || spec.ReconcilerRef == spec.BrokerRef {
 		return errors.New("two distinct Instance references are required for reconciler and broker")
+	}
+	if ref := spec.MetricsConsumer; ref != nil &&
+		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
+		return errors.New("metrics consumer must select a workload Instance")
 	}
 	if !spec.Credentials.IncusClientCertificate.valid() || !spec.Credentials.IncusClientKey.valid() ||
 		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {

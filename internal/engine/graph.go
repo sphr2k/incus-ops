@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -152,6 +153,28 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			instance.Spec.Incus = instance.Spec.WithNetwork()
 			g.route(eventKey{statusType, networkID(ref.Name)}, nativeID(key))
 			g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: ref.Name}, nativeID(key))
+		}
+		if set.IncusOps != nil && set.IncusOps.Spec.MetricsConsumer != nil &&
+			key.Name == set.IncusOps.Spec.MetricsConsumer.Name {
+			if !launch.Enabled() {
+				return nil, errManagementStorage
+			}
+			devices := make(map[string]map[string]string)
+			if instance.Spec.Incus.Devices != nil {
+				maps.Copy(devices, *instance.Spec.Incus.Devices)
+			}
+			volume := manifest.IncusMetricsVolume(key.Name)
+			devices["ops-incus-metrics"] = map[string]string{
+				"type": "disk", "pool": launch.Pool, "source": volume,
+				"path": manifest.IncusMetricsMount, "readonly": "true",
+			}
+			instance.Spec.Incus.Devices = &devices
+			if !slices.Contains(n.pools, launch.Pool) {
+				n.pools = append(n.pools, launch.Pool)
+			}
+			n.addRequirement(observer.Key{Scope: observer.Scope{
+				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
+			}, Name: volume})
 		}
 		if err := g.addNode(n, project); err != nil {
 			return nil, err

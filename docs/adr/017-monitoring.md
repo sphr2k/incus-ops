@@ -21,6 +21,15 @@ Operator --private management access--> Grafana
 
 The reconciler and broker expose optional Prometheus-compatible `/metrics` endpoints on the private monitoring network. The [endpoint contract](../architecture/OPERATIONS.md#incus-ops-metrics) defines the exported samples. Incus-ops uses role-specific registries and bounds outcome labels. Broker instrumentation exposes neither policy contents nor credential contents.
 
+For a co-located scrape, `IncusOps.spec.metricsConsumerRef` can select one
+container in the managed project. The reconciler reuses its pinned Incus API
+connection to collect that project's metrics. It serves only `GET /metrics`
+through a dedicated Unix socket volume. The selected workload gets a read-only
+mount of its own volume. A different consumer uses a different volume. The
+broker remains independent of Incus credentials. Server-wide metric samples
+are excluded from the socket. The direct mTLS scrape below also works for
+remote collectors.
+
 ## Deployment defaults (proposed)
 
 - Incus: dedicated `core.metrics_address` on a private interface, port 8444; `core.metrics_authentication=true`. A dedicated Incus certificate of type `metrics` grants scraper access, never administrative API privileges. Validate server certificate and SAN; no insecure TLS bypass. Provision and rotate credentials out of band or via a verified secret/file provisioning path. Do not depend on unimplemented file injection.
