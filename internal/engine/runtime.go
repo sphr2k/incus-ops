@@ -21,6 +21,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -28,6 +29,8 @@ import (
 
 type Config struct {
 	ManagementIdentity string
+	ManagementDir      string
+	BootstrapRevision  string
 	PoolApprovals      []string
 	Incus              incusapi.Config
 	Git                gitsource.Config
@@ -152,6 +155,10 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
 		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
+	if cfg.ManagementDir != "" {
+		s.upgrade = &management.Coordinator{Writer: w, Dir: cfg.ManagementDir, Owner: cfg.ControllerID,
+			Bootstrap: cfg.BootstrapRevision, Identity: cfg.ManagementIdentity}
+	}
 	r.source = s
 	if err := r.engine.RegisterController(o); err != nil {
 		return err

@@ -1,0 +1,199 @@
+package management
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
+	ctx := t.Context()
+	p := Plan{
+		Owner: uuid.New(), Bootstrap: strings.Repeat("a", 40), PreviousCommit: strings.Repeat("b", 40),
+		Commit: strings.Repeat("c", 40), From: strings.Repeat("a", 64), To: strings.Repeat("b", 64),
+		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
+		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Snapshot: []byte("[]"), Phase: staged,
+	}
+	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
+	for _, r := range p.roles() {
+		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
+		stateVolume := "ops-broker-state"
+		if r.mode == "reconcile" {
+			entry += " -management-identity " + p.From
+			stateVolume = "ops-journal"
+		} else {
+			entry += " -bootstrap-identity " + p.From
+		}
+		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
+			Architecture: p.Architecture,
+			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": p.FromImage, "oci.entrypoint": entry,
+				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
+			Devices: api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}},
+		}}
+	}
+	n.owner = p.Owner
+	var err error
+	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.BrokerSpec, err = roleHash(n.instances[p.Broker], p, "broker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, pd, ad := openTestRoot(t, dir), openTestRoot(t, t.TempDir()), openTestRoot(t, t.TempDir())
+	epoch := uuid.New()
+	current, err := policy.Publish(pd, policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: 7, Bindings: []policy.Binding{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.WriteFile(root, bootstrap.HandoffFile, marker(p, p.From), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlan(root, p); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen the checkpoint before every step, as after a process restart.
+	step := func(expected phase, expectedErr bool) Plan {
+		t.Helper()
+		onDisk, err := ReadPlan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := upgradeWorker{Coordinator: Coordinator{Writer: n}, root: root, policyDir: pd, ackDir: ad, epoch: epoch}
+		if _, err := w.step(ctx, onDisk); (err != nil) != expectedErr {
+			t.Fatalf("step %s: %v", onDisk.Phase, err)
+		}
+		onDisk, err = ReadPlan(root)
+		if err != nil || onDisk.Phase != expected {
+			t.Fatalf("phase = %s (%v), want %s", onDisk.Phase, err, expected)
+		}
+		return onDisk
+	}
+
+	step(fenced, false)
+	if MayOpenJournal(dir, p.Owner, p.From) == nil || MayOpenJournal(dir, p.Owner, p.To) == nil {
+		t.Fatal("fence admitted a journal writer")
+	}
+	cutover := step(broker, false)
+	n.interrupt = true
+	step(broker, true) // Native rebuild succeeded but the caller lost the result.
+	step(broker, true) // Broker has restarted, but ack is absent.
+	if n.rebuilds[p.Broker] != 1 || n.instances[p.Reconciler].StatusCode != api.Stopped {
+		t.Fatal("broker rebuild replayed or new writer started without ack")
+	}
+	writeAck(t, ad, current, cutover.BrokerStopped.Add(-time.Millisecond))
+	step(broker, true)
+	writeAck(t, ad, current, time.Now())
+	step(released, false)
+	if MayOpenJournal(dir, p.Owner, p.From) == nil || MayOpenJournal(dir, p.Owner, p.To) != nil {
+		t.Fatal("released checkpoint did not exclusively admit the successor")
+	}
+	step(released, false) // Start.
+	step(released, true)  // Running on Incus does not prove journal readiness.
+	if err := MarkOnline(root, p); err != nil {
+		t.Fatal(err)
+	}
+	step(complete, false)
+	for _, r := range p.roles() {
+		live := n.instances[r.name]
+		if n.rebuilds[r.name] != 1 || live.Config["volatile.base_image"] != p.ToImage ||
+			live.Config[incusapi.BootstrapIdentityKey] != p.To || live.StatusCode != api.Running {
+			t.Fatalf("role %s did not converge", r.name)
+		}
+	}
+	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
+		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||
+		!strings.Contains(n.instances[p.Broker].Config["oci.entrypoint"], "-bootstrap-identity "+p.From) {
+		t.Fatal("handoff replaced persistent state or the broker's state identity")
+	}
+}
+
+func openTestRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return root
+}
+
+func writeAck(t *testing.T, root *os.Root, rev policy.Revision, timestamp time.Time) {
+	t.Helper()
+	body, err := json.Marshal(policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: timestamp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.WriteFile(root, policy.AckFile, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fakeNative struct {
+	native
+	instances map[string]*api.Instance
+	rebuilds  map[string]int
+	owner     uuid.UUID
+	interrupt bool
+}
+
+func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {
+	live := *n.instances[name]
+	live.Config = maps.Clone(live.Config)
+	return &live, "observed", nil
+}
+
+func (n *fakeNative) GetCustomVolume(_ context.Context, _, name string) (*api.StorageVolume, string, error) {
+	return &api.StorageVolume{Name: name, Type: "custom", ContentType: "filesystem", StorageVolumePut: api.StorageVolumePut{
+		Config: api.ConfigMap{incusapi.BootstrapOwnerKey: n.owner.String(), "security.shifted": "true"},
+	}}, "", nil
+}
+
+func (*fakeNative) CheckVolumeProject(context.Context) error { return nil }
+
+func (*fakeNative) CheckRebuild(context.Context, string) error { return nil }
+
+func (*fakeNative) LocalOCIImage(context.Context, string, string, bool) error { return nil }
+
+func (*fakeNative) EnsureBootstrapGuestMount(context.Context, string, string) error { return nil }
+
+func (n *fakeNative) ChangePower(_ context.Context, name, action string) (uuid.UUID, error) {
+	status := api.Stopped
+	if action == "start" {
+		status = api.Running
+	}
+	n.instances[name].StatusCode = status
+	return uuid.New(), nil
+}
+
+func (n *fakeNative) RebuildInstance(_ context.Context, name, image, _ string) (uuid.UUID, error) {
+	n.rebuilds[name]++
+	n.instances[name].Config["volatile.base_image"] = image
+	if n.interrupt {
+		n.interrupt = false
+		return uuid.Nil, context.Canceled
+	}
+	return uuid.New(), nil
+}
+
+func (n *fakeNative) UpdateInstance(_ context.Context, name, _ string, put api.InstancePut) (uuid.UUID, error) {
+	n.instances[name].InstancePut = put
+	return uuid.New(), nil
+}
+
+func (*fakeNative) WaitOperation(context.Context, uuid.UUID) (*api.Operation, error) {
+	return &api.Operation{StatusCode: api.Success}, nil
+}

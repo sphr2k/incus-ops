@@ -14,6 +14,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -57,6 +58,7 @@ type sourceController struct {
 	metrics            *telemetry.Reconcile
 	launch             reconcile.LaunchConfig
 	managementIdentity string
+	upgrade            *management.Coordinator
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -80,18 +82,9 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
-		result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
+		last = s.poll(ctx, r, last, verifiedCommit)
 		if ctx.Err() != nil {
 			return nil
-		}
-		last.Candidate = result.FetchedRevision
-		switch {
-		case err != nil || !result.Fresh:
-			last.Fresh, last.Reason = false, "source_unverified"
-		case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
-			last.Fresh, last.Reason = true, ""
-		default:
-			last = s.accept(ctx, last, result.Snapshot)
 		}
 		if last.Fresh {
 			verifiedCommit = last.Revision.Commit
@@ -107,6 +100,55 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *sourceController) poll(ctx context.Context, r controller.Runtime, last sourceSpec, verifiedCommit string) sourceSpec {
+	if s.upgrade != nil {
+		pending, err := s.upgrade.Maintain(ctx)
+		if err != nil || pending {
+			last.Fresh, last.Reason = false, "management_upgrade_pending"
+			if err != nil {
+				last.Reason = "management_upgrade_blocked"
+			}
+			return last
+		}
+	}
+	result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
+	last.Candidate = result.FetchedRevision
+	switch {
+	case err != nil || !result.Fresh:
+		last.Fresh, last.Reason = false, "source_unverified"
+	case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
+		last.Fresh, last.Reason = true, ""
+	default:
+		last = s.accept(ctx, last, result.Snapshot)
+		if last.Reason == "management_upgrade_candidate" && s.upgrade != nil {
+			if err := publishSource(ctx, r, last); err != nil {
+				return last
+			}
+			last.Reason = "management_upgrade_pending"
+			if err := s.scheduleUpgrade(ctx, last, result.Snapshot); err != nil {
+				last.Reason = "management_upgrade_blocked"
+			}
+		}
+	}
+	return last
+}
+
+func (s *sourceController) scheduleUpgrade(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) error {
+	revision, data, err := s.store.ActiveSnapshot(ctx)
+	if err != nil || revision != active.Revision || active.graph == nil {
+		return errManagementUnavailable
+	}
+	before, err := manifest.DecodeSnapshot(data)
+	if err != nil {
+		return err
+	}
+	desired, err := candidate.Manifests()
+	if err != nil {
+		return err
+	}
+	return s.upgrade.Schedule(ctx, revision.Commit, candidate.Revision, before, desired)
 }
 
 func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
@@ -137,6 +179,9 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	}
 	g, err := s.compile(set)
 	if err != nil {
+		if errors.Is(err, errManagementUnavailable) && s.upgrade != nil {
+			active.Reason = "management_upgrade_candidate"
+		}
 		return active
 	}
 	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
