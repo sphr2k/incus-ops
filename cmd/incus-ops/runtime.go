@@ -42,6 +42,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.Observer.Pools = append(cfg.Observer.Pools, value)
 		return nil
 	})
+	flags.StringVar(&cfg.DiskWorker.Fingerprint, "disk-worker-fingerprint", "", "Native fingerprint of the pinned local release OCI image")
+	flags.StringVar(&cfg.DiskWorker.Pool, "disk-worker-pool", "", "Observed pool for the worker's temporary root volume")
+	flags.StringVar(&cfg.DiskWorker.Network, "disk-worker-network", "", "Managed egress network for the disk preparation worker")
+	flags.Func("disk-allowed-origin", "HTTPS origin allowed for disk downloads (repeatable)", func(value string) error {
+		cfg.DiskWorker.Origins = append(cfg.DiskWorker.Origins, value)
+		return nil
+	})
 	flags.StringVar(&cfg.Git.URL, "url", "", "HTTPS Git repository URL")
 	flags.StringVar(&cfg.Git.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
 	flags.StringVar(&cfg.Git.Path, "path", ".", "Manifest directory relative to the repository root")

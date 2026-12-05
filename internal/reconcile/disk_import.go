@@ -21,7 +21,7 @@ import (
 
 // PrepareDisk supplies a completed, read-only staging directory to the
 // reconciler. The worker must have exited before the callback returns.
-type PrepareDisk func(context.Context, manifest.ImageSpec) (directory string, release func(), err error)
+type PrepareDisk func(context.Context, manifest.ImageSpec, func(context.Context) error) (directory string, release func(), err error)
 
 func (a *Applier) stageDisk(ctx context.Context, key manifest.Identity, rev journal.Revision, source journal.Digest,
 	image manifest.ImageSpec, prepare PrepareDisk,
@@ -41,6 +41,9 @@ func (a *Applier) stageDisk(ctx context.Context, key manifest.Identity, rev jour
 	if confirmed != "" {
 		err := a.native.LocalDiskImage(ctx, string(confirmed), image.Architecture)
 		if !api.StatusErrorCheck(err, http.StatusNotFound) {
+			if err == nil && a.options.RemoveDiskWorker != nil {
+				a.options.RemoveDiskWorker(ctx, image)
+			}
 			return string(confirmed), err
 		}
 	}
@@ -53,13 +56,18 @@ func (a *Applier) stageDisk(ctx context.Context, key manifest.Identity, rev jour
 	if pending.Fingerprint != "" {
 		found, err := a.recoverDiskImport(ctx, key, rev, source, image.Architecture, pending)
 		if err != nil || found {
+			if err == nil && a.options.RemoveDiskWorker != nil {
+				a.options.RemoveDiskWorker(ctx, image)
+			}
 			return string(pending.Fingerprint), err
 		}
 	}
 	if prepare == nil {
 		return "", incusapi.ErrDiskImage
 	}
-	directory, release, err := prepare(ctx, image)
+	directory, release, err := prepare(ctx, image, func(ctx context.Context) error {
+		return a.authorize(ctx, key, rev)
+	})
 	if release != nil {
 		defer release()
 	}

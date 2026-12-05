@@ -13,11 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mikelolasagasti/xz"
 )
 
 const (
@@ -146,22 +147,32 @@ func decompress(ctx context.Context, source, destination string, limit int64) er
 		return err
 	}
 	defer func() { _ = out.Close() }()
-	// The worker image supplies xz. Apply its decoder memory limit before reading the stream.
-	cmd := exec.CommandContext(ctx, "xz", "--decompress", "--stdout", "--memlimit-decompress=64MiB", "--", source)
-	cmd.Env = []string{}
-	reader, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = input.Close() }()
+	reader, err := xz.NewReader(input, 64<<20)
+	if err != nil {
 		return ErrFormat
 	}
-	count, copyErr := io.Copy(out, io.LimitReader(reader, limit+1))
+	count, copyErr := io.Copy(out, io.LimitReader(contextReader{ctx, reader}, limit+1))
 	if count > limit || copyErr != nil {
-		_ = cmd.Process.Kill()
-	}
-	waitErr := cmd.Wait()
-	if count > limit || copyErr != nil || waitErr != nil {
 		return ErrFormat
 	}
 	return out.Close()
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
 }
 
 func checkDisk(path string) error {

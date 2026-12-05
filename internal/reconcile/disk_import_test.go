@@ -36,7 +36,7 @@ func TestDiskImportRecoversLostResponseAndPreservesRoot(t *testing.T) {
 		}
 	}
 	preparations := 0
-	a.options.PrepareDisk = func(context.Context, manifest.ImageSpec) (string, func(), error) {
+	a.options.PrepareDisk = func(context.Context, manifest.ImageSpec, func(context.Context) error) (string, func(), error) {
 		preparations++
 		return stage, nil, nil
 	}

@@ -37,6 +37,7 @@ type Options struct {
 	// offers no conditional power endpoint.
 	AllowPower       bool
 	PrepareDisk      PrepareDisk
+	RemoveDiskWorker func(context.Context, manifest.ImageSpec)
 	RebuildApprovals []journal.Digest
 	Metrics          *telemetry.Reconcile
 }

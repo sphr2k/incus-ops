@@ -12,6 +12,7 @@ require (
 	github.com/k0sproject/rig/v2 v2.2.1
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
 	github.com/lxc/incus/v7 v7.7.0
+	github.com/mikelolasagasti/xz v1.0.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/siderolabs/gen v0.8.8
 	go.etcd.io/bbolt v1.5.0

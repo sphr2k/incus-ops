@@ -21,6 +21,8 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -43,7 +45,7 @@ type Config struct {
 	InitializeJournal  bool
 	Apply              bool
 	AllowPower         bool
-	PrepareDisk        reconcile.PrepareDisk
+	DiskWorker         incusapi.DiskWorkerConfig
 	RebuildApprovals   []journal.Digest
 	PlanAdoption       bool
 	AdoptionApprovals  []journal.Digest
@@ -68,6 +70,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
 		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
+		(cfg.DiskWorker.Enabled() && (!cfg.Apply || !cfg.DiskWorker.Valid() || !slices.Contains(cfg.Observer.Pools, cfg.DiskWorker.Pool))) ||
 		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
 	}
@@ -138,7 +141,15 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		return err
 	}
 	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
-	options := reconcile.Options{AllowPower: cfg.AllowPower, PrepareDisk: cfg.PrepareDisk, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	if cfg.DiskWorker.Enabled() {
+		options.PrepareDisk = func(ctx context.Context, image manifest.ImageSpec, authorize func(context.Context) error) (string, func(), error) {
+			return w.PrepareDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image, authorize)
+		}
+		options.RemoveDiskWorker = func(ctx context.Context, image manifest.ImageSpec) {
+			w.RemovePreparedDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image)
+		}
+	}
 	q.applier, err = reconcile.New(w, r.store, q.guard, options)
 	if err != nil {
 		return err
