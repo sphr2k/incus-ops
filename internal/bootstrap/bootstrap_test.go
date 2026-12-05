@@ -65,6 +65,42 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	}
 }
 
+func TestRPCBootstrapLayout(t *testing.T) {
+	set := monitoringSnapshot(t)
+	plan, err := set.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, image := range set.Images {
+		if image.Metadata.Name == plan.Broker.Spec.ImageRef.Name {
+			image.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+	}
+	cfg := Options{BrokerControlRPC: true, ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
+	l, err := makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+	for i, role := range d.layout.roles {
+		for _, name := range []string{policyVolume, ackVolume} {
+			if _, ok := role.Devices[name]; ok {
+				t.Fatal("legacy IPC volume in RPC bootstrap")
+			}
+		}
+		device := role.Devices[brokerControlVolume]
+		want := "true"
+		if i == 1 {
+			want = "false"
+		}
+		if device["readonly"] != want || device["path"] != "/ops-broker-control" || !strings.Contains(role.Config["oci.entrypoint"], "-control-dir /ops-broker-control") {
+			t.Fatalf("wrong RPC role configuration: %d", i)
+		}
+	}
+}
+
 func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
 	set := monitoringSnapshot(t)
 	original, err := set.ManagementIdentity()

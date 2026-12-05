@@ -48,6 +48,7 @@ type dnsController struct {
 	st          state.State
 	volumes     *policyVolumes
 	epoch       uuid.UUID
+	controlDir  string
 	newProvider func(string, string, string) dnsProviderClient
 }
 
@@ -106,7 +107,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 		return statuses
 	}
 	prepared, policyErr := c.store.PreparedPolicy(ctx, c.epoch)
-	ack, ackErr := policy.ReadAck(c.volumes.incoming)
+	ack, ackErr := readBrokerAck(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision)
 	for _, provider := range slices.Sorted(maps.Keys(active.graph.dnsPlans)) {
 		plan := active.graph.dnsPlans[provider]
 		reason := "dns_waiting_for_source"
@@ -128,7 +129,11 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cfg := plan.config.Cloudflare
-	token, err := instancedns.BrokerToken(ctx, c.volumes.incoming.Name(), policy.DNSCredentialRequest{
+	credentialDir := c.controlDir
+	if c.volumes.rpc == nil {
+		credentialDir = c.volumes.incoming.Name()
+	}
+	token, err := instancedns.BrokerToken(ctx, credentialDir, policy.DNSCredentialRequest{
 		Revision: prepared.Revision, Provider: name, ZoneID: cfg.ZoneID,
 	})
 	if err != nil {
@@ -140,7 +145,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 	}
 	guarded := dnsWriter{Records: api, submit: func(write func() error) error {
 		return c.store.SubmitDNSPolicy(ctx, prepared, func() error {
-			ack, err := policy.ReadAck(c.volumes.incoming)
+			ack, err := readBrokerAck(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision)
 			if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 				return instancedns.ErrCredentialUnavailable
 			}

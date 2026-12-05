@@ -20,10 +20,11 @@ const maxWatchers = 8
 // StatusHub owns immutable snapshots, not policy authority. A watch is a
 // level-triggered observation: slow readers can skip intermediate snapshots.
 type StatusHub struct {
-	mu       sync.Mutex
-	current  *pb.BrokerStatus
-	changed  chan struct{}
-	watchers chan struct{}
+	mu               sync.Mutex
+	current          *pb.BrokerStatus
+	changed          chan struct{}
+	watchers         chan struct{}
+	lastNotification time.Time
 }
 
 func NewStatusHub(session uuid.UUID) *StatusHub {
@@ -34,10 +35,10 @@ func NewStatusHub(session uuid.UUID) *StatusHub {
 	}
 }
 
-func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, now time.Time) {
-	next := &pb.BrokerStatus{Session: session.String(), Accepted: revision(accepted), ObservedAtUnixNano: now.UnixNano()}
+func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, armed map[string]uuid.UUID, now time.Time) {
+	next := &pb.BrokerStatus{Session: session.String(), Accepted: Revision(accepted), ObservedAtUnixNano: now.UnixNano()}
 	if ack.Current(accepted, now, 20*time.Second) {
-		next.Active = revision(ack.Revision)
+		next.Active = Revision(ack.Revision)
 		next.Ready = true
 		next.ReadyBindings = append([]string(nil), ack.Ready...)
 		if report.Session == session && report.Current(accepted, now, 20*time.Second) {
@@ -45,20 +46,27 @@ func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack pol
 			for id, result := range report.Results {
 				next.Refresh[id] = &pb.RefreshResult{
 					Startup: optionalUUID(result.Startup), Event: optionalUUID(result.Event),
-					State: refreshState(result.State), CheckedAtUnixNano: optionalTime(result.CheckedAt),
+					State: refreshState(result.State), CheckedAtUnixNano: optionalTime(result.CheckedAt), ArmedStartup: optionalUUID(armed[id]),
 				}
 			}
 		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// Heartbeats are observations even when all other fields are unchanged.
+	// Do not let idempotent ApplyPolicy calls trigger an endless watch/apply
+	// feedback loop. Keep the latest observation available to unary reads.
+	before := proto.CloneOf(h.current)
+	before.ObservedAtUnixNano = next.ObservedAtUnixNano
+	notify := !proto.Equal(before, next) || now.Sub(h.lastNotification) >= 8*time.Second
 	h.current = next
-	close(h.changed)
-	h.changed = make(chan struct{})
+	if notify {
+		h.lastNotification = now
+		close(h.changed)
+		h.changed = make(chan struct{})
+	}
 }
 
-func revision(r policy.Revision) *pb.Revision {
+func Revision(r policy.Revision) *pb.Revision {
 	if !r.Valid() {
 		return nil
 	}
@@ -132,7 +140,7 @@ var ErrInvalidStatus = errors.New("invalid or stale broker status")
 // existing power-gating contract. The caller must still check its binding.
 func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.Ack, error) {
 	if status == nil || !status.Ready || !expected.Valid() || status.Active == nil || status.Accepted == nil ||
-		!proto.Equal(status.Active, revision(expected)) || !proto.Equal(status.Accepted, status.Active) {
+		!proto.Equal(status.Active, Revision(expected)) || !proto.Equal(status.Accepted, status.Active) {
 		return policy.Ack{}, ErrInvalidStatus
 	}
 	session, err := uuid.Parse(status.Session)
@@ -151,4 +159,18 @@ func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAg
 		return policy.Ack{}, ErrInvalidStatus
 	}
 	return ack, nil
+}
+
+// Current validates a complete live observation within the configured epoch.
+func Current(status *pb.BrokerStatus, epoch uuid.UUID, now time.Time, maxAge time.Duration) (policy.Ack, uuid.UUID, error) {
+	if status == nil || status.Accepted == nil || epoch == uuid.Nil || status.Accepted.Epoch != epoch.String() {
+		return policy.Ack{}, uuid.Nil, ErrInvalidStatus
+	}
+	revision := policy.Revision{Epoch: epoch, Generation: status.Accepted.Generation, Hash: status.Accepted.Hash}
+	ack, err := Ack(status, revision, now, maxAge)
+	session, parseErr := uuid.Parse(status.Session)
+	if err != nil || parseErr != nil || session == uuid.Nil {
+		return policy.Ack{}, uuid.Nil, ErrInvalidStatus
+	}
+	return ack, session, nil
 }
