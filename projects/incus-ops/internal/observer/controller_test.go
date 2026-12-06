@@ -52,19 +52,21 @@ func (p mappedProbe) Reconcile(ctx context.Context, _ *zap.Logger, _ controller.
 }
 
 type fixture struct {
-	t           *testing.T
-	streams     chan *websocket.Conn
-	mu          sync.Mutex
-	instances   map[string]api.Instance
-	listStatus  int
-	getStatus   int
-	gets        atomic.Int64
-	lists       atomic.Int64
-	streamCount atomic.Int64
-	firstList   chan struct{}
-	releaseList chan struct{}
-	listFault   atomic.Int32
-	faultKind   resource.Type
+	t             *testing.T
+	streams       chan *websocket.Conn
+	mu            sync.Mutex
+	instances     map[string]api.Instance
+	listStatus    int
+	getStatus     int
+	gets          atomic.Int64
+	lists         atomic.Int64
+	streamCount   atomic.Int64
+	firstList     chan struct{}
+	releaseList   chan struct{}
+	listFault     atomic.Int32
+	faultKind     resource.Type
+	networkState  map[string]*api.InstanceState
+	networkStatus int
 }
 
 const (
@@ -143,6 +145,17 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		if name, ok := strings.CutPrefix(r.URL.Path, "/1.0/instances/"); ok {
+			if instance, found := strings.CutSuffix(name, "/state"); found {
+				f.mu.Lock()
+				status := f.networkStatus
+				live := f.networkState[instance]
+				f.mu.Unlock()
+				if status == 0 {
+					status = http.StatusOK
+				}
+				nativeReply(w, live, status)
+				return
+			}
 			f.gets.Add(1)
 			f.mu.Lock()
 			status := f.getStatus
@@ -366,7 +379,7 @@ func TestObserverBootstrapTargetedReadsAndRecovery(t *testing.T) {
 	send(t, stream, api.EventLifecycleInstanceRenamed, "new-name", map[string]any{"old_name": "service"})
 	renamed := Key{instanceScope, "new-name"}
 	await(t, func() bool { return powerOf(t, st, renamed) == api.Running && powerOf(t, st, service) == 0 })
-	if f.lists.Load() != 1 {
+	if coverageOf(t, st, instanceScope).Resyncs != 1 {
 		t.Fatal("targeted events unexpectedly ran a full list")
 	}
 
@@ -501,4 +514,69 @@ func TestFileReadDoesNotInvalidateInventory(t *testing.T) {
 			t.Fatalf("%s invalidated inventory", tc.action)
 		}
 	}
+}
+
+func TestObserverRuntimeAddressRefreshAndFailureIsolation(t *testing.T) {
+	f := newFixture(t)
+	f.instances["service"] = api.Instance{
+		Name: "service", Project: projectName, StatusCode: api.Running,
+		ExpandedDevices: api.DevicesMap{"nic-key": {"type": "nic", "name": "eth0", "network": "shared"}},
+	}
+	f.networkState = make(map[string]*api.InstanceState)
+	setAddress := func(address string, status int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.networkStatus = status
+		f.networkState["service"] = &api.InstanceState{StatusCode: api.Running, Network: map[string]api.InstanceStateNetwork{
+			"eth0": {State: "up", Addresses: []api.InstanceStateNetworkAddress{
+				{Family: "inet", Address: address, Netmask: "24", Scope: "global"},
+			}},
+		}}
+	}
+	st, _ := startObserver(t, f, Options{NetworkRefreshInterval: 100 * time.Millisecond})
+	stream := next(t, f.streams)
+	scope := Scope{Project: projectName, Kind: InstanceType}
+	key := Key{scope, "service"}
+	current := func() InstanceSpec {
+		item, err := st.Get(t.Context(), key.Pointer())
+		if state.IsNotFoundError(err) {
+			return InstanceSpec{}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *item.(*ObservedInstance).TypedSpec()
+	}
+	firstAddress := func() string {
+		item := current()
+		if item.Network.State != NetworkKnown || len(item.Network.Attachments) != 1 || len(item.Network.Attachments[0].Addresses) != 1 {
+			return ""
+		}
+		return item.Network.Attachments[0].Addresses[0].Prefix.Addr().String()
+	}
+
+	await(t, func() bool { return coverageOf(t, st, scope).Complete })
+	if got := current().Network.State; got != NetworkUnknown {
+		t.Fatalf("missing NIC state: %q", got)
+	}
+	setAddress("10.0.0.10", http.StatusOK)
+	await(t, func() bool { return firstAddress() == "10.0.0.10" })
+	before := current()
+	setAddress("10.0.0.11", http.StatusOK)
+	await(t, func() bool { return firstAddress() == "10.0.0.11" })
+	if after := current(); after.Digest != before.Digest || after.Network.Attachments[0].Project != api.ProjectDefaultName {
+		t.Fatalf("IP refresh changed the configuration digest or scope: %+v", after)
+	}
+	setAddress("10.0.0.11", http.StatusForbidden)
+	await(t, func() bool { return current().Network.State == NetworkUnknown })
+	if !coverageOf(t, st, scope).Complete {
+		t.Fatal("runtime-state failure invalidated configuration coverage")
+	}
+	f.mu.Lock()
+	stopped := f.instances["service"]
+	stopped.StatusCode = api.Stopped
+	f.instances["service"] = stopped
+	f.mu.Unlock()
+	send(t, stream, api.EventLifecycleInstanceStopped, "service", nil)
+	await(t, func() bool { return current().Network.State == NetworkNotRunning })
 }

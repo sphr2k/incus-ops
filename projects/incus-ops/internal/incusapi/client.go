@@ -178,6 +178,14 @@ func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, s
 	return instance, etag, err
 }
 
+func (c *Client) GetInstanceState(ctx context.Context, name string) (*api.InstanceState, error) {
+	state, _, err := c.server.WithContext(ctx).GetInstanceState(name)
+	if cause := ctx.Err(); err != nil && cause != nil {
+		return nil, cause
+	}
+	return state, err
+}
+
 func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.StorageVolume, error) {
 	if !c.server.HasExtension("storage") {
 		return nil, errors.New("server is missing the Incus storage API extension")
