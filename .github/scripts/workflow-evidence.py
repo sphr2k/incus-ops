@@ -33,6 +33,40 @@ def on_main(repo, ancestor, main):
     return result["merge_base_commit"]["sha"] == ancestor
 
 
+def documentation_only(paths):
+    return all(
+        path.startswith("docs/")
+        and path.endswith(".md")
+        and path != "docs/architecture/MANIFESTS.md"
+        for path in paths
+    )
+
+
+def native_merge_proof(repo, repository, merge, value):
+    if re.fullmatch(r"[1-9][0-9]*", value) is None:
+        raise ValueError("Code acceptance requires a native Incus run ID.")
+    run = api(f"repos/{repo}/actions/runs/{value}")
+    if (
+        run["id"] != int(value)
+        or run["path"] != ".github/workflows/broker-control-rpc.yml"
+        or run["event"] != "push"
+        or run["head_branch"] != "main"
+        or run["head_sha"] != merge
+        or run["head_repository"]["id"] != repository
+        or run["status"] != "completed"
+        or run["conclusion"] != "success"
+    ):
+        raise ValueError("Native Incus proof must be a successful run on the exact protected merge.")
+    attempt = int(run["run_attempt"])
+    endpoint = f"repos/{repo}/actions/runs/{value}/attempts/{attempt}/jobs?per_page=100"
+    jobs = [job for page in api(endpoint, paginate=True) for job in page["jobs"]]
+    for name in ("artifact-comparison", "broker-rpc (fresh)", "broker-rpc (status)", "broker-rpc (upgrade)"):
+        matching = [job for job in jobs if job["name"] == name]
+        if len(matching) != 1 or matching[0]["conclusion"] != "success":
+            raise ValueError(f"Native Incus proof requires a successful {name} job.")
+    return f"https://github.com/{repo}/actions/runs/{value}/attempts/{attempt}"
+
+
 def prepare():
     repo = os.environ["GITHUB_REPOSITORY"]
     repository = int(os.environ["GITHUB_REPOSITORY_ID"])
@@ -75,13 +109,15 @@ def prepare():
             or not on_main(repo, merge, main)
         ):
             raise ValueError("Source acceptance requires an open issue and its linked merge on main.")
-        if any(
-            not path.startswith("docs/")
-            or not path.endswith(".md")
-            or path == "docs/architecture/MANIFESTS.md"
-            for path in pull_files(repo, current)
-        ):
-            raise ValueError("This source acceptance producer is limited to documentation changes.")
+        paths = pull_files(repo, current)
+        if not documentation_only(paths):
+            if not any(path.startswith("projects/incus-ops/") for path in paths) or any(
+                not path.startswith(("projects/incus-ops/", "docs/")) for path in paths
+            ):
+                raise ValueError("Native acceptance covers only incus-ops source and documentation.")
+            link = native_merge_proof(repo, repository, merge, event["inputs"].get("native_run", ""))
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+                print(f"Verified native Incus source evidence: {link}", file=summary)
         head = merge
         name = "coordinator-source-acceptance"
         policy = hashlib.sha256(Path(".workflow/policy.json").read_bytes()).hexdigest()

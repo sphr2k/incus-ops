@@ -9,11 +9,14 @@ on:
   workflow_dispatch:
     inputs:
       issue:
-        description: Issue whose documentation acceptance has been verified
+        description: Issue whose source acceptance has been verified
         required: true
       pull_request:
-        description: Merged documentation PR linked to the issue
+        description: Merged PR linked to the issue
         required: true
+      native_run:
+        description: Successful protected-merge native Incus run ID for code changes
+        required: false
 
 concurrency:
   group: protected-integration-${{ github.event.pull_request.number || github.run_id }}
@@ -35,6 +38,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - run: python3 -B .github/scripts/test_protected_integration.py
+      - run: python3 -B .github/scripts/test_workflow_evidence.py
       - run: python3 .github/scripts/protected-integration.py
         env:
           GH_TOKEN: ${{ github.token }}
