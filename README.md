@@ -44,16 +44,18 @@ mise exec -- go run ./cmd/incus-ops reconcile observe \
   -server-cert server.crt -client-cert client.crt -client-key client.key
 ```
 
-## Versioned binary
+## Executables
 
-Build the three roles into one binary using the pinned Go toolchain.
+`incus-ops` is the Linux and macOS operator CLI. The Linux management OCI image contains `incus-ops-runtime` for reconcile, broker and management workers, plus `incus-ops-init` for workload launches. All executables expose `--version` and JSON `--build-info`.
 
 ```sh
 mise exec -- ./scripts/build v0.0.0-local bin/incus-ops
 bin/incus-ops --version
 bin/incus-ops reconcile --help
-bin/incus-ops broker --help
-bin/incus-ops init --help
+mise exec -- ./scripts/build v0.0.0-local bin/incus-ops-runtime incus-ops-runtime
+mise exec -- ./scripts/build v0.0.0-local bin/incus-ops-init incus-ops-init
+bin/incus-ops-runtime broker --help
+bin/incus-ops-init --help
 ```
 
 ## CI

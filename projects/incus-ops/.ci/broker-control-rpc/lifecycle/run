@@ -48,7 +48,9 @@ incus config trust add-certificate "$fixture/client.crt"
 printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
 chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
 stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
-cp "$RUNNER_TEMP/incus-ops" "$fixture/incus-ops"
+for artifact in incus-ops-before incus-ops-runtime incus-ops-init; do
+  cp "$RUNNER_TEMP/$artifact" "$fixture/$artifact"
+done
 mkdir "$fixture/repos"
 git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
 sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" > "$fixture/service.log" 2>&1 &
@@ -194,6 +196,8 @@ for role in "$reconciler" "$broker"; do
   test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
   test "$(incus_project file pull "$role/fixture-version" -)" = after
 done
+incus_project file pull "$reconciler/ko-app/incus-ops-init" - | cmp "$fixture/incus-ops-init"
+incus_project file pull "$reconciler/ko-app/incus-ops-runtime" - | cmp "$fixture/incus-ops-runtime"
 incus_project file pull "$reconciler/ops-journal/fixture-marker" - | cmp "$fixture/marker"
 incus_project file pull "$broker/ops-state/private/fixture-marker" - | cmp "$fixture/broker-marker"
 test "$(incus_project file pull "$reconciler/ops-handoff/management-online" -)" = "$upgrade"

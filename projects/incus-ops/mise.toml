@@ -16,4 +16,8 @@ run = "golangci-lint run"
 [tasks.check]
 depends = ["test", "lint"]
 [tasks.build]
-run = "go build -trimpath -o bin/incus-ops ./cmd/incus-ops"
+run = [
+  "scripts/build dev bin/incus-ops",
+  "scripts/build dev bin/incus-ops-runtime incus-ops-runtime",
+  "scripts/build dev bin/incus-ops-init incus-ops-init",
+]

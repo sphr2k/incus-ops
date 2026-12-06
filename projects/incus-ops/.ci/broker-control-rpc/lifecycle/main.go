@@ -4,7 +4,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -94,7 +96,13 @@ func serve(dir, address string) error {
 }
 
 func fixtureImage(dir, version string) (v1.Image, error) {
-	binary, err := os.ReadFile(filepath.Join(dir, "incus-ops"))
+	entrypoint := "/ko-app/incus-ops"
+	binaryName := "incus-ops-before"
+	if version == "after" {
+		entrypoint = "/ko-app/incus-ops-runtime"
+		binaryName = "incus-ops-runtime"
+	}
+	binary, err := os.ReadFile(filepath.Join(dir, binaryName))
 	if err != nil {
 		return nil, err
 	}
@@ -109,17 +117,28 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 			return nil, err
 		}
 	}
-	for _, file := range []struct {
+	type fixtureFile struct {
 		name string
 		mode int64
 		data []byte
-	}{
+	}
+	files := []fixtureFile{
 		{"ko-app/incus-ops", 0755, binary},
 		{"etc/ssl/certs/ca-certificates.crt", 0644, ca},
 		{"etc/passwd", 0644, []byte("fixture:x:65532:65532:fixture:/:/bin/false\n")},
 		{"etc/group", 0644, []byte("fixture:x:65532:\n")},
 		{"fixture-version", 0644, []byte(version + "\n")},
-	} {
+	}
+	if version == "after" {
+		init, err := os.ReadFile(filepath.Join(dir, "incus-ops-init"))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, fixtureFile{"ko-app/incus-ops-runtime", 0755, binary},
+			fixtureFile{"ko-app/incus-ops-init", 0755, init},
+			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", sha256.Sum256(init)))})
+	}
+	for _, file := range files {
 		if err := archive.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.data))}); err != nil {
 			return nil, err
 		}
@@ -144,6 +163,6 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	}
 	config.OS = "linux"
 	config.Architecture = "amd64"
-	config.Config = v1.Config{Entrypoint: []string{"/ko-app/incus-ops"}, User: "65532:65532", WorkingDir: "/"}
+	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
 	return mutate.ConfigFile(image, config)
 }

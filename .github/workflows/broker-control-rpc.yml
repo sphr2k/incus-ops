@@ -28,7 +28,10 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: |
-          scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops"
+          version=$(git rev-parse HEAD)
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops"
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops-runtime" incus-ops-runtime
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops-init" incus-ops-init
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
@@ -47,5 +50,14 @@ jobs:
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-legacy"
       - name: Verify legacy policy migration and rollback refusal
         run: bash .ci/broker-control-rpc/migrate.sh
-      - name: Bootstrap and upgrade fresh management containers through Incus
+      - name: Check out the all-in-one management baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 8da64c4cc5887b599f0603173f4709c6f76b18a1
+          path: .legacy-management
+          persist-credentials: false
+      - name: Build the all-in-one management baseline
+        working-directory: .legacy-management/projects/incus-ops
+        run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
+      - name: Bootstrap and upgrade all-in-one management containers to split artifacts
         run: bash .ci/broker-control-rpc/lifecycle/run

@@ -36,7 +36,7 @@ experiments/image-import-acceptance/build-fixture 1 "$root/images/first.qcow2"
 experiments/image-import-acceptance/build-fixture 2 "$root/images/next.qcow2"
 xz "$root/images/"*.qcow2
 du -h "$root/images/"*.xz
-CGO_ENABLED=0 go build -trimpath -o "$root/seed/ko-app/incus-ops" ./cmd/incus-ops
+CGO_ENABLED=0 go build -trimpath -o "$root/seed/ko-app/incus-ops" ./cmd/incus-ops-runtime
 cp "$root/https.crt" "$root/seed/etc/ssl/certs/ca-certificates.crt"
 cat > "$root/meta/metadata.yaml" <<'YAML'
 architecture: x86_64

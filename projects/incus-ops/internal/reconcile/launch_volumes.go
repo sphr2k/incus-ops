@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/initwrap"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -26,7 +28,9 @@ const (
 	contractTarget = "/ops-launch"
 	socketTarget   = "/ops-socket"
 	contractFile   = "contract.json"
-	wrapperCommand = wrapperTarget + "/incus-ops init -contract " + contractTarget + "/" + contractFile
+	wrapperCommand = wrapperTarget + "/incus-ops" + wrapperArgs
+	initFilename   = "incus-ops-init"
+	wrapperArgs    = " init -contract " + contractTarget + "/" + contractFile
 )
 
 var (
@@ -41,6 +45,13 @@ var (
 // ContractDir is the reconciler's writable mount of the Contracts volume.
 type LaunchConfig struct {
 	Pool, Wrapper, Contracts, Sockets, ContractDir string
+	Init                                           *InitPayload
+}
+
+// InitPayload is verified from the current pinned management image.
+type InitPayload struct {
+	Owner  uuid.UUID
+	Binary []byte
 }
 
 func (cfg LaunchConfig) Enabled() bool { return cfg != (LaunchConfig{}) }
@@ -158,12 +169,65 @@ func (v *LaunchVolumes) read(ctx context.Context, native *incusapi.Writer, launc
 	return contract, nil
 }
 
+func wrapperDirectory(digest journal.Digest) string {
+	return "init-" + string(digest)
+}
+
+func launchCommand(launch journal.Launch) string {
+	if launch.Wrapper == "" {
+		return wrapperCommand
+	}
+	return wrapperTarget + "/" + initFilename + wrapperArgs
+}
+
+func (v *LaunchVolumes) provisionWrapper(ctx context.Context, native *incusapi.Writer) (journal.Digest, error) {
+	init := v.cfg.Init
+	if init == nil {
+		return "", nil
+	}
+	volume, err := native.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, init.Owner)
+	if err != nil {
+		return "", initartifact.ErrArtifact
+	}
+	digest := journal.Hash(init.Binary)
+	directory := "/" + wrapperDirectory(digest)
+	if err := volume.AppendDirectory(ctx, directory); err != nil {
+		return "", initartifact.ErrArtifact
+	}
+	if err := volume.Publish(ctx, directory+"/"+initFilename, 0, 0, 0755, init.Binary); err != nil {
+		return "", initartifact.ErrArtifact
+	}
+	return digest, nil
+}
+
+func (v *LaunchVolumes) verifyWrapper(ctx context.Context, native *incusapi.Writer, launch journal.Launch) error {
+	if launch.Wrapper == "" {
+		return nil
+	}
+	if v.cfg.Init == nil {
+		return initartifact.ErrArtifact
+	}
+	volume, err := native.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, v.cfg.Init.Owner)
+	if err != nil {
+		return initartifact.ErrArtifact
+	}
+	data, err := volume.Read(ctx, "/"+wrapperDirectory(launch.Wrapper)+"/"+initFilename, 0, 0, 0755, initartifact.MaxBytes)
+	if err != nil || journal.Hash(data) != launch.Wrapper {
+		return initartifact.ErrArtifact
+	}
+	return nil
+}
+
 func (v *LaunchVolumes) devices(launch journal.Launch) api.DevicesMap {
 	device := func(source, path string) map[string]string {
 		return map[string]string{"type": "disk", "pool": v.cfg.Pool, "source": source, "path": path, "readonly": "true"}
 	}
+	wrapper := v.cfg.Wrapper
+	if launch.Wrapper != "" {
+		wrapper += "/" + wrapperDirectory(launch.Wrapper)
+	}
 	return api.DevicesMap{
-		"ops-init":   device(v.cfg.Wrapper, wrapperTarget),
+		"ops-init":   device(wrapper, wrapperTarget),
 		"ops-launch": device(v.cfg.Contracts+"/"+contractDirectory(launch), contractTarget),
 		"ops-socket": device(v.cfg.Sockets+"/"+launch.BindingID, socketTarget),
 	}
@@ -182,8 +246,8 @@ func launchPathConflict(target string) bool {
 	return false
 }
 
-func matchesLaunch(instance *api.Instance, expected api.DevicesMap) bool {
-	if instance == nil || instance.ExpandedConfig["oci.entrypoint"] != wrapperCommand ||
+func matchesLaunch(instance *api.Instance, expected api.DevicesMap, command string) bool {
+	if instance == nil || instance.ExpandedConfig["oci.entrypoint"] != command ||
 		instance.ExpandedConfig["boot.autostart"] != "false" {
 		return false
 	}

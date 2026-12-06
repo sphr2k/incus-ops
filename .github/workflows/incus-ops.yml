@@ -26,11 +26,12 @@ jobs:
       id-token: write
       attestations: write
 
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@0983ac6f5a6f4a8920c542a67e6537a9a26b4f23
+    uses: sphr2k/ci/.github/workflows/go-oci.yml@d032b15f45a5ef91bc499a92b288074fd4c0bb23
 
     with:
       directory: projects/incus-ops
-      target: ./cmd/incus-ops
+      target: ./cmd/incus-ops-runtime
+      dockerfile: Dockerfile.management
 
   cli:
     permissions:
@@ -120,7 +121,7 @@ jobs:
           gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
             --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
             --signer-workflow sphr2k/ci/.github/workflows/go-oci.yml \
-            --signer-digest 0983ac6f5a6f4a8920c542a67e6537a9a26b4f23 \
+            --signer-digest d032b15f45a5ef91bc499a92b288074fd4c0bb23 \
             --deny-self-hosted-runners --bundle-from-oci >/dev/null
           main=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
           [[ "$main" =~ ^[0-9a-f]{40}$ ]]

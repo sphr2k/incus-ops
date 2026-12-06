@@ -10,11 +10,37 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sphr2k/incus-ops/internal/buildinfo"
 	"github.com/sphr2k/incus-ops/internal/initwrap"
 )
 
-func runInit(args []string, stderr io.Writer) int {
-	flags := flag.NewFlagSet("incus-ops init", flag.ContinueOnError)
+var (
+	version        = "dev"
+	sourceRevision = ""
+)
+
+const usage = "Usage: incus-ops-init -contract <path>"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	// Existing launch contracts invoke the wrapper with an init subcommand.
+	if len(args) != 0 && args[0] == "init" {
+		args = args[1:]
+	}
+	if len(args) == 1 {
+		if buildinfo.Write(args[0], stdout, "incus-ops-init", version, sourceRevision) {
+			return 0
+		}
+		if args[0] == "-h" || args[0] == "--help" {
+			_, _ = fmt.Fprintln(stdout, usage)
+			return 0
+		}
+	}
+
+	flags := flag.NewFlagSet("incus-ops-init", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	contract := flags.String("contract", "", "absolute path to the read-only launch contract")
 	if err := flags.Parse(args); err != nil {
@@ -24,7 +50,7 @@ func runInit(args []string, stderr io.Writer) int {
 		return 2
 	}
 	if *contract == "" || flags.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "Usage: incus-ops init -contract <path>")
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

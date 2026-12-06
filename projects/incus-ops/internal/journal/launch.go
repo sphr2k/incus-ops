@@ -18,12 +18,14 @@ type Launch struct {
 	Generation uint64
 	Contract   Digest
 	Origin     Digest
+	Wrapper    Digest `json:",omitempty"`
 }
 
 func (l Launch) valid(key manifest.Identity, applied *Applied) bool {
 	return key.Kind == manifest.InstanceKind && applied != nil && l.ResourceID != uuid.Nil &&
 		applied.Marker.Resource == l.ResourceID && policy.ValidBindingID(l.BindingID) &&
-		l.Generation != 0 && l.Contract.valid() && l.Origin.valid()
+		l.Generation != 0 && l.Contract.valid() && l.Origin.valid() &&
+		(l.Wrapper == "" || l.Wrapper.valid())
 }
 
 // ResumeBound clears Retain for an explicitly desired instance after the

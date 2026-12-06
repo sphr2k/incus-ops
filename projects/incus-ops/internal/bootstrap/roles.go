@@ -15,6 +15,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -49,7 +50,11 @@ func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, p
 			return fmt.Errorf("prepare %s: %w", role.Name, err)
 		}
 	}
-	if !d.state.Authorized {
+	if len(process.Args) != 0 && process.Args[0] == initartifact.RuntimePath {
+		if err := d.writer.VerifyBootstrapInit(ctx, d.layout.roles[0].Name); err != nil {
+			return err
+		}
+	} else if !d.state.Authorized {
 		binary, err := d.writer.ReadBootstrapBinary(ctx, d.layout.roles[0].Name)
 		if err != nil {
 			return fmt.Errorf("read the pinned release launch wrapper: %w", err)
