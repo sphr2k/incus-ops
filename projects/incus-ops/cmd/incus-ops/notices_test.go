@@ -161,6 +161,7 @@ func checkDistributionNotices(t *testing.T, binaries []string) {
 	if len(generated) != 2 {
 		t.Fatal("missing generated module notices")
 	}
+	initModules := []string{"github.com/google/uuid", "golang.org/x/sys", "sigs.k8s.io/json"}
 	linked := make(map[string]bool)
 	for _, binary := range binaries {
 		build, err := buildinfo.ReadFile(binary)
@@ -180,7 +181,7 @@ func checkDistributionNotices(t *testing.T, binaries []string) {
 			} else if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
 				t.Fatalf("distribution notices need to be updated for %s", module)
 			}
-			if strings.HasSuffix(binary, "-init") && dep.Path != "github.com/google/uuid" && dep.Path != "golang.org/x/sys" {
+			if strings.HasSuffix(binary, "-init") && !slices.Contains(initModules, dep.Path) {
 				t.Fatalf("workload init has an unexpected linked dependency: %s", module)
 			}
 			if strings.HasSuffix(binary, "-runtime") && strings.HasPrefix(dep.Path, "github.com/sphr2k/charmcli") {
