@@ -2,6 +2,7 @@ name: Kairos Ingress OCI release
 on:
   workflow_dispatch:
   pull_request:
+    # Keep these paths aligned with the required protected integration check.
     paths:
       - .github/workflows/kairos-ingress-release.yml
       - projects/kairos/Dockerfile

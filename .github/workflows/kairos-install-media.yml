@@ -7,6 +7,7 @@ on:
         required: true
         type: string
   pull_request:
+    # Keep these paths aligned with the required protected integration check.
     paths:
       - .github/workflows/kairos-install-media.yml
       - .github/workflows/kairos-release.yml
