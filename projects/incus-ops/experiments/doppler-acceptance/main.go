@@ -26,7 +26,10 @@ import (
 )
 
 const workload = "proof-oci"
+
+// renovate: image-tag=1.37.0-glibc
 const image = "library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
+
 const sourceRef = "refs/heads/main"
 const fixtureKey = "INCUS_OPS_PROOF_VALUE"
 const fixtureValue = "synthetic-incus-ops-live-proof"
