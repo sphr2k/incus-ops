@@ -1,0 +1,28 @@
+name: Kairos Ingress OCI release
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/kairos-ingress-release.yml
+      - projects/kairos/Dockerfile
+      - projects/kairos/docker-bake.hcl
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/kairos-ingress-release.yml
+      - projects/kairos/Dockerfile
+      - projects/kairos/docker-bake.hcl
+concurrency:
+  group: kairos-ingress-release-caller-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  release:
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+    with:
+      ingress: true
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
