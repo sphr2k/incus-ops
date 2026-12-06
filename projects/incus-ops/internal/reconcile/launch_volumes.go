@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -64,9 +65,10 @@ func (cfg LaunchConfig) valid() bool {
 }
 
 type LaunchVolumes struct {
-	cfg  LaunchConfig
-	root *os.Root
-	lock *os.File
+	publishMu sync.Mutex
+	cfg       LaunchConfig
+	root      *os.Root
+	lock      *os.File
 }
 
 func OpenLaunchVolumes(cfg LaunchConfig) (*LaunchVolumes, error) {
@@ -185,6 +187,8 @@ func (v *LaunchVolumes) provisionWrapper(ctx context.Context, native *incusapi.W
 	if init == nil {
 		return "", nil
 	}
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	volume, err := native.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, init.Owner)
 	if err != nil {
 		return "", initartifact.ErrArtifact

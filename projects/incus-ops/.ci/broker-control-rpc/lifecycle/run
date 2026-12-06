@@ -48,7 +48,7 @@ incus config trust add-certificate "$fixture/client.crt"
 printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
 chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
 stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
-for artifact in incus-ops-before incus-ops-runtime incus-ops-init; do
+for artifact in incus-ops-before incus-ops-runtime incus-ops-init fixture-workload; do
   cp "$RUNNER_TEMP/$artifact" "$fixture/$artifact"
 done
 mkdir "$fixture/repos"
@@ -59,7 +59,7 @@ for try in $(seq 1 30); do
   sleep 1
 done
 readarray -t digests < "$fixture/digests"
-[[ ${#digests[@]} == 2 && ${digests[0]} != "${digests[1]}" ]]
+[[ ${#digests[@]} == 3 && ${digests[0]} != "${digests[1]}" ]]
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
@@ -86,6 +86,32 @@ sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: t
 sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
   -e 's@sha256:0\{64\}@'"${digests[0]}"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
   -e '/^    gitToken:/d' "$root_dir/examples/monitoring/gitops/management.yaml" > management.yaml
+cat > workload-secret.yaml <<'YAML'
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: fixture-workload}
+spec:
+  provider: doppler
+  keys: {value: FIXTURE_SECRET}
+YAML
+workload_manifest() {
+  local name=$1
+  cat > "$name.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: $name}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "${digests[2]}"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  incus:
+    type: container
+    architecture: x86_64
+YAML
+}
+workload_manifest legacy-app
 git add .
 git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
@@ -146,6 +172,22 @@ epoch=$(jq -er .Epoch "$fixture/checkpoint/bootstrap.json")
 incus_project() { incus --project "$project" "$@"; }
 reconciler=incus-ops-reconcile
 broker=incus-ops-broker
+app_pid() {
+  incus_project list "$1" --format=json | jq -er '.[0] | select(.status == "Running") | .state.pid | select(. > 0)'
+}
+wait_app() {
+  local app=$1
+  for try in $(seq 1 90); do
+    if app_pid "$app" 2>/dev/null && [[ $(incus_project file pull "$app/fixture-ready/authorized" - 2>/dev/null) == ready ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+wait_app legacy-app >/dev/null
+old_app_pid=$(app_pid legacy-app)
+incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
 incus_project stop "$broker"
 resume_plan=$(bootstrap_plan)
 jq -e --arg broker "$broker" '
@@ -207,4 +249,19 @@ test "$new_generation" -ge "$old_generation"
 if [[ "$new_generation" == "$old_generation" ]]; then
   test "$new_hash" = "$old_hash"
 fi
-echo "Verified native bootstrap handoff, Git-driven Rootfs rebuild of both management roles, preserved volumes and a new broker session."
+test "$(app_pid legacy-app)" = "$old_app_pid"
+incus_project restart legacy-app
+wait_app legacy-app >/dev/null
+incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
+
+workload_manifest split-app
+git add split-app.yaml
+git commit -qm "add split bound workload"
+git push -q "$fixture/repos/desired.git" main
+wait_app split-app >/dev/null
+incus_project file pull split-app/ops-init/incus-ops-init - | cmp "$fixture/incus-ops-init"
+if incus_project file pull split-app/ops-init/incus-ops - >/dev/null 2>&1; then
+  echo 'The split workload exposes the legacy management executable.' >&2
+  exit 1
+fi
+echo "Verified native bootstrap, digest-only replacement of both roles, retained state, unchanged legacy workload, and dedicated init for new bindings."

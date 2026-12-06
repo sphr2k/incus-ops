@@ -15,6 +15,8 @@ func TestVersionedBuild(t *testing.T) {
 		t.Skip("the build script requires a POSIX shell")
 	}
 	const version = "v0.0.0-test"
+	const revision = "f0123456789abcdef0123456789abcdef01234567"
+	t.Setenv("RELEASE_SOURCE_REVISION", revision)
 	dir := t.TempDir()
 	first := filepath.Join(dir, "incus-ops")
 	second := filepath.Join(dir, "incus-ops-repeat")
@@ -49,7 +51,7 @@ func TestVersionedBuild(t *testing.T) {
 		if err := json.Unmarshal([]byte(output), &info); err != nil || info.Name != name || info.Version != version {
 			t.Fatalf("unexpected %s build identity: %q, %v", name, output, err)
 		}
-		if info.SourceRevision != runProjectCommand(t, "git", "rev-parse", "HEAD")[:40] {
+		if info.SourceRevision != revision {
 			t.Fatalf("unexpected %s source revision: %q", name, info.SourceRevision)
 		}
 	}

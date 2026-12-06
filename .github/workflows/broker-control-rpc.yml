@@ -35,6 +35,7 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
+          go build -trimpath -o "$RUNNER_TEMP/fixture-workload" ./.ci/broker-control-rpc/workload
       - name: Run Unix socket checks on Incus 7.7
         run: bash .ci/broker-control-rpc/shifted-volume.sh
       - name: Check out the legacy broker for the migration fixture
@@ -61,3 +62,59 @@ jobs:
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
       - name: Bootstrap and upgrade all-in-one management containers to split artifacts
         run: bash .ci/broker-control-rpc/lifecycle/run
+  artifact-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 8da64c4cc5887b599f0603173f4709c6f76b18a1
+          path: .legacy-management
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - name: Compare stripped artifacts and linked packages
+        run: .ci/artifacts/compare "$GITHUB_WORKSPACE/.legacy-management/projects/incus-ops" "$RUNNER_TEMP/compare"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Verify the packaged executables and notices
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          epoch=$(git show -s --format=%ct "$revision")
+          build_image() {
+            docker buildx build --file Dockerfile.management --platform linux/amd64,linux/arm64 \
+              --build-arg RELEASE_VERSION=v0.0.0-comparison --build-arg "SOURCE_REVISION=$revision" \
+              --build-arg "SOURCE_DATE_EPOCH=$epoch" --build-arg BUILDKIT_MULTI_PLATFORM=1 \
+              --provenance=false --sbom=false \
+              --output "type=oci,dest=$1,rewrite-timestamp=true" .
+          }
+          layout="$RUNNER_TEMP/management-layout"
+          mkdir "$layout"
+          build_image "$RUNNER_TEMP/management.tar"
+          tar -xf "$RUNNER_TEMP/management.tar" -C "$layout"
+          build_image "$RUNNER_TEMP/management-repeat.tar"
+          diff -u "$layout/index.json" <(tar -xOf "$RUNNER_TEMP/management-repeat.tar" index.json)
+          cd "$GITHUB_WORKSPACE/projects/incus-ops"
+          binaries=()
+          for arch in amd64 arm64; do
+            for name in incus-ops incus-ops-runtime incus-ops-init; do
+              binaries+=(--binary "$RUNNER_TEMP/compare/linux-$arch-$name")
+            done
+          done
+          python3 scripts/generate-third-party-notices.py "${binaries[@]}" --oci-layout "$layout" \
+            --out "$RUNNER_TEMP/generated-notices.tar.gz"
+          cmp <(gzip -dc "$RUNNER_TEMP/generated-notices.tar.gz") \
+            <(gzip -dc cmd/incus-ops/kodata/third-party-notices.tar.gz)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: split-binary-comparison
+          path: |
+            ${{ runner.temp }}/compare/summary.tsv
+            ${{ runner.temp }}/compare/*.deps
+            ${{ runner.temp }}/compare/*.elf
+          if-no-files-found: error
