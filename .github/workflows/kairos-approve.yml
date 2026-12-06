@@ -25,7 +25,7 @@ jobs:
       id-token: write
   ingress:
     if: inputs.image == 'ingress'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@a34481acc41aea87f2c33cf0a60a565511c16186
     with:
       digest: ${{ inputs.digest }}
       ingress: true

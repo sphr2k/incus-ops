@@ -7,7 +7,7 @@ umask 077
 config=/etc/sysconfig/kairos-upgrade
 state_dir=/var/lib/kairos/upgrade
 slot_file=/run/initramfs/cos-state/cOS/active.img
-cosign=/usr/local/libexec/kairos-upgrade-cosign
+cosign=$(dirname -- "$0")/kairos-upgrade-cosign
 repo=sphr2k/incus-ops
 approval_type=https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1
 
@@ -20,12 +20,12 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
     xps)
         package=kairos
         workflow=kairos-release.yml
-        signer=90176e11e5f24363e8b154e1a6c94d014710719e
+        signers=(90176e11e5f24363e8b154e1a6c94d014710719e)
         ;;
     ingress)
         package=kairos-ingress
         workflow=kairos-ingress-release.yml
-        signer=bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+        signers=(bbce0117aeaaee457b2bd44e36d9d6c057f18e31 a34481acc41aea87f2c33cf0a60a565511c16186)
         ;;
     *) fail 'Set KAIROS_UPGRADE_PROFILE to xps or ingress.' ;;
 esac
@@ -57,7 +57,7 @@ slot_hash() { sha256sum "$slot_file" | cut -d ' ' -f1; }
 valid_digest() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
 
 verify() {
-    local kind=$1 type=$2 digest=$3
+    local signer=$1 kind=$2 type=$3 digest=$4
     timeout 75 "$cosign" verify-attestation --type "$type" \
         --certificate-identity "https://github.com/sphr2k/ci/.github/workflows/kairos-$kind.yml@$signer" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -66,8 +66,8 @@ verify() {
 }
 
 approval_sequence() {
-    local digest=$1
-    verify approve "$approval_type" "$digest" |
+    local signer=$1 digest=$2
+    verify "$signer" approve "$approval_type" "$digest" |
         jq -ser --arg image "$image" --arg digest "${digest#sha256:}" --arg type "$approval_type" '
             map(.payload | @base64d | fromjson)
             | map(select(.predicateType == $type
@@ -88,16 +88,28 @@ running_instances() {
     fi
 }
 
+manual_deadline=0
+manual_digest=
 in_window() {
-    [[ $(TZ=Europe/Berlin date +%H) == 03 ]]
+    if ((manual_deadline > 0)); then
+        (($(date +%s) < manual_deadline))
+    else
+        [[ $(TZ=Europe/Berlin date +%H) == 03 ]]
+    fi
 }
 
 if [[ ${1:-} == --initialize ]]; then
     [[ $# == 2 && ! -e $state ]] || fail 'Initialization requires one digest and an empty upgrade state.'
     valid_digest "$2" || fail 'Initialization requires the known approved digest.'
     active_slot || fail 'Initialization requires COS_ACTIVE.'
-    sequence=$(approval_sequence "$2")
-    verify release https://slsa.dev/provenance/v1 "$2" >/dev/null
+    sequence=
+    for signer in "${signers[@]}"; do
+        if sequence=$(approval_sequence "$signer" "$2" 2>/dev/null); then
+            verify "$signer" release https://slsa.dev/provenance/v1 "$2" >/dev/null
+            break
+        fi
+    done
+    [[ -n $sequence ]] || fail 'The booted digest has no trusted approval.'
     save_state -n --arg digest "$2" --argjson seq "$sequence" --arg hash "$(slot_hash)" \
         '{installed: {digest: $digest, sequence: $seq, slotHash: $hash}, pending: null}'
     printf 'Recorded current approval %s for %s.\n' "$sequence" "$2"
@@ -126,14 +138,23 @@ case "${1:-}" in
         done
         fail 'Post-boot health did not recover. Automatic upgrades are blocked pending review.'
         ;;
+    --apply-until)
+        now=$(date +%s)
+        if [[ $# != 3 || ! $2 =~ ^[1-9][0-9]{9}$ ]] ||
+            (($2 <= now || $2 > now + 3600)) || ! valid_digest "$3"; then
+            fail 'Pass a Unix deadline within the next hour and the expected digest.'
+        fi
+        manual_deadline=$2
+        manual_digest=$3
+        ;;
     --plan|'') ;;
-    *) fail 'Usage: kairos-upgrade [--plan | --boot-check | --initialize DIGEST]' ;;
+    *) fail 'Usage: kairos-upgrade [--plan | --boot-check | --initialize DIGEST | --apply-until UNIX_DEADLINE DIGEST]' ;;
 esac
 
 jq -e '.pending == null' "$state" >/dev/null ||
     fail 'An earlier upgrade is pending or failed. Review it before another upgrade.'
 active_slot || fail 'The host is on the fallback slot. Automatic upgrades are blocked.'
-[[ ${1:-} == --plan ]] || in_window || fail 'Outside the 03:00–04:00 Europe/Berlin maintenance window.'
+[[ ${1:-} == --plan ]] || in_window || fail 'Outside the approved maintenance window.'
 installed=$(jq -er '.installed.digest' "$state")
 best_sequence=$(jq -er '.installed.sequence | select(type == "number" and . > 0)' "$state")
 best=$installed
@@ -151,12 +172,17 @@ while IFS= read -r tag; do
     valid_digest "$digest" || fail "No valid OCI digest for $tag."
     [[ -z ${checked[$digest]+present} ]] || continue
     checked[$digest]=1
-    if sequence=$(approval_sequence "$digest" 2>/dev/null) && ((sequence > best_sequence)); then
-        verify release https://slsa.dev/provenance/v1 "$digest" >/dev/null
-        best_sequence=$sequence
-        best=$digest
-    fi
+    for signer in "${signers[@]}"; do
+        if sequence=$(approval_sequence "$signer" "$digest" 2>/dev/null) && ((sequence > best_sequence)); then
+            verify "$signer" release https://slsa.dev/provenance/v1 "$digest" >/dev/null
+            best_sequence=$sequence
+            best=$digest
+        fi
+    done
 done <<< "$tags"
+
+[[ -z $manual_digest || $best == "$manual_digest" ]] ||
+    fail 'The selected verified digest differs from the requested manual digest.'
 
 if [[ $best == "$installed" ]]; then
     printf 'No newer verified approval. Installed digest is %s.\n' "$installed"

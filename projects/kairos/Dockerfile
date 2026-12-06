@@ -6,23 +6,29 @@ ARG KAIROS_VERSION=v0.1.0
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
     /kairos-init --version "$KAIROS_VERSION"
 
-FROM kairos-base AS ingress
-
 RUN <<'SH'
 set -eu
 apt-get update
-apt-get install -y --no-install-recommends podman crun netavark aardvark-dns
+apt-get install -y --no-install-recommends jq nftables
 apt-get clean
 
-fixture=$(mktemp -d)
-trap 'rm -rf "$fixture"' EXIT
-printf '%s\n' '[Container]' 'Image=docker.io/library/busybox:1' 'Exec=true' > "$fixture/smoke.container"
-QUADLET_UNIT_DIRS="$fixture" /usr/lib/systemd/system-generators/podman-system-generator --dryrun > "$fixture/result"
-grep -E '^ExecStart=/usr/bin/podman run .*docker\.io/library/busybox:1 true$' "$fixture/result"
+/usr/sbin/nft --version
+/usr/bin/jq --version
+test -x /usr/lib/systemd/systemd-networkd
+test -x /usr/lib/systemd/systemd-networkd-wait-online
+test -z "$(command -v podman || true)"
+test ! -e /usr/lib/systemd/system-generators/podman-system-generator
 SH
+
+COPY --chmod=0755 upgrade/kairos-upgrade /usr/libexec/kairos-upgrade
+COPY upgrade/kairos-upgrade.service upgrade/kairos-upgrade.timer upgrade/kairos-upgrade-boot-check.service /usr/lib/systemd/system/
+ADD --chmod=0755 --checksum=sha256:318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 /usr/libexec/kairos-upgrade-cosign
+RUN /usr/libexec/kairos-upgrade-cosign version && bash -n /usr/libexec/kairos-upgrade
 
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
     /kairos-init validate
+
+FROM kairos-base AS ingress
 
 FROM kairos-base AS incus
 
