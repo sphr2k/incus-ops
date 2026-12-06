@@ -26,5 +26,13 @@ class KairosRoutingTest(unittest.TestCase):
                 self.assertEqual(actual & {media, ingress}, required)
 
 
+class WireproxyRoutingTest(unittest.TestCase):
+    def test_require_builds_with_matching_pull_request_triggers(self):
+        workflow = ".github/workflows/wireproxy.yml"
+        for path in (workflow, "projects/wireproxy/reverse-udp.patch"):
+            with self.subTest(path=path):
+                self.assertIn(workflow, gate["required_workflows"]({path}))
+
+
 if __name__ == "__main__":
     unittest.main()

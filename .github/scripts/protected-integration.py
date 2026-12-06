@@ -21,6 +21,7 @@ PROJECT_WORKFLOWS = {
     "asport": ".github/workflows/asport.yml",
     "ci-runner": ".github/workflows/ci-runner.yml",
     "dex": ".github/workflows/dex.yml",
+    "wireproxy": ".github/workflows/wireproxy.yml",
 }
 CONVENTIONAL = re.compile(r"(?:feat|fix|perf|revert|refactor|deps|build|chore|ci|docs|style|test)(?:\([\w./-]+\))?!?: .+")
 
