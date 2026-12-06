@@ -160,7 +160,7 @@ spec: {incus: {
 	run("config", "unset", name, "security.protection.delete", "--project", project)
 	replacement := target
 	replacement.NativeUUID = uuid.NewString()
-	if err := applier.Prune(ctx, replacement, active, volumes, revoke); !errors.Is(err, reconcile.ErrUnsupported) {
+	if err := applier.Prune(ctx, replacement, active, volumes, revoke); !errors.Is(err, reconcile.ErrGuard) {
 		t.Fatalf("different native UUID returned %v", err)
 	}
 	if err := applier.Prune(ctx, target, active, volumes, revoke); err != nil && !errors.Is(err, reconcile.ErrRecovery) {

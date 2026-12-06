@@ -14,7 +14,7 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 		return err
 	}
 	active, err := readSource(ctx, q.st)
-	if err != nil || active.Revision != rev ||
+	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil ||
 		(&orphanEvidence{project: q.project, source: active}).activeInstance(key) {
 		return reconcile.ErrGuard
 	}
@@ -31,9 +31,13 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	if entry.Pending != nil && entry.Pending.Action == journal.Delete {
-		_, err := q.retainer.Recover(ctx, entry.Key, rev)
+		phase := entry.Pending.Phase
+		recovered, err := q.retainer.Recover(ctx, entry.Key, rev)
+		if phase != journal.Prepared || err != nil {
+			return true, err
+		}
 		// Prepared intents have not crossed the submission boundary.
-		return entry.Pending.Phase != journal.Prepared || err != nil, err
+		entry = recovered
 	}
 	if q.pruner == nil || entry.Key.Kind != manifest.InstanceKind {
 		return false, nil
@@ -46,7 +50,7 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 		return true, err
 	}
 	active, err := readSource(ctx, q.st)
-	if err != nil || active.Revision != rev {
+	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return true, reconcile.ErrGuard
 	}
 	retained := make(map[manifest.Identity]bool)

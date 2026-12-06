@@ -117,6 +117,12 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 		if !oci {
 			return errors.New("disposable root requires an explicit OCI image")
 		}
+		if lifecyclePreview && source != nil {
+			image, digest, pinned := strings.Cut(source.Alias, "@sha256:")
+			if !pinned || image == "" || strings.Contains(image, "@") || !fingerprint.MatchString(digest) {
+				return errors.New("v1alpha3 disposable OCI instances require a pinned image digest")
+			}
+		}
 	default:
 		return errors.New("invalid instance rootLifecycle")
 	}

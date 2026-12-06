@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -42,7 +43,7 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		project = set.Project.Metadata.Name
 	}
 	if len(sources.images) > 0 && len(sources.refs) == 0 {
-		return fmt.Errorf("image declarations require a v1alpha3 instance imageRef")
+		return errors.New("image declarations require a v1alpha3 instance imageRef")
 	}
 	images := make(map[MetadataKey]ImageSpec, len(sources.images))
 	for _, image := range sources.images {
@@ -67,8 +68,10 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		config := set.IncusOps
 		management := config != nil && config.Metadata.Project == item.Metadata.Project &&
 			(config.Spec.ReconcilerRef.Name == item.Metadata.Name || config.Spec.BrokerRef.Name == item.Metadata.Name)
-		if err := item.Spec.normalizeInstancePolicy(item.APIVersion); err != nil {
-			return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+		if !management || item.Spec.Health != nil || item.Spec.RestartOnCrash != nil {
+			if err := item.Spec.normalizeInstancePolicy(item.APIVersion); err != nil {
+				return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+			}
 		}
 		if err := item.Spec.normalize(true, management); err != nil {
 			return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)

@@ -34,6 +34,5 @@ func (w *Writer) CheckPruneProjection(ctx context.Context, pool, source string, 
 		return false
 	}
 	volume, _, err := w.GetCustomVolume(ctx, pool, name)
-	return err == nil && volume != nil && volume.Config[fileOwnerKey] == owner.String() &&
-		volume.Type == "custom" && volume.ContentType == "filesystem"
+	return err == nil && volume != nil && volume.Name == name && ownedProjection(*volume, owner)
 }

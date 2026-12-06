@@ -27,6 +27,7 @@ func TestLifecycleMigration(t *testing.T) {
 		{"persistent", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n", Lifecycle{"Running", "Persistent", "Manual", "Retain"}, false},
 		{"explicit", LifecycleVersion, "container", oci + "  powerState: Stopped\n  deletionPolicy: Retain\n  updatePolicy: Manual\n", Lifecycle{"Stopped", "Disposable", "Manual", "Retain"}, false},
 		{"restart disabled", LifecycleVersion, "container", oci + "  allowRestart: false\n", Lifecycle{"Running", "Disposable", "Manual", "Delete"}, false},
+		{"mutable OCI tag", LifecycleVersion, "container", strings.Replace(oci, "@sha256:"+strings.Repeat("a", 64), ":latest", 1), Lifecycle{}, true},
 		{"persistent delete", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n  deletionPolicy: Delete\n", Lifecycle{}, true},
 		{"persistent rebuild", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n  updatePolicy: RecreateRoot\n", Lifecycle{}, true},
 	} {

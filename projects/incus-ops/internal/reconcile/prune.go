@@ -28,6 +28,13 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 		return ErrGuard
 	}
 	key := target.Key
+	accepted, allowed, err := a.journal.PruneTarget(ctx, rev, key)
+	if err != nil {
+		return err
+	}
+	if !allowed || accepted != target {
+		return ErrGuard
+	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
