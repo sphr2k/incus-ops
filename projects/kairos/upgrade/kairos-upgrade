@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# jq variables in single-quoted filter programs are intentional.
+# shellcheck disable=SC2016
+set -euo pipefail
+umask 077
+
+config=/etc/sysconfig/kairos-upgrade
+state_dir=/var/lib/kairos/upgrade
+slot_file=/run/initramfs/cos-state/cOS/active.img
+cosign=/usr/local/libexec/kairos-upgrade-cosign
+repo=sphr2k/incus-ops
+approval_type=https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+# Installed by root on a persistent Kairos mount.
+# shellcheck source=/dev/null
+source "$config"
+case "${KAIROS_UPGRADE_PROFILE:-}" in
+    xps)
+        package=kairos
+        workflow=kairos-release.yml
+        signer=90176e11e5f24363e8b154e1a6c94d014710719e
+        ;;
+    ingress)
+        package=kairos-ingress
+        workflow=kairos-ingress-release.yml
+        signer=bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+        ;;
+    *) fail 'Set KAIROS_UPGRADE_PROFILE to xps or ingress.' ;;
+esac
+[[ -n ${KAIROS_UPGRADE_HOST:-} && $(hostname) == "$KAIROS_UPGRADE_HOST" ]] ||
+    fail 'The configured host does not match this host.'
+image=ghcr.io/$repo/$package
+state=$state_dir/state.json
+boot_id=$(cat /proc/sys/kernel/random/boot_id)
+curl_args=(--fail --silent --show-error --connect-timeout 8 --max-time 25)
+export TUF_ROOT=$state_dir/tuf
+command -v flock >/dev/null
+exec 9>"$state_dir/lock"
+flock -n 9 || fail 'Another Kairos upgrade check is in progress.'
+
+save_state() {
+    local next
+    next=$(mktemp "$state_dir/state.XXXXXX")
+    if ! jq "$@" > "$next"; then
+        rm -- "$next"
+        fail 'Could not generate upgrade state.'
+    fi
+    sync "$next"
+    mv -T -- "$next" "$state"
+    sync -f "$state_dir"
+}
+
+active_slot() { grep -qw 'root=LABEL=COS_ACTIVE' /proc/cmdline; }
+slot_hash() { sha256sum "$slot_file" | cut -d ' ' -f1; }
+valid_digest() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
+
+verify() {
+    local kind=$1 type=$2 digest=$3
+    timeout 75 "$cosign" verify-attestation --type "$type" \
+        --certificate-identity "https://github.com/sphr2k/ci/.github/workflows/kairos-$kind.yml@$signer" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-github-workflow-repository "$repo" \
+        --certificate-github-workflow-ref refs/heads/main "$image@$digest"
+}
+
+approval_sequence() {
+    local digest=$1
+    verify approve "$approval_type" "$digest" |
+        jq -ser --arg image "$image" --arg digest "${digest#sha256:}" --arg type "$approval_type" '
+            map(.payload | @base64d | fromjson)
+            | map(select(.predicateType == $type
+                and any(.subject[]; .name == $image and .digest.sha256 == $digest)
+                and .predicate.channel == "standalone"
+                and (.predicate.approvalRun | test("^https://github[.]com/sphr2k/incus-ops/actions/runs/[0-9]+$"))))
+            | map(.predicate.sequence | select(type == "number" and . > 0 and . == floor))
+            | max // empty'
+}
+
+running_instances() {
+    if [[ $KAIROS_UPGRADE_PROFILE == xps ]]; then
+        findmnt --mountpoint /var/lib/incus >/dev/null || return 1
+        timeout 10 incus list --all-projects --format json |
+            jq -ce '[.[] | select(.status == "Running") | {project, name, uuid: .config["volatile.uuid"]}]'
+    else
+        printf '[]\n'
+    fi
+}
+
+in_window() {
+    [[ $(TZ=Europe/Berlin date +%H) == 03 ]]
+}
+
+if [[ ${1:-} == --initialize ]]; then
+    [[ $# == 2 && ! -e $state ]] || fail 'Initialization requires one digest and an empty upgrade state.'
+    valid_digest "$2" || fail 'Initialization requires the known approved digest.'
+    active_slot || fail 'Initialization requires COS_ACTIVE.'
+    sequence=$(approval_sequence "$2")
+    verify release https://slsa.dev/provenance/v1 "$2" >/dev/null
+    save_state -n --arg digest "$2" --argjson seq "$sequence" --arg hash "$(slot_hash)" \
+        '{installed: {digest: $digest, sequence: $seq, slotHash: $hash}, pending: null}'
+    printf 'Recorded current approval %s for %s.\n' "$sequence" "$2"
+    exit 0
+fi
+
+[[ -f $state ]] || fail 'Initialize the installed approval before enabling the timer.'
+case "${1:-}" in
+    --boot-check)
+        pending=$(jq -c '.pending' "$state")
+        [[ $pending != null ]] || exit 0
+        [[ $(jq -r '.bootId' <<< "$pending") != "$boot_id" ]] || exit 0
+        active_slot || fail 'Kairos booted the fallback. Automatic upgrades are blocked pending review.'
+        [[ $(jq -r '.slotHash // empty' <<< "$pending") == "$(slot_hash)" ]] ||
+            fail 'Active image does not match the prepared approval. Automatic upgrades are blocked.'
+        expected=$(jq -c '.running' <<< "$pending")
+        for ((check=0; check<24; check++)); do
+            if running=$(running_instances) &&
+                jq -en --argjson expected "$expected" --argjson running "$running" \
+                    'all($expected[]; . as $instance | ($running | index($instance)) != null)' >/dev/null; then
+                save_state '.installed = (.pending | {digest, sequence, slotHash}) | .pending = null' "$state"
+                printf 'Active slot and post-boot health verified.\n'
+                exit 0
+            fi
+            sleep 5
+        done
+        fail 'Post-boot health did not recover. Automatic upgrades are blocked pending review.'
+        ;;
+    --plan|'') ;;
+    *) fail 'Usage: kairos-upgrade [--plan | --boot-check | --initialize DIGEST]' ;;
+esac
+
+jq -e '.pending == null' "$state" >/dev/null ||
+    fail 'An earlier upgrade is pending or failed. Review it before another upgrade.'
+active_slot || fail 'The host is on the fallback slot. Automatic upgrades are blocked.'
+[[ ${1:-} == --plan ]] || in_window || fail 'Outside the 03:00–04:00 Europe/Berlin maintenance window.'
+installed=$(jq -er '.installed.digest' "$state")
+best_sequence=$(jq -er '.installed.sequence | select(type == "number" and . > 0)' "$state")
+best=$installed
+valid_digest "$installed" || fail 'Invalid installed digest in upgrade state.'
+
+runs=$(curl "${curl_args[@]}" "https://api.github.com/repos/$repo/actions/workflows/$workflow/runs?branch=main&status=success&per_page=30")
+tags=$(jq -r '.workflow_runs[] | "candidate-\(.id)-\(.run_attempt)"' <<< "$runs")
+token=$(curl "${curl_args[@]}" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo/$package:pull" | jq -er .token)
+declare -A checked=()
+while IFS= read -r tag; do
+    [[ $tag =~ ^candidate-[0-9]+-[0-9]+$ ]] || continue
+    headers=$(curl "${curl_args[@]}" --head -H "Authorization: Bearer $token" \
+        -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$repo/$package/manifests/$tag")
+    digest=$(awk 'tolower($1)=="docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
+    valid_digest "$digest" || fail "No valid OCI digest for $tag."
+    [[ -z ${checked[$digest]+present} ]] || continue
+    checked[$digest]=1
+    if sequence=$(approval_sequence "$digest" 2>/dev/null) && ((sequence > best_sequence)); then
+        verify release https://slsa.dev/provenance/v1 "$digest" >/dev/null
+        best_sequence=$sequence
+        best=$digest
+    fi
+done <<< "$tags"
+
+if [[ $best == "$installed" ]]; then
+    printf 'No newer verified approval. Installed digest is %s.\n' "$installed"
+    if [[ ${1:-} != --plan ]]; then
+        save_state --argjson seq "$best_sequence" '.installed.sequence = $seq' "$state"
+    fi
+    exit 0
+fi
+printf 'Verified approval %s for %s@%s.\n' "$best_sequence" "$image" "$best"
+[[ ${1:-} != --plan ]] || exit 0
+
+running=$(running_instances)
+if [[ $KAIROS_UPGRADE_PROFILE == xps ]]; then
+    jq -e 'length > 0' <<< "$running" >/dev/null || fail 'No running Incus workloads to verify after boot.'
+fi
+[[ $(jq -r '.installed.slotHash' "$state") == "$(slot_hash)" ]] ||
+    fail 'Active image changed outside the timer. Verify and reconcile the upgrade state.'
+source_image=oci:$image@$best
+kairos-agent upgrade --dry-run --source "$source_image"
+in_window || fail 'Maintenance window ended before staging.'
+save_state --arg digest "$best" --argjson seq "$best_sequence" --arg boot "$boot_id" --argjson running "$running" \
+    '.pending = {digest: $digest, sequence: $seq, bootId: $boot, running: $running}' "$state"
+kairos-agent upgrade --source "$source_image"
+save_state --arg hash "$(slot_hash)" '.pending.slotHash = $hash' "$state"
+in_window || fail 'Image prepared after the maintenance window. Reboot requires operator review.'
+systemctl reboot --no-block
