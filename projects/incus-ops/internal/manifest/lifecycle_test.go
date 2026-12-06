@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,14 +21,14 @@ func TestLifecycleMigration(t *testing.T) {
 	}{
 		{"v1alpha1", Version, "container", oci, legacy, false},
 		{"v1alpha2", InstanceVersion, "container", oci, Lifecycle{"Running", "Persistent", "Manual", "Retain"}, false},
-		{"OCI", lifecyclePreviewVersion, "container", oci, disposable, false},
-		{"system", lifecyclePreviewVersion, "container", "", legacy, false},
-		{"VM", lifecyclePreviewVersion, "virtual-machine", "", legacy, false},
-		{"persistent", lifecyclePreviewVersion, "container", oci + "  rootLifecycle: Persistent\n", Lifecycle{"Running", "Persistent", "Manual", "Retain"}, false},
-		{"explicit", lifecyclePreviewVersion, "container", oci + "  powerState: Stopped\n  deletionPolicy: Retain\n  updatePolicy: Manual\n", Lifecycle{"Stopped", "Disposable", "Manual", "Retain"}, false},
-		{"restart disabled", lifecyclePreviewVersion, "container", oci + "  allowRestart: false\n", Lifecycle{"Running", "Disposable", "Manual", "Delete"}, false},
-		{"persistent delete", lifecyclePreviewVersion, "container", oci + "  rootLifecycle: Persistent\n  deletionPolicy: Delete\n", Lifecycle{}, true},
-		{"persistent rebuild", lifecyclePreviewVersion, "container", oci + "  rootLifecycle: Persistent\n  updatePolicy: RecreateRoot\n", Lifecycle{}, true},
+		{"OCI", LifecycleVersion, "container", oci, disposable, false},
+		{"system", LifecycleVersion, "container", "", legacy, false},
+		{"VM", LifecycleVersion, "virtual-machine", "", legacy, false},
+		{"persistent", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n", Lifecycle{"Running", "Persistent", "Manual", "Retain"}, false},
+		{"explicit", LifecycleVersion, "container", oci + "  powerState: Stopped\n  deletionPolicy: Retain\n  updatePolicy: Manual\n", Lifecycle{"Stopped", "Disposable", "Manual", "Retain"}, false},
+		{"restart disabled", LifecycleVersion, "container", oci + "  allowRestart: false\n", Lifecycle{"Running", "Disposable", "Manual", "Delete"}, false},
+		{"persistent delete", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n  deletionPolicy: Delete\n", Lifecycle{}, true},
+		{"persistent rebuild", LifecycleVersion, "container", oci + "  rootLifecycle: Persistent\n  updatePolicy: RecreateRoot\n", Lifecycle{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := lifecycleManifest(Version, "app", "container", oci)
@@ -48,21 +47,20 @@ func TestLifecycleMigration(t *testing.T) {
 				*plan.Instances[0].Previous != legacy || *plan.Instances[0].Proposed != tc.want {
 				t.Fatalf("unexpected migration plan %+v", plan)
 			}
-			if tc.version == lifecyclePreviewVersion {
-				if _, err := DecodeFiles("", [][]byte{proposed}); err == nil {
-					t.Fatal("live decoder accepted preview version")
-				}
-				set, err := DecodeFiles("", [][]byte{before})
-				if err != nil {
-					t.Fatal(err)
-				}
-				snapshot, err := EncodeSnapshot(set)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := DecodeSnapshot(bytes.ReplaceAll(snapshot, []byte(Version), []byte(lifecyclePreviewVersion))); err == nil {
-					t.Fatal("journal decoder accepted preview version")
-				}
+			set, err := DecodeFiles("", [][]byte{proposed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := EncodeSnapshot(set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := DecodeSnapshot(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := *lifecycleOf(restored.Instances[0].Spec); got != tc.want {
+				t.Fatalf("journal defaults = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -70,7 +68,7 @@ func TestLifecycleMigration(t *testing.T) {
 
 func TestLifecycleMigrationPreservesRemovedLegacyIntent(t *testing.T) {
 	before := lifecycleManifest(Version, "removed", "container", "")
-	after := lifecycleManifest(lifecyclePreviewVersion, "added", "container", "")
+	after := lifecycleManifest(LifecycleVersion, "added", "container", "")
 	plan, err := PlanLifecycleMigration("", [][]byte{before}, [][]byte{after})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +81,7 @@ func TestLifecycleMigrationPreservesRemovedLegacyIntent(t *testing.T) {
 
 func TestLifecycleMigrationResolvesImageReference(t *testing.T) {
 	before := lifecycleManifest(Version, "app", "container", "")
-	proposed := lifecycleManifest(lifecyclePreviewVersion, "app", "container", "  imageRef: {name: pinned}\n")
+	proposed := lifecycleManifest(LifecycleVersion, "app", "container", "  imageRef: {name: pinned}\n")
 	image := fmt.Appendf(nil, `apiVersion: %s
 kind: Image
 metadata: {name: pinned, project: example}

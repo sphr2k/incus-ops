@@ -272,6 +272,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	case journal.Verified:
 		return a.journal.Commit(ctx, entry.Key, pending.ID)
 	}
+	if pending.Action == journal.Delete {
+		return a.recoverPruned(ctx, entry)
+	}
 	confirmed := false
 	if pending.Operation != uuid.Nil {
 		var err error

@@ -34,6 +34,8 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
+	PruneEnabled  bool          `json:",omitempty"`
+	PruneTargets  []PruneTarget `json:",omitempty"`
 	Schema        int
 	Binding       Binding
 	Active        Revision
@@ -78,6 +80,7 @@ func (d document) DeepCopy() document {
 		c := *d.Header
 		c.Retired = slices.Clone(c.Retired)
 		c.Snapshot = slices.Clone(c.Snapshot)
+		c.PruneTargets = slices.Clone(c.PruneTargets)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
 		c.DiskImports = maps.Clone(c.DiskImports)
@@ -529,6 +532,9 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
 		}
+		if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
+			return err
+		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
 		h.Snapshot = snapshot
@@ -539,13 +545,17 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 }
 
 func (j *Journal) Get(ctx context.Context, key manifest.Identity) (Entry, error) {
-	id, err := keyID(key)
-	if err != nil {
-		return Entry{}, err
-	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ready(ctx); err != nil {
+		return Entry{}, err
+	}
+	return j.readEntry(ctx, key)
+}
+
+func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, error) {
+	id, err := keyID(key)
+	if err != nil {
 		return Entry{}, err
 	}
 	doc, err := j.state.Get(ctx, entryPointer(id))

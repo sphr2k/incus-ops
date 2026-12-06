@@ -17,8 +17,7 @@ In the proposed directory, set `apiVersion: incus-ops.io/v1alpha3` on each
 Instance whose lifecycle you want to review. A proposed Instance may use its
 inline source or a same-project `imageRef` pointing to a v1alpha1 Image in the
 same directory. The planner resolves the source before applying defaults.
-Use the same v1alpha3 version on IncusOps to preview the new global prune
-default. Set `spec.prune: false` there to preview retaining instances globally.
+Use v1alpha3 on IncusOps to opt into automatic pruning. Set `spec.prune: false` there to pause pruning globally. An Instance must independently opt into v1alpha3 and have effective Delete policy before its removal is eligible.
 Keeping the original API versions preserves their effective policies.
 
 | Condition | Effective preview default | Compatible overrides | Native equivalent and reason |
@@ -27,13 +26,15 @@ Keeping the original API versions preserves their effective policies.
 | OCI with a Persistent root | Running / Persistent / Manual / Retain | Explicit power state. | Incus rebuild replaces the root. Persistent roots require retaining their data. |
 | System container or VM | Unmanaged / Persistent / Manual / Retain | Explicit power state. | No generic OCI root replacement for these workload types. |
 | Reconciler and broker | Unmanaged / Persistent / Manual / Retain | Preserve explicit power state. Bootstrap requires Running. | Dedicated role management owns replacement. |
-| Global prune | True when IncusOps opts into the preview version | Explicit false. | No native Git inventory or prune setting. |
+| Global prune | True when IncusOps opts into v1alpha3 | Explicit false. | No native Git inventory or prune setting. |
 
-These are preview defaults. Git validation and journal decoding reject the
-preview version. The planner does not inspect the live server or operation
-journal and cannot certify eligibility for migration or pruning. Current
-releases continue using the existing lifecycle contract when a preview is
-created or discarded.
+The plan is read-only. To adopt a workload in Git, first change its API version
+while keeping its root image digest stable. Explicit Retain and Persistent
+remain available. Apply digest changes in a later revision, after the new
+lifecycle has converged. The journal adopts the reviewed root lifecycle for the
+same verified Incus instance. Only v1alpha3 workloads with RecreateRoot use the
+accepted Git change as rebuild approval. Existing API versions keep their
+previous defaults and rebuild approval requirements.
 
 The journal records the native instance UUID from verified operation readback
 when Incus provides it. Existing journal rows without a UUID remain readable.

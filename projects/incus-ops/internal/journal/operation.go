@@ -40,6 +40,16 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return Intent{}, err
 	}
+	if req.Action == Delete {
+		h, err := j.readHeader(ctx)
+		if err != nil {
+			return Intent{}, err
+		}
+		target, authorized := h.pruneTarget(req.Key)
+		if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
+			return Intent{}, ErrUnsafe
+		}
+	}
 	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
 		if entry.Pending != nil {
 			return ErrPending
@@ -88,6 +98,13 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
 			return zero, ErrOwnership
 		}
+	case Delete:
+		if !live.Present || applied == nil || live.Marker != applied.Marker ||
+			req.DesiredHash != applied.Marker.Desired || live.NativeUUID == "" || live.NativeUUID != applied.NativeUUID ||
+			req.Lifecycle != Disposable || applied.Lifecycle != Disposable || applied.RootSource != req.RootSource {
+			return zero, ErrOwnership
+		}
+		return applied.Marker.Resource, nil
 	case Update, Power, Rebuild:
 		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" ||
 			(applied.NativeUUID != "" && applied.NativeUUID != live.NativeUUID) {
@@ -248,7 +265,7 @@ func (j *Journal) VerifyNative(ctx context.Context, key manifest.Identity, id uu
 		if err != nil {
 			return err
 		}
-		if pending.Marker != marker || pending.Postcondition != observed ||
+		if pending.Action == Delete || pending.Marker != marker || pending.Postcondition != observed ||
 			(pending.NativeUUID != "" && pending.NativeUUID != nativeUUID) ||
 			(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != nativeUUID) {
 			return ErrUncertain

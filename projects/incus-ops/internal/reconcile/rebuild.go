@@ -61,7 +61,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		return entry, live, err
 	}
 	confirmation := journal.RebuildConfirmation(p.request)
-	if !slices.Contains(a.options.RebuildApprovals, confirmation) {
+	if desired.APIVersion != manifest.LifecycleVersion && !slices.Contains(a.options.RebuildApprovals, confirmation) {
 		return entry, live, &RebuildApprovalRequired{Confirmation: confirmation, From: live.instance.Config["volatile.base_image"], To: fingerprint}
 	}
 	if live.instance.StatusCode == api.Running {

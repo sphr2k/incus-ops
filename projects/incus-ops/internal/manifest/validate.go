@@ -130,8 +130,8 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 		return errors.New("invalid instance updatePolicy")
 	}
 	if spec.DeletionPolicy != "Retain" &&
-		!(lifecyclePreview && spec.DeletionPolicy == "Delete" && spec.RootLifecycle == "Disposable") {
-		return errors.New("instance deletionPolicy must be Retain or, in the lifecycle preview, Delete with a Disposable root")
+		(!lifecyclePreview || spec.DeletionPolicy != "Delete" || spec.RootLifecycle != "Disposable") {
+		return errors.New("instance deletionPolicy must be Retain or, in v1alpha3, Delete with a Disposable root")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {
@@ -360,6 +360,16 @@ func (set Set) validate() error {
 		bound[target] = true
 		if !slices.Contains(graph[id], target) {
 			graph[id] = append(graph[id], target)
+		}
+	}
+
+	if set.PruneEnabled() {
+		for _, id := range order {
+			for _, dependency := range graph[id] {
+				if _, exists := graph[dependency]; !exists {
+					return fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)
+				}
+			}
 		}
 	}
 

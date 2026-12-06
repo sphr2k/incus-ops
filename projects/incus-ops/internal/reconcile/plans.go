@@ -189,6 +189,18 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if request.RootSource == "" {
 			request.RootSource = entry.Applied.RootSource
 		}
+		if instance.APIVersion == manifest.LifecycleVersion && entry.Applied.Lifecycle != lifecycle {
+			if request.RootSource != entry.Applied.RootSource {
+				return ErrImageChanged
+			}
+			if err := a.journal.AdoptLifecycle(ctx, key, rev, live.live(), lifecycle); err != nil {
+				return err
+			}
+			entry, err = a.journal.Get(ctx, key)
+			if err != nil {
+				return err
+			}
+		}
 		if request.RootSource != entry.Applied.RootSource {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
 			if err != nil {

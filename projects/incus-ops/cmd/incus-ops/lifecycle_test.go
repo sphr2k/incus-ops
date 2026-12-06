@@ -61,8 +61,8 @@ func TestPlanLifecycleManagementAndPrune(t *testing.T) {
 		if roles != 2 {
 			t.Fatalf("expected two management roles, found %d", roles)
 		}
-		if run([]string{"reconcile", "validate", proposed}, io.Discard, io.Discard) == 0 {
-			t.Fatal("live validator accepted the preview revision")
+		if run([]string{"reconcile", "validate", proposed}, io.Discard, io.Discard) != 0 {
+			t.Fatal("live validator rejected the versioned revision")
 		}
 	}
 }

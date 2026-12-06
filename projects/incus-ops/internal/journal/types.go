@@ -58,6 +58,7 @@ const (
 	Adopt   Action = "adopt"
 	Power   Action = "power"
 	Rebuild Action = "rebuild"
+	Delete  Action = "delete"
 )
 
 type Phase string

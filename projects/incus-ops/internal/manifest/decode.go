@@ -65,15 +65,11 @@ type decodeMode uint8
 const (
 	decodeLive decodeMode = iota
 	decodeJournal
-	decodeLifecyclePreview
 )
 
 func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
 	var set Set
-	var preview *lifecycleSources
-	if mode == decodeLifecyclePreview {
-		preview = &lifecycleSources{refs: make(map[int]NamedReference)}
-	}
+	sources := &lifecycleSources{refs: make(map[int]NamedReference)}
 	remaining := int64(maxBytes)
 	documents := 0
 	for file, input := range inputs {
@@ -103,7 +99,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inp
 			if node.Kind != yaml.DocumentNode || len(node.Content) != 1 {
 				return Set{}, fmt.Errorf("input %d document %d: expected one manifest object", file+1, document)
 			}
-			if err := set.add(node.Content[0], mode, preview); err != nil {
+			if err := set.add(node.Content[0], mode, sources); err != nil {
 				return Set{}, fmt.Errorf("input %d document %d: %w", file+1, document, err)
 			}
 		}
@@ -114,10 +110,8 @@ func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inp
 	if err := set.bindProject(defaultProject); err != nil {
 		return Set{}, err
 	}
-	if preview != nil {
-		if err := preview.normalize(set, defaultProject); err != nil {
-			return Set{}, err
-		}
+	if err := sources.normalize(set, defaultProject); err != nil {
+		return Set{}, err
 	}
 	if err := set.validate(); err != nil {
 		return Set{}, err
@@ -156,9 +150,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if err := decodeStrict(data, &env); err != nil {
 		return fmt.Errorf("invalid manifest envelope: %w", err)
 	}
-	lifecyclePreview := mode == decodeLifecyclePreview && env.APIVersion == lifecyclePreviewVersion &&
+	lifecyclePreview := env.APIVersion == LifecycleVersion &&
 		(env.Kind == InstanceKind || env.Kind == IncusOpsKind)
-	previewImage := preview != nil && env.Kind == "Image" && env.APIVersion == Version
+	previewImage := env.Kind == "Image" && env.APIVersion == Version
 	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) && !lifecyclePreview {
 		return errors.New("unsupported apiVersion")
 	}

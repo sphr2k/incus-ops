@@ -1,16 +1,13 @@
 package manifest
 
 import (
-	"bytes"
 	"cmp"
 	"fmt"
-	"io"
 	"slices"
 )
 
-// The proposed API version can only be decoded by the read-only migration
-// planner. Live revisions and journal snapshots reject it.
-const lifecyclePreviewVersion = "incus-ops.io/v1alpha3"
+// LifecycleVersion opts a resource into the versioned lifecycle contract.
+const LifecycleVersion = "incus-ops.io/v1alpha3"
 
 type Lifecycle struct {
 	PowerState     string `json:"powerState"`
@@ -44,18 +41,21 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 	if set.Project != nil {
 		project = set.Project.Metadata.Name
 	}
+	if len(sources.images) > 0 && len(sources.refs) == 0 {
+		return fmt.Errorf("image declarations require a v1alpha3 instance imageRef")
+	}
 	images := make(map[MetadataKey]ImageSpec, len(sources.images))
 	for _, image := range sources.images {
 		scope := defaultString(image.Metadata.Project, project)
 		key := MetadataKey{scope, image.Metadata.Name}
 		if !validName(scope) || (set.Project != nil && scope != project) || images[key].Architecture != "" {
-			return fmt.Errorf("Image %s has invalid scope or duplicate identity", image.Metadata.Name)
+			return fmt.Errorf("image %s has invalid scope or duplicate identity", image.Metadata.Name)
 		}
 		images[key] = image.Spec
 	}
 	for i := range set.Instances {
 		item := &set.Instances[i]
-		if item.APIVersion != lifecyclePreviewVersion {
+		if item.APIVersion != LifecycleVersion {
 			continue
 		}
 		if ref, ok := sources.refs[i]; ok {
@@ -92,6 +92,10 @@ func (spec *InstanceSpec) applyLifecycleDefaults(preview, management, oci bool) 
 		}
 	}
 	spec.UpdatePolicy = defaultString(spec.UpdatePolicy, update)
+	if preview && spec.UpdatePolicy == "RecreateRoot" && spec.AllowRestart == nil {
+		allow := true
+		spec.AllowRestart = &allow
+	}
 	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, deletion)
 }
 
@@ -102,11 +106,7 @@ func PlanLifecycleMigration(project string, previous, proposed [][]byte) (Lifecy
 	if err != nil {
 		return LifecycleMigration{}, fmt.Errorf("previous revision: %w", err)
 	}
-	inputs := make([]io.Reader, 0, len(proposed))
-	for _, data := range proposed {
-		inputs = append(inputs, bytes.NewReader(data))
-	}
-	after, err := decodeWithinLimit(project, MaxInputBytes, decodeLifecyclePreview, inputs...)
+	after, err := DecodeFiles(project, proposed)
 	if err != nil {
 		return LifecycleMigration{}, fmt.Errorf("proposed revision: %w", err)
 	}
@@ -124,10 +124,8 @@ func PlanLifecycleMigration(project string, previous, proposed [][]byte) (Lifecy
 		change.ProposedVersion, change.Proposed = item.APIVersion, lifecycleOf(item.Spec)
 		changes[key] = change
 	}
-	plan := LifecycleMigration{PreviewOnly: true, Instances: make([]LifecycleChange, 0, len(changes))}
-	if after.IncusOps != nil && after.IncusOps.APIVersion == lifecyclePreviewVersion {
-		plan.ProposedPrune = after.IncusOps.Spec.Prune == nil || *after.IncusOps.Spec.Prune
-	}
+	plan := LifecycleMigration{PreviewOnly: true, PreviousPrune: before.PruneEnabled(),
+		ProposedPrune: after.PruneEnabled(), Instances: make([]LifecycleChange, 0, len(changes))}
 	for _, change := range changes {
 		plan.Instances = append(plan.Instances, change)
 	}
@@ -139,4 +137,9 @@ func PlanLifecycleMigration(project string, previous, proposed [][]byte) (Lifecy
 
 func lifecycleOf(spec InstanceSpec) *Lifecycle {
 	return &Lifecycle{spec.PowerState, spec.RootLifecycle, spec.UpdatePolicy, spec.DeletionPolicy}
+}
+
+func (set Set) PruneEnabled() bool {
+	return set.IncusOps != nil && set.IncusOps.APIVersion == LifecycleVersion &&
+		(set.IncusOps.Spec.Prune == nil || *set.IncusOps.Spec.Prune)
 }
