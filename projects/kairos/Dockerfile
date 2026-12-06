@@ -2,9 +2,10 @@ FROM debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG INCUS_VERSION=1:7.7-debian13-202612010029
+ARG KAIROS_VERSION=v0.1.0
 
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
-    /kairos-init --version v0.1.0
+    /kairos-init --version "$KAIROS_VERSION"
 
 RUN set -eux; \
     apt-get update; \
@@ -17,7 +18,11 @@ RUN set -eux; \
     apt-get install -y "incus=$INCUS_VERSION" "incus-base=$INCUS_VERSION" "incus-client=$INCUS_VERSION" "incus-ui-canonical=$INCUS_VERSION"; \
     install -d -m 0755 /var/lib/incus; \
     systemctl enable incus.socket; \
-    incus --version; \
+    incus_release=${INCUS_VERSION#*:}; \
+    test "$(incus --version)" = "${incus_release%%-*}"; \
+    test -x /opt/incus/bin/qemu-system-x86_64; \
+    test -s /opt/incus/ui/index.html; \
+    test -z "$(command -v k3s || true)"; \
     apt-get clean
 
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \

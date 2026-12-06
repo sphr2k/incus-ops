@@ -1,0 +1,18 @@
+name: Approve Kairos release
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: Kairos candidate SHA-256 digest from the release run
+        type: string
+        required: true
+permissions: {}
+jobs:
+  approve:
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@e7a5649d81e21e85508fab2880b8ce16a095511a
+    with:
+      digest: ${{ inputs.digest }}
+    permissions:
+      packages: write
+      attestations: write
+      id-token: write
