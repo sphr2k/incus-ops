@@ -6,6 +6,7 @@ COPY reuse-tcp-address.patch /tmp/reuse-tcp-address.patch
 RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/* \
     && tar -xzf /tmp/asport.tar.gz --strip-components=1 \
     && patch -p1 < /tmp/reuse-tcp-address.patch
+COPY Cargo.lock /src/Cargo.lock
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \
