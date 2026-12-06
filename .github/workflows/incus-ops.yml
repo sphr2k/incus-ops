@@ -48,7 +48,7 @@ jobs:
     needs: plan
     if: github.event_name == 'pull_request' || needs.plan.outputs.mode == 'build'
     permissions:
-      contents: read
+      contents: write
       packages: write
       id-token: write
       attestations: write
