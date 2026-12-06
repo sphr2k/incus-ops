@@ -18,10 +18,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // This fixture runs only against the disposable pinned Incus CI server.
@@ -74,17 +76,42 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := store.Activate(ctx, journal.Revision{}, strings.Repeat("a", 40))
-	if err != nil {
-		t.Fatal(err)
-	}
 	keys := []manifest.Identity{
 		{Kind: manifest.InstanceKind, Project: project, Name: "retired-submitted"},
 		{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: "retired-uncertain"},
 	}
+	old, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, keys[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := uuid.New()
+	grant := ownedPolicyGrant(t, store, old, keys[0])
+	initial, err := store.PreparePolicy(ctx, old, epoch, []policy.Binding{grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialPolicy, err := policy.DecodeBundle(initial.Data)
+	if err != nil || len(initialPolicy.Bundle.Bindings) != 1 {
+		t.Fatalf("expected the initial binding: %v", err)
+	}
+	launch := journal.Launch{ResourceID: grant.ResourceID, BindingID: initialPolicy.Bundle.Bindings[0].ID,
+		Generation: initial.Revision.Generation, Contract: journal.Hash([]byte("contract")), Origin: journal.Hash([]byte("origin"))}
+	if err := store.RecordLaunch(ctx, keys[0], old, initial.Revision, launch); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.Get(ctx, keys[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, key := range keys {
-		intent, err := store.Prepare(ctx, journal.Request{Key: key, Revision: old, Action: journal.Create,
-			Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))})
+		request := journal.Request{Key: key, Revision: old, Action: journal.Create,
+			Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))}
+		if i == 0 {
+			request.Action = journal.Update
+			request.Lifecycle = bound.Applied.Lifecycle
+			request.Live = journal.Live{Present: true, Marker: bound.Applied.Marker, Fingerprint: journal.Hash([]byte("etag"))}
+		}
+		intent, err := store.Prepare(ctx, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,6 +173,25 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	if status, err := q.collectFiles(ctx, active); err != nil || status.Reason != "recovery_required" {
 		t.Fatalf("collection crossed unresolved recovery: %+v, %v", status, err)
 	}
+	pending, err := store.Get(ctx, keys[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled, err := q.settleRetired(ctx, pending, rev); !errors.Is(err, errBinding) || settled {
+		t.Fatalf("settled without a broker acknowledgment: %t, %v", settled, err)
+	}
+	revoked, err := store.PreparePolicy(ctx, rev, epoch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := uuid.New()
+	hub := brokercontrol.NewStatusHub(session)
+	now := time.Now()
+	hub.Publish(session, revoked.Revision,
+		policy.Ack{Version: policy.Version, Revision: revoked.Revision, Ready: []string{}, RefreshedAt: now},
+		policy.RefreshReport{Revision: revoked.Revision, Session: session, RefreshedAt: now,
+			Results: map[string]policy.RefreshResult{}}, nil, now)
+	q.launch = &boundLauncher{native: native, rpc: startTestBrokerControl(t, testControlDir(t), testBrokerControl{hub: hub}), epoch: epoch}
 	for _, key := range keys {
 		if settled, err := q.retain(ctx, nativeID(key), rev); err != nil || !settled {
 			t.Fatalf("retired intent was not settled: %t, %v", settled, err)
@@ -163,6 +209,9 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 		entry, err := store.Get(ctx, key)
 		if err != nil || entry.Pending != nil || len(entry.RetiredIntents) != 1 || entry.RetiredIntents[0].SettledAt != rev {
 			t.Fatalf("terminal history did not survive reopen: %+v, %v", entry, err)
+		}
+		if key == keys[0] && (entry.Launch == nil || *entry.Launch != launch) {
+			t.Fatal("retirement lost the launch record")
 		}
 	}
 	if status, err := q.collectFiles(ctx, active); err != nil || status.Collected != 0 || status.Referenced != 2 {

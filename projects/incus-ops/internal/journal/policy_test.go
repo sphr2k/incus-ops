@@ -213,3 +213,96 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 		t.Fatalf("consumption not recovered: %v", err)
 	}
 }
+
+func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
+	ctx := t.Context()
+	j, path, old := newJournal(t)
+	epoch := uuid.New()
+	old, err := j.ActivateSnapshotWithBindings(ctx, old, old.Commit, 1, []manifest.Identity{testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := prepare(t, j, request(old, Create))
+	if err := j.Submit(ctx, testKey, created.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Verify(ctx, testKey, created.ID, created.Marker, created.Postcondition); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(ctx, testKey, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	grant := policy.Binding{
+		Project: testKey.Project, Instance: testKey.Name, ResourceID: created.Marker.Resource,
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"},
+	}
+	publication := func(rev Revision, grants ...policy.Binding) PolicyPublication {
+		t.Helper()
+		pub, err := j.PreparePolicy(ctx, rev, epoch, grants)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
+	initial := publication(old, grant)
+	snapshot, err := policy.DecodeBundle(initial.Data)
+	if err != nil || len(snapshot.Bundle.Bindings) != 1 {
+		t.Fatalf("expected the initial grant: %v", err)
+	}
+	launch := Launch{ResourceID: grant.ResourceID, BindingID: snapshot.Bundle.Bindings[0].ID,
+		Generation: initial.Revision.Generation, Contract: Hash([]byte("contract")), Origin: Hash([]byte("origin"))}
+	if err := j.RecordLaunch(ctx, testKey, old, initial.Revision, launch); err != nil {
+		t.Fatal(err)
+	}
+	update := request(old, Update)
+	update.Live = Live{Present: true, Marker: created.Marker, Fingerprint: Hash([]byte("etag"))}
+	intent := prepare(t, j, update)
+	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return uuid.Nil, errors.New("fixture response lost")
+	}); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("expected uncertain operation: %v", err)
+	}
+	active, err := j.Activate(ctx, old, strings.Repeat("b", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := readEntry(t, j)
+	retainedGrant := publication(active, grant)
+	ack := policy.Ack{Version: policy.Version, Revision: retainedGrant.Revision, Ready: []string{}, RefreshedAt: time.Now()}
+	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("active grant allowed settlement: %v", err)
+	}
+	revoked := publication(active)
+	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("old policy ACK allowed settlement: %v", err)
+	}
+	ack.Revision = revoked.Revision
+	ack.RefreshedAt = time.Now().Add(-2 * time.Minute)
+	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("stale broker ACK allowed settlement: %v", err)
+	}
+	ack.RefreshedAt = time.Now()
+	ack.Ready = []string{launch.BindingID}
+	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("ready launch in broker ACK allowed settlement: %v", err)
+	}
+	ack.Ready = []string{}
+	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	entry := readEntry(t, reopened)
+	if entry.Pending != nil || entry.Launch == nil || *entry.Launch != launch || entry.Applied == nil ||
+		!entry.Applied.Retained || len(entry.RetiredIntents) != 1 || entry.RetiredIntents[0].IntentID != intent.ID {
+		t.Fatal("terminal history and launch identity did not survive reopen")
+	}
+}

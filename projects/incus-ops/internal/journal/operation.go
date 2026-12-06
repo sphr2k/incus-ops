@@ -3,12 +3,14 @@ package journal
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // Prepare records an intent after planning from fresh native state. Prepare
@@ -275,23 +277,35 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 
 // SettleAbsent atomically archives a retired intent after authoritative
 // absence and operation evidence. The active revision fences the caller's proof.
-func (j *Journal) SettleAbsent(ctx context.Context, key manifest.Identity, rev Revision, expected Intent) error {
+func (j *Journal) SettleAbsent(ctx context.Context, expected Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.checkActive(ctx, rev); err != nil {
 		return err
 	}
-	if expected.Revision.Generation >= rev.Generation || j.inFlight[expected.ID] {
+	before := expected.Pending
+	if before == nil || before.Revision.Generation >= rev.Generation || j.inFlight[before.ID] {
 		return ErrPending
 	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, expected.ID, Submitting, Submitted, Uncertain)
+	return j.editEntry(ctx, expected.Key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, before.ID, Submitting, Submitted, Uncertain)
 		if err != nil {
 			return err
 		}
-		if entry.Launch != nil || pending.Revision != expected.Revision || pending.Operation != expected.Operation ||
-			pending.Phase != expected.Phase || pending.Marker != expected.Marker {
+		if pending.Revision != before.Revision || pending.Operation != before.Operation ||
+			pending.Phase != before.Phase || pending.Marker != before.Marker {
 			return ErrUncertain
+		}
+		if (entry.Launch == nil) != (expected.Launch == nil) {
+			return ErrUncertain
+		}
+		if entry.Launch != nil {
+			if *entry.Launch != *expected.Launch || entry.Launch.ResourceID != pending.Marker.Resource {
+				return ErrOwnership
+			}
+			if err := j.checkRetiredLaunch(ctx, entry, rev, ack, maxAckAge); err != nil {
+				return err
+			}
 		}
 		entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
 			IntentID: pending.ID, Operation: pending.Operation, Revision: pending.Revision,
@@ -303,6 +317,29 @@ func (j *Journal) SettleAbsent(ctx context.Context, key manifest.Identity, rev R
 		entry.Pending = nil
 		return nil
 	})
+}
+
+// checkRetiredLaunch runs under the journal mutex, fencing policy rotation
+// across settlement. The launch record and bound identity remain durable.
+func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	if h.Policy == nil || h.Policy.Source != rev || h.Policy.Revision.Generation < entry.Launch.Generation ||
+		!ack.Current(h.Policy.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
+		return ErrPending
+	}
+	snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	if err != nil || snapshot.Revision != h.Policy.Revision {
+		return ErrWrongJournal
+	}
+	for _, binding := range snapshot.Bundle.Bindings {
+		if policyTarget(binding) == entry.Key || binding.ID == entry.Launch.BindingID {
+			return ErrPending
+		}
+	}
+	return nil
 }
 
 // WithActiveRevision prevents revision activation during a native submission.

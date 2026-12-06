@@ -235,7 +235,9 @@ gates. A collection attempt reports protected, desired, referenced and
 snapshotted volumes, changed candidates, and successful native deletions.
 Retired intent history records the original operation and the revision that
 settled it as absent. This outcome leaves the original mutation's success
-undetermined.
+undetermined. An absent instance with a recorded launch also requires a fresh
+broker acknowledgment of the current policy with its grant withdrawn. The
+journal retains the launch record and bound identity after settlement.
 
 File projection collection requires an authoritative project inventory, a
 fresh accepted revision, settled management handoff, and no pending journal
