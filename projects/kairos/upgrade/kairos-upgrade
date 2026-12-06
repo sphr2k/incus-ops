@@ -107,8 +107,8 @@ fi
 [[ -f $state ]] || fail 'Initialize the installed approval before enabling the timer.'
 case "${1:-}" in
     --boot-check)
-        pending=$(jq -ce '.pending // false' "$state")
-        [[ $pending != false ]] || exit 0
+        pending=$(jq -c '.pending' "$state")
+        [[ $pending != null ]] || exit 0
         [[ $(jq -r '.bootId' <<< "$pending") != "$boot_id" ]] || exit 0
         active_slot || fail 'Kairos booted the fallback. Automatic upgrades are blocked pending review.'
         [[ $(jq -r '.slotHash // empty' <<< "$pending") == "$(slot_hash)" ]] ||
