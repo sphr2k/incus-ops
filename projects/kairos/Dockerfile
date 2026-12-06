@@ -11,14 +11,15 @@ FROM kairos-base AS ingress
 RUN <<'SH'
 set -eu
 apt-get update
-apt-get install -y --no-install-recommends podman crun netavark aardvark-dns
+apt-get install -y --no-install-recommends jq nftables
 apt-get clean
 
-fixture=$(mktemp -d)
-trap 'rm -rf "$fixture"' EXIT
-printf '%s\n' '[Container]' 'Image=docker.io/library/busybox:1' 'Exec=true' > "$fixture/smoke.container"
-QUADLET_UNIT_DIRS="$fixture" /usr/lib/systemd/system-generators/podman-system-generator --dryrun > "$fixture/result"
-grep -E '^ExecStart=/usr/bin/podman run .*docker\.io/library/busybox:1 true$' "$fixture/result"
+/usr/sbin/nft --version
+/usr/bin/jq --version
+test -x /usr/lib/systemd/systemd-networkd
+test -x /usr/lib/systemd/systemd-networkd-wait-online
+test -z "$(command -v podman || true)"
+test ! -e /usr/lib/systemd/system-generators/podman-system-generator
 SH
 
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \

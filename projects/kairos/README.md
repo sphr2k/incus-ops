@@ -19,7 +19,7 @@ An HTTPS redirect can point to the raw YAML. Use a URL with a direct file respon
 
 ## Ingress host image
 
-The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The Ingress target adds Podman and its systemd Quadlet generator. CI generates a service from a synthetic Quadlet during the build and runs `podman --version` from the exact amd64 OCI archive before publishing it.
+The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The Ingress target supplies nftables for native WireGuard forwarding and jq for the shared updater. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
 
 **Kairos Ingress OCI release** publishes to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. Use the same approval task and select the Ingress image explicitly.
 
@@ -28,7 +28,7 @@ mise run kairos:approve -- --image ingress
 mise run kairos:approve -- --image ingress "$digest"
 ```
 
-Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the Asport Quadlet and any persistent container storage through the deployment configuration.
+Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the networkd and nftables configuration through the deployment repository.
 
 ## Nightly host upgrades
 
@@ -41,6 +41,6 @@ sudo ./projects/kairos/upgrade/install.sh ingress "$(hostname)" "$installed_dige
 
 The installer pins the Cosign binary by SHA-256 and runs a read-only upgrade plan before enabling the timer. The candidate list comes from the 30 latest successful release runs on `main`. The timer resolves each candidate tag to an immutable digest and selects the highest verified approval sequence above the recorded one. Verification uses the profile's pinned build and approval identities over the same OCI digest. The public image and its OCI attestations are fetched without GitHub credentials.
 
-The timer starts at 03:00 Europe/Berlin without catching up missed runs. It stages the update and requests reboot only during 03:00–04:00. The persistent state under `/var/lib/kairos/upgrade` tracks the approved image, pending attempt and staged slot hash. After reboot, the boot check verifies the slot and image hash. On XPS it also waits for the previously running Incus instance identities on the persistent mount. On Ingress this check covers the host image and slot. The deployment owns Podman and tunnel service health.
+The timer starts at 03:00 Europe/Berlin without catching up missed runs. It stages the update and requests reboot only during 03:00–04:00. The persistent state under `/var/lib/kairos/upgrade` tracks the approved image, pending attempt and staged slot hash. After reboot, the boot check verifies the slot and image hash. On XPS it also waits for the previously running Incus instance identities on the persistent mount. On Ingress this check covers the host image and slot. The deployment verifies the native WireGuard service and public HTTP/2 and HTTP/3.
 
 Kairos GRUB boot assessment selects the fallback on a failed boot that restarts before Kairos records boot success. A pending attempt blocks future automatic upgrades if the host falls back, the staged image does not match, or the post-boot check fails. For operator review, inspect `journalctl -u kairos-upgrade.service -u kairos-upgrade-boot-check.service` and the persistent state before retrying. Stopping `kairos-upgrade.timer` pauses scheduled checks. An interrupted or late staging operation can leave a prepared active image for the next reboot. [Kairos boot assessment](https://kairos.io/docs/v4.7.0/upgrade/boot_assessment/)
