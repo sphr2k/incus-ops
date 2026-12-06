@@ -3,7 +3,7 @@ FROM debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665
 ARG DEBIAN_FRONTEND=noninteractive
 ARG KAIROS_VERSION=v0.1.0
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.8.0@sha256:c2c46efef57e043e4573d9028f745989ea40fa1ab2b7c0925d244d231d7fb3fb,src=/kairos-init,dst=/kairos-init \
     /kairos-init --version "$KAIROS_VERSION"
 
 FROM kairos-base AS ingress
@@ -21,7 +21,7 @@ QUADLET_UNIT_DIRS="$fixture" /usr/lib/systemd/system-generators/podman-system-ge
 grep -E '^ExecStart=/usr/bin/podman run .*docker\.io/library/busybox:1 true$' "$fixture/result"
 SH
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.8.0@sha256:c2c46efef57e043e4573d9028f745989ea40fa1ab2b7c0925d244d231d7fb3fb,src=/kairos-init,dst=/kairos-init \
     /kairos-init validate
 
 FROM kairos-base AS incus
@@ -46,5 +46,5 @@ RUN set -eux; \
     test -z "$(command -v k3s || true)"; \
     apt-get clean
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.8.0@sha256:c2c46efef57e043e4573d9028f745989ea40fa1ab2b7c0925d244d231d7fb3fb,src=/kairos-init,dst=/kairos-init \
     /kairos-init validate
