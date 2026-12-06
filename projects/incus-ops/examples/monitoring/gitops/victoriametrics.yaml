@@ -46,6 +46,7 @@ spec:
   deletionPolicy: Retain
   source:
     oci:
+      # renovate: image-tag=v1.157.0
       registry: https://registry-1.docker.io
       repository: victoriametrics/victoria-metrics
       digest: sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20

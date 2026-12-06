@@ -1,0 +1,102 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["dockerfile", "github-actions", "custom.regex"],
+  "dependencyDashboard": {
+    "enabled": false
+  },
+  "automerge": false,
+  "customDatasources": {
+    "incus-alpine": {
+      "defaultRegistryUrlTemplate": "https://images.linuxcontainers.org/streams/v1/images.json",
+      "transformTemplates": [
+        "{\"releases\": [$each(products, function($product, $key) { $match($key, /^alpine:[0-9]+\\.[0-9]+:amd64:default$/) ? {\"version\": $product.release} })]}"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/.*\\.ya?ml$/",
+        "/^projects\\/dex\\/base-images\\.patch$/"
+      ],
+      "matchStrings": [
+        "# renovate: docker-image[ \\t]*\\r?\\n[ \\t]+[A-Z_]+_IMAGE: (?<depName>[^\\s:@]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "(?:^|\\n)\\+ARG [A-Z_]+_IMAGE=(?<depName>[^\\s:@]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|\\/)\\.ko\\.yaml$/"],
+      "matchStrings": [
+        "defaultBaseImage: (?<depName>[^\\s:@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\r?\\n# renovate: image-tag=(?<currentValue>[\\w.-]+)"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^projects\\/.*\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: image-tag=(?<currentValue>[\\w.-]+)[ \\t]*\\r?\\n[ \\t]+registry: \"?https://(?<registry>[^\\s\"]+)\"?[ \\t]*\\r?\\n[ \\t]+repository: \"?(?<repository>[^\\s\"]+)\"?[ \\t]*\\r?\\n[ \\t]+digest: \"?(?<currentDigest>sha256:[a-f0-9]{64})",
+        "server: \"https://(?<registry>[^\\s\"]+)\",[ \\t]*\\r?\\n[ \\t]+# renovate: image-tag=(?<currentValue>[\\w.-]+)[ \\t]*\\r?\\n[ \\t]+alias: \"(?<repository>[^\\s\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "{{#if (equals registry 'registry-1.docker.io')}}docker.io{{else}}{{{registry}}}{{/if}}/{{{repository}}}"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^projects\\/.*\\.go$/"],
+      "matchStrings": [
+        "// renovate: image-tag=(?<currentValue>[\\w.-]+)\\r?\\nconst image = \"(?<depName>[^\\s\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^projects\\/incus-ops\\/\\.ci\\/broker-control-rpc\\/shifted-volume\\.sh$/"],
+      "matchStrings": ["incus init images:alpine/(?<currentValue>[0-9.]+)[ \\t]"],
+      "datasourceTemplate": "custom.incus-alpine",
+      "depNameTemplate": "alpine",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["!docker"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["dockerfile", "github-actions"],
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["quay.io/kairos/auroraboot", "quay.io/kairos/kairos-init"],
+      "groupName": "Kairos build images"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/sphr2k/**"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchCurrentValue": "/^main-amd64$/",
+      "matchPackageNames": ["ghcr.io/sphr2k/incus-ops"],
+      "allowedVersions": "/^main-amd64$/"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "ghcr.io/sphr2k/incus-ops/asport-server",
+        "ghcr.io/sphr2k/incus-ops/ci-runner"
+      ],
+      "versioning": "regex:^candidate-(?<patch>\\d+)-(?<build>\\d+)$"
+    }
+  ]
+}

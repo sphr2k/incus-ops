@@ -13,6 +13,7 @@ test "$(git -C "$build_dir" rev-parse HEAD)" = "$revision"
 git -C "$build_dir" apply --whitespace=error "$project_dir/incus-access-token.patch"
 
 git -C "$build_dir" apply --whitespace=error "$project_dir/sqlite-refresh.patch"
+git -C "$build_dir" apply --whitespace=error "$project_dir/base-images.patch"
 
 if [ "${1:-}" = "--test" ]; then
   cd "$build_dir"

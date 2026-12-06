@@ -47,6 +47,7 @@
         type: "image",
         protocol: "oci",
         server: "https://registry-1.docker.io",
+        # renovate: image-tag=v1.157.0
         alias: "victoriametrics/victoria-metrics@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20",
       },
     },
@@ -79,6 +80,7 @@
         type: "image",
         protocol: "oci",
         server: "https://registry-1.docker.io",
+        # renovate: image-tag=13.3.2
         alias: "grafana/grafana@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101",
       },
     },

@@ -27,7 +27,7 @@ FROM scratch AS binary
 COPY --from=build /asport-server /asport-server
 COPY --from=build /src/LICENSE /LICENSE
 
-FROM cgr.dev/chainguard/glibc-dynamic:latest AS runtime
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:4f076ea9e26eb05353ab8aa0af7c43f0f6086152a52dc30b212dbdd7147565c3 AS runtime
 COPY --from=binary /asport-server /usr/bin/asport-server
 COPY --from=binary /LICENSE /usr/share/doc/asport/LICENSE
 ENTRYPOINT ["/usr/bin/asport-server"]
