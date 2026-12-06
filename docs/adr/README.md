@@ -23,3 +23,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-019 — mcp-portal](019-mcp-portal.md)
 - [ADR-020 — broker-control-rpc](020-broker-control-rpc.md)
 - [ADR-021 — platform-configuration](021-platform-configuration.md)
+- [ADR-022 — semver-releases](022-semver-releases.md)
