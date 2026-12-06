@@ -28,7 +28,7 @@ const (
 	journalVolume       = "ops-journal"
 	contracts           = "ops-launch-contracts"
 	wrapper             = "ops-launch-wrapper"
-	handoff             = "ops-bootstrap-state"
+	handoff             = manifest.HandoffVolume
 	inputs              = "ops-bootstrap-inputs"
 	credentialTarget    = "/ops-credentials"
 )

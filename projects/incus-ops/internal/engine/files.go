@@ -34,14 +34,33 @@ func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision,
 		if err != nil {
 			return n, incusapi.ErrFileProjection
 		}
-		deviceName := "ops-file-" + string(journal.Hash([]byte(file.target)))[:24]
-		devices[deviceName] = map[string]string{
-			"type": "disk", "pool": n.filePool, "source": source, "path": file.target, "readonly": "true", "required": "true",
-		}
+		projectFileDevice(devices, n.filePool, file.target, source)
 	}
 	instance.Spec.Incus.Devices = &devices
 	n.instance = &instance
 	return n, nil
+}
+
+func (p *statusPublisher) readOnlyFileDevices(n node) node {
+	if len(n.files) == 0 {
+		return n
+	}
+	instance := *n.instance
+	devices := maps.Clone(*instance.Spec.Incus.Devices)
+	for _, file := range n.files {
+		source := incusapi.FileProjectionPath(p.binding.Controller, string(journal.Hash([]byte(file.content))))
+		projectFileDevice(devices, n.filePool, file.target, source)
+	}
+	instance.Spec.Incus.Devices = &devices
+	n.instance = &instance
+	return n
+}
+
+func projectFileDevice(devices map[string]map[string]string, pool, target, source string) {
+	deviceName := "ops-file-" + string(journal.Hash([]byte(target)))[:24]
+	devices[deviceName] = map[string]string{
+		"type": "disk", "pool": pool, "source": source, "path": target, "readonly": "true", "required": "true",
+	}
 }
 
 func (n *node) selectFiles(contents map[manifestFileKey]string, pools []string) error {

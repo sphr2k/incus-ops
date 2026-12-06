@@ -14,6 +14,7 @@ import (
 	"net/http/cgi"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -26,12 +27,12 @@ import (
 )
 
 func main() {
-	if err := serve(os.Args[1], os.Args[2]); err != nil {
+	if err := serve(os.Args[1], os.Args[2], os.Args[3]); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serve(dir, address string) error {
+func serve(dir, address, scenario string) error {
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"))
 	if err != nil {
 		return err
@@ -68,7 +69,7 @@ func serve(dir, address string) error {
 	defer server.Close()
 	digests := make(map[string]string)
 	for _, version := range []string{"before", "after", "workload", "bad-init"} {
-		image, err := fixtureImage(dir, version)
+		image, err := fixtureImage(dir, version, scenario == "status")
 		if err != nil {
 			return err
 		}
@@ -80,11 +81,26 @@ func serve(dir, address string) error {
 		if err != nil {
 			return err
 		}
-		if err := remote.Write(tag, image); err != nil {
-			return err
-		}
 		digest, err := image.Digest()
 		if err != nil {
+			return err
+		}
+		if scenario == "status" && version == "after" {
+			index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+				Add:        image,
+				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			})
+			if err := remote.WriteIndex(tag, index); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dir, "after-platform-digest"), []byte(digest.String()), 0644); err != nil {
+				return err
+			}
+			digest, err = index.Digest()
+			if err != nil {
+				return err
+			}
+		} else if err := remote.Write(tag, image); err != nil {
 			return err
 		}
 		digests[version] = digest.String()
@@ -99,7 +115,7 @@ func serve(dir, address string) error {
 	return <-served
 }
 
-func fixtureImage(dir, version string) (v1.Image, error) {
+func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	entrypoint := "/ko-app/incus-ops"
 	binaryName := "incus-ops-before"
 	switch version {
@@ -185,5 +201,15 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	config.OS = "linux"
 	config.Architecture = "amd64"
 	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
+	if labelRelease && (version == "before" || version == "after") {
+		versionLabel, revisionLabel := "v0.1.0", strings.Repeat("a", 40)
+		if version == "after" {
+			versionLabel, revisionLabel = "v0.1.1", strings.Repeat("b", 40)
+		}
+		config.Config.Labels = map[string]string{
+			"org.opencontainers.image.version":  versionLabel,
+			"org.opencontainers.image.revision": revisionLabel,
+		}
+	}
 	return mutate.ConfigFile(image, config)
 }

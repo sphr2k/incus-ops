@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fixture=$1
+project=$2
+endpoint=$3
+revision=$4
+digest=$5
+platform_digest=$(cat "$fixture/after-platform-digest")
+[[ "$platform_digest" =~ ^sha256:[a-f0-9]{64}$ && "$digest" != "$platform_digest" ]]
+reader=status-readback-fixture
+status_path=/ops-deployment-status/status.json
+reconciler=incus-ops-reconcile
+broker=incus-ops-broker
+incus() { sudo incus "$@"; }
+incus_project() { incus --project "$project" "$@"; }
+
+# The disposable reader mounts only the same subpath that statusConsumerRef
+# selects. Native Incus proves that root inside the reader cannot write it.
+incus_project init images:alpine/3.22 "$reader" --storage rpc-lifecycle-pool
+incus_project config device add "$reader" status disk pool=rpc-lifecycle-pool \
+  source=ops-bootstrap-state/status path=/ops-deployment-status readonly=true required=true
+incus_project start "$reader"
+if incus_project exec "$reader" -- touch /ops-deployment-status/write-probe; then
+  echo 'Status mount unexpectedly allowed a write' >&2
+  exit 1
+fi
+incus_project exec "$reader" -- test ! -e /ops-deployment-status/bootstrap-handoff
+
+# Restriction to one project is insufficient. Give this fixture credential
+# authority only for native view of the exact rollout roles and helper.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=incus-status-probe -keyout "$fixture/status-client.key" -out "$fixture/status-client.crt"
+incus config trust add-certificate "$fixture/status-client.crt" --restricted --projects "$project"
+cert_id=$(openssl x509 -in "$fixture/status-client.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')
+[[ "$cert_id" =~ ^[a-f0-9]{64}$ ]]
+cat <<POLICY | incus config set authorization.scriptlet=-
+def authorize(details, object, entitlement):
+  if details.Username != "$cert_id" or details.Method != "GET" or entitlement != "can_view":
+    return False
+  return details.Path == "/1.0/instances" and object in [
+    "instance:$project/$reconciler", "instance:$project/$broker", "instance:$project/ops-management-upgrade"]
+POLICY
+incus config set authorization.client.tls-restricted scriptlet
+openssl x509 -in "$fixture/incus.crt" -pubkey -noout > "$fixture/incus.pub"
+auth=(--silent --show-error --insecure --pinnedpubkey "$fixture/incus.pub" --cert "$fixture/status-client.crt" --key "$fixture/status-client.key")
+code=$(curl "${auth[@]}" -o /dev/null -w '%{http_code}' "$endpoint/1.0")
+[[ "$code" == 403 ]] || { echo "Expected server metadata denial, got $code" >&2; exit 1; }
+expect_denied() {
+  local method=$1 suffix=$2 code
+  code=$(curl "${auth[@]}" -o /dev/null -w '%{http_code}' -X "$method" \
+    "$endpoint/1.0/instances/$reconciler/$suffix")
+  [[ "$code" == 403 ]] || { echo "Expected least-privilege denial for $method $suffix, got $code" >&2; exit 1; }
+}
+expect_denied GET "files?path=/ops-handoff/status/status.json&project=$project"
+expect_denied POST "files?path=/ops-handoff/status/write-probe&project=$project"
+expect_denied POST "exec?project=$project"
+expect_denied PUT "state?project=$project"
+
+status() {
+  "$RUNNER_TEMP/incus-ops" status --status-file "$fixture/readback.json" \
+    --endpoint "$endpoint" --project "$project" --server-cert "$fixture/incus.crt" \
+    --client-cert "$fixture/status-client.crt" --client-key "$fixture/status-client.key" \
+    --expect-revision "$1" --expect-digest "$2" -o json
+}
+wait_for_rollout() {
+  local expected=$1
+  for _ in $(seq 1 60); do
+    if incus_project exec "$reader" -- cat "$status_path" > "$fixture/readback.json" &&
+      status "$expected" "$digest" > "$fixture/verification.json"; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+wait_for_rollout "$revision" || true
+if ! jq -e --arg rev "$revision" --arg digest "$digest" --arg platform "$platform_digest" '
+  .verification.state == "Verified" and .activeRevision == $rev and .appliedRevision == $rev and
+  .release.version == "v0.1.1" and .release.sourceRevision == ("b" * 40) and
+  .release.pinnedDigest == $digest and (.release.roles | all(.platformDigest == $platform))
+' "$fixture/verification.json" >/dev/null; then
+  jq -c '{verification, conditions, release: (.release | {state, reason, version}),
+    unavailableResources: [.resources[] | select(.reconciliation.state != "Verified") | {kind, name, reconciliation, diff}]}' \
+    "$fixture/verification.json" >&2 || true
+  echo 'The expected rollout did not verify through the scoped status reader' >&2
+  exit 1
+fi
+status "$revision" "$platform_digest" | jq -e '.verification.state == "Verified"' >/dev/null
+for command in get describe diff; do
+  "$RUNNER_TEMP/incus-ops" "$command" Instance "$reconciler" --status-file "$fixture/readback.json" -o json |
+    jq -e --arg rev "$revision" '
+      if has("resources") then .resources[0].acceptedRevision == $rev
+      elif has("accepted") then .acceptedRevision == $rev and .observed.power == "Running"
+      else .state == "InSync"
+      end
+    ' >/dev/null
+done
+if grep -Fq -- "$(cat "$fixture/doppler-token")" "$fixture/readback.json"; then
+  echo 'Status projection exposed a credential' >&2
+  exit 1
+fi
+if status "$revision" "sha256:$(printf '0%.0s' {1..64})" > "$fixture/verification.json"; then
+  echo 'Wrong digest verified' >&2
+  exit 1
+fi
+jq -e '.verification.reason == "release_digest_mismatch"' "$fixture/verification.json" >/dev/null
+
+# An old but still fresh projection must not hide a stopped role.
+incus_project stop "$broker" --timeout 10
+if status "$revision" "$digest" > "$fixture/verification.json"; then
+  echo 'Stopped broker verified with a previously healthy status file' >&2
+  exit 1
+fi
+jq -e '.verification.reason == "live_role_changed"' "$fixture/verification.json" >/dev/null
+incus_project start "$broker"
+wait_for_rollout "$revision"
+
+# A fetched but invalid Git revision does not displace the accepted snapshot,
+# even though the same release images remain active on both roles.
+printf 'kind: UnsupportedStatusFixture\n' > invalid-status-fixture.yaml
+git add invalid-status-fixture.yaml
+git commit -qm 'publish an invalid desired fixture'
+invalid=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+for _ in $(seq 1 50); do
+  if incus_project exec "$reader" -- cat "$status_path" > "$fixture/readback.json" &&
+    jq -e --arg invalid "$invalid" --arg revision "$revision" '
+      .source.candidateRevision == $invalid and .source.state != "Verified" and .activeRevision == $revision
+    ' "$fixture/readback.json" >/dev/null; then
+    break
+  fi
+  sleep 2
+done
+jq -e --arg invalid "$invalid" --arg revision "$revision" '
+  .source.candidateRevision == $invalid and .source.state != "Verified" and .activeRevision == $revision
+' "$fixture/readback.json" >/dev/null
+if status "$invalid" "$digest" > "$fixture/verification.json"; then
+  echo 'Invalid desired Git revision verified' >&2
+  exit 1
+fi
+jq -e '.verification.reason == "revision_mismatch"' "$fixture/verification.json" >/dev/null
+git rm -q invalid-status-fixture.yaml
+git commit -qm 'restore the valid desired fixture'
+restored=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+wait_for_rollout "$restored"
+echo 'Verified exact release and accepted Git revision through a read-only Incus status mount and role-view-only credentials.'

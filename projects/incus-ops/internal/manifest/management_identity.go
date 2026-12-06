@@ -27,6 +27,9 @@ func (set Set) ManagementIdentity() (string, error) {
 		Roles:     make(map[string]InstanceSpec),
 		Providers: make(map[string]SecretProviderSpec), Secrets: make(map[string]SecretSpec),
 	}
+	// The status reader is a workload-only attachment. It does not change
+	// either bootstrap management role's configuration or credentials.
+	config.Spec.StatusConsumer = nil
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = role.Spec
 	}

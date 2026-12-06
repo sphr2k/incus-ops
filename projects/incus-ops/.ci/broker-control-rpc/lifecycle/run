@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+scenario=${SCENARIO:-upgrade}
+case "$scenario" in
+  upgrade|fresh|status) ;;
+  *) echo "Unsupported lifecycle fixture scenario: $scenario" >&2; exit 2 ;;
+esac
+
 incus() { sudo incus "$@"; }
 project=rpc-lifecycle
 bridge=rpc-fixture-net
@@ -53,7 +59,7 @@ for artifact in incus-ops-before incus-ops-runtime incus-ops-init fixture-worklo
 done
 mkdir "$fixture/repos"
 git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
-sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" > "$fixture/service.log" 2>&1 &
+sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" "$scenario" > "$fixture/service.log" 2>&1 &
 for try in $(seq 1 30); do
   test ! -f "$fixture/digests" || break
   sleep 1
@@ -62,7 +68,7 @@ readarray -t digests < "$fixture/digests"
 [[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
 initial_digest=${digests[0]}
 initial_app=legacy-app
-if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+if [[ "$scenario" == fresh ]]; then
   initial_digest=${digests[1]}
   initial_app=split-app
 fi
@@ -200,7 +206,7 @@ verify_split_init() {
   fi
 }
 wait_app "$initial_app" >/dev/null
-if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+if [[ "$scenario" == fresh ]]; then
   for role in "$reconciler" "$broker"; do
     app_pid "$role" >/dev/null
     test "$(incus_project file pull "$role/fixture-version" -)" = after
@@ -274,6 +280,10 @@ if [[ "$new_generation" == "$old_generation" ]]; then
   test "$new_hash" = "$old_hash"
 fi
 test "$(app_pid legacy-app)" = "$old_app_pid"
+if [[ "$scenario" == status ]]; then
+  bash "$root_dir/.ci/broker-control-rpc/lifecycle/check-status" "$fixture" "$project" "$endpoint" "$upgrade" "${digests[1]}"
+  exit 0
+fi
 sed -i 's/powerState: Running/powerState: Stopped/' legacy-app.yaml
 git add legacy-app.yaml
 git commit -qm "stop the legacy bound workload through Git"

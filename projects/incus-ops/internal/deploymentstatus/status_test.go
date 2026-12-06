@@ -1,0 +1,101 @@
+package deploymentstatus
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestStrictRolloutEvidence(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	revision, digest := strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64)
+	child := "sha256:" + strings.Repeat("c", 64)
+	healthy := func() Deployment {
+		verified := Condition{Verified, "test_verified"}
+		pending := 0
+		fingerprint := strings.Repeat("d", 64)
+		role := func(kind, name string) Role {
+			return Role{Role: kind, Name: name, State: "Running", Architecture: "x86_64", Fingerprint: fingerprint,
+				PlatformDigest: child, ObservedAt: now, StartedAt: now.Add(-time.Hour)}
+		}
+		resource := func(name string) Resource {
+			return Resource{Kind: "Instance", Name: name, Project: "example", Accepted: true,
+				Reconciliation: verified, Health: Condition{NotApplicable, "service_not_declared"}}
+		}
+		return Deployment{
+			SchemaVersion: SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(), Project: "example",
+			PublishedAt: now, ActiveRevision: revision, AppliedRevision: revision,
+			Source:      Source{Condition: verified, CandidateRevision: revision, VerifiedAt: now, ValidUntil: now.Add(time.Minute)},
+			Observation: verified, Journal: verified, PendingOps: &pending, Handoff: verified,
+			Release: Release{Condition: verified, ManagementIdentity: strings.Repeat("e", 64), PinnedDigest: digest,
+				Version: "v0.1.0", SourceRevision: strings.Repeat("f", 40),
+				Roles: []Role{role("reconciler", "reconcile"), role("broker", "broker")}},
+			Broker: Broker{Condition: verified, PolicyEpoch: uuid.New(), PolicyGeneration: 1, PolicyHash: fingerprint,
+				Session: uuid.New(), ObservedAt: now},
+			Resources: []Resource{resource("reconcile"), resource("broker")},
+		}
+	}
+	if result := healthy().Evaluate(now, revision, child); result.State != Verified {
+		t.Fatalf("valid platform digest: %+v", result)
+	}
+	for _, test := range []struct {
+		name, reason string
+		change       func(*Deployment)
+	}{
+		{"healthy", "rollout_converged", func(d *Deployment) {}},
+		{"old file", "status_stale", func(d *Deployment) { d.PublishedAt = now.Add(-MaxAge - time.Second) }},
+		{"wrong revision", "revision_mismatch", func(d *Deployment) { d.ActiveRevision = strings.Repeat("1", 40) }},
+		{"rejected source", "source_unverified", func(d *Deployment) { d.Source.CandidateRevision = strings.Repeat("1", 40) }},
+		{"incomplete inventory", "observation_incomplete", func(d *Deployment) { d.Observation.State = Unknown }},
+		{"journal read failure", "journal_unavailable", func(d *Deployment) { d.Journal.State = Unknown }},
+		{"pending operation", "pending_operations", func(d *Deployment) { *d.PendingOps = 1 }},
+		{"unfinished handoff", "handoff_unverified", func(d *Deployment) { d.Handoff.State = Pending }},
+		{"stopped role", "role_not_running", func(d *Deployment) { d.Release.Roles[1].State = "Stopped" }},
+		{"missing image mapping", "roles_unverified", func(d *Deployment) { d.Release.Roles[1].PlatformDigest = "" }},
+		{"different native image", "roles_unverified", func(d *Deployment) { d.Release.Roles[1].Fingerprint = strings.Repeat("2", 64) }},
+		{"wrong digest", "release_digest_mismatch", func(d *Deployment) { d.Release.PinnedDigest = "sha256:" + strings.Repeat("2", 64) }},
+		{"missing broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.State = Unknown }},
+		{"stale broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.ObservedAt = now.Add(-MaxAckAge - time.Second) }},
+		{"pending resource", "resource_not_converged", func(d *Deployment) { d.Resources[0].Reconciliation.State = Pending }},
+		{"failed smoke", "resource_health_unverified", func(d *Deployment) { d.Resources[0].Health.State = Unhealthy }},
+		{"missing role resource", "role_resources_unverified", func(d *Deployment) { d.Resources = d.Resources[:1] }},
+		{"old applied revision", "revision_not_applied", func(d *Deployment) { d.AppliedRevision = strings.Repeat("2", 40) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := healthy()
+			test.change(&d)
+			got := d.Evaluate(now, revision, digest)
+			if got.Reason != test.reason || (got.State == Verified) != (test.name == "healthy") {
+				t.Fatalf("verification = %+v, want reason %s", got, test.reason)
+			}
+		})
+	}
+}
+
+func TestDecodeVersionBoundsAndVerification(t *testing.T) {
+	report := Deployment{SchemaVersion: SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(),
+		Project: "example", PublishedAt: time.Now(), Verification: &Condition{Verified, "untrusted_input"}}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(bytes.NewReader(data))
+	if err != nil || decoded.Verification != nil || decoded.Project != report.Project {
+		t.Fatalf("decode = %+v, %v", decoded, err)
+	}
+	for _, raw := range []string{
+		"",
+		"{}",
+		strings.Replace(string(data), "\"schemaVersion\":1", "\"schemaVersion\":2", 1),
+		string(data) + "\n{}",
+		string(data) + strings.Repeat(" ", MaxBytes),
+	} {
+		if _, err := Decode(strings.NewReader(raw)); err == nil {
+			t.Fatal("invalid report decoded successfully")
+		}
+	}
+}

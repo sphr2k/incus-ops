@@ -45,6 +45,24 @@ type Client struct {
 
 // Connect verifies the pinned server and checks that Incus trusts the client.
 func Connect(ctx context.Context, config Config) (*Client, error) {
+	client, err := connectProject(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	info, _, err := client.server.GetServer()
+	if err != nil {
+		client.Close()
+		return nil, fmt.Errorf("read Incus server information: %w", err)
+	}
+	if info.Auth != "trusted" || info.Public {
+		client.Close()
+		return nil, errors.New("client identity was not authenticated by Incus")
+	}
+	client.clustered, client.architectures = info.Environment.ServerClustered, info.Environment.Architectures
+	return client, nil
+}
+
+func connectProject(ctx context.Context, config Config) (*Client, error) {
 	endpoint, err := url.Parse(config.Endpoint)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
 		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery ||
@@ -74,19 +92,7 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, _, err := server.GetServer()
-	if err != nil {
-		server.Disconnect()
-		return nil, fmt.Errorf("read Incus server information: %w", err)
-	}
-	if info.Auth != "trusted" || info.Public {
-		server.Disconnect()
-		return nil, errors.New("client identity was not authenticated by Incus")
-	}
-	return &Client{
-		server: server, dial: dial, project: config.Project,
-		clustered: info.Environment.ServerClustered, architectures: info.Environment.Architectures,
-	}, nil
+	return &Client{server: server, dial: dial, project: config.Project}, nil
 }
 
 type pinnedTransport struct{ base *http.Transport }

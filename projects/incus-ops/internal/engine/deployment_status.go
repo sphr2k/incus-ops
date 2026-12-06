@@ -1,0 +1,305 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/management"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/ocipull"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const maxStatusResources = 2048
+
+type statusPublisher struct {
+	runtime *Runtime
+	queue   *workQueue
+	binding journal.Binding
+	project string
+	epoch   uuid.UUID
+	image   manifest.OCIImageSource
+	arch    string
+	mapping ocipull.PublicIdentity
+}
+
+func (p *statusPublisher) run(ctx context.Context) {
+	root, err := openStatusDirectory(p.runtime.source.upgrade.Dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		query, cancel := context.WithTimeout(ctx, 10*time.Second)
+		status := p.sample(query)
+		cancel()
+		raw, err := json.Marshal(status)
+		if err == nil && len(raw) > deploymentstatus.MaxBytes {
+			status.Resources = []deploymentstatus.Resource{}
+			status.AppliedRevision = ""
+			status.Observation = condition(deploymentstatus.Unknown, "resource_projection_too_large")
+			status.Conditions = []deploymentstatus.Condition{status.Observation}
+			raw, err = json.Marshal(status)
+		}
+		if err == nil {
+			_ = policy.WriteFile(root, deploymentstatus.Filename, raw, 0644)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func openStatusDirectory(path string) (*os.Root, error) {
+	parent, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	if err := parent.Mkdir(deploymentstatus.Directory, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	info, err := parent.Lstat(deploymentstatus.Directory)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("status directory is unavailable")
+	}
+	root, err := parent.OpenRoot(deploymentstatus.Directory)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, errors.New("status directory changed while opening")
+	}
+	return root, nil
+}
+
+func condition(state, reason string) deploymentstatus.Condition {
+	return deploymentstatus.Condition{State: state, Reason: reason}
+}
+
+func (p *statusPublisher) sample(ctx context.Context) deploymentstatus.Deployment {
+	d := deploymentstatus.Deployment{
+		SchemaVersion: deploymentstatus.SchemaVersion,
+		ServerID:      p.binding.Server,
+		ControllerID:  p.binding.Controller,
+		Project:       p.project,
+		Source:        deploymentstatus.Source{Condition: condition(deploymentstatus.Unknown, "source_unverified")},
+		Observation:   condition(deploymentstatus.Unknown, "observation_incomplete"),
+		Journal:       condition(deploymentstatus.Unknown, "journal_unavailable"),
+		Handoff:       condition(deploymentstatus.Unknown, "handoff_unverified"),
+		Release:       deploymentstatus.Release{Condition: condition(deploymentstatus.Unknown, "release_unverified"), Roles: []deploymentstatus.Role{}},
+		Broker:        deploymentstatus.Broker{Condition: condition(deploymentstatus.Unknown, "broker_ack_unverified")},
+		Resources:     []deploymentstatus.Resource{},
+	}
+	p.collect(ctx, &d)
+	d.PublishedAt = time.Now().UTC()
+	d.Conditions = []deploymentstatus.Condition{d.Source.Condition, d.Observation, d.Journal, d.Handoff, d.Release.Condition, d.Broker.Condition}
+	if d.ActiveRevision != "" && d.Release.PinnedDigest != "" {
+		d.Conditions = append(d.Conditions, d.Evaluate(d.PublishedAt, d.ActiveRevision, d.Release.PinnedDigest))
+	}
+	return d
+}
+
+func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deployment) {
+	r := p.runtime
+	active, err := readSource(ctx, r.st)
+	if err != nil {
+		return
+	}
+	d.ActiveRevision = active.Revision.Commit
+	d.Source.CandidateRevision = active.Candidate
+	d.Source.VerifiedAt = active.VerifiedAt
+	if !active.VerifiedAt.IsZero() {
+		d.Source.ValidUntil = active.VerifiedAt.Add(2 * r.source.interval)
+	}
+	switch {
+	case active.Fresh && d.Source.ValidUntil.After(time.Now()) && active.Candidate == active.Revision.Commit:
+		d.Source.Condition = condition(deploymentstatus.Verified, "source_verified")
+	case active.Reason != "":
+		d.Source.Condition = condition(deploymentstatus.Unknown, active.Reason)
+	}
+	journalView, err := r.store.Readback(ctx)
+	if err != nil || journalView.Revision != active.Revision || active.graph == nil {
+		return
+	}
+	set, err := manifest.DecodeSnapshot(journalView.Snapshot)
+	if err != nil {
+		return
+	}
+	byKey := make(map[manifest.Identity]journal.Entry, len(journalView.Entries))
+	for _, entry := range journalView.Entries {
+		byKey[entry.Key] = entry
+	}
+	d.PendingOps = &journalView.Pending
+	d.Journal = condition(deploymentstatus.Verified, "journal_available")
+	if journalView.Pending != 0 {
+		d.Journal.Reason = "journal_operations_pending"
+	}
+	if p.coverageComplete(ctx, active.graph) {
+		d.Observation = condition(deploymentstatus.Verified, "observation_complete")
+	}
+	if r.source.upgrade.HandoffSettled() && management.HandoffWorkerAbsent(ctx, r.client) {
+		d.Handoff = condition(deploymentstatus.Verified, "handoff_settled")
+	}
+	d.Release = p.release(ctx, set)
+	d.Resources = p.resources(ctx, active, set, byKey)
+	p.broker(ctx, active, d)
+	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending {
+		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
+	}
+	if current, err := readSource(ctx, r.st); err != nil || !current.Fresh || current.Revision != active.Revision {
+		d.Source.Condition = condition(deploymentstatus.Unknown, "source_changed_during_read")
+	}
+	if d.Resources != nil && p.resourcesApplied(d.Resources) {
+		d.AppliedRevision = active.Revision.Commit
+	}
+	if d.Resources == nil {
+		d.Resources = []deploymentstatus.Resource{}
+		d.Observation = condition(deploymentstatus.Unknown, "resource_projection_too_large")
+	}
+}
+
+func (p *statusPublisher) coverageComplete(ctx context.Context, g *graph) bool {
+	scopes := map[observer.Scope]bool{{Project: p.project, Kind: observer.InstanceType}: true}
+	for _, n := range g.nodes {
+		scopes[observation(n.key).Scope] = true
+		for _, required := range n.requires {
+			scopes[required.Scope] = true
+		}
+	}
+	for scope := range scopes {
+		if !p.covered(ctx, scope) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *statusPublisher) covered(ctx context.Context, scope observer.Scope) bool {
+	item, err := p.runtime.st.Get(ctx, scope.CoveragePointer())
+	if err != nil {
+		return false
+	}
+	c := item.(*observer.Coverage).TypedSpec()
+	// IncusObserver resyncs every five minutes by default. Allow one
+	// missed interval, and require its live connection and coverage signal.
+	return c.Connected && c.Complete && !c.LastSuccess.IsZero() && !c.LastSuccess.After(time.Now()) && time.Since(c.LastSuccess) <= 10*time.Minute
+}
+
+func (p *statusPublisher) release(ctx context.Context, set manifest.Set) deploymentstatus.Release {
+	result := deploymentstatus.Release{
+		Condition:          condition(deploymentstatus.Unknown, "release_unverified"),
+		ManagementIdentity: p.runtime.source.managementIdentity,
+		Roles:              []deploymentstatus.Role{},
+	}
+	if set.IncusOps == nil {
+		return result
+	}
+	layout := set.IncusOps.Spec
+	for _, role := range []struct{ label, name string }{{"reconciler", layout.ReconcilerRef.Name}, {"broker", layout.BrokerRef.Name}} {
+		result.Roles = append(result.Roles, management.ObserveRole(ctx, p.runtime.client, role.label, role.name,
+			p.project, p.binding.Controller, result.ManagementIdentity))
+	}
+	var image manifest.ImageSpec
+	for _, instance := range set.Instances {
+		if instance.Metadata.Name == layout.ReconcilerRef.Name && instance.Metadata.Project == p.project {
+			image, _ = instance.Spec.ImportImage()
+			break
+		}
+	}
+	if image.Source.OCI == nil {
+		return result
+	}
+	source := *image.Source.OCI
+	result.PinnedDigest = source.Digest
+	if p.image != source || p.arch != image.Architecture {
+		mapping, err := ocipull.ResolvePublicIdentity(ctx, source, image.Architecture)
+		if err != nil {
+			result.Reason = "release_manifest_unverified"
+			return result
+		}
+		p.image, p.arch, p.mapping = source, image.Architecture, mapping
+	}
+	if !deploymentstatus.ValidVersion(p.mapping.Version) || !deploymentstatus.ValidCommit(p.mapping.SourceRevision) {
+		result.Reason = "release_labels_unavailable"
+		return result
+	}
+	result.Version, result.SourceRevision = p.mapping.Version, p.mapping.SourceRevision
+	for i, role := range result.Roles {
+		if role.Fingerprint != p.mapping.Fingerprint || role.Architecture != image.Architecture {
+			result.Reason = "role_fingerprint_unverified"
+			return result
+		}
+		result.Roles[i].PlatformDigest = p.mapping.PlatformDigest
+	}
+	if !p.runtime.client.ImageReleaseLabels(ctx, p.mapping.Fingerprint, image.Architecture, result.Version, result.SourceRevision) {
+		result.Reason = "native_release_labels_unverified"
+		return result
+	}
+	result.Condition = condition(deploymentstatus.Verified, "release_identity_verified")
+	return result
+}
+
+func (p *statusPublisher) broker(ctx context.Context, active sourceSpec, d *deploymentstatus.Deployment) {
+	r := p.runtime
+	if r.broker == nil {
+		return
+	}
+	item, err := r.st.Get(ctx, metadata(brokerPolicyType, brokerPolicyID))
+	if err != nil {
+		return
+	}
+	state := item.(*policyResource).TypedSpec()
+	if state.Source != active.Revision || state.Reason != "policy_acknowledged" {
+		return
+	}
+	publication, err := r.store.PreparedPolicy(ctx, p.epoch)
+	if err != nil || publication.Source != active.Revision || publication.Revision != state.Revision {
+		return
+	}
+	d.Broker.PolicyEpoch, d.Broker.PolicyGeneration, d.Broker.PolicyHash = state.Revision.Epoch, state.Revision.Generation, state.Revision.Hash
+	observed, err := r.broker.GetStatus(ctx)
+	if err != nil {
+		return
+	}
+	ack, session, err := brokercontrol.Current(observed, p.epoch, time.Now(), deploymentstatus.MaxAckAge)
+	if err != nil || ack.Revision != publication.Revision {
+		return
+	}
+	bundle, err := policy.DecodeBundle(publication.Data)
+	if err != nil || len(bundle.Bundle.Bindings) != len(ack.Ready) {
+		return
+	}
+	for _, binding := range bundle.Bundle.Bindings {
+		if !slices.Contains(ack.Ready, binding.ID) {
+			return
+		}
+	}
+	d.Broker.Session, d.Broker.ObservedAt = session, ack.RefreshedAt
+	d.Broker.Condition = condition(deploymentstatus.Verified, "broker_ack_current")
+}
+
+func (p *statusPublisher) resourcesApplied(resources []deploymentstatus.Resource) bool {
+	for _, resource := range resources {
+		if resource.Reconciliation.State != deploymentstatus.Verified {
+			return false
+		}
+	}
+	return len(resources) > 0
+}

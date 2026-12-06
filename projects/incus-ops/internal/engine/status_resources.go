@@ -1,0 +1,430 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/hex"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
+)
+
+func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry) []deploymentstatus.Resource {
+	if set.Count()+len(entries) > maxStatusResources {
+		return nil
+	}
+	g := active.graph
+	result := make([]deploymentstatus.Resource, 0, set.Count())
+	byIdentity := make(map[manifest.Identity]deploymentstatus.Condition, len(g.nodes))
+	instances, err := p.runtime.client.ListInstances(ctx)
+	live := make(map[string]*api.Instance, len(instances))
+	if err == nil {
+		for i := range instances {
+			live[instances[i].Name] = &instances[i]
+		}
+	}
+	for id, n := range g.nodes {
+		entry := entries[n.key]
+		item := p.nativeResource(ctx, active, id, n, entry, live[n.key.Name], err == nil)
+		byIdentity[n.key] = item.Reconciliation
+		result = append(result, item)
+	}
+	for key, entry := range entries {
+		if _, exists := g.nodes[nativeID(key)]; exists || key.Project != p.project ||
+			(entry.Applied == nil && entry.Pending == nil) {
+			continue
+		}
+		item := resourceStatus(key.Kind, key.Name, key.Project, key.Pool, false)
+		item.Observed, _ = p.observed(ctx, key)
+		p.journalResource(&item, entry, actionStatus{})
+		if item.Retained && entry.Pending == nil {
+			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
+			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
+		}
+		result = append(result, item)
+	}
+	if g.project != nil {
+		item := configurationStatus(manifest.ProjectKind, g.project.Metadata)
+		ok := p.queue.native.ProjectMatches(ctx, g.project.Metadata.Name, p.binding.Controller, desiredProject(g.project))
+		p.infrastructure(&item, ctx, active.Revision, managedProjectID, ok)
+		result = append(result, item)
+	}
+	for name, network := range g.networks {
+		item := configurationStatus(manifest.NetworkKind, network.Metadata)
+		item.Project = network.Spec.Project
+		ok := p.queue.native.NetworkReady(ctx, network, p.binding.Controller)
+		p.infrastructure(&item, ctx, active.Revision, networkID(name), ok)
+		result = append(result, item)
+	}
+	for name, pool := range g.pools {
+		item := configurationStatus(manifest.StoragePoolKind, pool.Metadata)
+		native, _, err := p.queue.native.GetPool(ctx, name)
+		ok := err == nil && incusapi.PoolManaged(native, p.binding.Controller, name, pool.Spec.Incus.Driver)
+		p.infrastructure(&item, ctx, active.Revision, poolID(name), ok)
+		result = append(result, item)
+	}
+	for _, declaration := range set.Files {
+		result = append(result, configurationStatus(manifest.FileKind, declaration.Metadata))
+	}
+	for _, declaration := range set.Secrets {
+		result = append(result, configurationStatus(manifest.SecretKind, declaration.Metadata))
+	}
+	for _, declaration := range set.Providers {
+		result = append(result, configurationStatus(manifest.SecretProviderKind, declaration.Metadata))
+	}
+	for _, binding := range set.SecretBindings {
+		item := configurationStatus(manifest.SecretBindingKind, binding.Metadata)
+		key := manifest.Identity{Kind: manifest.InstanceKind, Project: p.project, Name: binding.Spec.InstanceRef.Name}
+		item.Reconciliation = byIdentity[key]
+		item.Desired.Dependencies = []string{string(key.Kind) + "/" + key.Name}
+		result = append(result, item)
+	}
+	for _, provider := range set.DNSProviders {
+		item := configurationStatus(manifest.DNSProviderKind, provider.Metadata)
+		item.Reconciliation = condition(deploymentstatus.Pending, "dns_waiting_for_observation")
+		if observed, err := p.runtime.st.Get(ctx, metadata(dnsStatusType, provider.Metadata.Name)); err == nil {
+			current := observed.(*dnsResource).TypedSpec()
+			if current.Revision == active.Revision.Commit && !current.ObservedAt.IsZero() && time.Since(current.ObservedAt) <= 2*time.Minute {
+				item.Reconciliation.Reason = current.Reason
+				if current.Reason == "dns_ready" || current.Reason == "dns_idle" {
+					item.Reconciliation.State = deploymentstatus.Verified
+				}
+			}
+		}
+		result = append(result, item)
+	}
+	if set.IncusOps != nil {
+		result = append(result, configurationStatus(manifest.IncusOpsKind, set.IncusOps.Metadata))
+	}
+	for i := range result {
+		if result[i].Accepted {
+			result[i].AcceptedRevision = active.Revision.Commit
+		}
+	}
+	slices.SortFunc(result, func(a, b deploymentstatus.Resource) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Name, b.Name))
+	})
+	return result
+}
+
+func resourceStatus(kind manifest.Kind, name, project, pool string, accepted bool) deploymentstatus.Resource {
+	return deploymentstatus.Resource{
+		Kind: string(kind), Name: name, Project: project, Pool: pool, Accepted: accepted,
+		Observed:       deploymentstatus.Observed{State: deploymentstatus.Unknown},
+		Reconciliation: condition(deploymentstatus.Pending, "action_pending"),
+		Health:         condition(deploymentstatus.NotApplicable, "no_application_probe"),
+		Diff:           deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "managed_fields_unverified"},
+	}
+}
+
+func configurationStatus(kind manifest.Kind, metadata manifest.Metadata) deploymentstatus.Resource {
+	item := resourceStatus(kind, metadata.Name, metadata.Project, "", true)
+	item.Desired = &deploymentstatus.Desired{}
+	item.Observed.State = deploymentstatus.NotApplicable
+	item.Reconciliation = condition(deploymentstatus.Verified, "configuration_accepted")
+	item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "no_direct_native_resource"}
+	return item
+}
+
+func (p *statusPublisher) infrastructure(item *deploymentstatus.Resource, ctx context.Context, rev journal.Revision, id resource.ID, ok bool) {
+	item.Observed.State = deploymentstatus.Unknown
+	action := p.action(ctx, id, rev)
+	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
+	item.Diff = deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_infrastructure_unverified"}
+	if ok && action.Ready {
+		item.Observed.State = "Present"
+		item.AppliedRevision = rev.Commit
+		item.Reconciliation = condition(deploymentstatus.Verified, "native_infrastructure_matched")
+		item.Diff = deploymentstatus.Diff{State: "InSync", Reason: "native_infrastructure_matched"}
+	}
+}
+
+func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec, id resource.ID, n node, entry journal.Entry,
+	live *api.Instance, inventoryOK bool,
+) deploymentstatus.Resource {
+	item := resourceStatus(n.key.Kind, n.key.Name, n.key.Project, n.key.Pool, true)
+	item.Desired = sanitizedDesired(n)
+	var observedVersion uint64
+	item.Observed, observedVersion = p.observed(ctx, n.key)
+	action := p.action(ctx, id, active.Revision)
+	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
+	p.journalResource(&item, entry, action)
+	item.Health = p.health(ctx, active, id, n, live)
+	if n.instance != nil && inventoryOK {
+		item.Diff = p.instanceDiff(n, entry, live, active.graph.managementRole(n.key))
+		// Native data may change ahead of the COSI invalidation stream.
+		// This fence prevents using an older successful action against it.
+		if live != nil && item.Observed.State == "Present" {
+			digest, err := observer.InstanceDigest(*live)
+			if err != nil || item.Observed.Digest != hex.EncodeToString(digest[:]) || item.Observed.Power != live.StatusCode.String() {
+				item.Observed = deploymentstatus.Observed{State: "Stale"}
+			}
+		}
+	} else if n.volume != nil {
+		item.Diff = p.volumeDiff(ctx, n, entry, &item.Observed)
+	}
+	if entry.Pending != nil {
+		item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
+		return item
+	}
+	if !active.Fresh || !action.Ready || item.Observed.State != "Present" || observedVersion == 0 ||
+		action.Observed != observedVersion || item.Diff.State != "InSync" {
+		if action.Ready {
+			item.Reconciliation = condition(deploymentstatus.Pending, "postcondition_unverified")
+		}
+		return item
+	}
+	item.Reconciliation = condition(deploymentstatus.Verified, "postcondition_verified")
+	item.AppliedRevision = active.Revision.Commit
+	return item
+}
+
+func (p *statusPublisher) action(ctx context.Context, id resource.ID, rev journal.Revision) actionStatus {
+	item, err := p.runtime.st.Get(ctx, metadata(statusType, id))
+	if err != nil {
+		return actionStatus{Reason: "action_pending"}
+	}
+	current := *item.(*statusResource).TypedSpec()
+	if current.Revision != rev {
+		return actionStatus{Reason: "action_stale"}
+	}
+	if current.Reason == "" {
+		current.Reason = "action_pending"
+	}
+	return current
+}
+
+func (p *statusPublisher) observed(ctx context.Context, key manifest.Identity) (deploymentstatus.Observed, uint64) {
+	target := observation(key)
+	if !p.covered(ctx, target.Scope) {
+		return deploymentstatus.Observed{State: deploymentstatus.Unknown}, 0
+	}
+	value, err := p.runtime.st.Get(ctx, target.Pointer())
+	if state.IsNotFoundError(err) {
+		return deploymentstatus.Observed{State: "Missing"}, 0
+	}
+	if err != nil {
+		return deploymentstatus.Observed{State: deploymentstatus.Unknown}, 0
+	}
+	observed := deploymentstatus.Observed{State: "Present"}
+	switch item := value.(type) {
+	case *observer.ObservedInstance:
+		value := item.TypedSpec()
+		observed.Type, observed.Power = value.InstanceType, value.Power.String()
+		observed.Digest = hex.EncodeToString(value.Digest[:])
+	case *observer.ObservedVolume:
+		value := item.TypedSpec()
+		observed.Type, observed.Digest = value.ContentType, hex.EncodeToString(value.Digest[:])
+	default:
+		return deploymentstatus.Observed{State: deploymentstatus.Unknown}, 0
+	}
+	return observed, value.Metadata().Version().Value()
+}
+
+func (p *statusPublisher) health(ctx context.Context, active sourceSpec, id resource.ID, n node, live *api.Instance) deploymentstatus.Condition {
+	if n.instance == nil || n.instance.Spec.Health == nil || n.instance.Spec.Health.Mode != "TCP" {
+		return condition(deploymentstatus.NotApplicable, "no_application_probe")
+	}
+	if n.instance.Spec.PowerState == "Stopped" {
+		return condition(deploymentstatus.NotApplicable, "instance_intentionally_stopped")
+	}
+	item, err := p.runtime.st.Get(ctx, metadata(healthType, id))
+	if err != nil {
+		return condition(deploymentstatus.Unknown, "application_probe_missing")
+	}
+	current := item.(*healthResource).TypedSpec()
+	if current.Mode != "TCP" || current.Revision != active.Revision || current.ObservedAt.IsZero() ||
+		live == nil || current.ObservedAt.Before(live.LastUsedAt) || time.Since(current.ObservedAt) > 30*time.Second {
+		return condition(deploymentstatus.Unknown, "application_probe_stale")
+	}
+	switch current.Status {
+	case "Up":
+		return condition(deploymentstatus.Verified, "application_probe_passed")
+	case "Down":
+		return condition(deploymentstatus.Unhealthy, "application_probe_failed")
+	default:
+		return condition(deploymentstatus.Unknown, "application_probe_unavailable")
+	}
+}
+
+func (*statusPublisher) journalResource(item *deploymentstatus.Resource, entry journal.Entry, action actionStatus) {
+	if entry.Applied != nil {
+		item.Retained = entry.Applied.Retained
+		item.AppliedRevision = entry.Applied.Revision.Commit
+		item.LastAction = &deploymentstatus.Action{Name: "apply", Phase: "committed", Revision: entry.Applied.Revision.Commit}
+	}
+	if entry.Pending != nil {
+		op := ""
+		if entry.Pending.Operation != uuid.Nil {
+			op = entry.Pending.Operation.String()
+		}
+		item.LastAction = &deploymentstatus.Action{
+			Name: string(entry.Pending.Action), Phase: string(entry.Pending.Phase), Revision: entry.Pending.Revision.Commit,
+			Reason: action.Recovery.Reason, Operation: op,
+		}
+	}
+}
+
+func sanitizedDesired(n node) *deploymentstatus.Desired {
+	item := &deploymentstatus.Desired{}
+	for _, requirement := range n.requires {
+		item.Dependencies = append(item.Dependencies, requirement.Kind+"/"+requirement.Name)
+	}
+	slices.Sort(item.Dependencies)
+	if n.instance != nil {
+		s := n.instance.Spec
+		item.InstanceType, item.PowerState, item.RootLifecycle = string(s.Incus.Type), s.PowerState, s.RootLifecycle
+		item.UpdatePolicy, item.DeletionPolicy = s.UpdatePolicy, s.DeletionPolicy
+		item.RestartOnCrash, item.AllowRestart = s.RestartOnCrash, s.AllowRestart
+		if s.Incus.Architecture != nil {
+			item.Architecture = *s.Incus.Architecture
+		}
+		if s.Incus.Profiles != nil {
+			item.Profiles = slices.Clone(*s.Incus.Profiles)
+		}
+		if s.Health != nil {
+			item.HealthMode = s.Health.Mode
+		}
+		if s.Incus.Config != nil {
+			item.Config = make(map[string]string)
+			for _, name := range []string{"boot.autostart", "security.protection.delete", "security.secureboot"} {
+				if value := (*s.Incus.Config)[name]; value == "true" || value == "false" {
+					item.Config[name] = value
+				}
+			}
+		}
+	}
+	if n.volume != nil {
+		item.ContentType, item.DeletionPolicy = n.volume.Spec.Incus.ContentType, n.volume.Spec.DeletionPolicy
+	}
+	return item
+}
+
+func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.Instance, managementRole bool) deploymentstatus.Diff {
+	if live == nil {
+		return deploymentstatus.Diff{State: "Missing", Reason: "native_instance_missing"}
+	}
+	if managementRole {
+		if live.Config[incusapi.BootstrapOwnerKey] == p.binding.Controller.String() &&
+			live.Config[incusapi.BootstrapIdentityKey] == p.runtime.source.managementIdentity && live.StatusCode == api.Running {
+			return deploymentstatus.Diff{State: "InSync", Reason: "management_identity_matched"}
+		}
+		return deploymentstatus.Diff{State: "Drifted", Reason: "management_identity_mismatch"}
+	}
+	if !markerMatches(live.Config, entry) {
+		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}
+	}
+	target := p.readOnlyFileDevices(n)
+	desired := *target.instance
+	if n.bound {
+		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, len(n.binding.Spec.Files) > 0)
+		if err != nil {
+			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
+		}
+		desired = wrapped
+	}
+	planned, next, changed, err := ownership.PlanInstance(*live, desired.Spec.Incus, entry.Applied.OwnedFields)
+	if err != nil {
+		return managedDiffError(err)
+	}
+	var fields []string
+	if changed || !slices.Equal(next, entry.Applied.OwnedFields) {
+		fields = changedInstanceFields(*live, planned)
+		if len(fields) == 0 {
+			fields = append(fields, "ownership")
+		}
+	}
+	if power := n.instance.Spec.PowerState; power != "Unmanaged" && power != live.StatusCode.String() {
+		fields = append(fields, "power")
+	}
+	if len(fields) != 0 {
+		return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
+	}
+	return deploymentstatus.Diff{State: "InSync", Reason: "managed_fields_match"}
+}
+
+func (p *statusPublisher) volumeDiff(ctx context.Context, n node, entry journal.Entry, observed *deploymentstatus.Observed) deploymentstatus.Diff {
+	live, _, err := p.runtime.client.GetCustomVolume(ctx, n.key.Pool, n.key.Name)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return deploymentstatus.Diff{State: "Missing", Reason: "native_volume_missing"}
+	}
+	if err != nil || live == nil {
+		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_volume_unavailable"}
+	}
+	if observed.State == "Present" {
+		digest, err := observer.VolumeDigest(*live)
+		if err != nil || observed.Digest != hex.EncodeToString(digest[:]) {
+			*observed = deploymentstatus.Observed{State: "Stale"}
+		}
+	}
+	if !markerMatches(live.Config, entry) {
+		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}
+	}
+	planned, next, changed, err := ownership.PlanVolume(*live, n.volume.Spec.Incus, entry.Applied.OwnedFields)
+	if err != nil {
+		return managedDiffError(err)
+	}
+	var fields []string
+	if changed || !slices.Equal(next, entry.Applied.OwnedFields) {
+		if live.Description != planned.Description {
+			fields = append(fields, "description")
+		}
+		if !maps.Equal(live.Config, planned.Config) {
+			fields = append(fields, "config")
+		}
+		if len(fields) == 0 {
+			fields = append(fields, "ownership")
+		}
+		return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
+	}
+	return deploymentstatus.Diff{State: "InSync", Reason: "managed_fields_match"}
+}
+
+func markerMatches(config api.ConfigMap, entry journal.Entry) bool {
+	marker, err := journal.ReadMarker(config)
+	return err == nil && entry.Applied != nil && !entry.Applied.Retained && marker == entry.Applied.Marker
+}
+
+func managedDiffError(err error) deploymentstatus.Diff {
+	var conflict *ownership.ConflictError
+	switch {
+	case errors.As(err, &conflict):
+		return deploymentstatus.Diff{State: "Blocked", Reason: "unowned_field_conflict"}
+	case errors.Is(err, ownership.ErrImmutableChange):
+		return deploymentstatus.Diff{State: "Blocked", Reason: "lifecycle_change_required"}
+	default:
+		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "managed_fields_unverified"}
+	}
+}
+
+func changedInstanceFields(live api.Instance, planned api.InstancePut) []string {
+	var fields []string
+	if !maps.Equal(live.Config, planned.Config) {
+		fields = append(fields, "config")
+	}
+	if !maps.EqualFunc(live.Devices, planned.Devices, maps.Equal) {
+		fields = append(fields, "devices")
+	}
+	if !slices.Equal(live.Profiles, planned.Profiles) {
+		fields = append(fields, "profiles")
+	}
+	if live.Description != planned.Description {
+		fields = append(fields, "description")
+	}
+	return fields
+}

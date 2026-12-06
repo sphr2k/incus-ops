@@ -23,7 +23,7 @@ var (
 func fileDevices(devices map[string]map[string]string) map[string]map[string]string {
 	out := make(map[string]map[string]string)
 	for name, device := range devices {
-		if strings.HasPrefix(name, projectedFilePrefix) {
+		if strings.HasPrefix(name, projectedFilePrefix) || name == manifest.DeploymentStatusDevice {
 			out[name] = device
 		}
 	}

@@ -22,8 +22,10 @@ import (
 const healthType = "InstanceHealth.incus-ops.io"
 
 type healthSpec struct {
-	Mode   string
-	Status string
+	Mode       string
+	Status     string
+	Revision   journal.Revision
+	ObservedAt time.Time
 }
 
 type healthResource = typed.Resource[healthSpec, healthExtension]
@@ -93,14 +95,14 @@ func (h *healthController) sample(ctx context.Context, rt controller.Runtime) er
 	// deadlines and cannot exhaust the inventory deadline or delay this pass.
 	for id, n := range targets {
 		if n.instance.Spec.Health.Mode != "TCP" {
-			if err := publishHealth(ctx, rt, id, h.check(ctx, n, live)); err != nil {
+			if err := publishHealth(ctx, rt, id, h.checkRevision(ctx, active.Revision, n, live)); err != nil {
 				return err
 			}
 		}
 	}
 	for id, n := range targets {
 		if n.instance.Spec.Health.Mode == "TCP" {
-			if err := publishHealth(ctx, rt, id, h.check(ctx, n, live)); err != nil {
+			if err := publishHealth(ctx, rt, id, h.checkRevision(ctx, active.Revision, n, live)); err != nil {
 				return err
 			}
 		}
@@ -125,6 +127,12 @@ func publishHealth(ctx context.Context, rt controller.Runtime, id resource.ID, h
 		*value.(*healthResource).TypedSpec() = health
 		return nil
 	})
+}
+
+func (h *healthController) checkRevision(ctx context.Context, rev journal.Revision, n node, live map[string]api.Instance) healthSpec {
+	report := h.check(ctx, n, live)
+	report.Revision, report.ObservedAt = rev, time.Now().UTC()
+	return report
 }
 
 func (h *healthController) check(ctx context.Context, n node, live map[string]api.Instance) healthSpec {

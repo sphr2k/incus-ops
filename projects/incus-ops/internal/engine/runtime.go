@@ -2,9 +2,7 @@ package engine
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"path/filepath"
@@ -20,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
@@ -66,6 +65,7 @@ type Runtime struct {
 	broker  *brokercontrol.Client
 	launch  *reconcile.LaunchVolumes
 	metrics *telemetry.Reconcile
+	status  *statusPublisher
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
@@ -97,18 +97,14 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 }
 
 func journalBinding(cfg Config) (journal.Binding, error) {
-	block, _ := pem.Decode([]byte(cfg.Incus.ServerCertPEM))
-	if block == nil {
-		return journal.Binding{}, errors.New("invalid Incus server pin")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	server, err := incusapi.ServerIdentity(cfg.Incus.ServerCertPEM)
 	if err != nil {
-		return journal.Binding{}, errors.New("invalid Incus server pin")
+		return journal.Binding{}, err
 	}
 	source := strings.Join([]string{cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Incus.Project}, "\x00")
 	return journal.Binding{
 		Controller: cfg.ControllerID,
-		Server:     uuid.NewSHA1(uuid.NameSpaceOID, cert.RawSubjectPublicKeyInfo),
+		Server:     server,
 		Source:     uuid.NewSHA1(uuid.NameSpaceURL, []byte(source)),
 	}, nil
 }
@@ -220,6 +216,10 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 	}
+	if s.upgrade != nil && cfg.Apply {
+		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
+		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
+	}
 	return r.engine.RegisterQController(q)
 }
 
@@ -284,6 +284,17 @@ func (r *Runtime) ServeIncusMetrics(ctx context.Context, log io.Writer) func() {
 func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if r.status != nil {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			r.status.run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-finished
+		}()
+	}
 	if r.metrics != nil {
 		sampled := make(chan struct{})
 		go func() {
@@ -370,6 +381,9 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason})
 	case *healthResource:
 		current := value.TypedSpec()
+		if old, ok := event.Old.(*healthResource); ok && old.TypedSpec().Mode == current.Mode && old.TypedSpec().Status == current.Status {
+			return nil
+		}
 		return encoder.Encode(struct {
 			Kind   string
 			ID     string
@@ -399,6 +413,9 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 		}{"coverage", *value.TypedSpec()})
 	case *dnsResource:
 		status := value.TypedSpec()
+		if old, ok := event.Old.(*dnsResource); ok && old.TypedSpec().Revision == status.Revision && old.TypedSpec().Reason == status.Reason {
+			return nil
+		}
 		return encoder.Encode(struct {
 			Kind     string
 			Provider string
