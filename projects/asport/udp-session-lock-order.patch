@@ -1,0 +1,30 @@
+--- a/asport-server/src/connection/udp_sessions.rs
++++ b/asport-server/src/connection/udp_sessions.rs
+@@ -33,6 +33,7 @@
+     local_addr: SocketAddr,
+     max_pkt_size: usize,
+     buffer_pool: BufferPool,
++    // Acquire the address map before the activity map when both are needed.
+     assoc_id_addr_map: Arc<Mutex<bimap::BiMap<u16, SocketAddr>>>,
+     // Track last activity time for each association ID
+     session_last_activity: Arc<Mutex<HashMap<u16, Instant>>>,
+@@ -245,12 +246,16 @@
+     }
+
+     pub fn validate(&self, assoc_id: u16, socket_addr: SocketAddr) -> bool {
+-        let mut activity_lock = self.0.session_last_activity.lock();
+-        let is_valid = matches!(self.0.assoc_id_addr_map.lock().get_by_left(&assoc_id), Some(addr) if *addr == socket_addr);
++        let addr_map_lock = self.0.assoc_id_addr_map.lock();
++        let is_valid =
++            matches!(addr_map_lock.get_by_left(&assoc_id), Some(addr) if *addr == socket_addr);
+
+         if is_valid {
+             // Update activity time on validation
+-            activity_lock.insert(assoc_id, Instant::now());
++            self.0
++                .session_last_activity
++                .lock()
++                .insert(assoc_id, Instant::now());
+         }
+
+         is_valid
