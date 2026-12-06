@@ -1,0 +1,368 @@
+diff --git a/config.go b/config.go
+index 9bf53ff..1d4ae1d 100644
+--- a/config.go
++++ b/config.go
+@@ -6,0 +7 @@ import (
++	"fmt"
+@@ -43,0 +45,6 @@ type UDPProxyTunnelConfig struct {
++type UDPServerTunnelConfig struct {
++	ListenPort        int
++	Target            string
++	InactivityTimeout int
++}
++
+@@ -583 +590,27 @@ func parseUDPProxyTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
+-	inactivityTimeout := 0
++	config.InactivityTimeout, err = parseUDPInactivityTimeout(section, 0)
++	if err != nil {
++		return nil, err
++	}
++	return config, nil
++}
++
++func parseUDPServerTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
++	port, err := parsePort(section, "ListenPort")
++	if err != nil {
++		return nil, err
++	}
++	target, err := parseString(section, "Target")
++	if err != nil {
++		return nil, err
++	}
++	if _, _, err := net.SplitHostPort(target); err != nil {
++		return nil, fmt.Errorf("invalid UDPServerTunnel Target: %w", err)
++	}
++	timeout, err := parseUDPInactivityTimeout(section, 300)
++	if err != nil {
++		return nil, err
++	}
++	return &UDPServerTunnelConfig{ListenPort: port, Target: target, InactivityTimeout: timeout}, nil
++}
++
++func parseUDPInactivityTimeout(section *ini.Section, defaultTimeout int) (int, error) {
+@@ -587 +620 @@ func parseUDPProxyTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
+-			return nil, err
++			return 0, err
+@@ -590 +623 @@ func parseUDPProxyTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
+-			return nil, errors.New("InactivityTimeout should not be negative")
++			return 0, errors.New("InactivityTimeout should not be negative")
+@@ -592 +625 @@ func parseUDPProxyTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
+-		inactivityTimeout = timeoutVal
++		return timeoutVal, nil
+@@ -594,3 +627 @@ func parseUDPProxyTunnelConfig(section *ini.Section) (RoutineSpawner, error) {
+-	config.InactivityTimeout = inactivityTimeout
+-
+-	return config, nil
++	return defaultTimeout, nil
+@@ -709,0 +741,4 @@ func ParseConfig(path string) (*Configuration, error) {
++	err = parseRoutinesConfig(&routinesSpawners, cfg, "UDPServerTunnel", parseUDPServerTunnelConfig)
++	if err != nil {
++		return nil, err
++	}
+diff --git a/udp_proxy.go b/udp_proxy.go
+index 5cb3ae7..7316f60 100644
+--- a/udp_proxy.go
++++ b/udp_proxy.go
+@@ -3,0 +4 @@ import (
++	"errors"
+@@ -11,2 +12 @@ import (
+-// udpSession represents a UDP forwarding session, keyed by the local source address.
+-// remoteConn is the UDP connection to the remote endpoint (on the WireGuard side).
++// udpSession tracks the connection to the target for one source address.
+@@ -56 +56,23 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-	inactivityDur := time.Duration(conf.InactivityTimeout) * time.Second
++	go forwardUDP("UDPProxyTunnel", listener, conf.InactivityTimeout, func() (net.Conn, error) {
++		return vt.Tnet.Dial("udp", conf.Target)
++	})
++}
++
++// SpawnRoutine listens inside the WireGuard network and forwards UDP to a local service.
++func (conf *UDPServerTunnelConfig) SpawnRoutine(vt *VirtualTun) {
++	target, err := net.ResolveUDPAddr("udp", conf.Target)
++	if err != nil {
++		log.Fatalf("UDPServerTunnel: could not resolve target %s: %v", conf.Target, err)
++	}
++	listener, err := vt.Tnet.ListenUDP(&net.UDPAddr{Port: conf.ListenPort})
++	if err != nil {
++		log.Fatalf("UDPServerTunnel: could not listen on port %d: %v", conf.ListenPort, err)
++	}
++	log.Printf("UDPServerTunnel listening on WireGuard port %d, forwarding to %s", conf.ListenPort, target)
++	go forwardUDP("UDPServerTunnel", listener, conf.InactivityTimeout, func() (net.Conn, error) {
++		return net.DialUDP("udp", nil, target)
++	})
++}
++
++func forwardUDP(name string, listener net.PacketConn, timeoutSeconds int, dial func() (net.Conn, error)) {
++	inactivityDur := time.Duration(timeoutSeconds) * time.Second
+@@ -58,0 +81,9 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
++	done := make(chan struct{})
++	defer func() {
++		close(done)
++		sessionMu.Lock()
++		defer sessionMu.Unlock()
++		for _, session := range sessions {
++			session.close()
++		}
++	}()
+@@ -62,2 +93,3 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-		if current, ok := sessions[src]; ok && current == sess {
+-			current.close()
++		defer sessionMu.Unlock()
++		if sessions[src] == sess {
++			sess.close()
+@@ -66 +97,0 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-		sessionMu.Unlock()
+@@ -69,2 +100 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-	// Periodically clean up expired sessions if inactivity timeout is enabled
+-	if conf.InactivityTimeout > 0 {
++	if inactivityDur > 0 {
+@@ -72 +102 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-			ticker := time.NewTicker(10 * time.Second)
++			ticker := time.NewTicker(min(10*time.Second, inactivityDur))
+@@ -74,8 +104,11 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-			for range ticker.C {
+-				now := time.Now()
+-				sessionMu.Lock()
+-				for key, sess := range sessions {
+-					if sess.inactive(now) {
+-						log.Printf("UDPProxyTunnel: closing inactive session for %s", key)
+-						sess.close()
+-						delete(sessions, key)
++			for {
++				select {
++				case <-done:
++					return
++				case now := <-ticker.C:
++					sessionMu.Lock()
++					for key, sess := range sessions {
++						if sess.inactive(now) {
++							sess.close()
++							delete(sessions, key)
++						}
+@@ -82,0 +116 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
++					sessionMu.Unlock()
+@@ -84 +117,0 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-				sessionMu.Unlock()
+@@ -89,2 +122,2 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-	// Create or get a UDP session based on the local source address
+-	getOrCreateSession := func(srcAddr string) (*udpSession, error) {
++	getOrCreateSession := func(src net.Addr) (*udpSession, error) {
++		key := src.String()
+@@ -93,5 +126,3 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-
+-		// return if session already exists
+-		if s, ok := sessions[srcAddr]; ok {
+-			s.touch()
+-			return s, nil
++		if session, ok := sessions[key]; ok {
++			session.touch()
++			return session, nil
+@@ -100,2 +131 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-		// Create a new session
+-		remoteConn, err := vt.Tnet.Dial("udp", conf.Target)
++		remoteConn, err := dial()
+@@ -103 +133 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-			return nil, fmt.Errorf("UDPProxyTunnel: could not Dial(%s): %w", conf.Target, err)
++			return nil, fmt.Errorf("dial target: %w", err)
+@@ -105,2 +135 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-
+-		s := &udpSession{
++		session := &udpSession{
+@@ -112,5 +141,3 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-		sessions[srcAddr] = s
+-
+-		// Spin up a goroutine to handle traffic from remote -> local
+-		go conf.handleRemoteToLocal(listener, srcAddr, s, removeSession)
+-		return s, nil
++		sessions[key] = session
++		go forwardUDPReplies(name, listener, src, session, removeSession)
++		return session, nil
+@@ -119,22 +146,5 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-	// Main loop to read from local client and forward to remote
+-	go func() {
+-		buf := make([]byte, 64*1024) // typical max UDP size
+-		for {
+-			n, src, err := listener.ReadFromUDP(buf)
+-			if err != nil {
+-				log.Printf("UDPProxyTunnel: error reading from UDP: %v", err)
+-				continue
+-			}
+-
+-			srcKey := src.String() // identify session by the local client's IP:port
+-			s, err := getOrCreateSession(srcKey)
+-			if err != nil {
+-				errorLogger.Printf("UDPProxyTunnel: getOrCreateSession failed for %s: %v", srcKey, err)
+-				continue
+-			}
+-
+-			_, err = s.remoteConn.Write(buf[:n])
+-			if err != nil {
+-				errorLogger.Printf("UDPProxyTunnel: could not write to remote (%s): %v", conf.Target, err)
+-				removeSession(srcKey, s)
+-			}
++	buf := make([]byte, 64*1024)
++	for {
++		n, src, err := listener.ReadFrom(buf)
++		if errors.Is(err, net.ErrClosed) {
++			return
+@@ -142 +152,14 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-	}()
++		if err != nil {
++			errorLogger.Printf("%s: read from listener: %v", name, err)
++			return
++		}
++		session, err := getOrCreateSession(src)
++		if err != nil {
++			errorLogger.Printf("%s: get session for %s: %v", name, src, err)
++			continue
++		}
++		if _, err := session.remoteConn.Write(buf[:n]); err != nil {
++			errorLogger.Printf("%s: write to target: %v", name, err)
++			removeSession(src.String(), session)
++		}
++	}
+@@ -145,3 +168,2 @@ func (conf *UDPProxyTunnelConfig) SpawnRoutine(vt *VirtualTun) {
+-// handles data from the remote WireGuard side back to the local client
+-// this function blocks until the session is closed
+-func (conf *UDPProxyTunnelConfig) handleRemoteToLocal(listener *net.UDPConn, srcAddr string, s *udpSession, removeSession func(string, *udpSession)) {
++// forwardUDPReplies relays target responses to the original source.
++func forwardUDPReplies(name string, listener net.PacketConn, srcAddr net.Addr, s *udpSession, removeSession func(string, *udpSession)) {
+@@ -149 +171 @@ func (conf *UDPProxyTunnelConfig) handleRemoteToLocal(listener *net.UDPConn, src
+-		removeSession(srcAddr, s)
++		removeSession(srcAddr.String(), s)
+@@ -161 +183 @@ func (conf *UDPProxyTunnelConfig) handleRemoteToLocal(listener *net.UDPConn, src
+-			errorLogger.Printf("UDPProxyTunnel: could not set remote read deadline: %v", err)
++			errorLogger.Printf("%s: set target read deadline: %v", name, err)
+@@ -175 +197,3 @@ func (conf *UDPProxyTunnelConfig) handleRemoteToLocal(listener *net.UDPConn, src
+-			errorLogger.Printf("UDPProxyTunnel: read error from remote: %v", err)
++			if !errors.Is(err, net.ErrClosed) {
++				errorLogger.Printf("%s: read from target: %v", name, err)
++			}
+@@ -181,9 +205,4 @@ func (conf *UDPProxyTunnelConfig) handleRemoteToLocal(listener *net.UDPConn, src
+-		dstUDPAddr, err := net.ResolveUDPAddr("udp", srcAddr)
+-		if err != nil {
+-			errorLogger.Printf("UDPProxyTunnel: cannot resolve local address %s: %v", srcAddr, err)
+-			return
+-		}
+-
+-		_, err = listener.WriteToUDP(buf[:n], dstUDPAddr)
+-		if err != nil {
+-			errorLogger.Printf("UDPProxyTunnel: cannot write to local %s: %v", srcAddr, err)
++		if _, err := listener.WriteTo(buf[:n], srcAddr); err != nil {
++			if !errors.Is(err, net.ErrClosed) {
++				errorLogger.Printf("%s: write to %s: %v", name, srcAddr, err)
++			}
+diff --git a/udp_server_test.go b/udp_server_test.go
+new file mode 100644
+index 0000000..7ea845e
+--- /dev/null
++++ b/udp_server_test.go
+@@ -0,0 +1,108 @@
++package wireproxy
++
++import (
++	"bytes"
++	"crypto/ecdh"
++	"crypto/rand"
++	"encoding/hex"
++	"net"
++	"net/netip"
++	"regexp"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestUDPServerTunnelOverWireGuard(t *testing.T) {
++	key := func() (private, public string) {
++		t.Helper()
++		k, err := ecdh.X25519().GenerateKey(rand.Reader)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return hex.EncodeToString(k.Bytes()), hex.EncodeToString(k.PublicKey().Bytes())
++	}
++	startPeer := func(private, peerKey, address, peerAddress string, endpoint *string) *VirtualTun {
++		t.Helper()
++		peer, err := StartWireguard(&Configuration{
++			Device: &DeviceConfig{SecretKey: private, Endpoint: []netip.Addr{netip.MustParseAddr(address)}, MTU: 1400,
++				Peers: []PeerConfig{{PublicKey: peerKey, PreSharedKey: strings.Repeat("0", 64),
++					AllowedIPs: []netip.Prefix{netip.MustParsePrefix(peerAddress + "/32")}, Endpoint: endpoint}}},
++			Resolve: &ResolveConfig{},
++		}, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(peer.Dev.Close)
++		return peer
++	}
++	target, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = target.Close() })
++	go func() {
++		buf := make([]byte, 65536)
++		for {
++			n, src, err := target.ReadFromUDP(buf)
++			if err != nil {
++				return
++			}
++			_, _ = target.WriteToUDP(buf[:n], src)
++		}
++	}()
++
++	edgePrivate, edgePublic := key()
++	serverPrivate, serverPublic := key()
++	edge := startPeer(edgePrivate, serverPublic, "192.0.2.1", "192.0.2.2", nil)
++	ipc, err := edge.Dev.IpcGet()
++	if err != nil {
++		t.Fatal(err)
++	}
++	port := regexp.MustCompile(`(?m)^listen_port=([0-9]+)$`).FindStringSubmatch(ipc)
++	if len(port) != 2 || port[1] == "0" {
++		t.Fatal("WireGuard peer has no listening port")
++	}
++	endpoint := net.JoinHostPort("127.0.0.1", port[1])
++	server := startPeer(serverPrivate, edgePublic, "192.0.2.2", "192.0.2.1", &endpoint)
++	(&UDPServerTunnelConfig{ListenPort: 443, Target: target.LocalAddr().String(), InactivityTimeout: 1}).SpawnRoutine(server)
++
++	// An outbound packet learns the server endpoint. Subsequent requests go from edge to server.
++	warmup, err := server.Tnet.DialUDP(nil, &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 9})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer warmup.Close()
++	if _, err := warmup.Write([]byte("handshake")); err != nil {
++		t.Fatal(err)
++	}
++	for i, size := range []int{1200, 1252, 1350, 1372} {
++		flow, err := edge.Tnet.DialUDP(nil, &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 443})
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() { _ = flow.Close() })
++		payload := bytes.Repeat([]byte{byte(i + 1)}, size)
++		buf := make([]byte, 1600)
++		var received bool
++		for attempt := 0; attempt < 8; attempt++ {
++			if err := flow.SetDeadline(time.Now().Add(time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			if _, err := flow.Write(payload); err != nil {
++				continue
++			}
++			n, err := flow.Read(buf)
++			if err == nil {
++				if !bytes.Equal(buf[:n], payload) {
++					t.Fatalf("wrong reply on flow %d: got %d bytes, want %d", i, n, size)
++				}
++				received = true
++				break
++			}
++		}
++		if !received {
++			t.Fatalf("no reverse UDP reply for %d bytes", size)
++		}
++	}
++}

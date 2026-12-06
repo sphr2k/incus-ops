@@ -27,3 +27,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-023 — agent-autopilot](023-agent-autopilot.md)
 - [ADR-024 — Kairos-Host-Updates](024-kairos-host-updates.md)
 - [ADR-026 — CI ownership](026-ci-ownership.md)
+- [ADR-027 — WireGuard ingress](027-wireguard-ingress.md)

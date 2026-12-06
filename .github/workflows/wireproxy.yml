@@ -1,0 +1,33 @@
+name: Wireproxy ingress images
+on:
+  pull_request:
+    paths:
+      - 'projects/wireproxy/**'
+      - '.github/workflows/wireproxy.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'projects/wireproxy/**'
+      - '.github/workflows/wireproxy.yml'
+concurrency:
+  group: wireproxy-caller-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  connector:
+    uses: sphr2k/ci/.github/workflows/docker-oci.yml@c531851d20c27f42f00bb40ccef1d6e45f9e3f05
+    permissions:
+      contents: read
+      packages: write
+    with:
+      bake-file: projects/wireproxy/docker-bake.hcl
+      image-name: wireproxy
+  edge:
+    uses: sphr2k/ci/.github/workflows/docker-oci.yml@c531851d20c27f42f00bb40ccef1d6e45f9e3f05
+    permissions:
+      contents: read
+      packages: write
+    with:
+      bake-file: projects/wireproxy/docker-bake.hcl
+      target: edge
+      image-name: wireproxy-edge
