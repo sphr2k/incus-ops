@@ -23,7 +23,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    uses: sphr2k/ci/.github/workflows/go-oci.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
     with:
       directory: projects/incus-ops
       dockerfile: Dockerfile.management
@@ -40,7 +40,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-cli.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    uses: sphr2k/ci/.github/workflows/go-cli.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
     with:
       binary: incus-ops
       directory: projects/incus-ops
