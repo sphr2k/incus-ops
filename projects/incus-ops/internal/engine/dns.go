@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -46,7 +47,7 @@ type dnsProviderClient interface {
 type dnsController struct {
 	store       *journal.Journal
 	st          state.State
-	volumes     *policyVolumes
+	rpc         *brokercontrol.Client
 	epoch       uuid.UUID
 	controlDir  string
 	newProvider func(string, string, string) dnsProviderClient
@@ -107,7 +108,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 		return statuses
 	}
 	prepared, policyErr := c.store.PreparedPolicy(ctx, c.epoch)
-	ack, ackErr := readBrokerAck(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision)
+	ack, ackErr := readBrokerAck(ctx, c.rpc, prepared.Revision)
 	for _, provider := range slices.Sorted(maps.Keys(active.graph.dnsPlans)) {
 		plan := active.graph.dnsPlans[provider]
 		reason := "dns_waiting_for_source"
@@ -129,11 +130,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cfg := plan.config.Cloudflare
-	credentialDir := c.controlDir
-	if c.volumes.rpc == nil {
-		credentialDir = c.volumes.incoming.Name()
-	}
-	token, err := instancedns.BrokerToken(ctx, credentialDir, policy.DNSCredentialRequest{
+	token, err := instancedns.BrokerToken(ctx, c.controlDir, policy.DNSCredentialRequest{
 		Revision: prepared.Revision, Provider: name, ZoneID: cfg.ZoneID,
 	})
 	if err != nil {
@@ -145,7 +142,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan
 	}
 	guarded := dnsWriter{Records: api, submit: func(write func() error) error {
 		return c.store.SubmitDNSPolicy(ctx, prepared, func() error {
-			ack, err := readBrokerAck(ctx, c.volumes.rpc, c.volumes.incoming, prepared.Revision)
+			ack, err := readBrokerAck(ctx, c.rpc, prepared.Revision)
 			if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 				return instancedns.ErrCredentialUnavailable
 			}

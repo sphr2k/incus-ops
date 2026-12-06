@@ -27,12 +27,8 @@ type registryRule struct {
 }
 
 func (s *service) authorizeRegistry(request policy.RegistryRequest, rules []registryRule) (policy.RegistryGrant, bool) {
-	snapshot, err := policy.ReadBundle(s.policyDir)
-	if err != nil || snapshot.Revision != request.Revision {
-		return policy.RegistryGrant{}, false
-	}
-	ack, err := policy.ReadAck(s.ackDir)
-	if err != nil || !ack.Current(request.Revision, time.Now(), 2*ackHeartbeat) {
+	snapshot, ok := s.activePolicy(request.Revision)
+	if !ok {
 		return policy.RegistryGrant{}, false
 	}
 	for _, grant := range snapshot.Bundle.Registries {
@@ -63,7 +59,7 @@ func (s *service) startRegistryListener(cfg ServiceConfig) (func(), error) {
 	if err != nil || !ownedDirectory(info, 0o077) {
 		return nil, errVolumes
 	}
-	for _, other := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir} {
+	for _, other := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
 		dir, err := filepath.EvalSymlinks(other.Name())
 		otherInfo, statErr := other.Stat(".")
 		if err != nil || statErr != nil || pathsOverlap(dir, path) || os.SameFile(info, otherInfo) {

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
@@ -12,9 +11,9 @@ import (
 
 // Once RPC observation is configured, a disconnect never falls back to a
 // previously written ACK. Power guards query the live broker independently.
-func readBrokerAck(ctx context.Context, rpc *brokercontrol.Client, legacy *os.Root, expected policy.Revision) (policy.Ack, error) {
+func readBrokerAck(ctx context.Context, rpc *brokercontrol.Client, expected policy.Revision) (policy.Ack, error) {
 	if rpc == nil {
-		return policy.ReadAck(legacy)
+		return policy.Ack{}, brokercontrol.ErrInvalidStatus
 	}
 	status, err := rpc.GetStatus(ctx)
 	if err != nil {
@@ -48,10 +47,7 @@ func watchBroker(ctx context.Context, rpc *brokercontrol.Client, updates chan<- 
 	}
 }
 
-func readBrokerRefresh(ctx context.Context, rpc *brokercontrol.Client, legacy *os.Root, expected policy.Revision) (policy.RefreshReport, error) {
-	if legacy != nil {
-		return policy.ReadRefreshReport(legacy)
-	}
+func readBrokerRefresh(ctx context.Context, rpc *brokercontrol.Client, expected policy.Revision) (policy.RefreshReport, error) {
 	if rpc == nil {
 		return policy.RefreshReport{}, brokercontrol.ErrInvalidStatus
 	}

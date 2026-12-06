@@ -5,6 +5,7 @@ package broker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -24,12 +25,7 @@ import (
 )
 
 func TestControlStatusWatchAndRevocation(t *testing.T) {
-	cfg, _ := brokerFixture(t)
-	cfg.ControlDir = filepath.Join(filepath.Dir(cfg.SocketDir), "c")
-	if err := os.Mkdir(cfg.ControlDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	cfg.PolicyDir, cfg.AckDir = "", ""
+	cfg := rpcControlFixture(t)
 	record := testRecord(bindingA, "alpha")
 	firstData, first := rpcBundle(t, cfg, 1, record)
 	provider := providerFunc(func(context.Context, []string) (map[string]string, error) {
@@ -44,7 +40,7 @@ func TestControlStatusWatchAndRevocation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	hub := brokercontrol.NewStatusHub(s.session)
-	closeControl, err := s.startControl(ctx, cfg, hub)
+	closeControl, err := s.startControl(ctx, hub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,24 +154,22 @@ func TestControlStatusWatchAndRevocation(t *testing.T) {
 }
 
 func TestControlRejectsOverlappingDirectoryAndUnexpectedFile(t *testing.T) {
-	cfg, _ := brokerFixture(t)
-	s := openBroker(t, cfg, providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil }))
-	defer s.close()
-	hub := brokercontrol.NewStatusHub(s.session)
-	cfg.ControlDir = cfg.SocketDir
-	if closeControl, err := s.startControl(t.Context(), cfg, hub); err == nil {
-		closeControl()
+	cfg := rpcControlFixture(t)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	overlap := cfg
+	overlap.ControlDir = cfg.SocketDir
+	if s, err := openService(overlap, provider); err == nil {
+		s.close()
 		t.Fatal("workload socket volume accepted")
 	}
-	cfg.ControlDir = filepath.Join(filepath.Dir(cfg.SocketDir), "c")
-	if err := os.Mkdir(cfg.ControlDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	s := openBroker(t, cfg, provider)
+	defer s.close()
+	hub := brokercontrol.NewStatusHub(s.session)
 	file := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
 	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if closeControl, err := s.startControl(t.Context(), cfg, hub); err == nil {
+	if closeControl, err := s.startControl(t.Context(), hub); err == nil {
 		closeControl()
 		t.Fatal("unexpected file accepted")
 	}
@@ -194,34 +188,39 @@ func rpcBundle(t *testing.T, cfg ServiceConfig, generation uint64, records ...po
 }
 
 func TestRPCImportPreservesHighWater(t *testing.T) {
-	cfg, publisher := brokerFixture(t)
+	cfg := rpcControlFixture(t)
 	record := testRecord(bindingA, "alpha")
 	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
-	publish(t, publisher, cfg, 1, record)
-	old := openBroker(t, cfg, provider)
-	checkReload(t, old)
-	expected := publish(t, publisher, cfg, 2)
-	checkReload(t, old)
-	old.close()
-	cfg.InitializeState = false
-	rpc := cfg
-	rpc.ControlDir = filepath.Join(filepath.Dir(cfg.SocketDir), "c")
-	if err := os.Mkdir(rpc.ControlDir, 0700); err != nil {
+	stale, _ := rpcBundle(t, cfg, 1, record)
+	exact, expected := rpcBundle(t, cfg, 2)
+	// This fixture represents the persisted state of the historical file broker.
+	// Incus CI also exercises the transition from the actual pinned legacy binary.
+	legacy := highWater{Version: policy.Version, Revision: expected, Bindings: map[string]string{}, Retired: map[string]bool{record.ID: true}}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
 		t.Fatal(err)
 	}
-	rpc.PolicyDir, rpc.AckDir = "", ""
-	if s, err := openService(rpc, provider); err == nil {
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, stateFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.InitializeState = false
+	if s, err := openService(cfg, provider); err == nil {
 		s.close()
 		t.Fatal("implicit import accepted")
 	}
-	rpc.ImportPolicyDir = cfg.PolicyDir
-	publish(t, publisher, cfg, 1, record)
-	if s, err := openService(rpc, provider); err == nil {
+	cfg.ImportPolicyDir = t.TempDir()
+	path := filepath.Join(cfg.ImportPolicyDir, policy.BundleFile)
+	if err := os.WriteFile(path, stale, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := openService(cfg, provider); err == nil {
 		s.close()
 		t.Fatal("stale import accepted")
 	}
-	publish(t, publisher, cfg, 2)
-	converted := openBroker(t, rpc, provider)
+	if err := os.WriteFile(path, exact, 0600); err != nil {
+		t.Fatal(err)
+	}
+	converted := openBroker(t, cfg, provider)
 	if converted.current.Revision != expected || !converted.current.Retired[record.ID] {
 		t.Fatal("import lost high water")
 	}
@@ -229,27 +228,12 @@ func TestRPCImportPreservesHighWater(t *testing.T) {
 		t.Fatal(err)
 	}
 	converted.close()
-	if s, err := openService(cfg, provider); err == nil {
-		s.close()
-		t.Fatal("downgrade accepted")
-	}
-	rpc.ImportPolicyDir = ""
-	restarted := openBroker(t, rpc, provider)
+	cfg.ImportPolicyDir = ""
+	restarted := openBroker(t, cfg, provider)
 	defer restarted.close()
 	if err := restarted.reloadRPC(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func rpcControlFixture(t *testing.T) ServiceConfig {
-	t.Helper()
-	cfg, _ := brokerFixture(t)
-	cfg.ControlDir = filepath.Join(filepath.Dir(cfg.SocketDir), "c")
-	if err := os.Mkdir(cfg.ControlDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	cfg.PolicyDir, cfg.AckDir = "", ""
-	return cfg
 }
 
 func TestControlRetryAfterPartialListenerFailure(t *testing.T) {
@@ -260,7 +244,7 @@ func TestControlRetryAfterPartialListenerFailure(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, cfg, brokercontrol.NewStatusHub(s.session))
+	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +430,7 @@ func TestControlFencesConflictingPolicyAndKeepsHighWater(t *testing.T) {
 	defer s.close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, cfg, brokercontrol.NewStatusHub(s.session))
+	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session))
 	if err != nil {
 		t.Fatal(err)
 	}

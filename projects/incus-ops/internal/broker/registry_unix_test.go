@@ -21,7 +21,7 @@ import (
 )
 
 func TestRegistrySocketScopeAndOnlineRotation(t *testing.T) {
-	cfg, publisher := brokerFixture(t)
+	cfg := rpcControlFixture(t)
 	cfg.RegistrySocketDir = filepath.Join(filepath.Dir(cfg.SocketDir), "r")
 	if err := os.Mkdir(cfg.RegistrySocketDir, 0700); err != nil {
 		t.Fatal(err)
@@ -58,12 +58,14 @@ func TestRegistrySocketScopeAndOnlineRotation(t *testing.T) {
 	unapproved := grant
 	unapproved.Target.Image = "unapproved"
 	unapproved.Target.Repository = "team/unapproved"
-	revision, err := policy.Publish(publisher, policy.Bundle{Version: policy.Version, Epoch: cfg.Epoch, Generation: 1,
-		Bindings: []policy.Binding{}, Registries: []policy.RegistryGrant{grant, unapproved}})
+	data, revision, err := (policy.Bundle{Version: policy.Version, Epoch: cfg.Epoch, Generation: 1,
+		Bindings: []policy.Binding{}, Registries: []policy.RegistryGrant{grant, unapproved}}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkReload(t, s)
+	if err := applyTestSnapshot(t.Context(), s, data, revision); err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		n := calls.Add(1)
@@ -133,10 +135,7 @@ func TestRegistrySocketScopeAndOnlineRotation(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatal("required pulls reused a cached credential")
 	}
-	if _, err := policy.Publish(publisher, policy.Bundle{Version: policy.Version, Epoch: cfg.Epoch, Generation: 2,
-		Bindings: []policy.Binding{}}); err != nil {
-		t.Fatal(err)
-	}
+	applyTestPolicy(t, s, cfg, 2)
 	request(grant.Target, http.StatusForbidden, "")
 	if calls.Load() != 2 {
 		t.Fatal("revoked grant reached Doppler")

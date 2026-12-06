@@ -1,12 +1,12 @@
 # ADR-020 — Typisierte Broker-Control-Plane über Unix Domain Sockets
 
-**Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Neue Releases verwenden RPC für Bootstrap und Betrieb. Der explizite einmalige Import aus dem Dateimodus bleibt für bestehende Installationen verfügbar.
+**Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Bootstrap, Betrieb und Management-Upgrades verwenden ausschließlich RPC. Der Dateitransport wurde aus der Laufzeit entfernt. Der explizite einmalige Import aus dem Dateimodus bleibt für bestehende Installationen verfügbar.
 
 **Bezug:** [Issue #97](https://github.com/sphr2k/incus-ops/issues/97); ersetzt den dateibasierten IPC-Transport aus ADR-010. Die Sicherheits- und Recovery-Invarianten aus ADR-010 und die Entscheidungen ADR-004, ADR-008, ADR-009 und ADR-011 gelten weiter.
 
 ## Kontext
 
-Reconciler und Broker sind getrennte, vertrauenswürdige OCI-Management-Rollen auf demselben Incus-Host. Heute transportieren zwei Shared Volumes vollständige Policy-Bundles, ACK/Heartbeat, Refresh-Reports und Startup-Intents über atomar geschriebene JSON-Dateien. Das erzwingt ein eigenes dateibasiertes Protokoll mit Polling, Dateisperren, Freshness-Prüfung und Fehler-/Recovery-Semantik. COSI und bbolt existieren bereits im Projekt. Die Transportmechanik soll nicht neben dem Controller-Modell zu einem weiteren Framework wachsen.
+Reconciler und Broker sind getrennte, vertrauenswürdige OCI-Management-Rollen auf demselben Incus-Host. Vor der Umstellung transportierten zwei Shared Volumes vollständige Policy-Bundles, ACK/Heartbeat, Refresh-Reports und Startup-Intents über atomar geschriebene JSON-Dateien. Das erforderte ein eigenes dateibasiertes Protokoll mit Polling, Dateisperren, Freshness-Prüfung und Fehler-/Recovery-Semantik. COSI und bbolt existieren bereits im Projekt. Die Transportmechanik soll nicht neben dem Controller-Modell zu einem weiteren Framework wachsen.
 
 Fabrik in homelab-platform-components dient als architektonisches Vorbild: fachlich begrenztes RPC über einen lokalen Socket statt einer generischen Remote-State-API. Die konkrete Fabrik-Implementierung und ihre anwendbaren Bibliotheken/Tests sind vor Übernahme anhand der Quelle zu prüfen.
 
@@ -55,4 +55,4 @@ Migration übernimmt die vorhandene Epoch, Generation, Hash, aktive und widerruf
 
 ## Folgen
 
-Ein enger, typisierter Management-Vertrag ersetzt den Dateiaustausch und lässt sich unabhängig von internen COSI-Ressourcen testen und evolvieren. Persistenz und Sicherheitssemantik verschwinden nicht; sie werden von Transport und Live-Readiness getrennt. Zusätzliche RPC-/Codegen-Abhängigkeiten müssen gegen den tatsächlichen Fabrik-Code und vorhandenes Tooling geprüft werden. Keine pauschale Übernahme von Fabrik-Komplexität. Die konkrete Umsetzung, Kompatibilitätsnachweise, Migration und Acceptance werden ausschließlich in Issue #97 verfolgt. Die Nachweise für Disposable-Incus, den Migrationspfad und die verbleibende Freigabe zur Entfernung des Alttransports stehen in den verlinkten PRs und im Issue.
+Ein enger, typisierter Management-Vertrag ersetzt den Dateiaustausch und lässt sich unabhängig von internen COSI-Ressourcen testen und evolvieren. Persistenz und Sicherheitssemantik verschwinden nicht; sie werden von Transport und Live-Readiness getrennt. Zusätzliche RPC-/Codegen-Abhängigkeiten müssen gegen den tatsächlichen Fabrik-Code und vorhandenes Tooling geprüft werden. Keine pauschale Übernahme von Fabrik-Komplexität. Die konkrete Umsetzung, Kompatibilitätsnachweise, Migration und Acceptance werden ausschließlich in Issue #97 verfolgt. Die Incus-Kompatibilitätsprüfung baut den historischen Dateibroker aus einer gepinnten Revision und prüft den Import sowie die Ablehnung eines Downgrades.

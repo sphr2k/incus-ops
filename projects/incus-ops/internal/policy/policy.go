@@ -18,7 +18,6 @@ import (
 const (
 	Version       = 1
 	BundleFile    = "policy.json"
-	AckFile       = "ack.json"
 	SocketFile    = "s.sock"
 	Doppler       = "doppler"
 	MaxBundleSize = 2 << 20

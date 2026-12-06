@@ -183,8 +183,7 @@ Zugang zum Socket; read-only bedeutet nicht, dass die RPC-Methoden
 automatisch auf Lesezugriffe beschränkt wären. Alle drei Management-Verbraucher
 sind vertrauenswürdig. Der Socket hat Modus 0660; es gibt keinen TCP-Listener.
 
-Beide Rollen verwenden `-control-dir /ops-broker-control` statt
-`-policy-dir` und `-ack-dir`. Der Modus ist exklusiv; kein Datei-Fallback.
+Beide Rollen verwenden das Control-Volume ausschließlich über den Unix-Socket.
 ConnectRPC v2 über Unix Domain Sockets bietet genau ApplyPolicy, GetStatus,
 WatchStatus, ClaimRefresh und PrepareStartup. Die generierte Protobuf-Hülle
 enthält bei ApplyPolicy das unveränderte kanonische Policy-Bundle aus dem
@@ -192,9 +191,10 @@ Reconciler-Journal, damit Epoch, Generation und Hash transportunabhängig
 identisch bleiben. COSI bleibt intern; es gibt keine generische State-API.
 Die Watch liefert vollständige Snapshots und weckt die Reconciliation.
 Start- und Revocation-Guards lesen zusätzlich frischen Status direkt.
-Der bestehende DNS-Credential-Socket liegt im RPC-Modus ebenfalls auf
-diesem Management-Volume. Der Broker prüft Anfragen gegen die aktive
-RPC-Policy. DNS-Tokens laufen ausschließlich über den separaten Socket
+Der DNS-Credential-Socket liegt ebenfalls auf diesem Management-Volume.
+Registry-Credentials verwenden weiterhin ihr eigenes Management-Volume.
+Der Broker autorisiert beide Credential-Sockets gegen die aktive RPC-Policy.
+DNS-Tokens und Registry-Credentials laufen über ihre jeweiligen Sockets
 mit Modus 0600.
 Der Broker persistiert akzeptiertes Bundle, High-Water-Mark, Binding-Fingerprints
 und retired IDs atomar in seinem privaten State. Readiness und Broker-Session

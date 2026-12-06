@@ -2,9 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"net"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -67,36 +64,29 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	fixture := &refreshClaimFixture{
 		hub: brokercontrol.NewStatusHub(session), calls: make(chan string, 3),
 	}
-	fixture.hub.Publish(session, publication.Revision,
-		policy.Ack{Version: policy.Version, Revision: publication.Revision, Ready: []string{binding}, RefreshedAt: now},
-		policy.RefreshReport{Revision: publication.Revision, Session: session, RefreshedAt: now,
-			Results: map[string]policy.RefreshResult{binding: {State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now}}},
-		nil, now)
-
-	socket := filepath.Join(t.TempDir(), brokercontrol.SocketName)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
+	publish := func(result policy.RefreshResult) {
+		fixture.hub.Publish(session, publication.Revision,
+			policy.Ack{Version: policy.Version, Revision: publication.Revision, Ready: []string{binding}, RefreshedAt: now},
+			policy.RefreshReport{Revision: publication.Revision, Session: session, RefreshedAt: now,
+				Results: map[string]policy.RefreshResult{binding: result}}, nil, now)
 	}
-	server := &http.Server{Handler: brokercontrol.Handler(fixture), ReadHeaderTimeout: time.Second}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	t.Cleanup(func() {
-		_ = server.Close()
-		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("serve broker fixture: %v", err)
-		}
-	})
-	client, err := brokercontrol.NewClient(socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
+	client := startTestBrokerControl(t, testControlDir(t), fixture)
 
 	consume := func() (bool, error) {
 		manager := secretRefreshControl{binding: binding, revision: publication.Revision, rpc: client, store: store, source: source}
 		return manager.consume(ctx)
 	}
+	for _, result := range []policy.RefreshResult{
+		{State: policy.RefreshUnconfirmed},
+		{State: policy.RefreshUnavailable, Startup: startup, CheckedAt: now},
+		{State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now.Add(-policy.StartupWindow)},
+	} {
+		publish(result)
+		if ok, err := consume(); ok || err != nil || len(fixture.calls) != 0 {
+			t.Fatalf("unready refresh reached claim: %t, %v", ok, err)
+		}
+	}
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now})
 	if ok, err := consume(); ok || err == nil {
 		t.Fatalf("lost response authorized restart: %t, %v", ok, err)
 	}

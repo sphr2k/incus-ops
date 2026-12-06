@@ -18,15 +18,15 @@ import (
 var ErrCredentialUnavailable = errors.New("DNS credential unavailable")
 
 // BrokerToken requests only the management credential bound to the policy revision.
-func BrokerToken(ctx context.Context, ackDir string, request policy.DNSCredentialRequest) (string, error) {
-	if !filepath.IsAbs(ackDir) || !request.Revision.Valid() {
+func BrokerToken(ctx context.Context, controlDir string, request policy.DNSCredentialRequest) (string, error) {
+	if !filepath.IsAbs(controlDir) || !request.Revision.Valid() {
 		return "", ErrCredentialUnavailable
 	}
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return "", ErrCredentialUnavailable
 	}
-	socket := filepath.Join(ackDir, policy.DNSCredentialSocket)
+	socket := filepath.Join(controlDir, policy.DNSCredentialSocket)
 	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

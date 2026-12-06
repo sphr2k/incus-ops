@@ -2,11 +2,9 @@ package broker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,11 +17,6 @@ import (
 
 func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		root, err := os.OpenRoot(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = root.Close() }()
 		calls := 0
 		value, unused := "initial", "other-output"
 		var failure error
@@ -37,17 +30,8 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
 		session := uuid.New()
 		const interval = time.Minute
-		b.configureRefresh(interval, session, root)
+		b.configureRefresh(interval, session)
 
-		writeIntent := func(session, event uuid.UUID) uuid.UUID {
-			t.Helper()
-			intent := policy.StartupIntent{Session: session, ID: uuid.New(), IssuedAt: time.Now(), Consumed: event}
-			raw, err := json.Marshal(intent)
-			if err != nil || policy.WriteFile(root, policy.StartupFile(bindingA), raw, 0o644) != nil {
-				t.Fatal("could not write fixture startup authorization")
-			}
-			return intent.ID
-		}
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			t.Helper()
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
@@ -75,12 +59,15 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 			t.Fatal("ordinary workload reads must not arm a baseline")
 		}
 		check(policy.RefreshUnconfirmed)
-		writeIntent(uuid.New(), uuid.Nil)
+		b.refresh.intent = policy.StartupIntent{Session: uuid.New(), ID: uuid.New(), IssuedAt: time.Now()}
 		if receipt := request(policy.ResolvePath, "").Header().Get(policy.StartupHeader); receipt != "" {
 			t.Fatal("startup from an old broker session armed a baseline")
 		}
 
-		startup := writeIntent(session, uuid.Nil)
+		startup := uuid.New()
+		if !b.armStartup(b.refresh.intent.ID, startup, time.Now()) {
+			t.Fatal("startup could not be armed")
+		}
 		receipt := request(policy.ResolvePath, "").Header().Get(policy.StartupHeader)
 		if receipt == "" || request(policy.ConfirmPath, uuid.NewString()).Code != http.StatusForbidden {
 			t.Fatal("startup confirmation accepted an unknown receipt")
@@ -103,7 +90,9 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 
 		// Once the owner has consumed this event and armed a new startup, the
 		// already verified values can be transferred without a second fetch.
-		writeIntent(session, change.Event)
+		if !b.claimRefresh(startup, change.Event, uuid.New(), time.Now()) || !b.armStartup(startup, uuid.New(), time.Now()) {
+			t.Fatal("fresh output did not authorize the next startup")
+		}
 		failure = errors.New("synthetic outage after the verified change")
 		before := calls
 		start := request(policy.ResolvePath, "")
@@ -128,7 +117,7 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 			return map[string]string{"SELECTED": value}, failure
 		}))
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
-		b.configureRefresh(time.Minute, uuid.New(), nil)
+		b.configureRefresh(time.Minute, uuid.New())
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 			req.Header.Set(policy.StartupHeader, receipt)
