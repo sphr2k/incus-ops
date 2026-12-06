@@ -56,6 +56,7 @@ type InstanceSpec struct {
 	Observation
 	InstanceType string
 	Power        api.StatusCode
+	Network      NetworkObservation
 }
 
 type VolumeSpec struct {
@@ -91,8 +92,11 @@ type CoverageSpec struct {
 	Overflows   uint64
 }
 
-func (s InstanceSpec) DeepCopy() InstanceSpec { return s }
-func (s VolumeSpec) DeepCopy() VolumeSpec     { return s }
+func (s InstanceSpec) DeepCopy() InstanceSpec {
+	s.Network = s.Network.DeepCopy()
+	return s
+}
+func (s VolumeSpec) DeepCopy() VolumeSpec { return s }
 func (s ProfileSpec) DeepCopy() ProfileSpec {
 	s.StorageMounts = slices.Clone(s.StorageMounts)
 	return s
@@ -151,6 +155,7 @@ func instanceItem(key Key, value api.Instance) (resource.Resource, error) {
 		Observation:  Observation{key, digest},
 		InstanceType: value.Type,
 		Power:        value.StatusCode,
+		Network:      projectNetwork(value, nil, nil),
 	}), err
 }
 

@@ -26,24 +26,26 @@ var (
 )
 
 type Options struct {
-	Pools          []string
-	ResyncInterval time.Duration
-	EventBuffer    int
-	Metrics        *telemetry.Reconcile
+	Pools                  []string
+	ResyncInterval         time.Duration
+	NetworkRefreshInterval time.Duration
+	EventBuffer            int
+	Metrics                *telemetry.Reconcile
 }
 
 // Controller is the exclusive COSI writer of live Incus observations. An
 // instance observes one project on a standalone Incus daemon.
 type Controller struct {
-	client    *incusapi.Client
-	project   string
-	scopes    []inventoryScope
-	byScope   map[Scope]inventoryScope
-	resync    time.Duration
-	queueSize int
-	retryMin  time.Duration
-	retryMax  time.Duration
-	metrics   *telemetry.Reconcile
+	client         *incusapi.Client
+	project        string
+	scopes         []inventoryScope
+	byScope        map[Scope]inventoryScope
+	resync         time.Duration
+	networkRefresh time.Duration
+	queueSize      int
+	retryMin       time.Duration
+	retryMax       time.Duration
+	metrics        *telemetry.Reconcile
 }
 
 var _ controller.Controller = (*Controller)(nil)
@@ -53,7 +55,7 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 		return nil, errors.New("observer requires a standalone Incus server")
 	}
 	project := client.Project()
-	if !validSegment(project) || options.ResyncInterval < 0 || options.EventBuffer < 0 {
+	if !validSegment(project) || options.NetworkRefreshInterval < 0 || options.ResyncInterval < 0 || options.EventBuffer < 0 {
 		return nil, errors.New("invalid Incus observer options")
 	}
 	c := &Controller{
@@ -63,6 +65,10 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 	}
 	if c.resync == 0 {
 		c.resync = defaultResync
+	}
+	c.networkRefresh = options.NetworkRefreshInterval
+	if c.networkRefresh == 0 {
+		c.networkRefresh = defaultNetworkRefresh
 	}
 	if c.queueSize == 0 {
 		c.queueSize = defaultQueue
@@ -177,17 +183,24 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 
 	ticker := time.NewTicker(c.resync)
 	defer ticker.Stop()
+	networks := newNetworkRefresh(readCtx, c, rt)
+	defer networks.close()
 	ready := false
 	full := true
 	for readCtx.Err() == nil {
 		if full {
+			networks.invalidateWorker()
+			clear(networks.fresh)
 			err := c.resyncInventory(readCtx, rt, coverage, stream)
 			c.metrics.ObserverResync(err == nil)
 			if err != nil {
 				return ready, failureReason(stream, err)
 			}
 			ready = true
+			full = false
+			networks.due = true
 		}
+		networks.startIfDue()
 		// Prefer a due full resync over a continually busy event queue.
 		select {
 		case <-ticker.C:
@@ -200,6 +213,14 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 			return ready, failureReason(stream, readCtx.Err())
 		case <-ticker.C:
 			full = true
+		case <-networks.ticker.C:
+			if err := networks.tick(); err != nil {
+				return ready, failureReason(stream, err)
+			}
+		case result, open := <-networks.results:
+			if err := networks.receive(result, open, stream); err != nil {
+				return ready, failureReason(stream, err)
+			}
 		case event, open := <-stream.Events:
 			if !open {
 				return ready, failureReason(stream, errStreamClosed)
@@ -212,6 +233,11 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 				return ready, failureReason(stream, err)
 			}
 			full = dirty.full
+			if !full {
+				if err := networks.invalidate(dirty); err != nil {
+					return ready, failureReason(stream, err)
+				}
+			}
 			if !full && len(dirty.keys) != 0 {
 				eligible := make(map[Scope]bool, len(coverage))
 				for scope, report := range coverage {

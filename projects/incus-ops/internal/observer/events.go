@@ -124,6 +124,7 @@ func knownObjectAction(action string) bool {
 		api.EventLifecycleInstanceRenamed, api.EventLifecycleInstanceStarted, api.EventLifecycleInstanceStopped,
 		api.EventLifecycleInstanceRestarted, api.EventLifecycleInstanceRestored, api.EventLifecycleInstancePaused,
 		api.EventLifecycleInstanceResumed, api.EventLifecycleInstanceShutdown, api.EventLifecycleInstanceReady,
+		api.EventLifecycleInstanceAgentStarted, api.EventLifecycleInstanceAgentStopped,
 		api.EventLifecycleInstanceFilePushed, api.EventLifecycleInstanceFileDeleted,
 		api.EventLifecycleProfileCreated, api.EventLifecycleProfileUpdated, api.EventLifecycleProfileDeleted, api.EventLifecycleProfileRenamed,
 		api.EventLifecycleNetworkCreated, api.EventLifecycleNetworkUpdated, api.EventLifecycleNetworkDeleted, api.EventLifecycleNetworkRenamed,
