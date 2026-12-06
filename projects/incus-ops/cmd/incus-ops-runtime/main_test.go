@@ -1,0 +1,37 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestRuntimeDispatch(t *testing.T) {
+	tests := []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--help"}, 0, "Usage: incus-ops-runtime"},
+		{[]string{"broker", "run"}, 2, "broker requires absolute paths"},
+		{[]string{"broker", "run", "-policy-dir", "/ops-policy"}, 2, "flag provided but not defined: -policy-dir"},
+		{[]string{"reconcile", "run", "-ack-dir", "/ops-ack"}, 2, "flag provided but not defined: -ack-dir"},
+		{[]string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
+		{[]string{"reconcile", "validate"}, 2, "unexpected argument"},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(test.args, &stdout, &stderr); code != test.code {
+				t.Fatalf("exit code = %d, want %d", code, test.code)
+			}
+			output, unused := &stdout, &stderr
+			if test.code != 0 {
+				output, unused = &stderr, &stdout
+			}
+			if !strings.Contains(output.String(), test.want) || unused.Len() != 0 {
+				t.Fatalf("stdout = %q, stderr = %q, want %q on the expected stream only", &stdout, &stderr, test.want)
+			}
+		})
+	}
+}

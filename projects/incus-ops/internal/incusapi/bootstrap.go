@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/initartifact"
 )
 
 const (
@@ -31,7 +33,20 @@ type BootstrapVolume struct {
 }
 
 func (w *Writer) BootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID, identity string, create bool) (BootstrapVolume, error) {
-	if owner == uuid.Nil || !ociFingerprint.MatchString(identity) || !strings.HasPrefix(name, "ops-") ||
+	if !ociFingerprint.MatchString(identity) {
+		return BootstrapVolume{}, ErrBootstrapResource
+	}
+	return w.bootstrapVolume(ctx, pool, name, owner, identity, create)
+}
+
+// RetainedBootstrapVolume keeps the stable bootstrap owner across management
+// releases. The immutable creation identity is older than the current release.
+func (w *Writer) RetainedBootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID) (BootstrapVolume, error) {
+	return w.bootstrapVolume(ctx, pool, name, owner, "", false)
+}
+
+func (w *Writer) bootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID, identity string, create bool) (BootstrapVolume, error) {
+	if owner == uuid.Nil || !strings.HasPrefix(name, "ops-") ||
 		w.CheckVolumeProject(ctx) != nil || !w.server.HasExtension("file_storage_volume") {
 		return BootstrapVolume{}, ErrBootstrapResource
 	}
@@ -50,7 +65,8 @@ func (w *Writer) BootstrapVolume(ctx context.Context, pool, name string, owner u
 	}
 	if err != nil || live == nil || live.Name != name || live.Type != "custom" ||
 		live.ContentType != "filesystem" || live.Config[BootstrapOwnerKey] != owner.String() ||
-		live.Config[BootstrapIdentityKey] != identity || live.Config["security.shifted"] != "true" ||
+		!ociFingerprint.MatchString(live.Config[BootstrapIdentityKey]) ||
+		(identity != "" && live.Config[BootstrapIdentityKey] != identity) || live.Config["security.shifted"] != "true" ||
 		(live.Project != "" && live.Project != w.Project()) {
 		return BootstrapVolume{}, ErrBootstrapResource
 	}
@@ -111,6 +127,31 @@ func (v BootstrapVolume) Directory(ctx context.Context, name string, uid, gid ui
 		_ = body.Close()
 	}
 	if err != nil || !bootstrapAttributes(info, "directory", uid, gid, mode) {
+		return ErrBootstrapResource
+	}
+	return nil
+}
+
+// AppendDirectory creates a new root-owned directory or verifies an existing
+// one. It never rewrites another path, including a directory already mounted.
+func (v BootstrapVolume) AppendDirectory(ctx context.Context, name string) error {
+	if !safeBootstrapPath(name) || name == "/" || path.Dir(name) != "/" {
+		return ErrBootstrapResource
+	}
+	body, info, err := v.stat(ctx, name)
+	if body != nil {
+		_ = body.Close()
+	}
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		_ = v.writer.server.WithContext(ctx).CreateStorageVolumeFile(v.pool, "custom", v.name, name, incus.InstanceFileArgs{
+			Content: strings.NewReader(""), Type: "directory", UID: 0, GID: 0, Mode: 0755,
+		})
+		body, info, err = v.stat(ctx, name)
+		if body != nil {
+			_ = body.Close()
+		}
+	}
+	if err != nil || !bootstrapAttributes(info, "directory", 0, 0, 0755) {
 		return ErrBootstrapResource
 	}
 	return nil
@@ -183,15 +224,33 @@ func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint
 }
 
 func (w *Writer) ReadBootstrapBinary(ctx context.Context, name string) ([]byte, error) {
-	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, BootstrapBinary)
+	return w.readManagementFile(ctx, name, BootstrapBinary, MaxBootstrapBinary, true)
+}
+
+// VerifyBootstrapInit checks the dedicated artifact from the pinned imported
+// image through the native file API, without executing anything in the guest.
+func (w *Writer) VerifyBootstrapInit(ctx context.Context, instance string) error {
+	digest, err := w.readManagementFile(ctx, instance, initartifact.DigestPath, 65, false)
+	if err != nil {
+		return initartifact.ErrArtifact
+	}
+	binary, err := w.readManagementFile(ctx, instance, initartifact.Path, initartifact.MaxBytes, true)
+	if err != nil {
+		return initartifact.ErrArtifact
+	}
+	return initartifact.Verify(binary, digest)
+}
+
+func (w *Writer) readManagementFile(ctx context.Context, instance, path string, limit int64, executable bool) ([]byte, error) {
+	body, info, err := w.server.WithContext(ctx).GetInstanceFile(instance, path)
 	if body != nil {
 		defer func() { _ = body.Close() }()
 	}
-	if err != nil || body == nil || info == nil || info.Type != "file" || info.Mode&0111 == 0 {
+	if err != nil || body == nil || info == nil || info.Type != "file" || (executable && info.Mode&0111 == 0) {
 		return nil, ErrBootstrapResource
 	}
-	data, err := io.ReadAll(io.LimitReader(body, MaxBootstrapBinary+1))
-	if err != nil || len(data) == 0 || len(data) > MaxBootstrapBinary {
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > limit {
 		return nil, ErrBootstrapResource
 	}
 	return data, nil

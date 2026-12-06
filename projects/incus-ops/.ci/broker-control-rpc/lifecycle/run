@@ -48,7 +48,9 @@ incus config trust add-certificate "$fixture/client.crt"
 printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
 chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
 stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
-cp "$RUNNER_TEMP/incus-ops" "$fixture/incus-ops"
+for artifact in incus-ops-before incus-ops-runtime incus-ops-init fixture-workload; do
+  cp "$RUNNER_TEMP/$artifact" "$fixture/$artifact"
+done
 mkdir "$fixture/repos"
 git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
 sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" > "$fixture/service.log" 2>&1 &
@@ -57,7 +59,13 @@ for try in $(seq 1 30); do
   sleep 1
 done
 readarray -t digests < "$fixture/digests"
-[[ ${#digests[@]} == 2 && ${digests[0]} != "${digests[1]}" ]]
+[[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
+initial_digest=${digests[0]}
+initial_app=legacy-app
+if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+  initial_digest=${digests[1]}
+  initial_app=split-app
+fi
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
@@ -82,8 +90,34 @@ YAML
 sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
   -e '/^    git-token: git-token$/d' "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
 sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
-  -e 's@sha256:0\{64\}@'"${digests[0]}"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
+  -e 's@sha256:0\{64\}@'"$initial_digest"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
   -e '/^    gitToken:/d' "$root_dir/examples/monitoring/gitops/management.yaml" > management.yaml
+cat > workload-secret.yaml <<'YAML'
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: {name: fixture-workload}
+spec:
+  provider: doppler
+  keys: {value: FIXTURE_SECRET}
+YAML
+workload_manifest() {
+  local name=$1
+  cat > "$name.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: $name}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "${digests[2]}"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  incus:
+    type: container
+    architecture: x86_64
+YAML
+}
+workload_manifest "$initial_app"
 git add .
 git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
@@ -144,6 +178,39 @@ epoch=$(jq -er .Epoch "$fixture/checkpoint/bootstrap.json")
 incus_project() { incus --project "$project" "$@"; }
 reconciler=incus-ops-reconcile
 broker=incus-ops-broker
+app_pid() {
+  incus_project list "$1" --format=json | jq -er '.[0] | select(.status == "Running") | .state.pid | select(. > 0)'
+}
+wait_app() {
+  local app=$1
+  for try in $(seq 1 90); do
+    if app_pid "$app" 2>/dev/null && [[ $(incus_project file pull "$app/fixture-ready/authorized" - 2>/dev/null) == ready ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+verify_split_init() {
+  local app=$1
+  incus_project file pull "$app/ops-init/incus-ops-init" - | cmp "$fixture/incus-ops-init"
+  if incus_project file pull "$app/ops-init/incus-ops" - >/dev/null 2>&1; then
+    echo 'The split workload exposes the legacy management executable.' >&2
+    return 1
+  fi
+}
+wait_app "$initial_app" >/dev/null
+if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+  for role in "$reconciler" "$broker"; do
+    app_pid "$role" >/dev/null
+    test "$(incus_project file pull "$role/fixture-version" -)" = after
+  done
+  verify_split_init "$initial_app"
+  echo "Verified direct CLI bootstrap of both split roles and dedicated init for a new workload."
+  exit 0
+fi
+old_app_pid=$(app_pid legacy-app)
+incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
 incus_project stop "$broker"
 resume_plan=$(bootstrap_plan)
 jq -e --arg broker "$broker" '
@@ -194,13 +261,61 @@ for role in "$reconciler" "$broker"; do
   test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
   test "$(incus_project file pull "$role/fixture-version" -)" = after
 done
+incus_project file pull "$reconciler/ko-app/incus-ops-init" - | cmp "$fixture/incus-ops-init"
+incus_project file pull "$reconciler/ko-app/incus-ops-runtime" - | cmp "$fixture/incus-ops-runtime"
 incus_project file pull "$reconciler/ops-journal/fixture-marker" - | cmp "$fixture/marker"
 incus_project file pull "$broker/ops-state/private/fixture-marker" - | cmp "$fixture/broker-marker"
 test "$(incus_project file pull "$reconciler/ops-handoff/management-online" -)" = "$upgrade"
+test "$(incus_project file pull "$reconciler/ops-handoff/fixture-interrupted" -)" = interrupted
 read -r new_session new_generation new_hash <<<"$(status)"
 test "$old_session" != "$new_session"
 test "$new_generation" -ge "$old_generation"
 if [[ "$new_generation" == "$old_generation" ]]; then
   test "$new_hash" = "$old_hash"
 fi
-echo "Verified native bootstrap handoff, Git-driven Rootfs rebuild of both management roles, preserved volumes and a new broker session."
+test "$(app_pid legacy-app)" = "$old_app_pid"
+sed -i 's/powerState: Running/powerState: Stopped/' legacy-app.yaml
+git add legacy-app.yaml
+git commit -qm "stop the legacy bound workload through Git"
+git push -q "$fixture/repos/desired.git" main
+for try in $(seq 1 90); do
+  legacy_state=$(incus_project list legacy-app --format=json | jq -er '.[0].status')
+  [[ "$legacy_state" == Stopped ]] && break
+  sleep 2
+done
+test "$legacy_state" = Stopped
+
+workload_manifest legacy-app
+workload_manifest split-app
+git add legacy-app.yaml split-app.yaml
+git commit -qm "restart the legacy workload and add a split bound workload"
+git push -q "$fixture/repos/desired.git" main
+wait_app legacy-app >/dev/null
+test "$(app_pid legacy-app)" != "$old_app_pid"
+incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
+wait_app split-app >/dev/null
+verify_split_init split-app
+split_pid=$(app_pid split-app)
+sed -i "s/${digests[1]}/${digests[3]}/g" management.yaml
+git add management.yaml
+git commit -qm "reject a mismatched OCI init"
+invalid=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+for try in $(seq 1 90); do
+  plan=$(incus_project file pull "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null || true)
+  if jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null &&
+    incus_project console ops-management-upgrade --show-log 2>/dev/null |
+      grep -q 'release init executable is missing or does not match the packaged digest'; then
+    break
+  fi
+  sleep 2
+done
+incus_project console ops-management-upgrade --show-log 2>/dev/null |
+  grep 'release init executable is missing or does not match the packaged digest' >/dev/null
+jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
+  app_pid "$role" >/dev/null
+done
+test "$(app_pid split-app)" = "$split_pid"
+echo "Verified native bootstrap, digest-only replacement of both roles, retained state, both wrapper generations, and refusal to fence with mismatched init."

@@ -16,8 +16,10 @@ import (
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
 	"github.com/sphr2k/incus-ops/internal/engine"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/management"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
@@ -152,6 +154,14 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		cfg.ManagementDir, cfg.BootstrapRevision = *bootstrapDir, *bootstrapRevision
+		if cfg.Launch.Enabled() {
+			binary, err := initartifact.Read()
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
+			cfg.Launch.Init = &reconcile.InitPayload{Owner: cfg.ControllerID, Binary: binary}
+		}
 		if *upgradeWorker {
 			cli, err := incusapi.Connect(ctx, cfg.Incus)
 			if err == nil {

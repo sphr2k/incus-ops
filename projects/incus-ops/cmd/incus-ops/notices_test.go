@@ -35,7 +35,7 @@ type generatedSourceNotice struct {
 	SourceFiles  map[string]string
 }
 
-func checkDistributionNotices(t *testing.T, binary string) {
+func checkDistributionNotices(t *testing.T, binaries []string) {
 	t.Helper()
 
 	file, err := os.Open("kodata/third-party-notices.tar.gz")
@@ -104,22 +104,12 @@ func checkDistributionNotices(t *testing.T, binary string) {
 	if inventory.ProjectLicense != "Apache-2.0" || !bytes.Equal(projectLicense, wantLicense) {
 		t.Fatal("distribution notices must carry the project license")
 	}
-	config, err := os.ReadFile("../../.ko.yaml")
+	config, err := os.ReadFile("../../Dockerfile.management")
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, _, _ := strings.Cut(string(config), "\n")
-	base = strings.TrimPrefix(base, "defaultBaseImage: ")
-	snapshot, _, pinned := strings.Cut(inventory.OCIBase.Image, "@sha256:")
-	if inventory.OCIBase.Image != base && (!pinned || snapshot+":latest" != base) {
+	if !strings.Contains(string(config), "\nFROM "+inventory.OCIBase.Image+"\n") {
 		t.Fatal("distribution notices must identify the configured OCI base image or a snapshot of it")
-	}
-	build, err := buildinfo.ReadFile(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inventory.Toolchain.Version != build.GoVersion {
-		t.Fatalf("notices use %q, binary uses %q", inventory.Toolchain.Version, build.GoVersion)
 	}
 	modules := make(map[string]string, len(inventory.Modules))
 	for _, module := range inventory.Modules {
@@ -171,25 +161,41 @@ func checkDistributionNotices(t *testing.T, binary string) {
 	if len(generated) != 2 {
 		t.Fatal("missing generated module notices")
 	}
-	generatedLinked := 0
-	for _, dep := range build.Deps {
-		module := dep.Path + "@" + dep.Version
-		if dep.Replace != nil {
-			if generated[module] != dep.Replace.Path {
-				t.Fatalf("distribution notices need to be updated for replaced module %s", module)
+	initModules := []string{"github.com/google/uuid", "golang.org/x/sys", "sigs.k8s.io/json"}
+	linked := make(map[string]bool)
+	for _, binary := range binaries {
+		build, err := buildinfo.ReadFile(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inventory.Toolchain.Version != build.GoVersion {
+			t.Fatalf("notices use %q, binary uses %q", inventory.Toolchain.Version, build.GoVersion)
+		}
+		for _, dep := range build.Deps {
+			module := dep.Path + "@" + dep.Version
+			linked[module] = true
+			if dep.Replace != nil {
+				if generated[module] != dep.Replace.Path {
+					t.Fatalf("distribution notices need to be updated for replaced module %s", module)
+				}
+			} else if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
+				t.Fatalf("distribution notices need to be updated for %s", module)
 			}
-			generatedLinked++
-			continue
-		}
-		if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
-			t.Fatalf("distribution notices need to be updated for %s", module)
+			if strings.HasSuffix(binary, "-init") && !slices.Contains(initModules, dep.Path) {
+				t.Fatalf("workload init has an unexpected linked dependency: %s", module)
+			}
+			if strings.HasSuffix(binary, "-runtime") && strings.HasPrefix(dep.Path, "github.com/sphr2k/charmcli") {
+				t.Fatalf("management runtime links the operator UI: %s", module)
+			}
 		}
 	}
-	if generatedLinked != len(generated) {
-		t.Fatal("binary did not link both generated Go adapters")
+	for module := range generated {
+		if !linked[module] {
+			t.Fatalf("generated adapter %s is not linked by any shipped binary", module)
+		}
 	}
-	if runtime.GOOS == "linux" && len(modules)+len(generated) != len(build.Deps) {
-		t.Fatalf("notices list %d modules, Linux binary links %d", len(modules)+len(generated), len(build.Deps))
+	if runtime.GOOS == "linux" && len(modules)+len(generated) != len(linked) {
+		t.Fatalf("notices list %d modules, Linux binaries link %d", len(modules)+len(generated), len(linked))
 	}
 }
 

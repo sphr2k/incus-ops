@@ -54,17 +54,18 @@ func main() {
 		}
 	}
 	endpoint := flag.String("endpoint", "", "existing private HTTPS endpoint of the local test host")
-	binary := flag.String("binary", "", "Linux/amd64 release binary to run as each role")
+	runtimeBinary := flag.String("runtime-binary", "", "Linux/amd64 management runtime executable")
+	initBinary := flag.String("init-binary", "", "Linux/amd64 workload init executable")
 	tokenFile := flag.String("token-file", "", "private, read-only service token file for a disposable Doppler config")
 	localFile := flag.Bool("local-file", false, "inject a synthetic value from a declared localFile provider")
 	recovery := flag.String("recovery", "", "disposable VM only: restart or opt-out; requires -local-file")
 	flag.Parse()
 	target, err := url.Parse(*endpoint)
-	if flag.NArg() != 0 || (*recovery != "" && (!*localFile || (*recovery != "restart" && *recovery != "opt-out"))) || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *binary == "" || (*localFile && *tokenFile != "") {
+	if flag.NArg() != 0 || (*recovery != "" && (!*localFile || (*recovery != "restart" && *recovery != "opt-out"))) || err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") || *runtimeBinary == "" || *initBinary == "" || (*localFile && *tokenFile != "") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	check(run(target.String(), *binary, *tokenFile, *localFile, *recovery))
+	check(run(target.String(), *runtimeBinary, *initBinary, *tokenFile, *localFile, *recovery))
 }
 
 func check(err error) {
@@ -98,7 +99,7 @@ func probeProvider(mode string) error {
 	return nil
 }
 
-func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string) (result error) {
+func run(endpoint, runtimePath, initPath, tokenFile string, localFile bool, recovery string) (result error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	positive := tokenFile != ""
@@ -219,7 +220,9 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 		return err
 	}
 	for _, file := range []struct{ path, volume, destination string }{
-		{binaryPath, "ops-bins", "/candidate"}, {self, "ops-bins", "/probe"}, {binaryPath, "ops-launch-wrapper", "/incus-ops"},
+		{runtimePath, "ops-bins", "/runtime"},
+		{self, "ops-bins", "/probe"},
+		{initPath, "ops-launch-wrapper", "/incus-ops"},
 	} {
 		f, err := os.Open(file.path)
 		if err != nil {

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+baseline=$1
+out=$2
+current=$PWD
+revision=$(git rev-parse HEAD)
+version=v0.0.0-comparison
+export RELEASE_SOURCE_REVISION="$revision" GOTOOLCHAIN=local CGO_ENABLED=0
+mkdir -p "$out"
+
+printf 'Platform\tArtifact\tBytes\tGzip bytes\tGo dependencies\n' > "$out/summary.tsv"
+measure() {
+  local platform=$1 label=$2 target=$3 directory=$4 file="$out/$1-$2"
+  local -a arguments=("$version" "$file")
+  if [[ "$label" != monolith ]]; then
+    arguments+=("$label")
+  fi
+  (
+    cd "$directory"
+    scripts/build "${arguments[@]}"
+    go list -deps "$target" | LC_ALL=C sort > "$file.deps"
+  )
+  printf '%s\t%s\t%s\t%s\t%s\n' "$platform" "$label" "$(wc -c < "$file")" \
+    "$(gzip -n -9 -c "$file" | wc -c)" "$(wc -l < "$file.deps")" >> "$out/summary.tsv"
+}
+
+for arch in amd64 arm64; do
+  for os in linux darwin; do
+    export GOOS="$os" GOARCH="$arch"
+    platform="$os-$arch"
+    measure "$platform" monolith ./cmd/incus-ops "$baseline"
+    measure "$platform" incus-ops ./cmd/incus-ops "$current"
+    [[ "$os" == linux ]] || continue
+    for target in incus-ops-runtime incus-ops-init; do
+      measure "$platform" "$target" "./cmd/$target" "$current"
+      readelf --file-header "$out/$platform-$target" > "$out/$platform-$target.elf"
+      case "$arch" in
+        amd64) grep -F 'Advanced Micro Devices X86-64' "$out/$platform-$target.elf" >/dev/null ;;
+        arm64) grep -F 'AArch64' "$out/$platform-$target.elf" >/dev/null ;;
+      esac
+      if readelf --program-headers "$out/$platform-$target" | grep -q INTERP; then
+        echo 'A shipped management executable requires a dynamic interpreter.' >&2
+        exit 1
+      fi
+    done
+    if grep -Eq 'github.com/(lxc/incus|go-git|cosi-project|cloudflare|sphr2k/charmcli)' "$out/$platform-incus-ops-init.deps"; then
+      echo 'Workload init linked a dependency outside the launch boundary.' >&2
+      exit 1
+    fi
+    if grep -q 'github.com/sphr2k/charmcli' "$out/$platform-incus-ops-runtime.deps"; then
+      echo 'Management runtime linked the operator UI.' >&2
+      exit 1
+    fi
+  done
+done
+cat "$out/summary.tsv"

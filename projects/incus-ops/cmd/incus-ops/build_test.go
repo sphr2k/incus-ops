@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ func TestVersionedBuild(t *testing.T) {
 		t.Skip("the build script requires a POSIX shell")
 	}
 	const version = "v0.0.0-test"
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	t.Setenv("RELEASE_SOURCE_REVISION", revision)
 	dir := t.TempDir()
 	first := filepath.Join(dir, "incus-ops")
 	second := filepath.Join(dir, "incus-ops-repeat")
@@ -34,7 +37,25 @@ func TestVersionedBuild(t *testing.T) {
 	if output := runProjectCommand(t, first, "--version"); output != version+"\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
-	checkDistributionNotices(t, first)
+	binaries := []string{first}
+	for _, name := range []string{"incus-ops", "incus-ops-runtime", "incus-ops-init"} {
+		binary := filepath.Join(dir, name)
+		if name != "incus-ops" {
+			runProjectCommand(t, "./scripts/build", version, binary, name)
+			binaries = append(binaries, binary)
+		}
+		var info struct {
+			Name, Version, SourceRevision string
+		}
+		output := runProjectCommand(t, binary, "--build-info")
+		if err := json.Unmarshal([]byte(output), &info); err != nil || info.Name != name || info.Version != version {
+			t.Fatalf("unexpected %s build identity: %q, %v", name, output, err)
+		}
+		if info.SourceRevision != revision {
+			t.Fatalf("unexpected %s source revision: %q", name, info.SourceRevision)
+		}
+	}
+	checkDistributionNotices(t, binaries)
 }
 
 func runProjectCommand(t *testing.T, name string, args ...string) string {

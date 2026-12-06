@@ -14,7 +14,9 @@ from pathlib import Path, PurePosixPath
 
 NOTICE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|PATENTS|COPYRIGHT)(?:[._-]|$)", re.I)
 PRIMARY = re.compile(r"^(LICEN[CS]E|COPYING)(?:[._-]|$)", re.I)
-BINARY_PATH = "github.com/sphr2k/incus-ops/cmd/incus-ops"
+BINARY_PREFIX = "github.com/sphr2k/incus-ops/cmd/"
+BINARIES = {"incus-ops", "incus-ops-runtime", "incus-ops-init"}
+PLATFORMS = {"amd64", "arm64"}
 ROOTLESS = "github.com/rootless-containers/proto/go-proto"
 ROOTLESS_SUBMODULE = "v0.0.0-20260207013450-f6ee952d53d9"
 ROOTLESS_PARENT = "github.com/rootless-containers/proto@v0.1.4-0.20260207013450-f6ee952d53d9"
@@ -71,12 +73,14 @@ def collect_go(binary_paths, archive):
     generated_arches = {key: set() for key in replacements}
     for path, build in zip(binary_paths, builds):
         settings = {entry["Key"]: entry["Value"] for entry in build["Settings"]}
-        if build["Path"] != BINARY_PATH or build["GoVersion"] != toolchain["GOVERSION"] or settings["GOOS"] != "linux":
+        target = build["Path"].removeprefix(BINARY_PREFIX)
+        if target not in BINARIES or build["GoVersion"] != toolchain["GOVERSION"] or settings["GOOS"] != "linux":
             raise ValueError(f"{path.name} does not match the target or toolchain")
         arch = settings["GOARCH"]
-        if arch in binaries:
-            raise ValueError(f"duplicate architecture: {arch}")
-        binaries[arch] = sha(path.read_bytes())
+        by_target = binaries.setdefault(arch, {})
+        if target in by_target:
+            raise ValueError(f"duplicate {arch} target: {target}")
+        by_target[target] = sha(path.read_bytes())
         for module in build["Deps"]:
             key = module["Path"] + "@" + module["Version"]
             if replacement := module.get("Replace"):
@@ -87,10 +91,10 @@ def collect_go(binary_paths, archive):
             if key in modules and modules[key] != module:
                 raise ValueError(f"different checksums for {key}")
             modules[key] = module
-    if set(binaries) != {"amd64", "arm64"}:
-        raise ValueError("the candidate requires Linux amd64 and arm64")
-    if any(arches != set(binaries) for arches in generated_arches.values()):
-        raise ValueError("each binary must link both generated Go adapters")
+    if set(binaries) != PLATFORMS or any(set(targets) != BINARIES for targets in binaries.values()):
+        raise ValueError("expected all three Linux executables on amd64 and arm64")
+    if any(arches != PLATFORMS for arches in generated_arches.values()):
+        raise ValueError("both platforms must carry notices for the generated Go adapters")
     result = collect_modules(modules, archive)
     runtime = toolchain["GOVERSION"]
     return {
@@ -187,16 +191,22 @@ def collect_oci(layout, binaries, archive):
         arch = config["architecture"]
         if config["os"] != "linux" or arch not in binaries or arch in platforms:
             raise ValueError("unexpected OCI platform")
-        entrypoint = config["config"]["Entrypoint"][0].lstrip("/")
-        packages, sources, verified_binary = {}, {}, False
+        if config["config"]["Entrypoint"] != ["/ko-app/incus-ops-runtime"]:
+            raise ValueError(f"unexpected {arch} management entrypoint")
+        expected = {
+            "ko-app/incus-ops": binaries[arch]["incus-ops-runtime"],
+            "ko-app/incus-ops-runtime": binaries[arch]["incus-ops-runtime"],
+            "ko-app/incus-ops-init": binaries[arch]["incus-ops-init"],
+        }
+        packages, sources, verified = {}, {}, set()
         for layer in manifest["layers"]:
             with tarfile.open(fileobj=io.BytesIO(blob(layer)), mode="r:*") as stream:
                 for member in stream:
                     path = member.name.removeprefix("./").lstrip("/")
-                    if path == entrypoint and member.isfile():
-                        if sha(stream.extractfile(member).read()) != binaries[arch]:
-                            raise ValueError(f"OCI entrypoint differs from the {arch} binary")
-                        verified_binary = True
+                    if path in expected:
+                        if not (member.isfile() or member.islnk()) or sha(stream.extractfile(member).read()) != expected[path]:
+                            raise ValueError(f"{path} differs from the {arch} build")
+                        verified.add(path)
                     if not member.isfile() or not re.fullmatch(r"var/lib/db/sbom/[^/]+\.spdx\.json", path):
                         continue
                     data = stream.extractfile(member).read()
@@ -212,8 +222,8 @@ def collect_oci(layout, binaries, archive):
                         if node.startswith("SPDXRef-Package-Source-"):
                             sources[name] = {"name": name, "declaredLicense": license_id, "version": package["versionInfo"],
                                              "download": package["downloadLocation"], "externalRefs": package.get("externalRefs", [])}
-        if not verified_binary or not packages:
-            raise ValueError(f"missing {arch} entrypoint or base package records")
+        if verified != set(expected) or not packages:
+            raise ValueError(f"missing {arch} executable or base package records")
         platforms[arch] = {"packages": sorted(packages.values(), key=lambda item: item["name"]),
                            "sources": sorted(sources.values(), key=lambda item: item["name"])}
     layout_index = json.loads((layout / "index.json").read_bytes())["manifests"]
@@ -244,10 +254,10 @@ def main():
     inventory = collect_go(args.binary, archive)
     binaries = inventory.pop("binaries")
     base_image = re.search(
-        r"^defaultBaseImage:\s*(\S+)\s*$", Path(".ko.yaml").read_text(), re.M
+        r"^FROM (\S+@sha256:[a-f0-9]{64})\s*$", Path("Dockerfile.management").read_text(), re.M
     )
     if not base_image:
-        raise ValueError("missing ko base image configuration")
+        raise ValueError("missing pinned management base image")
     inventory["projectLicense"] = "Apache-2.0"
     inventory["ociBase"] = {
         "image": base_image[1],

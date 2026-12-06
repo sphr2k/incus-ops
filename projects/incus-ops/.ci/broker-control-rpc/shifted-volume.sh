@@ -24,7 +24,7 @@ incus config device add broker control disk pool="$pool" source=ops-control path
 incus config device add reconciler control disk pool="$pool" source=ops-control path=/ops-broker-control readonly=true
 incus start broker reconciler workload
 for name in broker reconciler; do
-  incus file push "$RUNNER_TEMP/incus-ops" "$name/usr/local/bin/incus-ops" --mode=0755
+  incus file push "$RUNNER_TEMP/incus-ops-runtime" "$name/usr/local/bin/incus-ops" --mode=0755
 done
 broker_map=$(incus exec broker -- cat /proc/self/uid_map)
 reconciler_map=$(incus exec reconciler -- cat /proc/self/uid_map)
@@ -45,7 +45,7 @@ incus exec broker -- test -S /ops-broker-control/control.sock || { incus exec br
 incus exec reconciler --user 65532 --group 65532 -- apply-policy /ops-broker-control/control.sock "$epoch"
 incus exec reconciler --user 65532 --group 65532 -- incus-ops broker ready -control-dir /ops-broker-control -epoch "$epoch"
 incus exec reconciler -- mkdir -p /ko-app
-incus file push "$RUNNER_TEMP/incus-ops" reconciler/ko-app/incus-ops --mode=0755
+incus file push "$RUNNER_TEMP/incus-ops-runtime" reconciler/ko-app/incus-ops --mode=0755
 incus config set core.https_address 127.0.0.1:8443
 tls_dir=$(mktemp -d)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \

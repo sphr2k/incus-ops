@@ -50,3 +50,18 @@ func TestLaunchVolumePublishesImmutablePerBindingContract(t *testing.T) {
 		t.Fatal("a symlink selected another binding directory")
 	}
 }
+
+func TestWrapperSelectionPreservesLegacyLaunchAndIsolatesVersionedInit(t *testing.T) {
+	volumes := &LaunchVolumes{cfg: LaunchConfig{Wrapper: "ops-launch-wrapper"}}
+	legacy := journal.Launch{}
+	if mount := volumes.devices(legacy)["ops-init"]; mount["source"] != "ops-launch-wrapper" ||
+		mount["path"] != "/ops-init" || mount["readonly"] != "true" || launchCommand(legacy) != wrapperCommand {
+		t.Fatalf("legacy launch changed: %#v %q", mount, launchCommand(legacy))
+	}
+	split := journal.Launch{Wrapper: journal.Hash([]byte("dedicated init"))}
+	if mount := volumes.devices(split)["ops-init"]; mount["source"] != "ops-launch-wrapper/init-"+string(split.Wrapper) ||
+		mount["path"] != "/ops-init" || mount["readonly"] != "true" ||
+		launchCommand(split) != "/ops-init/incus-ops-init init -contract /ops-launch/contract.json" {
+		t.Fatalf("versioned init is not isolated: %#v %q", mount, launchCommand(split))
+	}
+}

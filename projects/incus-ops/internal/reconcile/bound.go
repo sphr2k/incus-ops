@@ -81,10 +81,11 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if !sameRootPool(*live.instance, desired.Spec.Incus) {
 		return ErrUnsupported
 	}
+	command := launchCommand(launch)
 	filesChanged := fileDevicesChanged(live.instance, desired.Spec.Incus, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
-	if isRunning && (!matchesLaunch(live.instance, devices) || filesChanged) {
+	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged) {
 		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
 			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
 			if filesChanged {
@@ -107,7 +108,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 		if restart {
 			if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
-				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices)
+				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command)
 			}); err != nil {
 				return err
 			}
@@ -125,7 +126,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 	}
 
-	rendered := renderLaunch(desired, devices)
+	rendered := renderLaunch(desired, devices, command)
 	if err := a.instance(ctx, rendered, rev, true); err != nil {
 		return err
 	}
@@ -141,6 +142,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if _, err := volumes.read(ctx, a.native, launch); err != nil {
 		return ErrLaunchFile
 	}
+	if err := volumes.verifyWrapper(ctx, a.native, launch); err != nil {
+		return err
+	}
 	var beforeStart func(context.Context) error
 	if refresh != nil {
 		beforeStart = refresh.BeforeStart
@@ -151,7 +155,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		restart = nil
 	}
 	return a.powerWithPolicy(ctx, key, rev, "Running", func(current resourceState) bool {
-		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices) &&
+		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
 	}, beforeStart, restart)
 }
@@ -192,12 +196,12 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 	return true
 }
 
-func renderLaunch(instance manifest.Instance, reserved api.DevicesMap) manifest.Instance {
+func renderLaunch(instance manifest.Instance, reserved api.DevicesMap, command string) manifest.Instance {
 	config := make(map[string]string)
 	if instance.Spec.Incus.Config != nil {
 		maps.Copy(config, *instance.Spec.Incus.Config)
 	}
-	config["oci.entrypoint"] = wrapperCommand
+	config["oci.entrypoint"] = command
 	// The controller verifies the current broker ACK before every start. A
 	// daemon reboot must not bypass that gate or use a retired binding.
 	config["boot.autostart"] = "false"
@@ -242,6 +246,10 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 	launch := journal.Launch{ResourceID: grant.ResourceID, BindingID: grant.ID, Generation: publication.Generation,
 		Contract: journal.Hash(data), Origin: origin}
 	if err := a.authorize(ctx, key, rev); err != nil {
+		return journal.Launch{}, err
+	}
+	launch.Wrapper, err = volumes.provisionWrapper(ctx, a.native)
+	if err != nil {
 		return journal.Launch{}, err
 	}
 	if err := volumes.publish(launch, data); err != nil {
@@ -312,7 +320,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 		}
 	}
 	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer}
-	config := map[string]string{"boot.autostart": "false", "boot.autorestart": "false", "oci.entrypoint": wrapperCommand}
+	config := map[string]string{"boot.autostart": "false", "boot.autorestart": "false", "oci.entrypoint": launchCommand(*entry.Launch)}
 	devices := make(map[string]map[string]string)
 	for _, field := range entry.Applied.OwnedFields {
 		switch field.Kind {

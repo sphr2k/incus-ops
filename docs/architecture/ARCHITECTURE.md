@@ -31,7 +31,7 @@ Im vereinbarten Zielvertrag übernimmt ein laufender Reconciler genau ein deklar
 |---|---|---|---|
 | Reconciler | `incus-ops reconcile --config /config/reconcile.yaml` | Git, Incus API, eigenes Journal | Native Ressourcen, Policy-Bundles; Git-Credential, Incus-TLS-Identität |
 | Broker | `incus-ops broker --config /config/broker.yaml` | Policy-Bundles, Doppler-Credential | Pro Workload ein UDS, Ack, Secret-Antworten; kein Git/Incus-Credential |
-| Init | `incus-ops init --contract /opt/incus-ops/launch.json` | Launch Contract, eigener Socket | Environment und `exec` im ursprünglichen USER/CWD; kein Git/Doppler/Incus-Credential |
+| Init | `/ops-init/incus-ops-init init -contract /ops-launch/contract.json` | Launch Contract, eigener Socket | Environment und `exec` im ursprünglichen USER/CWD; kein Git/Doppler/Incus-Credential |
 
 CLI-Flags in Entwurfsform. Hilfsbefehle `validate`, `plan`, `status`, `version` und `render` als nicht dauerhaft laufende Subcommands; keine zusätzlichen Rollen oder Services. `plan` ausschließlich lesend; keine impliziten Mutationen beim Validieren. Ein Containerimage mit festem Binary-Pfad und Standardentrypoint; Rollen als Argument. Ein statisches Binary pro Architektur mit reproduzierbarer Version, SBOM, signiertem Release-Image und Digest. Init-Verteilung separat als versioniertes Read-only-Artefakt, siehe Secrets. Keine Shell als Voraussetzung. Broker und Reconciler getrennte Fehler-/Restart-Domänen.
 

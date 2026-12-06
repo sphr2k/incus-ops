@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: scripts/build <version> <output>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ -z "$1" ] || [ -z "$2" ]; then
+    echo "Usage: scripts/build <version> <output> [incus-ops|incus-ops-runtime|incus-ops-init]" >&2
     exit 2
 fi
 case "$1" in
@@ -11,6 +11,24 @@ case "$1" in
         exit 2
         ;;
 esac
+target=${3:-incus-ops}
+case "$target" in
+    incus-ops|incus-ops-runtime|incus-ops-init) ;;
+    *) echo "Unsupported build target" >&2; exit 2 ;;
+esac
+revision=${RELEASE_SOURCE_REVISION:-}
+if [ -z "$revision" ]; then
+    revision=$(git rev-parse --verify HEAD 2>/dev/null || true)
+fi
+if [ -n "$revision" ]; then
+    case "$revision" in
+        *[!0-9a-f]*) echo "Build revision must be a Git commit SHA" >&2; exit 2 ;;
+    esac
+    if [ "${#revision}" -ne 40 ]; then
+        echo "Build revision must be a Git commit SHA" >&2
+        exit 2
+    fi
+fi
 
 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-    -ldflags "-s -w -X main.version=$1" -o "$2" ./cmd/incus-ops
+    -ldflags "-s -w -X main.version=$1 -X main.sourceRevision=$revision" -o "$2" "./cmd/$target"

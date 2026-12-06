@@ -4,7 +4,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -57,7 +59,7 @@ func serve(dir, address string) error {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"DOPPLER_PROJECT":"fixture","DOPPLER_CONFIG":"test"}`)
+		_, _ = io.WriteString(w, `{"DOPPLER_PROJECT":"fixture","DOPPLER_CONFIG":"test","FIXTURE_SECRET":"fixture-authorized"}`)
 	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
@@ -65,12 +67,16 @@ func serve(dir, address string) error {
 	go func() { served <- server.ServeTLS(listener, "", "") }()
 	defer server.Close()
 	digests := make(map[string]string)
-	for _, version := range []string{"before", "after"} {
+	for _, version := range []string{"before", "after", "workload", "bad-init"} {
 		image, err := fixtureImage(dir, version)
 		if err != nil {
 			return err
 		}
-		tag, err := name.NewTag(address + "/fixture/management:" + version)
+		repository := "management"
+		if version == "workload" {
+			repository = "app"
+		}
+		tag, err := name.NewTag(address + "/fixture/" + repository + ":" + version)
 		if err != nil {
 			return err
 		}
@@ -84,7 +90,7 @@ func serve(dir, address string) error {
 		digests[version] = digest.String()
 	}
 	digestFile := filepath.Join(dir, "digests")
-	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"), 0644); err != nil {
+	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"), 0644); err != nil {
 		return err
 	}
 	if err := os.Rename(digestFile+".tmp", digestFile); err != nil {
@@ -94,7 +100,17 @@ func serve(dir, address string) error {
 }
 
 func fixtureImage(dir, version string) (v1.Image, error) {
-	binary, err := os.ReadFile(filepath.Join(dir, "incus-ops"))
+	entrypoint := "/ko-app/incus-ops"
+	binaryName := "incus-ops-before"
+	switch version {
+	case "after", "bad-init":
+		entrypoint = "/ko-app/incus-ops-runtime"
+		binaryName = "incus-ops-runtime"
+	case "workload":
+		entrypoint = "/fixture-workload"
+		binaryName = "fixture-workload"
+	}
+	binary, err := os.ReadFile(filepath.Join(dir, binaryName))
 	if err != nil {
 		return nil, err
 	}
@@ -109,17 +125,41 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 			return nil, err
 		}
 	}
-	for _, file := range []struct {
+	if version == "workload" {
+		if err := archive.WriteHeader(&tar.Header{Name: "fixture-ready/", Typeflag: tar.TypeDir, Mode: 0777}); err != nil {
+			return nil, err
+		}
+	}
+	type fixtureFile struct {
 		name string
 		mode int64
 		data []byte
-	}{
-		{"ko-app/incus-ops", 0755, binary},
+	}
+	files := []fixtureFile{
+		{entrypoint[1:], 0755, binary},
 		{"etc/ssl/certs/ca-certificates.crt", 0644, ca},
 		{"etc/passwd", 0644, []byte("fixture:x:65532:65532:fixture:/:/bin/false\n")},
 		{"etc/group", 0644, []byte("fixture:x:65532:\n")},
 		{"fixture-version", 0644, []byte(version + "\n")},
-	} {
+	}
+	if version == "after" || version == "bad-init" {
+		init, err := os.ReadFile(filepath.Join(dir, "incus-ops-init"))
+		if err != nil {
+			return nil, err
+		}
+		digest := sha256.Sum256(init)
+		if version == "bad-init" {
+			digest = sha256.Sum256([]byte("mismatched dedicated init fixture"))
+		}
+		launcher, err := os.ReadFile(filepath.Join(dir, "fixture-workload"))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, fixtureFile{"ko-app/incus-ops", 0755, launcher},
+			fixtureFile{"ko-app/incus-ops-init", 0755, init},
+			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", digest))})
+	}
+	for _, file := range files {
 		if err := archive.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.data))}); err != nil {
 			return nil, err
 		}
@@ -144,6 +184,6 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	}
 	config.OS = "linux"
 	config.Architecture = "amd64"
-	config.Config = v1.Config{Entrypoint: []string{"/ko-app/incus-ops"}, User: "65532:65532", WorkingDir: "/"}
+	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
 	return mutate.ConfigFile(image, config)
 }
