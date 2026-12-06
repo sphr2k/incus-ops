@@ -482,3 +482,39 @@ func TestSnapshotShrinkFenceSurvivesRestart(t *testing.T) {
 		t.Fatalf("rejected candidate changed the journal: %+v, %v", active, err)
 	}
 }
+
+func TestJournalPersistsNativeInstanceUUID(t *testing.T) {
+	j, _, rev := newJournal(t)
+	original := uuid.NewString()
+	intent := prepare(t, j, request(rev, Create))
+	if err := j.Submit(t.Context(), testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.VerifyNative(t.Context(), testKey, intent.ID, intent.Marker, intent.Postcondition, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(t.Context(), testKey, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEntry(t, j).Applied.NativeUUID; got != original {
+		t.Fatalf("committed native UUID = %q, want %q", got, original)
+	}
+
+	update := request(rev, Update)
+	update.Live = Live{Present: true, Marker: intent.Marker, Fingerprint: Hash([]byte("etag")), NativeUUID: uuid.NewString()}
+	if _, err := j.Prepare(t.Context(), update); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("replacement with copied marker was not fenced: %v", err)
+	}
+	update.Live.NativeUUID = original
+	change := prepare(t, j, update)
+	if err := j.Submit(t.Context(), testKey, change.ID, func(context.Context, Intent) (uuid.UUID, error) {
+		return operationID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.VerifyNative(t.Context(), testKey, change.ID, change.Marker, change.Postcondition, uuid.NewString()); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("replacement readback was not fenced: %v", err)
+	}
+}

@@ -80,7 +80,18 @@ func (s resourceState) live() journal.Live {
 		// in the local precondition and keep the original ETag for If-Match.
 		observed += "\x00" + s.volume.Description
 	}
-	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed))}
+	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed)), NativeUUID: s.nativeUUID()}
+}
+
+func (s resourceState) nativeUUID() string {
+	if s.instance == nil {
+		return ""
+	}
+	id, err := uuid.Parse(s.instance.Config["volatile.uuid"])
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	return id.String()
 }
 
 type plan struct {
@@ -173,7 +184,8 @@ func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev j
 		if live.present() {
 			return journal.Entry{}, resourceState{}, journal.ErrOwnership
 		}
-	} else if !live.present() || entry.Applied.Marker != live.marker {
+	} else if !live.present() || entry.Applied.Marker != live.marker ||
+		(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
 		return journal.Entry{}, resourceState{}, journal.ErrOwnership
 	}
 	return entry, live, nil
@@ -260,6 +272,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	case journal.Verified:
 		return a.journal.Commit(ctx, entry.Key, pending.ID)
 	}
+	if pending.Action == journal.Delete {
+		return a.recoverPruned(ctx, entry)
+	}
 	confirmed := false
 	if pending.Operation != uuid.Nil {
 		var err error
@@ -287,7 +302,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if !live.present() {
 		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
 	}
-	if live.marker != pending.Marker {
+	if live.marker != pending.Marker ||
+		(pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
+		(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
 		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
 	if pending.BaseImage != "" && (live.instance == nil ||
@@ -310,7 +327,7 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if err != nil || actual != pending.Postcondition {
 		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}
-	if err := a.journal.Verify(ctx, entry.Key, pending.ID, live.marker, actual); err != nil {
+	if err := a.journal.VerifyNative(ctx, entry.Key, pending.ID, live.marker, actual, live.nativeUUID()); err != nil {
 		return err
 	}
 	if err := a.journal.Commit(ctx, entry.Key, pending.ID); err != nil {

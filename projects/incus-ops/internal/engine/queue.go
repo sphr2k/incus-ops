@@ -75,6 +75,7 @@ type workQueue struct {
 	stager             bindingStager
 	launch             *boundLauncher
 	retainer           *reconcile.Applier
+	pruner             *reconcile.Applier
 	adopter            *reconcile.Applier
 	adoptionApprovals  []journal.Digest
 	apply              bool
@@ -148,7 +149,7 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	for _, entry := range entries {
 		id := nativeID(entry.Key)
 		if _, desired := active.graph.nodes[id]; !desired && entry.Key.Project == q.project &&
-			(entry.Pending != nil || (entry.Applied != nil && !entry.Applied.Retained)) {
+			(entry.Pending != nil || entry.Applied != nil) {
 			mapped = append(mapped, metadata(intentType, id))
 		}
 	}
@@ -297,6 +298,12 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 	}
 	for _, entry := range items {
 		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
+			if handled, err := q.prune(ctx, entry, rev); handled || err != nil {
+				return false, err
+			}
+			if entry.Applied != nil && entry.Applied.Retained && entry.Pending == nil {
+				return true, nil
+			}
 			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
 				return settled, err
 			}

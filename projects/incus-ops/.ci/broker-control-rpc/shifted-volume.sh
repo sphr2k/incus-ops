@@ -5,7 +5,9 @@ test "$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/incus.asc" | awk -F:
 sudo install -m 644 "$RUNNER_TEMP/incus.asc" /etc/apt/keyrings/zabbly-incus.asc
 echo 'deb [signed-by=/etc/apt/keyrings/zabbly-incus.asc] https://pkgs.zabbly.com/incus/stable noble main' | sudo tee /etc/apt/sources.list.d/zabbly-incus.list >/dev/null
 sudo apt-get update -qq
-sudo apt-get install -y --no-install-recommends 'incus=1:7.7-ubuntu24.04-202612010031'
+incus_version=1:7.7-ubuntu24.04-202612010031
+sudo apt-get install -y --no-install-recommends \
+  "incus=$incus_version" "incus-base=$incus_version" "incus-client=$incus_version"
 sudo incus admin waitready --timeout 30
 sudo incus admin init --minimal
 

@@ -16,7 +16,7 @@ import (
 // Prepare records an intent after planning from fresh native state. Prepare
 // and Submit both fence stale revisions, and only Submit may cross into Incus.
 func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
-	if !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
+	if !validNativeUUID(req.Key, req.Live.NativeUUID) || !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
 		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
@@ -40,6 +40,16 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return Intent{}, err
 	}
+	if req.Action == Delete {
+		h, err := j.readHeader(ctx)
+		if err != nil {
+			return Intent{}, err
+		}
+		target, authorized := h.pruneTarget(req.Key)
+		if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
+			return Intent{}, ErrUnsafe
+		}
+	}
 	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
 		if entry.Pending != nil {
 			return ErrPending
@@ -54,8 +64,8 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 			}
 		}
 		intent = Intent{
-			PowerTarget: req.PowerTarget,
-			ID:          actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
+			NativeUUID: req.Live.NativeUUID, PowerTarget: req.PowerTarget,
+			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
 				Controller: j.binding.Controller, Source: j.binding.Source,
 				Resource: resourceID, Desired: req.DesiredHash,
@@ -88,8 +98,16 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
 			return zero, ErrOwnership
 		}
+	case Delete:
+		if !live.Present || applied == nil || live.Marker != applied.Marker ||
+			req.DesiredHash != applied.Marker.Desired || live.NativeUUID == "" || live.NativeUUID != applied.NativeUUID ||
+			req.Lifecycle != Disposable || applied.Lifecycle != Disposable || applied.RootSource != req.RootSource {
+			return zero, ErrOwnership
+		}
+		return applied.Marker.Resource, nil
 	case Update, Power, Rebuild:
-		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" {
+		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" ||
+			(applied.NativeUUID != "" && applied.NativeUUID != live.NativeUUID) {
 			return zero, ErrOwnership
 		}
 		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
@@ -228,6 +246,15 @@ func (j *Journal) AbandonPrepared(ctx context.Context, key manifest.Identity, id
 // Verify records the exact native ownership marker and postcondition obtained
 // from a fresh read. It can recover an intent with a lost operation ID.
 func (j *Journal) Verify(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest) error {
+	return j.VerifyNative(ctx, key, id, marker, observed, "")
+}
+
+// VerifyNative binds the verified postcondition to the native instance UUID
+// when Incus exposes it. Existing journal entries without a UUID remain valid.
+func (j *Journal) VerifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest, nativeUUID string) error {
+	if !validNativeUUID(key, nativeUUID) {
+		return ErrUnsafe
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.inFlight[id] {
@@ -238,9 +265,12 @@ func (j *Journal) Verify(ctx context.Context, key manifest.Identity, id uuid.UUI
 		if err != nil {
 			return err
 		}
-		if pending.Marker != marker || pending.Postcondition != observed {
+		if pending.Action == Delete || pending.Marker != marker || pending.Postcondition != observed ||
+			(pending.NativeUUID != "" && pending.NativeUUID != nativeUUID) ||
+			(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != nativeUUID) {
 			return ErrUncertain
 		}
+		pending.NativeUUID = nativeUUID
 		pending.Phase = Verified
 		return nil
 	})
@@ -266,7 +296,7 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			recordPower(entry, pending.PowerTarget == "Running")
 		}
 		entry.Applied = &Applied{
-			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker,
+			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
 			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
 			Lifecycle: pending.Lifecycle,
 		}

@@ -47,6 +47,7 @@ func IncusMetricsVolume(consumer string) string {
 }
 
 type IncusOpsSpec struct {
+	Prune           *bool                 `json:"prune,omitempty"`
 	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
 	BrokerRef       NamedReference        `json:"brokerRef"`
 	BrokerProviders []string              `json:"brokerProviders"`

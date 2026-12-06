@@ -35,7 +35,9 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 		}
 		return nil
 	}
-	spec.PowerState = defaultString(spec.PowerState, "Running")
+	if version == InstanceVersion {
+		spec.PowerState = defaultString(spec.PowerState, "Running")
+	}
 	if spec.RestartOnCrash == nil {
 		enabled := true
 		spec.RestartOnCrash = &enabled
@@ -59,7 +61,7 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 	return nil
 }
 
-func (spec *InstanceSpec) normalize() error {
+func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 	for _, publication := range spec.DNS {
 		if !ValidDNSName(publication.Hostname) || !validName(publication.ProviderRef.Name) {
 			return errors.New("DNS requires a canonical fully qualified hostname and a provider reference")
@@ -101,10 +103,11 @@ func (spec *InstanceSpec) normalize() error {
 	if oci && spec.Incus.Type != api.InstanceTypeContainer {
 		return errors.New("OCI images require a container")
 	}
-	spec.PowerState = defaultString(spec.PowerState, "Unmanaged")
-	spec.RootLifecycle = defaultString(spec.RootLifecycle, "Persistent")
-	spec.UpdatePolicy = defaultString(spec.UpdatePolicy, "Manual")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
+	spec.applyLifecycleDefaults(lifecyclePreview, management, oci)
+	if lifecyclePreview && management && (spec.RootLifecycle != "Persistent" ||
+		spec.UpdatePolicy != "Manual" || spec.DeletionPolicy != "Retain") {
+		return errors.New("management roles require Persistent, Manual and Retain lifecycle")
+	}
 	if !slices.Contains([]string{"Running", "Stopped", "Unmanaged"}, spec.PowerState) {
 		return errors.New("invalid instance powerState")
 	}
@@ -113,6 +116,12 @@ func (spec *InstanceSpec) normalize() error {
 	case "Disposable":
 		if !oci {
 			return errors.New("disposable root requires an explicit OCI image")
+		}
+		if lifecyclePreview && source != nil {
+			image, digest, pinned := strings.Cut(source.Alias, "@sha256:")
+			if !pinned || image == "" || strings.Contains(image, "@") || !fingerprint.MatchString(digest) {
+				return errors.New("v1alpha3 disposable OCI instances require a pinned image digest")
+			}
 		}
 	default:
 		return errors.New("invalid instance rootLifecycle")
@@ -126,8 +135,9 @@ func (spec *InstanceSpec) normalize() error {
 	default:
 		return errors.New("invalid instance updatePolicy")
 	}
-	if spec.DeletionPolicy != "Retain" {
-		return errors.New("instance deletionPolicy must be Retain in the current API")
+	if spec.DeletionPolicy != "Retain" &&
+		(!lifecyclePreview || spec.DeletionPolicy != "Delete" || spec.RootLifecycle != "Disposable") {
+		return errors.New("instance deletionPolicy must be Retain or, in v1alpha3, Delete with a Disposable root")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {
@@ -356,6 +366,16 @@ func (set Set) validate() error {
 		bound[target] = true
 		if !slices.Contains(graph[id], target) {
 			graph[id] = append(graph[id], target)
+		}
+	}
+
+	if set.PruneEnabled() {
+		for _, id := range order {
+			for _, dependency := range graph[id] {
+				if _, exists := graph[dependency]; !exists {
+					return fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)
+				}
+			}
 		}
 	}
 

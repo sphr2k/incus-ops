@@ -96,7 +96,7 @@ func DecodeSnapshot(data []byte) (Set, error) {
 	for _, item := range resources {
 		inputs = append(inputs, bytes.NewReader(item))
 	}
-	set, err := decodeWithinLimit("", maxSnapshotBytes, true, inputs...)
+	set, err := decodeWithinLimit("", maxSnapshotBytes, decodeJournal, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}

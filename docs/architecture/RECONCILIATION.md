@@ -1,5 +1,7 @@
 # GitOps und COSI Reconciliation
 
+The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.
+
 ## 1. Git-Source und Commit-Aktivierung
 
 Bootstrap-Konfiguration außerhalb Git (nicht an Workload delegierbar), Beispiel:
@@ -188,7 +190,7 @@ Die Laufzeitabnahme umfasst einen privaten OCI-Pull und erneuten Abruf nach Cred
 
 ## 7. Pruning und Removal
 
-Global `prune=false` default. Bei Entfernen eines Manifests bleibt Objekt mit `Orphaned/Retained` im Journal und in Incus, solange nicht explizites Delete opt-in UND global prune ON UND erfolgreich validierter frischer Git-Snapshot UND vollständige Inventory Coverage. Sicherheitsvorschlag: erster MVP ausschließlich `Retain`; Delete erst nach separatem Milestone mit Plan und manueller Zustimmung pro SHA+Resource-ID. Keine Prune aus Revisionswechsel mitten in laufender Operation, nie aus COSI Cleanup. VM/Volume/Pool/Project und Managementinstanzen grundsätzlich geschützt. Dependency-Reverse-Order (Instance stop/delete vor Volume, letzteres immer retain), UsedBy-Prüfung; Fremdabhängigkeiten blockieren. Binding-Removal als eigene Security-Operation: sofortige Revocation vor Weiterbetrieb bzw. Stop; kein automatisches Wiederaktivieren aus alter Policy. Retained Workload mit SecretBinding benötigt explizit entschiedenen Weiterbetrieb: nach Entnahme aus Git standardmäßig stoppen/revoke statt unverwaltet Secrets weiter ausliefern; laufende Secrets können nicht zurückgerufen werden. Bei Retain ohne Binding keine Stop-Aktion. Löschschutz `security.protection.delete` nicht automatisch abschalten.
+Legacy revisions default to Retain. IncusOps v1alpha3 enables pruning by default and accepts an explicit `prune: false` pause. Only an instance that previously opted into v1alpha3 with effective Delete can be pruned. Bei Entfernen eines Manifests bleibt Objekt mit `Orphaned/Retained` im Journal und in Incus, solange nicht explizites Delete opt-in UND global prune ON UND erfolgreich validierter frischer Git-Snapshot UND vollständige Inventory Coverage. Das Journal bindet die akzeptierte Entfernung an Marker und native UUID. v1alpha3 verwendet den akzeptierten Git-Commit als Autorisierung. Keine Prune aus Revisionswechsel mitten in laufender Operation, nie aus COSI Cleanup. VM/Volume/Pool/Project und Managementinstanzen grundsätzlich geschützt. Dependency-Reverse-Order (Instance stop/delete vor Volume, letzteres immer retain), UsedBy-Prüfung; Fremdabhängigkeiten blockieren. Binding-Removal als eigene Security-Operation: sofortige Revocation vor Weiterbetrieb bzw. Stop; kein automatisches Wiederaktivieren aus alter Policy. Retained Workload mit SecretBinding benötigt explizit entschiedenen Weiterbetrieb: nach Entnahme aus Git standardmäßig stoppen/revoke statt unverwaltet Secrets weiter ausliefern; laufende Secrets können nicht zurückgerufen werden. Bei Retain ohne Binding keine Stop-Aktion. Löschschutz `security.protection.delete` nicht automatisch abschalten.
 
 ## 8. Status
 

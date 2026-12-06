@@ -2,7 +2,11 @@
 
 **Status:** Proposed.
 
-**Entscheidung:** Image-digest in Git, OCI disposable opt-in `RecreateRoot`, sonst `Manual`. VM/LXC persistent und keine Rebuilds aus Git. Rebuild kann Rootdisk löschen und bei Snapshots nicht zulässig sein; preflight + stop + verify + start, kein ungeprüftes delete-create. HAOS-Import und Guest-Updates separat. `powerState` klar getrennt von Readiness.
+**Entscheidung:** `incus-ops.io/v1alpha3` aktiviert für gewöhnliche OCI-Instanzen die Defaults Running, Disposable, RecreateRoot und Delete. Persistent OCI, Systemcontainer, VMs und Managementrollen behalten geschützte Root- und Löschrichtlinien. Die bisherigen Versionen behalten ihre effektiven Defaults und Freigabewege. Vor der Migration vergleicht der [Lifecycle-Plan](../architecture/LIFECYCLE-MIGRATION.md) die beiden Git-Stände.
+
+Ein akzeptierter Git-Commit autorisiert den Rebuild eines gepinnten OCI-Images unter RecreateRoot und die Entfernung einer zuvor akzeptierten Delete-Instanz, wenn IncusOps v1alpha3 Prune aktiviert hat. Rebuild prüft die Voraussetzungen, stoppt die Instanz, ersetzt die Rootdisk, bestätigt den Zustand und startet sie wieder. Prune prüft Abhängigkeiten, Löschschutz, Beobachtungsabdeckung und die journalisierte Instanz-UUID. Incus 7.7 adressiert DELETE nach Projekt und Name. Die Prüfung setzt daher ein Single-Writer-Projekt voraus. Unabhängige Volumes bleiben erhalten. HAOS-Import, Guest-Updates und Management-Rollouts haben eigene Freigabewege.
+
+Die [Defaults-Referenz](../architecture/DEFAULTS.md) beschreibt die Abbildung auf Incus und die controllerseitigen Vorgaben. Die Abnahme steht in [#158](https://github.com/sphr2k/incus-ops/issues/158).
 
 **Alternativen:** automatischer Rebuild aller Image-Änderungen (Datenverlust); immutable Blue/Green für jeden Dienst (zusätzliche Ressourcen, State/Mount-Konflikte); niemals Image-Updates (für OCI nicht brauchbar).
 

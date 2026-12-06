@@ -163,6 +163,10 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
+	q.pruner, err = reconcile.New(w, r.store, q.pruneGuard, options)
+	if err != nil {
+		return err
+	}
 	if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
 		q.adopter, err = reconcile.New(w, r.store, q.adoptGuard, reconcile.Options{Metrics: cfg.Metrics})
 		if err != nil {

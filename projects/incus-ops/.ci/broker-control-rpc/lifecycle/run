@@ -66,6 +66,10 @@ for try in $(seq 1 30); do
 done
 readarray -t digests < "$fixture/digests"
 [[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
+if [[ "$scenario" == status ]]; then
+  INCUS_PRUNE_FIXTURE_DIR="$fixture" INCUS_PRUNE_FIXTURE_ENDPOINT="$endpoint" INCUS_PRUNE_FIXTURE_REGISTRY="$origin" \
+    go test -count=1 -run '^TestPruneLifecycleOnIncus$' -v ./internal/engine
+fi
 initial_digest=${digests[0]}
 initial_app=legacy-app
 if [[ "$scenario" == fresh ]]; then

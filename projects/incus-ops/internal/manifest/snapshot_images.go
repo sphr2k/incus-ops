@@ -46,12 +46,9 @@ func translateSnapshotImages(resources []json.RawMessage) ([]json.RawMessage, er
 			}
 			if legacy.ImageRef != nil {
 				image, ok := images[MetadataKey{env.Metadata.Project, legacy.ImageRef.Name}]
-				architecture := legacy.Incus.Architecture
-				if !ok || legacy.Source != nil || (architecture != nil && *architecture != image.Architecture) {
+				if !ok || !resolveImageSource(&legacy.InstanceSpec, image) {
 					return nil, errInvalidSnapshot
 				}
-				legacy.Source = &image.Source
-				legacy.Incus.Architecture = &image.Architecture
 				var err error
 				if env.Spec, err = json.Marshal(legacy.InstanceSpec); err != nil {
 					return nil, errInvalidSnapshot
@@ -64,4 +61,16 @@ func translateSnapshotImages(resources []json.RawMessage) ([]json.RawMessage, er
 		translated = append(translated, resource)
 	}
 	return translated, nil
+}
+
+// resolveImageSource converts an Image reference to the inline representation
+// before validating type, credentials and lifecycle.
+func resolveImageSource(instance *InstanceSpec, image ImageSpec) bool {
+	architecture := instance.Incus.Architecture
+	if instance.Source != nil || (architecture != nil && *architecture != image.Architecture) {
+		return false
+	}
+	instance.Source = &image.Source
+	instance.Incus.Architecture = &image.Architecture
+	return true
 }
