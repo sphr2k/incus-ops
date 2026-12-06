@@ -24,3 +24,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-020 — broker-control-rpc](020-broker-control-rpc.md)
 - [ADR-021 — platform-configuration](021-platform-configuration.md)
 - [ADR-022 — semver-releases](022-semver-releases.md)
+- [ADR-023 — agent-autopilot](023-agent-autopilot.md)
