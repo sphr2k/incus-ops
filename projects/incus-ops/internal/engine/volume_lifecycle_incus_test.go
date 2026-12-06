@@ -124,6 +124,8 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	snapshot := stage("snapshot")
 	run("config", "device", "add", "workload", "fixture-projection", "disk",
 		"pool="+pool, "source="+attached+"/content", "path=/fixture-projection", "readonly=true")
+	run("config", "device", "add", "workload", "fixture-update", "disk",
+		"pool="+pool, "source="+obsolete+"/content", "path=/fixture-update", "readonly=true")
 	run("storage", "volume", "snapshot", "create", pool, snapshot, "keep")
 
 	active := sourceSpec{Fresh: true, Revision: rev, graph: &graph{nodes: map[resource.ID]node{
@@ -163,6 +165,12 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 			t.Fatalf("terminal history did not survive reopen: %+v, %v", entry, err)
 		}
 	}
+	if status, err := q.collectFiles(ctx, active); err != nil || status.Collected != 0 || status.Referenced != 2 {
+		t.Fatalf("collection crossed the old mount reference: %+v, %v", status, err)
+	}
+	run("stop", "workload", "--force")
+	run("config", "device", "set", "workload", "fixture-update", "source="+desired+"/content")
+	run("start", "workload")
 	for _, count := range []int{1, 0} {
 		status, err := q.collectFiles(ctx, active)
 		if err != nil || status.Collected != count || status.Desired != 1 || status.Referenced != 1 || status.Snapshots != 1 ||
