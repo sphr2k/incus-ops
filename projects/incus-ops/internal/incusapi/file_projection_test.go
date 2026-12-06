@@ -47,7 +47,7 @@ func TestProjectionCollectionRevalidatesBeforeDelete(t *testing.T) {
 	fingerprint := strings.Repeat("b", 64)
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	candidate := api.StorageVolume{
-		Name: fileProjectionName(owner, digest), Type: "custom", ContentType: "filesystem", CreatedAt: created,
+		Name: fileProjectionName(owner, digest), Type: "custom", ContentType: "filesystem", CreatedAt: created, UsedBy: []string{},
 		StorageVolumePut: api.StorageVolumePut{Config: map[string]string{
 			fileOwnerKey: owner.String(), fileDigestKey: digest, "security.shifted": "true",
 		}},

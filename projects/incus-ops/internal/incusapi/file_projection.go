@@ -92,7 +92,8 @@ type ProjectionCollection struct {
 // volume delete. Other writers must not mutate this reserved namespace.
 func (w *Writer) CollectFileProjections(ctx context.Context, pool string, owner uuid.UUID, keep map[string]bool,
 	fence func(func() error) error,
-) (result ProjectionCollection, err error) {
+) (ProjectionCollection, error) {
+	var result ProjectionCollection
 	if owner == uuid.Nil || fence == nil {
 		return result, ErrFileProjection
 	}
@@ -107,7 +108,7 @@ func (w *Writer) CollectFileProjections(ctx context.Context, pool string, owner 
 	}
 	seen := make(map[string]bool, len(volumes))
 	for _, volume := range volumes {
-		if volume.Name == "" || seen[volume.Name] || volume.Type != "custom" ||
+		if volume.Name == "" || seen[volume.Name] || volume.Type != "custom" || volume.UsedBy == nil ||
 			(volume.Project != "" && volume.Project != w.Project()) {
 			return result, ErrFileProjection
 		}
@@ -157,7 +158,7 @@ func (w *Writer) collectProjection(ctx context.Context, pool string, owner uuid.
 		result.Changed++
 		return nil
 	}
-	if err != nil || current == nil || !ExactETag(etag) {
+	if err != nil || current == nil || current.UsedBy == nil || !ExactETag(etag) {
 		return ErrFileProjection
 	}
 	if current.Name != candidate.Name || candidate.CreatedAt.IsZero() || !current.CreatedAt.Equal(candidate.CreatedAt) ||
