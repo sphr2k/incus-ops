@@ -23,7 +23,7 @@ on:
 # is covered by the next plan over merged history and any durable draft.
 concurrency:
   group: incus-ops-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: {}
 
 jobs:
@@ -42,6 +42,8 @@ jobs:
          ":(exclude,glob)projects/incus-ops/**/*.md",
          ":(exclude)projects/incus-ops/examples",
          ":(exclude)projects/incus-ops/experiments",
+         ":(exclude)projects/incus-ops/mise.toml",
+         ":(exclude)projects/incus-ops/mise.lock",
          ":(exclude)projects/incus-ops/.ci"]
 
   build:

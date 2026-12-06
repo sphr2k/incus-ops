@@ -212,8 +212,10 @@ expose the built version and source revision via `--build-info`.
 The first release is v0.1.0. Release publication can be enabled after verifying
 the GitHub immutable-release setting and product tag protections. Enable the
 separate downstream notification only after the deployment workflow accepts and
-verifies these releases. Existing digest pins stay valid throughout migration.
-For mise-oci, configure the GitHub release's numeric version with `tag_prefix =
+verifies these releases. The verified promotion workflow writes the CLI and
+management runtime pins together, with an exact version and digest for each.
+Renovate continues to update other dependencies. Existing digest pins stay
+valid throughout migration. For mise-oci, configure the GitHub release's numeric version with `tag_prefix =
 "v"`, a verified CLI index digest and the reviewed Cosign signer identity.
 
 If publication is interrupted, rerun the entire protected-main workflow. An
