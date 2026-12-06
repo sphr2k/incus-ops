@@ -254,3 +254,17 @@ rollback releases, their handoff inputs and their backup and restore paths.
 Document a replacement or retention decision for each volume and separately
 approve the exact retirement scope. Unreferenced management volumes remain
 protected.
+
+### Coordinator source evidence
+
+The protected integration workflow publishes Coordinator evidence for the
+exact PR head that contains the current `main` base after native verification
+passes. The Coordinator reads the matching Check Run and independently
+verifies the protected Actions run and its proof artifact. If `main` advances,
+update the PR and run verification on the new candidate.
+
+For documentation-only acceptance, verify the issue's criteria before
+dispatching **Protected integration** on `main` with the open issue and its
+merged PR. Link the PR in its body with a standalone `Refs #<issue>` line.
+The proof binds the issue title and body, merge SHA, and project policy. For
+runtime changes follow the release, GitOps and runtime evidence requirements.
