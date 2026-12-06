@@ -130,7 +130,7 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	first, err := loadCheckpoint(root, "first")
+	first, err := loadCheckpoint(root, "first", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,12 +138,38 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 	if err := saveCheckpoint(root, first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := loadCheckpoint(root, "first")
+	second, err := loadCheckpoint(root, "first", false)
 	if err != nil || first != second {
 		t.Fatal("retry changed bootstrap identities or authorization")
 	}
-	if _, err := loadCheckpoint(root, "other"); err == nil {
+	if _, err := loadCheckpoint(root, "other", false); err == nil {
 		t.Fatal("checkpoint was accepted for a different target")
+	}
+}
+
+func TestBootstrapPreviewCheckpointCanReplanBeforeWrites(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	first, err := loadCheckpoint(root, "first", true)
+	if err != nil || !first.PlanOnly {
+		t.Fatalf("reserve initial plan: %v", err)
+	}
+	second, err := loadCheckpoint(root, "second", true)
+	if err != nil || !second.PlanOnly || second.Owner == first.Owner {
+		t.Fatalf("replan before apply: %v", err)
+	}
+	if _, err := loadCheckpoint(root, "first", false); err == nil {
+		t.Fatal("apply accepted the plan replaced by a later review")
+	}
+	second.PlanOnly = false
+	if err := saveCheckpoint(root, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCheckpoint(root, "third", true); err == nil {
+		t.Fatal("a new plan replaced a checkpoint already in use for apply")
 	}
 }
 

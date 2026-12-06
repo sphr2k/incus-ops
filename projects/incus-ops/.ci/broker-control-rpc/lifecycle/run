@@ -89,16 +89,72 @@ git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
 git push -q "$fixture/repos/desired.git" main
 
-"$RUNNER_TEMP/incus-ops" bootstrap -apply \
-  -url "$origin/git/desired.git" -ref refs/heads/main -ca-file "$fixture/ca.crt" \
-  -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge" \
-  -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt" \
-  -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token"
+bootstrap_args=(-url "$origin/git/desired.git" -ref refs/heads/main
+  -ca-file "$fixture/ca.crt" -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge"
+  -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt"
+  -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token")
+bootstrap_plan() { "$RUNNER_TEMP/incus-ops" plan bootstrap "${bootstrap_args[@]}" -o json; }
+plan=$(bootstrap_plan)
+jq -e --arg revision "$revision" '
+  .revision == $revision and
+  ([.resources[] | select(.kind != "Network") | .action] | all(. == "create")) and
+  ([.resources[] | select(.kind == "Network") | .action] == ["unchanged"])
+' <<<"$plan" >/dev/null
+if grep -Fq -- "$(cat "$fixture/doppler-token")" <<<"$plan"; then
+  echo "The bootstrap plan exposed a credential." >&2
+  exit 1
+fi
+if incus project show "$project" >/dev/null 2>&1 || incus storage show rpc-lifecycle-pool >/dev/null 2>&1; then
+  echo "The bootstrap plan mutated Incus." >&2
+  exit 1
+fi
+human_plan=$("$RUNNER_TEMP/incus-ops" plan bootstrap "${bootstrap_args[@]}")
+for expected in "$endpoint" "$revision" "$(jq -er .digest <<<"$plan")" "rpc-lifecycle-pool" create unchanged; do
+  grep -Fq -- "$expected" <<<"$human_plan"
+done
+reviewed=$(jq -er .digest <<<"$plan")
+incus storage create rpc-lifecycle-pool dir
+blocked=$(bootstrap_plan)
+jq -e '.resources[] | select(.kind == "StoragePool" and .action == "blocked") | .approval' <<<"$blocked" >/dev/null
+if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+  echo "Bootstrap applied a stale plan." >&2
+  exit 1
+fi
+grep -Fq 'reviewed bootstrap plan is stale' "$fixture/stale.err"
+if incus project show "$project" >/dev/null 2>&1; then
+  echo "Stale plan rejection happened after a project write." >&2
+  exit 1
+fi
+incus storage delete rpc-lifecycle-pool
+git commit --allow-empty -qm "change reviewed ref"
+git push -q "$fixture/repos/desired.git" main
+if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+  echo "Bootstrap applied a stale Git revision." >&2
+  exit 1
+fi
+grep -Fq 'Git snapshot does not match the authorized bootstrap revision' "$fixture/stale.err"
+revision=$(git rev-parse HEAD)
+bootstrap_args+=(-revision "$revision")
+reviewed=$(bootstrap_plan | jq -er .digest)
+"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" -o json |
+  jq -e --arg revision "$revision" '.revision == $revision and .status == "handed-off"' >/dev/null
+bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 
 epoch=$(jq -er .Epoch "$fixture/checkpoint/bootstrap.json")
 incus_project() { incus --project "$project" "$@"; }
 reconciler=incus-ops-reconcile
 broker=incus-ops-broker
+incus_project stop "$broker"
+resume_plan=$(bootstrap_plan)
+jq -e --arg broker "$broker" '
+  ([.resources[] | select(.action != "unchanged")] | length == 1) and
+  ([.resources[] | select(.kind=="Instance" and .name==$broker and .action=="update") |
+    .fields[] | select(.field=="power" and .before=="stopped" and .after=="running")] | length == 1)
+' <<<"$resume_plan" >/dev/null
+"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" \
+  -plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
+  jq -e --arg broker "$broker" '.plan.resources[] | select(.name==$broker and .action=="update")' >/dev/null
+bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
   incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status

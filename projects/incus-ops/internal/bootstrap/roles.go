@@ -247,19 +247,26 @@ func (d deployment) readRole(ctx context.Context, expected api.InstancesPost) (*
 	if err != nil {
 		return nil, err
 	}
-	if live == nil || live.Name != expected.Name || (live.Project != "" && live.Project != d.writer.Project()) ||
+	if !bootstrapRoleMatches(live, expected, d.writer.Project()) {
+		return nil, incusapi.ErrBootstrapResource
+	}
+	return live, nil
+}
+
+func bootstrapRoleMatches(live *api.Instance, expected api.InstancesPost, project string) bool {
+	if live == nil || live.Name != expected.Name || (live.Project != "" && live.Project != project) ||
 		live.Type != string(expected.Type) || live.Architecture != expected.Architecture ||
 		live.Config["volatile.base_image"] != expected.Source.Fingerprint ||
 		!slices.Equal(live.Profiles, expected.Profiles) ||
 		!maps.EqualFunc(live.Devices, expected.Devices, maps.Equal[map[string]string]) {
-		return nil, incusapi.ErrBootstrapResource
+		return false
 	}
 	for key, value := range expected.Config {
 		if live.Config[key] != value {
-			return nil, incusapi.ErrBootstrapResource
+			return false
 		}
 	}
-	return live, nil
+	return true
 }
 
 func (d deployment) prepareRole(ctx context.Context, expected api.InstancesPost) error {

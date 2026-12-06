@@ -8,7 +8,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -54,24 +53,20 @@ func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, own
 			return "", errors.Join(ErrManagedPool, createErr)
 		}
 	}
-	if err != nil || pool == nil || pool.Name != name || pool.Driver != driver || pool.Status != api.StoragePoolStatusCreated ||
-		!ExactETag(etag) {
+	if err != nil {
 		return "", ErrManagedPool
 	}
-	if PoolManaged(pool, owner, name, driver) {
+	observed := compareBootstrapPool(pool, etag, name, driver, owner, approvals, false)
+	switch observed.Action {
+	case "unchanged":
 		return "", nil
+	case "blocked":
+		if observed.Approval != "" {
+			return observed.Approval, ErrPoolApproval
+		}
+		return "", ErrManagedPool
 	}
 
-	marker, backing := pool.Config[poolOwnerKey], pool.Config[poolBackingKey]
-	if backing != "" || (marker != "" && marker != owner.String()) {
-		return "", ErrManagedPool
-	}
-	if marker == "" {
-		digest := poolApproval(pool, owner, etag)
-		if !slices.Contains(approvals, digest) {
-			return digest, ErrPoolApproval
-		}
-	}
 	if err := guard(); err != nil {
 		return "", err
 	}
