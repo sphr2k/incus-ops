@@ -24,6 +24,17 @@ func (c *Client) Operation(ctx context.Context, id uuid.UUID) (*api.Operation, e
 // only terminal results. Incus 7.7 silently filters its index by authorization,
 // so an empty result from a fine-grained identity is insufficient.
 func (c *Client) NoActiveProjectOperations(ctx context.Context) bool {
+	if !c.AuthoritativeInventory(ctx) {
+		return false
+	}
+	server := c.server.WithContext(ctx)
+	query := url.Values{"project": {c.project}, "recursion": {"1"}}
+	response, _, err := server.RawQuery(http.MethodGet, "/1.0/operations?"+query.Encode(), nil, "")
+	return err == nil && response != nil && terminalOperationInventory(response.Metadata)
+}
+
+// AuthoritativeInventory verifies the caller can see the complete native inventory.
+func (c *Client) AuthoritativeInventory(ctx context.Context) bool {
 	server := c.server.WithContext(ctx)
 	// Incus omits the config ETag when the caller cannot view the full
 	// server configuration. Any public user.ui.* settings are insufficient.
@@ -35,13 +46,8 @@ func (c *Client) NoActiveProjectOperations(ctx context.Context) bool {
 		return false
 	}
 	cert, _, err := server.GetCertificate(info.AuthUserName)
-	if err != nil || cert == nil || cert.Type != api.CertificateTypeClient ||
-		cert.Fingerprint != info.AuthUserName || cert.Restricted {
-		return false
-	}
-	query := url.Values{"project": {c.project}, "recursion": {"1"}}
-	response, _, err := server.RawQuery(http.MethodGet, "/1.0/operations?"+query.Encode(), nil, "")
-	return err == nil && response != nil && terminalOperationInventory(response.Metadata)
+	return err == nil && cert != nil && cert.Type == api.CertificateTypeClient &&
+		cert.Fingerprint == info.AuthUserName && !cert.Restricted
 }
 
 func unrestrictedTLSRoute(config api.ConfigMap) bool {
