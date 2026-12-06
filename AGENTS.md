@@ -2,7 +2,13 @@
 
 This repository owns the public incus-ops implementation, resource/API contracts, architecture, examples and backlog. Real deployment manifests and credentials belong in a separate private configuration repository. GitHub Issues are the **only actionable task/acceptance tracker**; PRs, tests and runtime observations supply evidence, not a second task list.
 
-Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). Use the centrally maintained [workflow skill](https://github.com/sphr2k/workflow/blob/main/.agents/skills/workflow/SKILL.md) for coordination and the [incus-ops-autopilot skill](.agents/skills/incus-ops-autopilot/SKILL.md) for project delivery. A valid coordinator lease is required for implementation. If the coordinator is unavailable or the lease is lost, pause implementation and record the blocker in the owning issue. Honor explicit analysis, specification-only, full-stop and no-merge requests.
+## Delivery workflow
+
+Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). For every actionable implementation request, load the centrally maintained [workflow skill](https://github.com/sphr2k/workflow/blob/main/.agents/skills/workflow/SKILL.md) before claiming work or modifying source.
+
+The coordinator governs selection, ownership, leases, reservations, delivery phases and evidence gates. Apply the [incus-ops-autopilot skill](.agents/skills/incus-ops-autopilot/SKILL.md) as additional project requirements. Satisfy all applicable coordinator and repository gates.
+
+Pause implementation and record the blocker in the owning issue if the workflow skill or coordinator is unavailable, the lease becomes stale, or the rules cannot be satisfied together. Honor explicit analysis, specification-only, full-stop and no-merge requests.
 
 ## Route and complete work
 
