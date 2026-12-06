@@ -1,50 +1,18 @@
 name: Kairos install media
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/kairos-install-media.yml
-      - projects/kairos/**
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-permissions:
-  contents: read
+    inputs:
+      digest:
+        description: Approved Kairos OCI SHA-256 digest
+        required: true
+        type: string
+permissions: {}
 jobs:
   iso:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Build Kairos Core and verify Incus
-        run: |
-          test "$(uname -m)" = x86_64
-          docker build --platform linux/amd64 --tag kairos-incus:local projects/kairos
-          docker run --rm --entrypoint sh kairos-incus:local -ec '
-            test "$(incus --version)" = 7.7
-            test -x /opt/incus/bin/qemu-system-x86_64
-            test -s /opt/incus/ui/index.html
-            test -z "$(command -v k3s || true)"
-          '
-      - name: Generate the hybrid ISO
-        run: |
-          auroraboot_image=$(<projects/kairos/auroraboot.image)
-          mkdir -p output
-          docker run --rm -v "$PWD/output:/output" -v /var/run/docker.sock:/var/run/docker.sock \
-            "$auroraboot_image" build-iso --override-name kairos-debian13-incus77-amd64 \
-            --output /output oci:kairos-incus:local
-          cd output
-          test "$(find . -maxdepth 1 -name '*.iso' | wc -l)" -eq 1
-          sha256sum ./*.iso > SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: kairos-debian13-incus77-amd64
-          path: |
-            output/*.iso
-            output/SHA256SUMS
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+    uses: sphr2k/ci/.github/workflows/kairos-iso.yml@c1c191343c64a467c74ff52687bb90adc71b9f61
+    with:
+      digest: ${{ inputs.digest }}
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
