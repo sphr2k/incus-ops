@@ -1,16 +1,13 @@
 ---
 name: incus-ops-autopilot
-description: Deliver an incus-ops issue through verified merge, immutable release and GitOps rollout when Full-send is authorized by the user or AGENTS.md.
+description: Apply incus-ops build, protected integration and GitOps verification rules when delivering a claimed GitHub issue.
 ---
 
 # Incus Ops delivery
 
-Follow [AGENTS.md](../../../AGENTS.md) for merge authority, runtime safeguards and activation. Explicit analysis, specification, full-stop and no-merge requests take precedence. Use the installed Full-send skill if available. The steps below also work without it.
+Use this skill alongside the central workflow skill required by [AGENTS.md](../../../AGENTS.md). Follow [ADR-023](../../../docs/adr/023-agent-autopilot.md) for Full-send authority and the protected delivery path.
 
-1. **Own the issue.** Read its acceptance and blockers, then check open PRs and active ownership. Claim the work visibly, use an isolated worktree and link the PR to the issue. Coordinate shared interfaces and integration order before independently editing overlapping files.
-2. **Verify the change.** Use the repository checks on the final diff. Run ad hoc Go checks on the prescribed Sprite. Re-read the relevant architecture and verify production-impacting behavior only through the authorized path. Keep private operational evidence in the deployment repository.
-3. **Merge the checked head.** Fetch the latest base. Verify the current required checks, reviews and mergeability. Update and revalidate a stale branch. Use a conventional squash title and exact PR-head match. Follow the protected source branch and the approved private deployment fallback in [ADR-023](../../../docs/adr/023-agent-autopilot.md).
-4. **Follow publication and convergence.** Track protected CI and GitOps through the immutable release record and deployment status. The release commit must contain the issue's source change. Verify the exact desired revision, both platform digests, fresh broker ACK, completed handoff and issue-specific smoke checks. Docs and other non-runtime work complete with their own checks. On a failed or unknown rollout, stop advancing promotion and use reviewed, non-destructive recovery or fix-forward within the authorized scope.
-5. **Record acceptance.** Link the final PR head, merge commit and applicable release, deployment and observed evidence to the issue. Close only after proving its acceptance. If work stops before a gate, leave the issue open with the failing gate and the next concrete action. Keep the GitHub issue as the only task tracker.
-
-Obtain explicit approval for destructive production operations, irreversible data changes, credential or trust changes, networking cutovers and incompatible rollback.
+1. **Validate on the Sprite.** Use the prescribed remote Go environment and follow the IncusOS and single-writer invariants in AGENTS.md. Reserve affected domains from the [project policy](../../../.workflow/policy.json).
+2. **Integrate through protected main.** Verify the current required checks against the exact PR head and current base. Match the exact checked head at squash merge. Require both the coordinator's authorized next action and the existing protected integration check.
+3. **Verify runtime changes.** Follow CI publication through the immutable SemVer release and the authorized GitOps rollout. Verify source inclusion, the exact desired revision, both platform digests, a fresh broker ACK, completed handoff and issue-specific live checks. Use XPS readback when the issue targets XPS. Keep private operational evidence in the deployment repository.
+4. **Stop promotion on failed or unknown readback.** Use the reviewed recovery path. Obtain the approvals required by AGENTS.md for destructive operations and credential, trust or network changes. Runtime issues require runtime evidence before closure.
