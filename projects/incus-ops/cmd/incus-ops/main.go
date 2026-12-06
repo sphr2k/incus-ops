@@ -19,6 +19,7 @@ const usage = `Usage: incus-ops <command>
 Commands:
   reconcile          Validate, render or observe Incus resources
   plan bootstrap     Compare a verified snapshot with the live Incus server
+  plan lifecycle     Preview lifecycle defaults for a proposed revision
   apply bootstrap    Apply a reviewed bootstrap plan
   bootstrap          Validate or resume bootstrap through the legacy command
   bootstrap enroll   Establish first Incus HTTPS access on Kairos
@@ -70,6 +71,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "prepare-disk":
 		return diskimage.Command(args[1:], stdout, stderr)
 	case "plan", "apply":
+		if args[0] == "plan" && len(args) > 1 && args[1] == "lifecycle" {
+			return planLifecycle(args[2:], stdout, stderr)
+		}
 		if len(args) > 1 && args[1] == "bootstrap" {
 			return runBootstrapOperation(args[0], args[2:], stdout, stderr)
 		}

@@ -57,11 +57,23 @@ func (set Set) Count() int {
 // Decode normalizes YAML manifests to KYAML and validates the whole batch.
 // The combined size of all input readers is bounded.
 func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
-	return decodeWithinLimit(defaultProject, MaxInputBytes, false, inputs...)
+	return decodeWithinLimit(defaultProject, MaxInputBytes, decodeLive, inputs...)
 }
 
-func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool, inputs ...io.Reader) (Set, error) {
+type decodeMode uint8
+
+const (
+	decodeLive decodeMode = iota
+	decodeJournal
+	decodeLifecyclePreview
+)
+
+func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
 	var set Set
+	var preview *lifecycleSources
+	if mode == decodeLifecyclePreview {
+		preview = &lifecycleSources{refs: make(map[int]NamedReference)}
+	}
 	remaining := int64(maxBytes)
 	documents := 0
 	for file, input := range inputs {
@@ -91,7 +103,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool,
 			if node.Kind != yaml.DocumentNode || len(node.Content) != 1 {
 				return Set{}, fmt.Errorf("input %d document %d: expected one manifest object", file+1, document)
 			}
-			if err := set.add(node.Content[0], legacySnapshot); err != nil {
+			if err := set.add(node.Content[0], mode, preview); err != nil {
 				return Set{}, fmt.Errorf("input %d document %d: %w", file+1, document, err)
 			}
 		}
@@ -102,6 +114,11 @@ func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool,
 	if err := set.bindProject(defaultProject); err != nil {
 		return Set{}, err
 	}
+	if preview != nil {
+		if err := preview.normalize(set, defaultProject); err != nil {
+			return Set{}, err
+		}
+	}
 	if err := set.validate(); err != nil {
 		return Set{}, err
 	}
@@ -111,7 +128,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, legacySnapshot bool,
 	return set, nil
 }
 
-func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
+func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("expected a manifest object")
 	}
@@ -139,7 +156,10 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 	if err := decodeStrict(data, &env); err != nil {
 		return fmt.Errorf("invalid manifest envelope: %w", err)
 	}
-	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) {
+	lifecyclePreview := mode == decodeLifecyclePreview && env.APIVersion == lifecyclePreviewVersion &&
+		(env.Kind == InstanceKind || env.Kind == IncusOpsKind)
+	previewImage := preview != nil && env.Kind == "Image" && env.APIVersion == Version
+	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) && !lifecyclePreview {
 		return errors.New("unsupported apiVersion")
 	}
 	if env.Kind == StoragePoolKind || env.Kind == ProjectKind || env.Kind == NetworkKind {
@@ -156,16 +176,36 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 	}
 
 	switch env.Kind {
+	case "Image":
+		var spec ImageSpec
+		if !previewImage || ManagementName(env.Metadata.Name) || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+			return errors.New("invalid or unsupported Image")
+		}
+		preview.images = append(preview.images, Object[ImageSpec]{env.APIVersion, env.Kind, env.Metadata, spec})
 	case InstanceKind:
 		var spec InstanceSpec
-		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Instance spec: %w", err)
-		}
-		if err := spec.normalizeInstancePolicy(env.APIVersion); err != nil {
-			return err
-		}
-		if err := spec.normalize(); err != nil {
-			return err
+		if lifecyclePreview {
+			var candidate struct {
+				InstanceSpec
+				ImageRef *NamedReference `json:"imageRef,omitempty"`
+			}
+			if err := decodeStrict(env.Spec, &candidate); err != nil {
+				return fmt.Errorf("invalid Instance spec: %w", err)
+			}
+			if candidate.ImageRef != nil {
+				preview.refs[len(set.Instances)] = *candidate.ImageRef
+			}
+			spec = candidate.InstanceSpec
+		} else {
+			if err := decodeStrict(env.Spec, &spec); err != nil {
+				return fmt.Errorf("invalid Instance spec: %w", err)
+			}
+			if err := spec.normalizeInstancePolicy(env.APIVersion); err != nil {
+				return err
+			}
+			if err := spec.normalize(false, false); err != nil {
+				return err
+			}
 		}
 		set.Instances = append(set.Instances, Instance{env.APIVersion, env.Kind, env.Metadata, spec})
 	case StorageVolumeKind:
@@ -178,7 +218,7 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 		}
 		set.StorageVolumes = append(set.StorageVolumes, StorageVolume{env.APIVersion, env.Kind, env.Metadata, spec})
 	case SecretBindingKind:
-		if !legacySnapshot {
+		if mode != decodeJournal {
 			return errors.New("SecretBinding manifests must migrate to Secret and Instance references")
 		}
 		var spec SecretBindingSpec
@@ -216,7 +256,8 @@ func (set *Set) add(node *yaml.Node, legacySnapshot bool) error {
 		set.Project = &Project{env.APIVersion, env.Kind, env.Metadata, spec}
 	case IncusOpsKind:
 		var spec IncusOpsSpec
-		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
+		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil ||
+			(!lifecyclePreview && spec.Prune != nil) || spec.normalize() != nil {
 			return errors.New("expected exactly one valid IncusOps")
 		}
 		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}

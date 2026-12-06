@@ -2,6 +2,8 @@
 
 **Status:** Proposed.
 
+The [lifecycle migration preview](../architecture/LIFECYCLE-MIGRATION.md) compares proposed defaults with the current API. Activation depends on fencing native deletion to the expected instance identity.
+
 **Entscheidung:** Image-digest in Git, OCI disposable opt-in `RecreateRoot`, sonst `Manual`. VM/LXC persistent und keine Rebuilds aus Git. Rebuild kann Rootdisk löschen und bei Snapshots nicht zulässig sein; preflight + stop + verify + start, kein ungeprüftes delete-create. HAOS-Import und Guest-Updates separat. `powerState` klar getrennt von Readiness.
 
 **Alternativen:** automatischer Rebuild aller Image-Änderungen (Datenverlust); immutable Blue/Green für jeden Dienst (zusätzliche Ressourcen, State/Mount-Konflikte); niemals Image-Updates (für OCI nicht brauchbar).

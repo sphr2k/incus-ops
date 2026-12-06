@@ -1,5 +1,7 @@
 # GitOps und COSI Reconciliation
 
+The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.
+
 ## 1. Git-Source und Commit-Aktivierung
 
 Bootstrap-Konfiguration außerhalb Git (nicht an Workload delegierbar), Beispiel:

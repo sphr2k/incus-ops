@@ -35,7 +35,9 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 		}
 		return nil
 	}
-	spec.PowerState = defaultString(spec.PowerState, "Running")
+	if version == InstanceVersion {
+		spec.PowerState = defaultString(spec.PowerState, "Running")
+	}
 	if spec.RestartOnCrash == nil {
 		enabled := true
 		spec.RestartOnCrash = &enabled
@@ -59,7 +61,7 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 	return nil
 }
 
-func (spec *InstanceSpec) normalize() error {
+func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 	for _, publication := range spec.DNS {
 		if !ValidDNSName(publication.Hostname) || !validName(publication.ProviderRef.Name) {
 			return errors.New("DNS requires a canonical fully qualified hostname and a provider reference")
@@ -101,10 +103,11 @@ func (spec *InstanceSpec) normalize() error {
 	if oci && spec.Incus.Type != api.InstanceTypeContainer {
 		return errors.New("OCI images require a container")
 	}
-	spec.PowerState = defaultString(spec.PowerState, "Unmanaged")
-	spec.RootLifecycle = defaultString(spec.RootLifecycle, "Persistent")
-	spec.UpdatePolicy = defaultString(spec.UpdatePolicy, "Manual")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
+	spec.applyLifecycleDefaults(lifecyclePreview, management, oci)
+	if lifecyclePreview && management && (spec.RootLifecycle != "Persistent" ||
+		spec.UpdatePolicy != "Manual" || spec.DeletionPolicy != "Retain") {
+		return errors.New("management roles require Persistent, Manual and Retain lifecycle")
+	}
 	if !slices.Contains([]string{"Running", "Stopped", "Unmanaged"}, spec.PowerState) {
 		return errors.New("invalid instance powerState")
 	}
@@ -126,8 +129,9 @@ func (spec *InstanceSpec) normalize() error {
 	default:
 		return errors.New("invalid instance updatePolicy")
 	}
-	if spec.DeletionPolicy != "Retain" {
-		return errors.New("instance deletionPolicy must be Retain in the current API")
+	if spec.DeletionPolicy != "Retain" &&
+		!(lifecyclePreview && spec.DeletionPolicy == "Delete" && spec.RootLifecycle == "Disposable") {
+		return errors.New("instance deletionPolicy must be Retain or, in the lifecycle preview, Delete with a Disposable root")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {
