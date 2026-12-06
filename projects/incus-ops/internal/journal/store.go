@@ -91,6 +91,7 @@ func (d document) DeepCopy() document {
 	}
 	if d.Entry != nil {
 		c := *d.Entry
+		c.RetiredIntents = slices.Clone(c.RetiredIntents)
 		if c.Pending != nil {
 			op := *c.Pending
 			op.OwnedFields = slices.Clone(op.OwnedFields)

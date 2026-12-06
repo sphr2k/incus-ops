@@ -40,7 +40,9 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
           go build -trimpath -o "$RUNNER_TEMP/fixture-workload" ./.ci/broker-control-rpc/workload
-      - name: Run Unix socket checks on Incus 7.7
+      - name: Run native checks on Incus 7.7
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: bash .ci/broker-control-rpc/shifted-volume.sh
       - name: Check out the legacy broker for the migration fixture
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

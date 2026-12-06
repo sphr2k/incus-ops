@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
@@ -74,56 +75,124 @@ func (w *Writer) StageFileProjection(ctx context.Context, pool string, owner uui
 	return FileProjectionPath(owner, digest), nil
 }
 
-// CollectFileProjections deletes only verified local artifacts in the
-// controller's reserved namespace. Incus also checks volume attachments
-// when processing the deletion.
-func (w *Writer) CollectFileProjections(ctx context.Context, pool string, owner uuid.UUID, desired map[string]bool, guard func() error) error {
-	if owner == uuid.Nil || guard == nil {
-		return ErrFileProjection
+// ProjectionCollection summarizes the last attempt without exposing names or digests.
+type ProjectionCollection struct {
+	Protected              int
+	ManagementReferenced   int
+	ManagementUnreferenced int
+	Desired                int
+	Referenced             int
+	Snapshots              int
+	Changed                int
+	Collected              int
+}
+
+// CollectFileProjections deletes verified artifacts in the single-writer
+// namespace. Incus 7.7 checks attachments on delete but has no conditional
+// volume delete. Other writers must not mutate this reserved namespace.
+func (w *Writer) CollectFileProjections(ctx context.Context, pool string, owner uuid.UUID, keep map[string]bool,
+	fence func(func() error) error,
+) (result ProjectionCollection, err error) {
+	if owner == uuid.Nil || fence == nil {
+		return result, ErrFileProjection
 	}
 	w.files.Lock()
 	defer w.files.Unlock()
-	if err := w.CheckVolumeProject(ctx); err != nil {
-		return ErrFileProjection
+	if !w.AuthoritativeInventory(ctx) || w.CheckVolumeProject(ctx) != nil {
+		return result, ErrFileProjection
 	}
 	volumes, err := w.ListCustomVolumes(ctx, pool)
 	if err != nil {
-		return err
+		return result, err
+	}
+	seen := make(map[string]bool, len(volumes))
+	for _, volume := range volumes {
+		if volume.Name == "" || seen[volume.Name] || volume.Type != "custom" ||
+			(volume.Project != "" && volume.Project != w.Project()) {
+			return result, ErrFileProjection
+		}
+		seen[volume.Name] = true
 	}
 	for _, candidate := range volumes {
-		if desired[candidate.Config[fileDigestKey]] || !projectionVolume(candidate, owner) {
-			continue
-		}
-		current, _, err := w.GetCustomVolume(ctx, pool, candidate.Name)
-		if api.StatusErrorCheck(err, http.StatusNotFound) {
-			continue
-		}
-		if err != nil || current == nil || current.Name != candidate.Name {
-			return ErrFileProjection
-		}
-		if desired[current.Config[fileDigestKey]] || !projectionVolume(*current, owner) ||
-			(current.Project != "" && current.Project != w.Project()) {
-			continue
-		}
-		if err := guard(); err != nil {
-			return err
-		}
-		if err := w.server.WithContext(ctx).DeleteStoragePoolVolume(pool, "custom", current.Name); err != nil &&
-			!api.StatusErrorCheck(err, http.StatusNotFound, http.StatusConflict) {
-			return err
+		switch {
+		case managementVolume(candidate):
+			if len(candidate.UsedBy) == 0 {
+				result.ManagementUnreferenced++
+			} else {
+				result.ManagementReferenced++
+			}
+		case !ownedProjection(candidate, owner):
+			result.Protected++
+		case keep[candidate.Name]:
+			result.Desired++
+		case len(candidate.UsedBy) != 0:
+			result.Referenced++
+		default:
+			err := fence(func() error {
+				return w.collectProjection(ctx, pool, owner, candidate, &result)
+			})
+			if err != nil {
+				return result, err
+			}
 		}
 	}
+	return result, nil
+}
+
+func (w *Writer) collectProjection(ctx context.Context, pool string, owner uuid.UUID, candidate api.StorageVolume, result *ProjectionCollection) error {
+	if w.CheckVolumeProject(ctx) != nil {
+		return ErrFileProjection
+	}
+	path := "/1.0/storage-pools/" + url.PathEscape(pool) + "/volumes/custom/" + url.PathEscape(candidate.Name) + "/snapshots"
+	snapshots, err := listInventory[api.StorageVolumeSnapshot](ctx, w.Client, path, true)
+	if err != nil {
+		return err
+	}
+	if len(snapshots) != 0 {
+		result.Snapshots++
+		return nil
+	}
+	current, etag, err := w.GetCustomVolume(ctx, pool, candidate.Name)
+	if current == nil && api.StatusErrorCheck(err, http.StatusNotFound) {
+		result.Changed++
+		return nil
+	}
+	if err != nil || current == nil || !ExactETag(etag) {
+		return ErrFileProjection
+	}
+	if current.Name != candidate.Name || candidate.CreatedAt.IsZero() || !current.CreatedAt.Equal(candidate.CreatedAt) ||
+		(current.Project != "" && current.Project != w.Project()) || !ownedProjection(*current, owner) {
+		result.Changed++
+		return nil
+	}
+	if len(current.UsedBy) != 0 {
+		result.Referenced++
+		return nil
+	}
+	if err := w.server.WithContext(ctx).DeleteStoragePoolVolume(pool, "custom", current.Name); err != nil {
+		return err
+	}
+	result.Collected++
 	return nil
 }
 
-func projectionVolume(volume api.StorageVolume, owner uuid.UUID) bool {
+func managementVolume(volume api.StorageVolume) bool {
+	name := strings.ToLower(volume.Name)
+	return volume.Config[BootstrapOwnerKey] != "" || volume.Config[BootstrapIdentityKey] != "" ||
+		(strings.HasPrefix(name, "ops-") && !strings.HasPrefix(name, "ops-file-"))
+}
+
+func ownedProjection(volume api.StorageVolume, owner uuid.UUID) bool {
+	if managementVolume(volume) || volume.Config["user.incus-ops.resource-id"] != "" {
+		return false
+	}
 	digest := volume.Config[fileDigestKey]
 	decoded, err := hex.DecodeString(digest)
 	if err != nil || len(decoded) != sha256.Size || volume.Name != fileProjectionName(owner, digest) {
 		return false
 	}
 	return volume.Config[fileOwnerKey] == owner.String() && volume.Config["security.shifted"] == "true" &&
-		volume.Type == "custom" && volume.ContentType == "filesystem" && len(volume.UsedBy) == 0
+		volume.Type == "custom" && volume.ContentType == "filesystem"
 }
 
 // FileProjectionPath is the deterministic, read-only mount source for content

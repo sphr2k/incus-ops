@@ -162,6 +162,24 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 			pending--
 		}
 	}
+	maintenance := deploymentstatus.VolumeMaintenance{
+		Condition: condition(deploymentstatus.Unknown, "collection_unobserved"),
+	}
+	if item, err := r.st.Get(ctx, metadata(statusType, fileProjectionGC)); err == nil {
+		last := item.(*statusResource).TypedSpec().Collection
+		if last.Revision == active.Revision && active.Fresh {
+			maintenance = last.VolumeMaintenance
+			maintenance.State = deploymentstatus.Pending
+			if maintenance.Reason == "collection_complete" {
+				maintenance.State = deploymentstatus.Verified
+			}
+		}
+	}
+	maintenance.PendingRecovery = journalView.Pending
+	for _, entry := range journalView.Entries {
+		maintenance.RetiredIntents += len(entry.RetiredIntents)
+	}
+	d.VolumeMaintenance = &maintenance
 	d.PendingOps = &pending
 	d.Journal = condition(deploymentstatus.Verified, "journal_available")
 	if pending != 0 {
