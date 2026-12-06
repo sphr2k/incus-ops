@@ -14,6 +14,10 @@ permissions:
 jobs:
   broker-rpc:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [upgrade, fresh]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -60,7 +64,9 @@ jobs:
       - name: Build the all-in-one management baseline
         working-directory: .legacy-management/projects/incus-ops
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
-      - name: Bootstrap and upgrade all-in-one management containers to split artifacts
+      - name: Bootstrap and verify the split management lifecycle
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: bash .ci/broker-control-rpc/lifecycle/run
   artifact-comparison:
     runs-on: ubuntu-24.04

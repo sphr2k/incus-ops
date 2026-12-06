@@ -60,6 +60,12 @@ for try in $(seq 1 30); do
 done
 readarray -t digests < "$fixture/digests"
 [[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
+initial_digest=${digests[0]}
+initial_app=legacy-app
+if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+  initial_digest=${digests[1]}
+  initial_app=split-app
+fi
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
@@ -84,7 +90,7 @@ YAML
 sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
   -e '/^    git-token: git-token$/d' "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
 sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
-  -e 's@sha256:0\{64\}@'"${digests[0]}"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
+  -e 's@sha256:0\{64\}@'"$initial_digest"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-lifecycle-pool/' \
   -e '/^    gitToken:/d' "$root_dir/examples/monitoring/gitops/management.yaml" > management.yaml
 cat > workload-secret.yaml <<'YAML'
 apiVersion: incus-ops.io/v1alpha1
@@ -111,7 +117,7 @@ spec:
     architecture: x86_64
 YAML
 }
-workload_manifest legacy-app
+workload_manifest "$initial_app"
 git add .
 git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
@@ -185,7 +191,24 @@ wait_app() {
   done
   return 1
 }
-wait_app legacy-app >/dev/null
+verify_split_init() {
+  local app=$1
+  incus_project file pull "$app/ops-init/incus-ops-init" - | cmp "$fixture/incus-ops-init"
+  if incus_project file pull "$app/ops-init/incus-ops" - >/dev/null 2>&1; then
+    echo 'The split workload exposes the legacy management executable.' >&2
+    return 1
+  fi
+}
+wait_app "$initial_app" >/dev/null
+if [[ "${SCENARIO:-upgrade}" == fresh ]]; then
+  for role in "$reconciler" "$broker"; do
+    app_pid "$role" >/dev/null
+    test "$(incus_project file pull "$role/fixture-version" -)" = after
+  done
+  verify_split_init "$initial_app"
+  echo "Verified direct CLI bootstrap of both split roles and dedicated init for a new workload."
+  exit 0
+fi
 old_app_pid=$(app_pid legacy-app)
 incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
 incus_project stop "$broker"
@@ -243,6 +266,7 @@ incus_project file pull "$reconciler/ko-app/incus-ops-runtime" - | cmp "$fixture
 incus_project file pull "$reconciler/ops-journal/fixture-marker" - | cmp "$fixture/marker"
 incus_project file pull "$broker/ops-state/private/fixture-marker" - | cmp "$fixture/broker-marker"
 test "$(incus_project file pull "$reconciler/ops-handoff/management-online" -)" = "$upgrade"
+test "$(incus_project file pull "$reconciler/ops-handoff/fixture-interrupted" -)" = interrupted
 read -r new_session new_generation new_hash <<<"$(status)"
 test "$old_session" != "$new_session"
 test "$new_generation" -ge "$old_generation"
@@ -259,11 +283,7 @@ git add split-app.yaml
 git commit -qm "add split bound workload"
 git push -q "$fixture/repos/desired.git" main
 wait_app split-app >/dev/null
-incus_project file pull split-app/ops-init/incus-ops-init - | cmp "$fixture/incus-ops-init"
-if incus_project file pull split-app/ops-init/incus-ops - >/dev/null 2>&1; then
-  echo 'The split workload exposes the legacy management executable.' >&2
-  exit 1
-fi
+verify_split_init split-app
 split_pid=$(app_pid split-app)
 sed -i "s/${digests[1]}/${digests[3]}/g" management.yaml
 git add management.yaml

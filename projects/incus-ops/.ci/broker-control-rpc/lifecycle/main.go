@@ -151,7 +151,11 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 		if version == "bad-init" {
 			digest = sha256.Sum256([]byte("mismatched dedicated init fixture"))
 		}
-		files = append(files, fixtureFile{"ko-app/incus-ops", 0755, binary},
+		launcher, err := os.ReadFile(filepath.Join(dir, "fixture-workload"))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, fixtureFile{"ko-app/incus-ops", 0755, launcher},
 			fixtureFile{"ko-app/incus-ops-init", 0755, init},
 			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", digest))})
 	}
