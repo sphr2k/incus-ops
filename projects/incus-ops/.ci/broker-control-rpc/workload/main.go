@@ -3,9 +3,9 @@ package main
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"slices"
 	"syscall"
-	"time"
 )
 
 func main() {
@@ -16,12 +16,13 @@ func main() {
 	if os.Getenv("FIXTURE_SECRET") != "fixture-authorized" {
 		os.Exit(1)
 	}
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, syscall.SIGTERM, syscall.SIGPWR)
+	defer signal.Stop(stopped)
 	if err := os.WriteFile("/fixture-ready/authorized", []byte("ready"), 0644); err != nil {
 		os.Exit(1)
 	}
-	for {
-		time.Sleep(time.Minute)
-	}
+	<-stopped
 }
 
 // The fixture image has one deliberate startup failure after the upgrade
