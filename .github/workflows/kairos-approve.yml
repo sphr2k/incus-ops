@@ -9,10 +9,11 @@ on:
 permissions: {}
 jobs:
   approve:
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@e7a5649d81e21e85508fab2880b8ce16a095511a
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@ba6535fce022a43914ceec924b4b22c95738c85c
     with:
       digest: ${{ inputs.digest }}
     permissions:
+      contents: read
       packages: write
       attestations: write
       id-token: write
