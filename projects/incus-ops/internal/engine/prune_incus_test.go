@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -22,14 +23,14 @@ import (
 )
 
 func TestPruneLifecycleOnIncus(t *testing.T) {
-	dir := os.Getenv("INCUS_VOLUME_FIXTURE_TLS")
+	dir := os.Getenv("INCUS_PRUNE_FIXTURE_DIR")
 	if dir == "" {
 		t.Skip("requires the isolated Incus 7.7 CI fixture")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
-	const project, pool, name = "monitoring", "volume-lifecycle-fixture", "prune-fixture"
+	const project, pool, name = "monitoring", "prune-lifecycle-fixture", "prune-fixture"
 	run := func(args ...string) {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, "sudo", append([]string{"incus"}, args...)...).CombinedOutput()
@@ -46,11 +47,12 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 		return string(data)
 	}
 	run("project", "create", project, "-c", "features.images=true", "-c", "features.storage.volumes=true")
+	run("storage", "create", pool, "dir")
 	run("storage", "volume", "create", pool, "prune-data", "--project", project)
 
 	client, err := incusapi.Connect(ctx, incusapi.Config{
-		Endpoint: "https://127.0.0.1:8443", Project: project,
-		ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
+		Endpoint: os.Getenv("INCUS_PRUNE_FIXTURE_ENDPOINT"), Project: project,
+		ServerCertPEM: read("incus.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +68,12 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	snapshot := func(include, prune bool) manifest.Set {
+	digests := strings.Fields(read("prune-digests"))
+	if len(digests) != 2 || digests[0] == digests[1] {
+		t.Fatal("fixture requires two pinned workload images")
+	}
+	registry := os.Getenv("INCUS_PRUNE_FIXTURE_REGISTRY")
+	snapshot := func(image string, prune bool) manifest.Set {
 		t.Helper()
 		const root = "../../examples/monitoring/gitops"
 		files, err := filepath.Glob(filepath.Join(root, "*.yaml"))
@@ -88,28 +95,28 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 			}
 			inputs = append(inputs, strings.NewReader(text))
 		}
-		if include {
-			inputs = append(inputs, strings.NewReader(`{
+		if image != "" {
+			inputs = append(inputs, strings.NewReader(fmt.Sprintf(`{
 apiVersion: "incus-ops.io/v1alpha3", kind: "Instance", metadata: {name: "prune-fixture"},
 spec: {incus: {
   type: "container", profiles: [],
-  config: {oci.entrypoint: "/bin/sleep 600"},
-  source: {type: "image", protocol: "oci", server: "https://registry-1.docker.io", alias: "library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"},
+  config: {boot.autostart: "false"},
+  source: {type: "image", protocol: "oci", server: %q, alias: %q},
   devices: {
-    root: {type: "disk", path: "/", pool: "volume-lifecycle-fixture"},
-    data: {type: "disk", path: "/data", pool: "volume-lifecycle-fixture", source: "prune-data"}
+    root: {type: "disk", path: "/", pool: "prune-lifecycle-fixture"},
+    data: {type: "disk", path: "/data", pool: "prune-lifecycle-fixture", source: "prune-data"}
   }
 }}
-}`))
+}`, registry, "fixture/app@"+image)))
 		}
-		inputs = append(inputs, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: "StorageVolume", metadata: {name: "prune-data"}, spec: {pool: "volume-lifecycle-fixture"}}`))
+		inputs = append(inputs, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: "StorageVolume", metadata: {name: "prune-data"}, spec: {pool: "prune-lifecycle-fixture"}}`))
 		set, err := manifest.Decode(project, inputs...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return set
 	}
-	initial := snapshot(true, true)
+	initial := snapshot(digests[0], true)
 	active, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), initial, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +141,35 @@ spec: {incus: {
 		t.Fatalf("versioned workload did not converge to Running: %v", err)
 	}
 
-	paused, err := store.ActivateDesiredSnapshot(ctx, active, strings.Repeat("b", 40), snapshot(false, false), nil)
+	identity := live.Config["volatile.uuid"]
+	originalImage := live.Config["volatile.base_image"]
+	data := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(data, []byte("durable volume fixture"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("file", "push", data, name+"/data/payload", "--project", project)
+
+	next := snapshot(digests[1], true)
+	active, err = store.ActivateDesiredSnapshot(ctx, active, strings.Repeat("b", 40), next, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Instance(ctx, next.Instances[len(next.Instances)-1], active); err != nil {
+		t.Fatal(err)
+	}
+	live, _, err = native.GetInstance(ctx, name)
+	if err != nil || live == nil || live.StatusCode != api.Running ||
+		live.Config["volatile.uuid"] != identity || live.Config["volatile.base_image"] == originalImage {
+		t.Fatalf("digest update did not replace the root of the same running instance: %v", err)
+	}
+	readback := filepath.Join(t.TempDir(), "verified-payload")
+	run("file", "pull", name+"/data/payload", readback, "--project", project)
+	got, err := os.ReadFile(readback)
+	if err != nil || string(got) != "durable volume fixture" {
+		t.Fatalf("digest update changed mounted data: %v", err)
+	}
+
+	paused, err := store.ActivateDesiredSnapshot(ctx, active, strings.Repeat("c", 40), snapshot("", false), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +177,7 @@ spec: {incus: {
 	if _, found, err := store.PruneTarget(ctx, paused, key); found || err != nil {
 		t.Fatalf("prune=false authorized deletion: %t, %v", found, err)
 	}
-	active, err = store.ActivateDesiredSnapshot(ctx, paused, strings.Repeat("c", 40), snapshot(false, true), nil)
+	active, err = store.ActivateDesiredSnapshot(ctx, paused, strings.Repeat("d", 40), snapshot("", true), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

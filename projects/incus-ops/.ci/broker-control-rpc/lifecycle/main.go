@@ -68,13 +68,17 @@ func serve(dir, address, scenario string) error {
 	go func() { served <- server.ServeTLS(listener, "", "") }()
 	defer server.Close()
 	digests := make(map[string]string)
-	for _, version := range []string{"before", "after", "workload", "bad-init"} {
+	versions := []string{"before", "after", "workload", "bad-init"}
+	if scenario == "status" {
+		versions = append(versions, "prune-before", "prune-after")
+	}
+	for _, version := range versions {
 		image, err := fixtureImage(dir, version, scenario == "status")
 		if err != nil {
 			return err
 		}
 		repository := "management"
-		if version == "workload" {
+		if version == "workload" || strings.HasPrefix(version, "prune-") {
 			repository = "app"
 		}
 		tag, err := name.NewTag(address + "/fixture/" + repository + ":" + version)
@@ -105,6 +109,12 @@ func serve(dir, address, scenario string) error {
 		}
 		digests[version] = digest.String()
 	}
+	if scenario == "status" {
+		pruneDigests := digests["prune-before"] + "\n" + digests["prune-after"] + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "prune-digests"), []byte(pruneDigests), 0644); err != nil {
+			return err
+		}
+	}
 	digestFile := filepath.Join(dir, "digests")
 	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"), 0644); err != nil {
 		return err
@@ -122,7 +132,7 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	case "after", "bad-init":
 		entrypoint = "/ko-app/incus-ops-runtime"
 		binaryName = "incus-ops-runtime"
-	case "workload":
+	case "workload", "prune-before", "prune-after":
 		entrypoint = "/fixture-workload"
 		binaryName = "fixture-workload"
 	}
@@ -141,7 +151,7 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 			return nil, err
 		}
 	}
-	if version == "workload" {
+	if version == "workload" || strings.HasPrefix(version, "prune-") {
 		if err := archive.WriteHeader(&tar.Header{Name: "fixture-ready/", Typeflag: tar.TypeDir, Mode: 0777}); err != nil {
 			return nil, err
 		}
@@ -201,6 +211,9 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	config.OS = "linux"
 	config.Architecture = "amd64"
 	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
+	if strings.HasPrefix(version, "prune-") {
+		config.Config.Env = []string{"FIXTURE_SECRET=fixture-authorized"}
+	}
 	if labelRelease && (version == "before" || version == "after") {
 		versionLabel, revisionLabel := "v0.1.0", strings.Repeat("a", 40)
 		if version == "after" {

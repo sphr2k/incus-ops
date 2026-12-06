@@ -79,6 +79,12 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `File.spec.content` enthält genau einen begrenzten UTF-8-Inhalt. Unter `Instance.spec.files` wählt jeder absolute Pfad entweder ein gleichprojektiges `{fileRef: name}` oder einen einzelnen `{secretRef: {name, key}}`. Der Reconciler bereitet `File`-Revisionen in eigenem Storage vor und mountet die einzelne Datei schreibgeschützt. Ein laufender Prozess behält seinen Mount bis zu einem erlaubten Wechsel. Alte Revisionen dürfen erst entfernt werden, wenn keine Instanz oder laufende Operation sie mehr verwendet. [VictoriaMetrics-Beispiel](../../projects/incus-ops/examples/monitoring/gitops/README.md)
 
+## Lifecycle-Version
+
+`incus-ops.io/v1alpha3` ist für Instance und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
+
+IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine zuvor akzeptierte Instance v1alpha3 mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
+
 ## 3. Instance API
 
 ```yaml
