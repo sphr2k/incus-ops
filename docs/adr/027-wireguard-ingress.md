@@ -19,8 +19,14 @@ to the existing ingress proxy, where TLS and HTTP/3 terminate.
 Use wireproxy's TCP server tunnel and carry a patch for the matching UDP server
 tunnel. Reverse UDP keeps a separate local socket for each incoming flow and
 expires inactive flows. The published connector tests the patch against a
-pinned upstream revision with two WireGuard peers. The edge container owns its
-own network namespace and has the network capabilities required to configure it.
+pinned upstream revision with two WireGuard peers.
+
+At the public edge, systemd-networkd configures the kernel interface and a
+systemd service applies dedicated nftables rules in the host network
+namespace. The initial deployment used a container network namespace. The
+native configuration removes that runtime dependency and keeps forwarding
+rules scoped to the ingress ports and peer interface. Persistent network and
+service configuration survives immutable OS slot changes.
 
 ## Consequences
 
