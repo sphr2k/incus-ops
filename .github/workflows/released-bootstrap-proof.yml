@@ -14,8 +14,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: amd64
+            incus: 1:7.7-ubuntu24.04-202612010031
           - runner: ubuntu-24.04-arm
             arch: arm64
+            incus: 1:7.7-ubuntu24.04-202612010112
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     defaults:
@@ -63,8 +65,10 @@ jobs:
       - name: Start disposable Incus and build the fixture service
         env:
           CGO_ENABLED: '0'
+          INCUS_VERSION: ${{ matrix.incus }}
         run: |
-          sed '/^incus() {/,$d' .ci/broker-control-rpc/shifted-volume.sh | bash
+          sed -e '/^incus() {/,$d' -e "s/1:7.7-ubuntu24.04-202612010031/$INCUS_VERSION/" \
+            .ci/broker-control-rpc/shifted-volume.sh | bash
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
       - name: Compare live state without writing to Incus
         run: |
