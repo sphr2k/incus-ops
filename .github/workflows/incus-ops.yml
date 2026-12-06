@@ -1,48 +1,136 @@
 name: Incus Ops
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'projects/incus-ops/**'
       - '.github/workflows/incus-ops.yml'
+      - '.github/workflows/incus-ops-build.yml'
       - 'docs/architecture/MANIFESTS.md'
       - 'LICENSE'
   push:
     branches: [main]
-    paths:
-      - 'projects/incus-ops/**'
-      - '.github/workflows/incus-ops.yml'
-      - 'docs/architecture/MANIFESTS.md'
-      - 'LICENSE'
+  schedule:
+    - cron: '19,49 * * * *'
+  workflow_dispatch:
+    inputs:
+      approve_v1:
+        description: Explicitly approve the first stable v1.0.0 product release
+        type: boolean
+        default: false
 
+# All release events share one group. An interrupted or replaced queued run
+# is covered by the next plan over merged history and any durable draft.
 concurrency:
-  group: ci-caller-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  group: incus-ops-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: {}
+
 jobs:
-  go:
+  plan:
+    if: github.event_name == 'pull_request' || vars.INCUS_OPS_PUBLISH_RELEASES == 'true'
     permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@e271d50c5a3ecf5412739dde9847f007eca06b38
-
+      # Only the protected reusable job can read unpublished draft metadata.
+      contents: write
+    uses: sphr2k/ci/.github/workflows/release-plan.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
     with:
-      directory: projects/incus-ops
-      target: ./cmd/incus-ops-runtime
-      dockerfile: Dockerfile.management
+      approve-v1: ${{ inputs.approve_v1 == true }}
+      shipped-paths: >-
+        ["projects/incus-ops", ".github/workflows/incus-ops-build.yml", "LICENSE",
+         ":(exclude,glob)projects/incus-ops/**/*_test.go",
+         ":(exclude,glob)projects/incus-ops/**/testdata/**",
+         ":(exclude,glob)projects/incus-ops/**/*.md",
+         ":(exclude)projects/incus-ops/examples",
+         ":(exclude)projects/incus-ops/experiments",
+         ":(exclude)projects/incus-ops/mise.toml",
+         ":(exclude)projects/incus-ops/mise.lock",
+         ":(exclude)projects/incus-ops/.ci"]
 
-  cli:
+  build:
+    needs: plan
+    if: github.event_name == 'pull_request' || needs.plan.outputs.mode == 'build'
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
+    uses: ./.github/workflows/incus-ops-build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
 
-    uses: sphr2k/ci/.github/workflows/go-cli.yml@0983ac6f5a6f4a8920c542a67e6537a9a26b4f23
-
+  finalize:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.mode == 'recover' ||
+       (needs.plan.outputs.mode == 'build' && needs.build.result == 'success'))
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
     with:
       binary: incus-ops
-      directory: projects/incus-ops
-      target: ./cmd/incus-ops
+      version: ${{ needs.plan.outputs.version }}
+      release-id: ${{ needs.plan.outputs.release-id }}
+      previous-version: ${{ needs.plan.outputs.previous-version }}
+      breaking: ${{ needs.plan.outputs.breaking }}
+      notes: ${{ needs.plan.outputs.notes }}
+      cli-image: ${{ needs.build.outputs.cli-image }}
+      cli-digest: ${{ needs.build.outputs.cli-digest }}
+      runtime-image: ${{ needs.build.outputs.runtime-image }}
+      runtime-digest: ${{ needs.build.outputs.runtime-digest }}
+
+  installer-smoke:
+    needs: finalize
+    if: needs.finalize.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: d8eb2606f5fe9f78fb9c4682983448c879d83c42
+          path: .ci
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/mise-oci
+          ref: 735443a22ac705ed9fd0d7ab8d979a041086dc47
+          path: .mise-oci
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          version: 2026.12.2
+          install: false
+          cache: false
+      - run: .ci/scripts/install-tools.sh oras cosign gh
+      - name: Verify the native release archive and mise-oci installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.finalize.outputs.version }}
+          SOURCE: ${{ needs.finalize.outputs.source-revision }}
+        run: projects/incus-ops/.ci/verify-release-installation.sh
+
+  notify:
+    needs: [finalize, installer-smoke]
+    if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Notify downstream promotion
+        env:
+          GH_TOKEN: ${{ secrets.MANAGEMENT_UPDATE_TOKEN }}
+          TARGET: ${{ secrets.MANAGEMENT_UPDATE_TARGET }}
+          VERSION: ${{ needs.finalize.outputs.version }}
+          SOURCE: ${{ needs.finalize.outputs.source-revision }}
+        run: |
+          set -euo pipefail
+          test -n "$TARGET" && test -n "$GH_TOKEN"
+          gh workflow run management-promotion.yml --repo "$TARGET" --ref main \
+            -f release_tag="$VERSION" -f source_revision="$SOURCE"

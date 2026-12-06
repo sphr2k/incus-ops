@@ -4,7 +4,7 @@ Pull-based GitOps and runtime secret injection for IncusOS / Incus. **Under deve
 
 The deployment target is Incus 7.7 on Debian 13 with Kairos. IncusOS has a separate compatibility and acceptance path.
 
-One Go binary, three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix sockets), `init` (startup injection and exec). Native Incus resource types with versioned Kubernetes-style YAML envelopes; no Kubernetes, Compose dependency, host modifications, or external database.
+One Go codebase supports three roles: `reconcile` (COSI), `broker` (Doppler, isolated Unix sockets), `init` (startup injection and exec). Native Incus resource types with versioned Kubernetes-style YAML envelopes; no Kubernetes, Compose dependency, host modifications, or external database.
 
 - [Architecture](docs/architecture/ARCHITECTURE.md)
 - [Manifest API](docs/architecture/MANIFESTS.md)
@@ -60,4 +60,4 @@ bin/incus-ops-init --help
 
 ## CI
 
-GitHub Actions routes changes by project path. Incus Ops uses the [shared Go OCI workflow](https://github.com/sphr2k/ci) with the Go module directory as input. The workflow also covers changes to the shared license and the manifest documentation used by Go tests. Run `mise run check` inside the module. The OCI binary reports its full source commit with `--version`.
+GitHub Actions builds and verifies the CLI and management OCI image through [shared CI](https://github.com/sphr2k/ci). Published releases include a verified `release.json` asset with both OCI digests, platform digests, and native CLI archive checksums. See [release operations](docs/architecture/OPERATIONS.md#product-releases).

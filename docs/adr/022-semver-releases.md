@@ -19,7 +19,7 @@ The existing protected-main workflow verifies CLI and management OCI artifacts, 
 | Distribution | One GitHub Release, native CLI archives, CLI OCI index and management OCI image; one release record binds all expected digests |
 | Release channels | SemVer only; no candidate versions, moving main-amd64 or latest |
 | Staging | Prefer digest-only/local staging; temporary tags only when technically required for verification, never consumed, bounded cleanup |
-| Deployment | Renovate consumes only complete verified releases, pins version plus digest; existing deployment migration separately approved |
+| Deployment | The verified promotion workflow is the sole writer of paired CLI and management runtime version-and-digest pin PRs. Renovate manages other dependencies. |
 | Manifest API | Independent of product SemVer |
 
 Build and verify once for each allocated release. Retain the existing supply-chain verification, attestations, SBOM, signatures and immutable digest readback. Reuse shared CI rather than duplicating release machinery in incus-ops. The complete release is visible to consumers only after both artifact families pass verification; draft/recovery and completion gating are required because GitHub and GHCR do not provide a cross-system transaction. Serialized allocation and idempotent retry must not move tags, overwrite published assets, or notify deployment consumers of incomplete releases.
