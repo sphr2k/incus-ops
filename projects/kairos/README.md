@@ -19,7 +19,7 @@ An HTTPS redirect can point to the raw YAML. Use a URL with a direct file respon
 
 ## Ingress host image
 
-The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The Ingress target supplies nftables for native WireGuard forwarding and jq for the shared updater. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
+The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The common base supplies nftables, jq, Cosign, and the complete OCI updater. The Ingress target uses that base directly. The XPS target adds Incus. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
 
 **Kairos Ingress OCI release** publishes to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. Use the same approval task and select the Ingress image explicitly.
 
@@ -45,7 +45,15 @@ The timer starts at 03:00 Europe/Berlin without catching up missed runs. It stag
 
 Kairos GRUB boot assessment selects the fallback on a failed boot that restarts before Kairos records boot success. A pending attempt blocks future automatic upgrades if the host falls back, the staged image does not match, or the post-boot check fails. For operator review, inspect `journalctl -u kairos-upgrade.service -u kairos-upgrade-boot-check.service` and the persistent state before retrying. Stopping `kairos-upgrade.timer` pauses scheduled checks. An interrupted or late staging operation can leave a prepared active image for the next reboot. [Kairos boot assessment](https://kairos.io/docs/v4.7.0/upgrade/boot_assessment/)
 
-Both profiles install the same units and script. Keep the host profile,
-approved digest, and upgrade state on the persistent mounts. A fresh host
-must initialize its own approved digest before enabling the timer. A change
-to the ingress workflow pin does not require updating the XPS host profile.
+Both images ship the same updater, timer and boot check in the immutable
+root. The installer configures the persistent host profile and initializes the
+approved digest on a fresh machine. It enables the image-provided units after
+a verified boot. For a host upgrading from the persistent installation, run
+the same installer once after the first successful boot check to archive the
+old copies and enable the units from the image. Existing approval and boot
+state are preserved. XPS keeps its own release channel and signer pin.
+
+An operator may request a single approved digest outside the normal window
+using `kairos-upgrade --apply-until UNIX_DEADLINE DIGEST`. The deadline must
+fall within the next hour. Both attestations, the installed slot and the
+post-boot checks still apply. The nightly timer retains its usual schedule.

@@ -18,6 +18,7 @@ class KairosRoutingTest(unittest.TestCase):
             gate["KAIROS_APPROVE"]: {media},
             "projects/kairos/Dockerfile": {media, ingress},
             "projects/kairos/docker-bake.hcl": {media, ingress},
+            "projects/kairos/upgrade/kairos-upgrade.timer": {media, ingress},
             "projects/kairos/example/README.md": {media},
             "projects/dex/README.md": set(),
         }

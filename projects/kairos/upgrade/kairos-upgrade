@@ -7,7 +7,7 @@ umask 077
 config=/etc/sysconfig/kairos-upgrade
 state_dir=/var/lib/kairos/upgrade
 slot_file=/run/initramfs/cos-state/cOS/active.img
-cosign=/usr/local/libexec/kairos-upgrade-cosign
+cosign=$(dirname -- "$0")/kairos-upgrade-cosign
 repo=sphr2k/incus-ops
 approval_type=https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1
 
@@ -88,8 +88,14 @@ running_instances() {
     fi
 }
 
+manual_deadline=0
+manual_digest=
 in_window() {
-    [[ $(TZ=Europe/Berlin date +%H) == 03 ]]
+    if ((manual_deadline > 0)); then
+        (($(date +%s) < manual_deadline))
+    else
+        [[ $(TZ=Europe/Berlin date +%H) == 03 ]]
+    fi
 }
 
 if [[ ${1:-} == --initialize ]]; then
@@ -132,14 +138,23 @@ case "${1:-}" in
         done
         fail 'Post-boot health did not recover. Automatic upgrades are blocked pending review.'
         ;;
+    --apply-until)
+        now=$(date +%s)
+        if [[ $# != 3 || ! $2 =~ ^[1-9][0-9]{9}$ ]] ||
+            (($2 <= now || $2 > now + 3600)) || ! valid_digest "$3"; then
+            fail 'Pass a Unix deadline within the next hour and the expected digest.'
+        fi
+        manual_deadline=$2
+        manual_digest=$3
+        ;;
     --plan|'') ;;
-    *) fail 'Usage: kairos-upgrade [--plan | --boot-check | --initialize DIGEST]' ;;
+    *) fail 'Usage: kairos-upgrade [--plan | --boot-check | --initialize DIGEST | --apply-until UNIX_DEADLINE DIGEST]' ;;
 esac
 
 jq -e '.pending == null' "$state" >/dev/null ||
     fail 'An earlier upgrade is pending or failed. Review it before another upgrade.'
 active_slot || fail 'The host is on the fallback slot. Automatic upgrades are blocked.'
-[[ ${1:-} == --plan ]] || in_window || fail 'Outside the 03:00–04:00 Europe/Berlin maintenance window.'
+[[ ${1:-} == --plan ]] || in_window || fail 'Outside the approved maintenance window.'
 installed=$(jq -er '.installed.digest' "$state")
 best_sequence=$(jq -er '.installed.sequence | select(type == "number" and . > 0)' "$state")
 best=$installed
@@ -165,6 +180,9 @@ while IFS= read -r tag; do
         fi
     done
 done <<< "$tags"
+
+[[ -z $manual_digest || $best == "$manual_digest" ]] ||
+    fail 'The selected verified digest differs from the requested manual digest.'
 
 if [[ $best == "$installed" ]]; then
     printf 'No newer verified approval. Installed digest is %s.\n' "$installed"

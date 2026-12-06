@@ -7,12 +7,14 @@ on:
       - .github/workflows/kairos-ingress-release.yml
       - projects/kairos/Dockerfile
       - projects/kairos/docker-bake.hcl
+      - projects/kairos/upgrade/**
   push:
     branches: [main]
     paths:
       - .github/workflows/kairos-ingress-release.yml
       - projects/kairos/Dockerfile
       - projects/kairos/docker-bake.hcl
+      - projects/kairos/upgrade/**
 concurrency:
   group: kairos-ingress-release-caller-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
