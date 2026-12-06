@@ -27,8 +27,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      attestations: write
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -58,6 +56,27 @@ jobs:
           SOURCE: ${{ inputs.source-revision }}
           INSTALLER_EVIDENCE_DIRECTORY: ${{ runner.temp }}/installer-evidence
         run: projects/incus-ops/.ci/verify-release-installation.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installer-qualification
+          path: ${{ runner.temp }}/installer-evidence/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  attest:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: installer-qualification
+          path: ${{ runner.temp }}/installer-evidence
       - name: Attest the successful installer check for the immutable release record
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
