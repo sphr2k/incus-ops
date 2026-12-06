@@ -1,0 +1,73 @@
+name: Released Bootstrap CLI proof
+on:
+  push:
+    branches: [codex/bootstrap-released-linux-proof]
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Installed Linux plan (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: projects/incus-ops
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - name: Install and verify the released CLI
+        run: |
+          cd "$(mktemp -d)"
+          cat > mise.toml <<'CONFIG'
+          [plugins]
+          oci = "https://github.com/sphr2k/mise-oci.git#6497526acb9e45121ad29a07572f03e19afdaf78"
+
+          [tools]
+          oras = "1.3.4"
+          cosign = "3.1.3"
+
+          [tool_alias]
+          incus-ops = "oci:incus-ops"
+
+          [tools.incus-ops]
+          version = "0.0.0-candidate.47591921688.1"
+          repository = "ghcr.io/sphr2k/incus-ops-cli"
+          issuer = "https://token.actions.githubusercontent.com"
+          subject = "https://github.com/sphr2k/ci/.github/workflows/go-cli.yml@0983ac6f5a6f4a8920c542a67e6537a9a26b4f23"
+          digest = "sha256:716264f6fbfd6f38fc37c76de2c6f582a1d07fb65c411aa9b76a96d967159130"
+          CONFIG
+          mise trust mise.toml
+          mise install
+          installed=$(mise which incus-ops)
+          install -m 755 "$installed" "$RUNNER_TEMP/incus-ops"
+          "$RUNNER_TEMP/incus-ops" --version | tee "$RUNNER_TEMP/release-version"
+          grep -Fx 0.0.0-SNAPSHOT-646f7f5 "$RUNNER_TEMP/release-version"
+      - name: Start disposable Incus and build the fixture service
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          sed '/^incus() {/,$d' .ci/broker-control-rpc/shifted-volume.sh | bash
+          go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
+      - name: Compare live state without writing to Incus
+        run: |
+          sed '/^reviewed=/,$d' .ci/broker-control-rpc/lifecycle/run > "$RUNNER_TEMP/plan-fixture"
+          bash "$RUNNER_TEMP/plan-fixture"
+          echo 'Installed release generated matching JSON and human plans, omitted the fixture secret, and made no Incus writes.'
