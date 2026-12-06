@@ -1,6 +1,6 @@
 # ADR-023 — Default full-send agent delivery and verified GitOps rollout
 
-**Status:** Accepted design; activation pending verified prerequisites and owner approval.
+**Status:** Accepted and active.
 
 ## Context
 
@@ -10,7 +10,7 @@ Multiple agents implement independent issues concurrently. The repository curren
 
 | Concern | Contract |
 | --- | --- |
-| Default | Full-send for implementation requests on actionable issues, after activation; explicit analysis/spec-only/full-stop/no-merge requests override |
+| Default | Full-send for implementation requests on actionable issues. Explicit analysis, specification-only, full-stop and no-merge requests override. |
 | Agent | Own the issue, develop, test, review the diff, respond to feedback, merge within policy, verify acceptance and close |
 | CI | Allocate SemVer, build/test/attest and publish complete immutable releases |
 | Deployment automation | Sole automated promotion writer; update verified version and digest in Git; validate and serialize per target |
@@ -34,9 +34,9 @@ An issue can close after a later compatible deployment if the source change is i
 
 ### Safety and activation
 
-Routine compatible source merges, preapproved GitOps rollouts and non-destructive fix-forward are autonomous once activated. Persistent data loss, irreversible migrations, destructive production operations outside the approved lifecycle, credential/trust or network cutovers, incompatible rollback and security-policy bypass remain explicitly gated. A failed or unknown rollout stops further promotion until safely resolved. No skill overrides these rules.
+Routine compatible source merges, preapproved GitOps rollouts and non-destructive fix-forward are autonomous. Persistent data loss, irreversible migrations, destructive production operations outside the approved lifecycle, credential, trust or network cutovers, incompatible rollback and security-policy bypass require explicit approval. A failed or unknown rollout stops further promotion until safely resolved.
 
-Do not change the default in AGENTS.md until minimal CLI/status (#165), unified SemVer publication (#162), protected source merge and private deployment promotion/readback have been proven end to end and activation is approved. Executable separation (#160) is coordinated with the release work; the status contract need not wait for the physical split.
+Activation required owner approval and end-to-end evidence for CLI/status (#165), unified SemVer publication (#162), protected source merge and private GitOps promotion and readback. The first compatible fix-forward proved exact deployment verification with the [immutable v0.1.1 release](https://github.com/sphr2k/incus-ops/releases/tag/v0.1.1). Executable separation (#160) was coordinated with the release work.
 
 ## Alternatives
 
