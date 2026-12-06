@@ -51,3 +51,70 @@ The rollback exercise verified journal compatibility and retained app data on De
 6. Re-enable writes after the journal, expected source and ownership agree. Verify the same workload data, policy generation and application behavior. Record the recovery time from starting the restore to these checks and record the checkpoint age and any data loss separately. Exercise recovery regularly against disposable resources.
 
 Use a separate, explicitly authorized workflow for IncusOS system restore because it can replace system settings and encryption keys. Recovery of an application instance or VM backup and restore on a newly keyed server are distinct tests.
+
+## Inventory legacy file-transport volumes
+
+Incus Ops v0.1.0 and v0.1.1 bootstrap broker RPC through
+`ops-broker-control`. They retain the broker's one-time
+`-import-policy-dir` option for sites migrating from the older file transport.
+The [Incus 7.7 migration fixture](../../projects/incus-ops/.ci/broker-control-rpc/migrate.sh)
+proves that a migrated high-water record rejects the legacy file-mode broker.
+It also proves that the import still needs the old policy. An installation
+that is still migrating must retain that policy even if it is unmounted.
+
+For an already migrated site, prepare a retirement plan for exactly
+`ops-policy` and `ops-broker-ack` where present. Record the Incus version and
+the exact runtime image digests for the installed, upgrade and supported
+rollback releases. Check instance devices, profiles, bootstrap inputs and
+the supported recovery checkpoints for each volume. In particular, verify
+that recovery of the current broker retains its verified high-water state
+and revocations and can run without the legacy policy and ACK.
+
+Read the inventory from an identity that can see the full scope. Use native
+GETs for the project, storage pool, volume and snapshots. Record the project,
+pool, type, name, creation timestamp, bootstrap owner and references for
+each candidate. Re-read the exact volume if the inventory has changed during
+the review. Keep an unresolved inventory, references or snapshots as an
+explicit retention reason. The deployment's `volumeMaintenance` summary
+reports management volumes with and without observed native references.
+
+For example, select the reviewed remote, project and pool before querying
+the custom-volume collection. Keep the output private. An empty array from
+a filtered identity is insufficient evidence.
+
+```bash
+incus query "$remote:/1.0/storage-pools/$pool/volumes/custom?project=$project&recursion=1" |
+  jq -e --arg project "$project" '
+    if type != "array" then error("incomplete volume inventory") else . end
+    | map(select(.name == "ops-policy" or .name == "ops-broker-ack"))
+    | if any(.[]; .project != $project or (.used_by | type) != "array"
+         or (.created_at // "") == "" or (.created_at | startswith("0001")))
+      or (map(.name) | unique | length) != length
+      then error("unverified legacy volume identity") else . end
+    | map({name, project, created_at, used_by,
+           owner: .config["user.incus-ops.bootstrap-owner"]})
+  '
+```
+
+For each matching name, read
+`/1.0/storage-pools/{pool}/volumes/custom/{name}/snapshots?project={project}`
+and preserve the record if the result is incomplete. An absent bootstrap
+owner requires separate provenance evidence before the operator can propose
+retirement.
+
+| Synthetic observation | Retirement decision |
+| --- | --- |
+| `ops-policy` has no mounts and the site still needs the one-time import | Retain for migration. |
+| `ops-broker-ack` has no mounts and the pre-RPC release is still in the supported recovery scope | Retain for recovery. |
+| A candidate has a native reference, a snapshot or incomplete readback | Retain and resolve the reference, snapshot or inventory before review. |
+| An unmounted `ops-journal` is present beside the legacy volumes | Retain as durable management state. |
+| The RPC migration has converged, backup and recovery verification have passed, and the exact legacy volume has complete inventory with zero references and snapshots | Submit the exact volume for separate retirement approval. |
+
+Keep the real plan and evidence in the private deployment repository. The
+approved list must match the re-read volume identity at retirement time.
+The automatic file-projection collector leaves these management volumes
+protected. This procedure grants no deletion authority.
+
+Retired operation outcomes extend the journal entry format. Keep a
+compatible pre-upgrade checkpoint for rollback to releases that predate
+those outcomes. Validate earlier binaries on a copy of that checkpoint.
