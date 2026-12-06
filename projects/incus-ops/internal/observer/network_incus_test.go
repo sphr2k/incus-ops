@@ -39,9 +39,9 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		}
 		return string(data)
 	}
-	run("network", "create", "observer-fixture", "ipv4.address=none", "ipv6.address=none")
+	run("network", "create", "obs-fixture", "ipv4.address=none", "ipv6.address=none")
 	run("profile", "create", "observer-nic-fixture")
-	run("profile", "device", "add", "observer-nic-fixture", "profile-nic", "nic", "network=observer-fixture", "name=eth1")
+	run("profile", "device", "add", "observer-nic-fixture", "profile-nic", "nic", "network=obs-fixture", "name=eth1")
 	netClient, err := incusapi.Connect(ctx, incusapi.Config{
 		Endpoint: "https://127.0.0.1:8443", Project: "default",
 		ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
@@ -96,7 +96,7 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		}
 		for _, nic := range instance.Network.Attachments {
 			if nic.Device != "profile-nic" || nic.Mapping != MappingResolved ||
-				nic.Network != "observer-fixture" || nic.Project != "default" || nic.Interface != "eth1" {
+				nic.Network != "obs-fixture" || nic.Project != "default" || nic.Interface != "eth1" {
 				continue
 			}
 			for _, addr := range nic.Addresses {
