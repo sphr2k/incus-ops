@@ -10,11 +10,12 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	pending := entry.Pending
-	if pending == nil || entry.Launch != nil || pending.Revision.Generation >= rev.Generation || q.native == nil {
+	if pending == nil || pending.Revision.Generation >= rev.Generation || q.native == nil {
 		return false, nil
 	}
 	switch pending.Phase {
@@ -60,9 +61,23 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	if !absent {
 		return false, nil
 	}
+	var ack policy.Ack
+	if entry.Launch != nil {
+		if q.launch == nil {
+			return false, errBinding
+		}
+		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+		if err != nil || prepared.Source != rev {
+			return false, errBinding
+		}
+		ack, err = readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+		if err != nil {
+			return false, errBinding
+		}
+	}
 	if err := q.retainGuard(ctx, key, rev); err != nil {
 		return false, err
 	}
-	err := q.store.SettleAbsent(ctx, key, rev, *pending)
+	err := q.store.SettleAbsent(ctx, entry, rev, ack, brokerAckMaxAge)
 	return err == nil, err
 }
