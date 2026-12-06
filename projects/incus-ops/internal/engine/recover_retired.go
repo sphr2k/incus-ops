@@ -61,9 +61,6 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	if !absent {
 		return false, nil
 	}
-	if err := q.retainGuard(ctx, key, rev); err != nil {
-		return false, err
-	}
 	var ack policy.Ack
 	if entry.Launch != nil {
 		if q.launch == nil {
@@ -77,6 +74,9 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 		if err != nil {
 			return false, errBinding
 		}
+	}
+	if err := q.retainGuard(ctx, key, rev); err != nil {
+		return false, err
 	}
 	err := q.store.SettleAbsent(ctx, entry, rev, ack, brokerAckMaxAge)
 	return err == nil, err
