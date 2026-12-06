@@ -16,7 +16,7 @@ concurrency:
 permissions: {}
 jobs:
   release:
-    uses: sphr2k/ci/.github/workflows/kairos-release.yml@c1c191343c64a467c74ff52687bb90adc71b9f61
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@90176e11e5f24363e8b154e1a6c94d014710719e
     permissions:
       contents: read
       packages: write
