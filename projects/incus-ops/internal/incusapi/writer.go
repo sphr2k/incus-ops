@@ -94,14 +94,6 @@ func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payl
 	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
 }
 
-func (w *Writer) Operation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
-	if id == uuid.Nil {
-		return nil, ErrUnsafeMutation
-	}
-	op, _, err := w.server.WithContext(ctx).GetOperation(id.String())
-	return op, err
-}
-
 // WaitOperation polls the scoped API until a final result or cancellation.
 func (w *Writer) WaitOperation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
 	ticker := time.NewTicker(250 * time.Millisecond)

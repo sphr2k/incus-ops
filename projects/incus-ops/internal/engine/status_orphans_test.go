@@ -1,0 +1,110 @@
+package engine
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+)
+
+type orphanInventoryFixture struct {
+	instance     *api.Instance
+	instanceErr  error
+	operation    *api.Operation
+	operationErr error
+	idle         bool
+}
+
+func (f orphanInventoryFixture) GetInstance(context.Context, string) (*api.Instance, string, error) {
+	return f.instance, "", f.instanceErr
+}
+
+func (f orphanInventoryFixture) Operation(context.Context, uuid.UUID) (*api.Operation, error) {
+	return f.operation, f.operationErr
+}
+
+func (f orphanInventoryFixture) NoActiveProjectOperations(context.Context) bool {
+	return f.idle
+}
+
+func TestOrphanAbsenceRequiresNativeEvidence(t *testing.T) {
+	id := uuid.New()
+	missing := api.StatusErrorf(http.StatusNotFound, "fixture")
+	forbidden := api.StatusErrorf(http.StatusForbidden, "fixture")
+	for _, tc := range []struct {
+		name   string
+		mutate func(*orphanEvidence, *journal.Entry, *orphanInventoryFixture)
+		want   bool
+	}{
+		{"expired operation", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) { f.operationErr = missing }, true},
+		{"terminal operation", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) {
+			f.operation = &api.Operation{ID: id.String(), StatusCode: api.Failure}
+		}, true},
+		{"active operation", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) {
+			f.operation = &api.Operation{ID: id.String(), StatusCode: api.Running}
+		}, false},
+		{"mismatched operation", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) {
+			f.operation = &api.Operation{ID: uuid.NewString(), StatusCode: api.Success}
+		}, false},
+		{"operation read forbidden", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) { f.operationErr = forbidden }, false},
+		{"missing ID with idle inventory", func(_ *orphanEvidence, e *journal.Entry, f *orphanInventoryFixture) {
+			e.Pending.Operation = uuid.Nil
+			e.Pending.Phase = journal.Uncertain
+			f.idle = true
+		}, true},
+		{"missing ID without idle inventory", func(_ *orphanEvidence, e *journal.Entry, _ *orphanInventoryFixture) {
+			e.Pending.Operation = uuid.Nil
+			e.Pending.Phase = journal.Uncertain
+		}, false},
+		{"instance read forbidden", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) {
+			f.operationErr = missing
+			f.instanceErr = forbidden
+		}, false},
+		{"live instance", func(_ *orphanEvidence, _ *journal.Entry, f *orphanInventoryFixture) {
+			f.operationErr = missing
+			f.instanceErr = nil
+			f.instance = &api.Instance{}
+		}, false},
+		{"current operation", func(e *orphanEvidence, j *journal.Entry, f *orphanInventoryFixture) {
+			j.Pending.Revision = e.source.Revision
+			f.operationErr = missing
+		}, false},
+		{"submitting operation", func(_ *orphanEvidence, e *journal.Entry, f *orphanInventoryFixture) {
+			e.Pending.Phase = journal.Submitting
+			f.operationErr = missing
+		}, false},
+		{"older committed operation", func(_ *orphanEvidence, e *journal.Entry, _ *orphanInventoryFixture) {
+			e.Applied = &journal.Applied{Revision: e.Pending.Revision}
+			e.Pending = nil
+		}, true},
+		{"accepted instance", func(e *orphanEvidence, j *journal.Entry, f *orphanInventoryFixture) {
+			e.source.graph.nodes[nativeID(j.Key)] = node{}
+			f.operationErr = missing
+		}, false},
+		{"required by active resource", func(e *orphanEvidence, j *journal.Entry, f *orphanInventoryFixture) {
+			e.source.graph.nodes["dependency-fixture"] = node{requires: []observer.Key{observation(j.Key)}}
+			f.operationErr = missing
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := journal.Entry{Key: manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "old"},
+				Pending: &journal.Intent{Operation: id, Phase: journal.Submitted, Revision: journal.Revision{Commit: strings.Repeat("a", 40), Generation: 1}}}
+			evidence := orphanEvidence{ctx: t.Context(), project: "example", source: sourceSpec{Fresh: true,
+				Revision: journal.Revision{Commit: strings.Repeat("b", 40), Generation: 2}, graph: &graph{nodes: map[resource.ID]node{}}}}
+			fixture := orphanInventoryFixture{instanceErr: missing}
+			tc.mutate(&evidence, &entry, &fixture)
+			evidence.native = fixture
+			if got := evidence.absent(entry); got != tc.want {
+				t.Fatalf("orphan absence = %t; want %t", got, tc.want)
+			}
+		})
+	}
+}

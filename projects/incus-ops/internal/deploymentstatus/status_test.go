@@ -47,6 +47,18 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		change       func(*Deployment)
 	}{
 		{"healthy", "rollout_converged", func(d *Deployment) {}},
+		{"proven absent orphan", "rollout_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+		}},
+		{"unverified orphan", "resource_not_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Pending, AbsentOrphanReason}})
+		}},
+		{"present orphan", "resource_not_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
+				Observed: Observed{State: "Present"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+		}},
 		{"old file", "status_stale", func(d *Deployment) { d.PublishedAt = now.Add(-MaxAge - time.Second) }},
 		{"wrong revision", "revision_mismatch", func(d *Deployment) { d.ActiveRevision = strings.Repeat("1", 40) }},
 		{"rejected source", "source_unverified", func(d *Deployment) { d.Source.CandidateRevision = strings.Repeat("1", 40) }},
@@ -69,7 +81,7 @@ func TestStrictRolloutEvidence(t *testing.T) {
 			d := healthy()
 			test.change(&d)
 			got := d.Evaluate(now, revision, digest)
-			if got.Reason != test.reason || (got.State == Verified) != (test.name == "healthy") {
+			if got.Reason != test.reason || (got.State == Verified) != (test.reason == "rollout_converged") {
 				t.Fatalf("verification = %+v, want reason %s", got, test.reason)
 			}
 		})

@@ -200,6 +200,8 @@ An operator with existing File API privileges can use `--reconciler NAME` and th
 
 Exit codes are 0 for a successful display or verified exact rollout, 1 for an unavailable or incompatible report or failed command, 2 for invalid usage, and 3 for unverified rollout evidence. Exact mode requires both expectations. Nonzero verification results include a reason code in the JSON when the report could be read. An ordinary status read can succeed while the deployment is pending or unhealthy.
 
+Historical Instance entries remain visible after removal from desired state. They stop blocking the current deployment only when the reconciler verifies scoped native absence and confirms that any older journal operation has ended. Without an operation ID, this requires a complete native operation inventory with no active operations. The underlying journal and original action history remain available for recovery.
+
 ## Product releases
 
 The protected-main workflow publishes one immutable GitHub release for each

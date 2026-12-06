@@ -29,6 +29,8 @@ const (
 	NotApplicable = "NotApplicable"
 )
 
+const AbsentOrphanReason = "orphaned_instance_absent"
+
 var (
 	commitPattern      = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	descriptorPattern  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
@@ -238,7 +240,9 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 	}
 	observedRoles := make(map[string]bool, len(d.Release.Roles))
 	for _, resource := range d.Resources {
-		if !resource.Accepted && resource.Retained {
+		if !resource.Accepted && resource.Reconciliation.State == Verified &&
+			(resource.Retained || (resource.Kind == "Instance" && resource.Observed.State == "Missing" &&
+				resource.Reconciliation.Reason == AbsentOrphanReason)) {
 			continue
 		}
 		if !resource.Accepted || resource.Reconciliation.State != Verified {
