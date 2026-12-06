@@ -12,11 +12,15 @@ INCUS_BUILD = ".github/workflows/incus-ops-build.yml"
 BROKER = ".github/workflows/broker-control-rpc.yml"
 KVM = ".github/workflows/image-import-kvm.yml"
 RENOVATE = ".github/workflows/renovate-config.yml"
+KAIROS_MEDIA = ".github/workflows/kairos-install-media.yml"
+KAIROS_INGRESS = ".github/workflows/kairos-ingress-release.yml"
+KAIROS_RELEASE = ".github/workflows/kairos-release.yml"
+KAIROS_APPROVE = ".github/workflows/kairos-approve.yml"
+KAIROS_INGRESS_INPUTS = {"projects/kairos/Dockerfile", "projects/kairos/docker-bake.hcl"}
 PROJECT_WORKFLOWS = {
     "asport": ".github/workflows/asport.yml",
     "ci-runner": ".github/workflows/ci-runner.yml",
     "dex": ".github/workflows/dex.yml",
-    "kairos": ".github/workflows/kairos-install-media.yml",
 }
 CONVENTIONAL = re.compile(r"(?:feat|fix|perf|revert|refactor|deps|build|chore|ci|docs|style|test)(?:\([\w./-]+\))?!?: .+")
 
@@ -42,6 +46,10 @@ def required_workflows(paths):
             workflows.add(BROKER)
         if path.startswith("projects/incus-ops/experiments/image-import-acceptance/") or path in (KVM, "projects/incus-ops/go.mod"):
             workflows.add(KVM)
+        if path.startswith("projects/kairos/") or path in (KAIROS_MEDIA, KAIROS_RELEASE, KAIROS_APPROVE):
+            workflows.add(KAIROS_MEDIA)
+        if path == KAIROS_INGRESS or path in KAIROS_INGRESS_INPUTS:
+            workflows.add(KAIROS_INGRESS)
         for project, workflow in PROJECT_WORKFLOWS.items():
             if path.startswith(f"projects/{project}/") or path == workflow:
                 workflows.add(workflow)
