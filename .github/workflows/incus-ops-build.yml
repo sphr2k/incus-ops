@@ -1,0 +1,47 @@
+name: Incus Ops artifact builds
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ''
+    outputs:
+      cli-image:
+        value: ${{ jobs.cli.outputs.image }}
+      cli-digest:
+        value: ${{ jobs.cli.outputs.digest }}
+      runtime-image:
+        value: ${{ jobs.go.outputs.image }}
+      runtime-digest:
+        value: ${{ jobs.go.outputs.digest }}
+permissions: {}
+
+jobs:
+  go:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sphr2k/ci/.github/workflows/go-oci.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    with:
+      directory: projects/incus-ops
+      dockerfile: Dockerfile.management
+      target: ./cmd/incus-ops-runtime
+      coordinated-release: true
+      version: ${{ inputs.version }}
+      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
+
+  cli:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sphr2k/ci/.github/workflows/go-cli.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    with:
+      binary: incus-ops
+      directory: projects/incus-ops
+      target: ./cmd/incus-ops
+      coordinated-release: true
+      version: ${{ inputs.version }}

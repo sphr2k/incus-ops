@@ -199,3 +199,26 @@ Run `incus-ops status --status-file /ops-deployment-status/status.json --endpoin
 An operator with existing File API privileges can use `--reconciler NAME` and the same TLS flags instead of `--status-file`. Incus 7.7 assigns the same entitlement to file reads, writes and deletes, so the automation identity uses the read-only subdirectory and instance view privileges. The consumer requires no Incus File API entitlement.
 
 Exit codes are 0 for a successful display or verified exact rollout, 1 for an unavailable or incompatible report or failed command, 2 for invalid usage, and 3 for unverified rollout evidence. Exact mode requires both expectations. Nonzero verification results include a reason code in the JSON when the report could be read. An ordinary status read can succeed while the deployment is pending or unhealthy.
+
+## Product releases
+
+The protected-main workflow publishes one immutable GitHub release for each
+allocated product version. Each release has a `release.json` asset binding the
+source commit, CLI archives, CLI OCI index and management OCI index to that
+version. Check the GitHub release attestation and verify the relevant artifact
+digests and evidence before installation or promotion. CLI, runtime and init
+expose the built version and source revision via `--build-info`.
+
+The first release is v0.1.0. Release publication can be enabled after verifying
+the GitHub immutable-release setting and product tag protections. Enable the
+separate downstream notification only after the deployment workflow accepts and
+verifies these releases. Existing digest pins stay valid throughout migration.
+For mise-oci, configure the GitHub release's numeric version with `tag_prefix =
+"v"`, a verified CLI index digest and the reviewed Cosign signer identity.
+
+If publication is interrupted, rerun the entire protected-main workflow. An
+existing draft reserves its exact version and source and takes precedence over
+allocating another version. Downstream reconciliation can recover a missed
+notification from the complete immutable release. See the [shared release
+contract](https://github.com/sphr2k/ci/blob/main/docs/coordinated-release.md)
+for verification and recovery details.
