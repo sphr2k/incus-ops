@@ -21,7 +21,7 @@ done
 # when the proof is retried after main has adopted a different shared CI pin.
 trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/incus-ops-build.yml?ref=$source" --jq .content |
   base64 --decode |
-  sed -nE 's|^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$|\2|p')
+  sed -nE 's#^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$#\2#p')
 [[ "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]
 
 digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" \
