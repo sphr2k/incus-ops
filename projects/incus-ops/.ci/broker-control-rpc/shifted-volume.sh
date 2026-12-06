@@ -18,7 +18,7 @@ pool=$(incus profile device get default root pool)
 incus storage show "$pool" | grep '^driver:'
 incus storage volume create "$pool" ops-control security.shifted=true
 for name in broker reconciler workload; do
-  incus init images:alpine/3.22 "$name" -c security.idmap.isolated=true
+  incus init images:alpine/3.25 "$name" -c security.idmap.isolated=true
 done
 incus config device add broker control disk pool="$pool" source=ops-control path=/ops-broker-control
 incus config device add reconciler control disk pool="$pool" source=ops-control path=/ops-broker-control readonly=true
