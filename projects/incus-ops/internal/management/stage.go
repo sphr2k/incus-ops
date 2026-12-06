@@ -206,15 +206,12 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 	}
 	// The worker uses the pinned Incus identity and read-only policy data. It
 	// has no journal, broker state, workload volume, or writable policy mount.
-	required := []string{"/ops-handoff", "/ops-inputs"}
-	if idx := slices.Index(argv, "-control-dir"); idx >= 0 {
-		if idx+1 >= len(argv) || argv[idx+1] != "/ops-broker-control" || slices.Contains(argv, "-policy-dir") || slices.Contains(argv, "-ack-dir") {
-			return api.InstancesPost{}, errUpgrade
-		}
-		required = append(required, argv[idx+1])
-	} else {
-		required = append(required, "/ops-policy", "/ops-ack")
+	idx := slices.Index(argv, "-control-dir")
+	if idx < 3 || idx+1 >= len(argv) || argv[idx+1] != "/ops-broker-control" ||
+		slices.Contains(argv, "-policy-dir") || slices.Contains(argv, "-ack-dir") {
+		return api.InstancesPost{}, errUpgrade
 	}
+	required := []string{"/ops-handoff", "/ops-inputs", "/ops-broker-control"}
 	for _, flag := range []string{"-client-cert", "-client-key", "-server-cert"} {
 		idx := slices.Index(argv, flag)
 		if idx < 3 || idx+1 >= len(argv) || !path.IsAbs(argv[idx+1]) {

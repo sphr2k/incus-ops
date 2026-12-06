@@ -398,5 +398,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && (cfg.ControlDir == "" || filepath.IsAbs(cfg.ControlDir)) && (cfg.rpcOnly() && cfg.PolicyDir == "" && cfg.AckDir == "" || !cfg.rpcOnly() && filepath.IsAbs(cfg.PolicyDir) && filepath.IsAbs(cfg.AckDir))
+	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.ControlDir) && cfg.PolicyDir == "" && cfg.AckDir == ""
 }

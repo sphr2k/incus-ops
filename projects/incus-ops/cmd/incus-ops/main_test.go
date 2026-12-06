@@ -18,6 +18,9 @@ func TestRun(t *testing.T) {
 		{"version", []string{"--version"}, 0, "dev\n"},
 		{"invalid role", []string{"worker"}, 2, "unknown role"},
 		{"extra global argument", []string{"--version", "extra"}, 2, "unexpected argument"},
+		{"broker rejects file policy", []string{"broker", "run", "-policy-dir", "/ops-policy"}, 2, "flag provided but not defined: -policy-dir"},
+		{"reconciler rejects file ACK", []string{"reconcile", "run", "-ack-dir", "/ops-ack"}, 2, "flag provided but not defined: -ack-dir"},
+		{"bootstrap rejects file transport", []string{"bootstrap", "-url", "https://git.example/repo", "-ref", "refs/heads/main", "-broker-control-rpc=false"}, 2, "file-based broker bootstrap has been removed"},
 		{"adoption cannot run with normal apply", []string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
 	}
 	for _, test := range tests {

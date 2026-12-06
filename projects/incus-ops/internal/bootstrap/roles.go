@@ -104,9 +104,6 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		return volume, nil
 	}
 	for _, name := range controlVolumes {
-		if (cfg.BrokerControlRPC && (name == policyVolume || name == ackVolume)) || (!cfg.BrokerControlRPC && name == brokerControlVolume) {
-			continue
-		}
 		uid, gid, mode := d.uid, d.gid, 0700
 		if name == wrapper {
 			uid, gid, mode = 0, 0, 0755
@@ -193,14 +190,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	reconciler := &d.layout.roles[0]
-	controlArgs := []string{"-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack"}
-	if cfg.BrokerControlRPC {
-		d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
-		controlArgs = []string{"-control-dir", "/ops-broker-control"}
-	} else {
-		d.mount(reconciler, policyVolume, "/ops-policy", "false")
-		d.mount(reconciler, ackVolume, "/ops-ack", "true")
-	}
+	controlArgs := []string{"-control-dir", "/ops-broker-control"}
+	d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, "/ops-handoff", "false")
@@ -237,12 +228,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
-	if cfg.BrokerControlRPC {
-		d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
-	} else {
-		d.mount(broker, policyVolume, "/ops-policy", "true")
-		d.mount(broker, ackVolume, "/ops-ack", "false")
-	}
+	d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
 	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
