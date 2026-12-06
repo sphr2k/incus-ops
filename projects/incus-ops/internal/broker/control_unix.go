@@ -30,7 +30,7 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	if err != nil {
 		return nil, errVolumes
 	}
-	for _, other := range []string{cfg.PolicyDir, cfg.AckDir, cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir, cfg.ImportPolicyDir} {
+	for _, other := range []string{cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir, cfg.ImportPolicyDir} {
 		if other == "" {
 			continue
 		}
@@ -48,10 +48,7 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	if err != nil || !ownedDirectory(info, 0o027) || !sameDirectory(root, info, path) {
 		return fail()
 	}
-	for _, other := range []*os.Root{s.policyDir, s.ackDir, s.stateDir, s.socketDir} {
-		if other == nil {
-			continue
-		}
+	for _, other := range []*os.Root{s.stateDir, s.socketDir} {
 		otherInfo, err := other.Stat(".")
 		if err != nil || os.SameFile(info, otherInfo) {
 			return fail()
@@ -65,41 +62,27 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	return root, nil
 }
 
-func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brokercontrol.StatusHub) (func(), error) {
+func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub) (func(), error) {
 	root := s.controlRoot
-	if root == nil {
-		var err error
-		root, err = s.openControl(cfg.ControlDir, cfg)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		s.controlRoot = nil
-	}
 	name := brokercontrol.SocketName
 	path := filepath.Join(root.Name(), name)
 	info, err := root.Stat(".")
 	if err != nil {
-		_ = root.Close()
 		return nil, errVolumes
 	}
 	old, err := root.Lstat(name)
 	if err == nil {
 		if old.Mode()&os.ModeSocket == 0 || !owned(old) {
-			_ = root.Close()
 			return nil, errVolumes
 		}
 		if err := root.Remove(name); err != nil {
-			_ = root.Close()
 			return nil, errVolumes
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = root.Close()
 		return nil, errVolumes
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		_ = root.Close()
 		return nil, errVolumes
 	}
 	l.SetUnlinkOnClose(false)
@@ -113,17 +96,13 @@ func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brok
 	if err != nil || inode.Mode()&os.ModeSocket == 0 || !owned(inode) || !sameDirectory(root, info, root.Name()) || root.Chmod(name, 0o660) != nil {
 		_ = l.Close()
 		remove()
-		_ = root.Close()
 		return nil, errVolumes
 	}
 	// DNS credential delivery retains its own socket and protocol.
-	if s.rpcOnly {
-		if err := s.startDNSListener(root); err != nil {
-			_ = l.Close()
-			remove()
-			_ = root.Close()
-			return nil, err
-		}
+	if err := s.startDNSListener(root); err != nil {
+		_ = l.Close()
+		remove()
+		return nil, err
 	}
 	var connections atomic.Int32
 	server := &http.Server{
@@ -149,15 +128,11 @@ func (s *service) startControl(ctx context.Context, cfg ServiceConfig, hub *brok
 		_ = server.Close()
 		<-done
 		remove()
-		_ = root.Close()
 	}, nil
 }
 
 // Publish a live observation of the exclusive RPC control plane.
 func (s *service) publishControl(hub *brokercontrol.StatusHub, reloadErr error) {
-	if hub == nil {
-		return
-	}
 	s.lastReloadErr = reloadErr
 	var ack policy.Ack
 	var report policy.RefreshReport

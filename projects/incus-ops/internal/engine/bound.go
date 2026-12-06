@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"maps"
-	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,9 +23,7 @@ type bindingStager interface {
 type boundLauncher struct {
 	native  *incusapi.Writer
 	volumes *reconcile.LaunchVolumes
-	ack     *os.Root
 	rpc     *brokercontrol.Client
-	control *os.Root
 	epoch   uuid.UUID
 	options reconcile.Options
 }
@@ -79,8 +76,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		return err
 	}
 	var refresh *reconcile.BoundRefresh
-	if grant.RefreshInterval > 0 && (q.launch.control != nil || q.launch.rpc != nil) {
-		manager := secretRefreshControl{ack: q.launch.ack, control: q.launch.control, rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
+	if grant.RefreshInterval > 0 {
+		manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
 		refresh = &reconcile.BoundRefresh{BeforeStart: manager.prepare}
 		if n.instance.Spec.SecretRefresh != nil && n.instance.Spec.SecretRefresh.RestartOnChange {
 			refresh.ConsumeRestart = manager.consume
@@ -98,7 +95,7 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	if err != nil || snapshot.Revision != prepared.Revision {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
-	ack, err := readBrokerAck(ctx, q.launch.rpc, q.launch.ack, prepared.Revision)
+	ack, err := readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
 	if err != nil {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
@@ -147,7 +144,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		if err != nil || snapshot.Revision != prepared.Revision {
 			return errBinding
 		}
-		ack, err := readBrokerAck(ctx, q.launch.rpc, q.launch.ack, prepared.Revision)
+		ack, err := readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
 		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 			return errBinding
 		}

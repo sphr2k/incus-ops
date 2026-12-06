@@ -16,9 +16,6 @@ import (
 )
 
 func (s *service) startDNSListener(root *os.Root) error {
-	if s.dnsServer != nil {
-		return nil
-	}
 	if err := removeNamedSocket(root, policy.DNSCredentialSocket); err != nil {
 		return err
 	}
@@ -58,23 +55,8 @@ func removeNamedSocket(root *os.Root, name string) error {
 }
 
 func (s *service) currentDNSGrant(request policy.DNSCredentialRequest) (policy.DNSGrant, bool) {
-	var snapshot policy.Snapshot
-	var err error
-	if s.rpcOnly {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.fenced || s.fatal != nil || s.lastReloadErr != nil || s.current.Revision != request.Revision {
-			return policy.DNSGrant{}, false
-		}
-		snapshot, err = policy.DecodeBundle(s.current.Policy)
-	} else {
-		ack, ackErr := policy.ReadAck(s.ackDir)
-		if ackErr != nil || !ack.Current(request.Revision, time.Now(), 20*time.Second) {
-			return policy.DNSGrant{}, false
-		}
-		snapshot, err = policy.ReadBundle(s.policyDir)
-	}
-	if err != nil || snapshot.Revision != request.Revision {
+	snapshot, ok := s.activePolicy(request.Revision)
+	if !ok {
 		return policy.DNSGrant{}, false
 	}
 	grant, ok := snapshot.Bundle.DNS[request.Provider]

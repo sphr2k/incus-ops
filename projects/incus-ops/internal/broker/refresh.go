@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +15,6 @@ import (
 type bindingRefresh struct {
 	interval  time.Duration
 	session   uuid.UUID
-	control   *os.Root
 	intent    policy.StartupIntent
 	claim     uuid.UUID
 	created   time.Time
@@ -34,7 +32,7 @@ type startupReceipt struct {
 	digest           [sha256.Size]byte
 }
 
-func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID, control *os.Root) {
+func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if interval <= 0 {
@@ -42,7 +40,7 @@ func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID, co
 		return
 	}
 	if b.refresh == nil {
-		b.refresh = &bindingRefresh{session: session, control: control, created: time.Now()}
+		b.refresh = &bindingRefresh{session: session, created: time.Now()}
 	}
 	f := b.refresh
 	if f.interval != interval {
@@ -58,8 +56,8 @@ func (b *Binding) startupReceipt(values policy.Resolution) *startupReceipt {
 	if f == nil {
 		return nil
 	}
-	intent, err := f.readIntent(b.id)
-	if err != nil || !intent.Active(f.session, time.Now()) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup {
+	intent := f.intent
+	if !intent.Active(f.session, time.Now()) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup {
 		return nil
 	}
 	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: refreshDigest(values)}
@@ -75,8 +73,8 @@ func (b *Binding) restartValues() (policy.Resolution, bool) {
 	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Fresh(now) {
 		return policy.Resolution{}, false
 	}
-	intent, err := f.readIntent(b.id)
-	if err != nil || !intent.Active(f.session, now) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup || intent.Consumed != f.result.Event {
+	intent := f.intent
+	if !intent.Active(f.session, now) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup || intent.Consumed != f.result.Event {
 		return policy.Resolution{}, false
 	}
 	return f.candidate, true
@@ -96,8 +94,8 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	intent, err := f.readIntent(b.id)
-	if err != nil || !intent.Active(f.session, now) || intent.ID != f.pending.startup {
+	intent := f.intent
+	if !intent.Active(f.session, now) || intent.ID != f.pending.startup {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -126,8 +124,8 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	if f.result.State == policy.RefreshChanged && !f.result.Fresh(round) {
 		f.candidate = policy.Resolution{}
 	}
-	intent, err := f.readIntent(b.id)
-	if f.startup == uuid.Nil || err != nil || intent.Session != f.session || intent.ID != f.startup {
+	intent := f.intent
+	if f.startup == uuid.Nil || intent.Session != f.session || intent.ID != f.startup {
 		return policy.RefreshResult{State: policy.RefreshUnconfirmed}, true
 	}
 	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
@@ -158,8 +156,8 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 	}
 	now := time.Now()
 	if f.result.State == policy.RefreshChanged && f.result.Fresh(now) {
-		intent, err := f.readIntent(b.id)
-		if err == nil && intent.Session == f.session && intent.Consumed == f.result.Event {
+		intent := f.intent
+		if intent.Session == f.session && intent.Consumed == f.result.Event {
 			// A concurrent round may already be fetching when the
 			// reconciler claims a change. Keep that event's startup payload.
 			return
@@ -193,21 +191,11 @@ func (b *Binding) canStartWith(values policy.Resolution) bool {
 	return err == nil
 }
 
-func (f *bindingRefresh) readIntent(id string) (policy.StartupIntent, error) {
-	if f.control != nil {
-		return policy.ReadStartup(f.control, id)
-	}
-	if f.intent.ID == uuid.Nil {
-		return policy.StartupIntent{}, policy.ErrMalformed
-	}
-	return f.intent, nil
-}
-
 func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.refresh
-	if f == nil || f.control != nil || b.lifetime.Err() != nil || startup == uuid.Nil || event == uuid.Nil || claim == uuid.Nil ||
+	if f == nil || b.lifetime.Err() != nil || startup == uuid.Nil || event == uuid.Nil || claim == uuid.Nil ||
 		f.intent.Session != f.session || f.intent.ID != startup || f.startup != startup ||
 		f.result.Startup != startup || f.result.State != policy.RefreshChanged || f.result.Event != event || !f.result.Fresh(now) {
 		return false
@@ -224,7 +212,7 @@ func (b *Binding) armStartup(previous, startup uuid.UUID, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.refresh
-	if f == nil || f.control != nil || b.lifetime.Err() != nil || startup == uuid.Nil {
+	if f == nil || b.lifetime.Err() != nil || startup == uuid.Nil {
 		return false
 	}
 	if f.intent.ID == startup {

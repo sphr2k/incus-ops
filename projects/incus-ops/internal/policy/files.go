@@ -79,53 +79,10 @@ func WriteFile(root *os.Root, name string, data []byte, mode os.FileMode) error 
 	return syncDirectory(root)
 }
 
-func RemoveFile(root *os.Root, name string) error {
-	if err := root.Remove(name); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	return syncDirectory(root)
-}
-
 func syncDirectory(root *os.Root) error {
 	directory, err := root.Open(".")
 	if err != nil {
 		return err
 	}
 	return errors.Join(directory.Sync(), directory.Close())
-}
-
-func ReadBundle(root *os.Root) (Snapshot, error) {
-	raw, err := ReadFile(root, BundleFile, MaxBundleSize)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return DecodeBundle(raw)
-}
-
-func Publish(root *os.Root, bundle Bundle) (Revision, error) {
-	raw, revision, err := bundle.Encode()
-	if err != nil {
-		return Revision{}, err
-	}
-	if err := WriteFile(root, BundleFile, raw, 0o644); err != nil {
-		return Revision{}, err
-	}
-	return revision, nil
-}
-
-func ReadAck(root *os.Root) (Ack, error) {
-	var ack Ack
-	raw, err := ReadFile(root, AckFile, MaxBundleSize)
-	if err != nil {
-		return ack, err
-	}
-	if err := DecodeStrict(raw, &ack); err != nil {
-		return Ack{}, err
-	}
-	if !ack.valid() {
-		return Ack{}, ErrMalformed
-	}
-	return ack, nil
 }

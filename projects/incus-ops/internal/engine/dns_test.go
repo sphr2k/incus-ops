@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -52,18 +52,10 @@ func (z *dnsTestZone) Update(_ context.Context, id string, record instancedns.Re
 
 func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	ctx := t.Context()
-	cfg := BrokerPolicyConfig{PolicyDir: t.TempDir(), Epoch: uuid.New()}
-	ackDir, err := os.MkdirTemp("/tmp", "dns-test.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(ackDir) })
-	cfg.AckDir = ackDir
-	volumes, err := openPolicyVolumes(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = volumes.close() }()
+	epoch, session := uuid.New(), uuid.New()
+	controlDir := testControlDir(t)
+	hub := brokercontrol.NewStatusHub(session)
+	client := startTestBrokerControl(t, controlDir, testBrokerControl{hub: hub})
 	store := newPolicyJournal(t)
 	revision, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, nil)
 	if err != nil {
@@ -80,12 +72,12 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), snapshot)); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := store.PreparePolicy(ctx, revision, cfg.Epoch, nil)
+	prepared, err := store.PreparePolicy(ctx, revision, epoch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	zone := new(dnsTestZone)
-	controller := dnsController{store: store, st: cache, volumes: volumes, epoch: cfg.Epoch,
+	controller := dnsController{store: store, st: cache, rpc: client, epoch: epoch, controlDir: controlDir,
 		newProvider: func(id, name, token string) dnsProviderClient {
 			if id != zoneID || name != "example.net" || token != "fixture-token" {
 				t.Error("provider received invalid scope or token")
@@ -101,20 +93,16 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	check("dns_waiting_for_broker", 0)
 	writeACK := func(at time.Time) {
 		t.Helper()
-		raw, err := json.Marshal(policy.Ack{Version: policy.Version, Revision: prepared.Revision, Ready: []string{}, RefreshedAt: at})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := policy.WriteFile(volumes.incoming, policy.AckFile, raw, 0o644); err != nil {
-			t.Fatal(err)
-		}
+
+		ack := policy.Ack{Version: policy.Version, Revision: prepared.Revision, Ready: []string{}, RefreshedAt: at}
+		hub.Publish(session, prepared.Revision, ack, policy.RefreshReport{}, nil, at)
 	}
 	writeACK(time.Now().Add(-time.Minute))
 	check("dns_waiting_for_broker", 0)
 	writeACK(time.Now())
 	check("dns_credential_unavailable", 0)
 
-	listener, err := net.Listen("unix", filepath.Join(ackDir, policy.DNSCredentialSocket))
+	listener, err := net.Listen("unix", filepath.Join(controlDir, policy.DNSCredentialSocket))
 	if err != nil {
 		t.Fatal(err)
 	}

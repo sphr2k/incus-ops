@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
@@ -61,7 +63,7 @@ type Runtime struct {
 	git     *gitsource.Source
 	source  *sourceController
 	store   *journal.Journal
-	policy  *policyVolumes
+	broker  *brokercontrol.Client
 	launch  *reconcile.LaunchVolumes
 	metrics *telemetry.Reconcile
 }
@@ -192,7 +194,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
 		}
-		r.policy, err = openPolicyVolumes(cfg.BrokerPolicy)
+		r.broker, err = brokercontrol.NewClient(filepath.Join(cfg.BrokerPolicy.ControlDir, brokercontrol.SocketName))
 		if err != nil {
 			return err
 		}
@@ -205,14 +207,14 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			if err != nil {
 				return err
 			}
-			q.launch = &boundLauncher{native: w, volumes: r.launch, ack: r.policy.incoming, control: r.policy.outgoing, rpc: r.policy.rpc,
+			q.launch = &boundLauncher{native: w, volumes: r.launch, rpc: r.broker,
 				epoch: cfg.BrokerPolicy.Epoch, options: options}
 		}
-		controller := &policyController{store: r.store, native: w, volumes: r.policy, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
+		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
-		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, volumes: r.policy, epoch: cfg.BrokerPolicy.Epoch, controlDir: cfg.BrokerPolicy.ControlDir,
+		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, rpc: r.broker, epoch: cfg.BrokerPolicy.Epoch, controlDir: cfg.BrokerPolicy.ControlDir,
 			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
 		}); err != nil {
 			return err
@@ -256,8 +258,8 @@ func (r *Runtime) Close() error {
 	if r.store != nil {
 		result = errors.Join(result, r.store.Close())
 	}
-	if r.policy != nil {
-		result = errors.Join(result, r.policy.close())
+	if r.broker != nil {
+		r.broker.Close()
 	}
 	if r.launch != nil {
 		result = errors.Join(result, r.launch.Close())

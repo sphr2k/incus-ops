@@ -25,11 +25,9 @@ type controlStatusReader interface {
 
 type upgradeWorker struct {
 	Coordinator
-	root      *os.Root
-	policyDir *os.Root
-	ackDir    *os.Root
-	epoch     uuid.UUID
-	rpc       controlStatusReader
+	root  *os.Root
+	epoch uuid.UUID
+	rpc   controlStatusReader
 }
 
 // RunWorker continues the checkpoint independently of both management
@@ -122,20 +120,13 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		}
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
-		if w.rpc != nil {
-			if _, _, err := w.current(ctx); err != nil {
-				return p.Phase, errUpgrade
-			}
-		} else {
-			bundle, err := policy.ReadBundle(w.policyDir)
-			if err != nil || bundle.Revision.Epoch != w.epoch {
-				return p.Phase, errUpgrade
-			}
+		if _, _, err := w.current(ctx); err != nil {
+			return p.Phase, errUpgrade
 		}
 		return save(fenced)
 	case fenced:
 		for i, r := range p.roles() {
-			if i == 1 && w.rpc != nil && p.ControlRevision == nil {
+			if i == 1 && p.ControlRevision == nil {
 				ack, session, err := w.current(ctx)
 				if err != nil {
 					return p.Phase, errUpgrade
@@ -274,28 +265,16 @@ func (w upgradeWorker) current(ctx context.Context) (policy.Ack, uuid.UUID, erro
 }
 
 func (w upgradeWorker) acknowledged(ctx context.Context, p Plan) bool {
-	if w.rpc != nil {
-		if p.ControlRevision == nil || p.ControlSession == nil {
-			return false
-		}
-		ack, session, err := w.current(ctx)
-		if err != nil || session == *p.ControlSession || !ack.RefreshedAt.After(p.BrokerStopped) {
-			return false
-		}
-		if ack.Revision == *p.ControlRevision {
-			return true
-		}
-		// Only the released successor can advance the policy beyond the fence.
-		return p.Phase == released && ack.Epoch == p.ControlRevision.Epoch && ack.Generation > p.ControlRevision.Generation
-	}
-	if p.ControlRevision != nil {
+	if p.ControlRevision == nil || p.ControlSession == nil {
 		return false
 	}
-
-	current, err := policy.ReadBundle(w.policyDir)
-	if err != nil || current.Revision.Epoch != w.epoch {
+	ack, session, err := w.current(ctx)
+	if err != nil || session == *p.ControlSession || !ack.RefreshedAt.After(p.BrokerStopped) {
 		return false
 	}
-	ack, err := policy.ReadAck(w.ackDir)
-	return err == nil && ack.RefreshedAt.After(p.BrokerStopped) && ack.Current(current.Revision, time.Now(), 20*time.Second)
+	if ack.Revision == *p.ControlRevision {
+		return true
+	}
+	// Only the released successor can advance the policy beyond the fence.
+	return p.Phase == released && ack.Epoch == p.ControlRevision.Epoch && ack.Generation > p.ControlRevision.Generation
 }

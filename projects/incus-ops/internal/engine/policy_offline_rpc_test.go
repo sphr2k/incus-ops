@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -121,12 +122,12 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 			t.Errorf("broker shutdown: %v", err)
 		}
 	}()
-	volumes, err := openPolicyVolumes(BrokerPolicyConfig{ControlDir: cfg.ControlDir, Epoch: epoch})
+	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = volumes.close() }()
-	controller := policyController{st: runtime, store: store, epoch: epoch, volumes: volumes}
+	defer client.Close()
+	controller := policyController{st: runtime, store: store, epoch: epoch, rpc: client}
 	if result := controller.sync(ctx); result.Reason != "policy_acknowledged" || result.Revision != outbox.Revision {
 		t.Fatalf("offline controller did not replay the exact RPC policy: %+v", result)
 	}

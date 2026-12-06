@@ -2,7 +2,6 @@ package management
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"os"
 	"strings"
@@ -55,12 +54,16 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	root, pd, ad := openTestRoot(t, dir), openTestRoot(t, t.TempDir()), openTestRoot(t, t.TempDir())
+	root := openTestRoot(t, dir)
 	epoch := uuid.New()
-	current, err := policy.Publish(pd, policy.Bundle{Version: policy.Version, Epoch: epoch, Generation: 7, Bindings: []policy.Binding{}})
-	if err != nil {
-		t.Fatal(err)
+	current := policy.Revision{Epoch: epoch, Generation: 7, Hash: strings.Repeat("a", 64)}
+	oldSession, newSession := uuid.New(), uuid.New()
+	control := new(fakeControlStatus)
+	setStatus := func(session uuid.UUID, at time.Time) {
+		control.status = &pb.BrokerStatus{Session: session.String(), Accepted: brokercontrol.Revision(current),
+			Active: brokercontrol.Revision(current), Ready: true, ObservedAtUnixNano: at.UnixNano()}
 	}
+	setStatus(oldSession, time.Now())
 	if err := policy.WriteFile(root, bootstrap.HandoffFile, marker(p, p.From), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +77,7 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := upgradeWorker{Coordinator: Coordinator{Writer: n}, root: root, policyDir: pd, ackDir: ad, epoch: epoch}
+		w := upgradeWorker{Coordinator: Coordinator{Writer: n}, root: root, rpc: control, epoch: epoch}
 		if _, err := w.step(ctx, onDisk); (err != nil) != expectedErr {
 			t.Fatalf("step %s: %v", onDisk.Phase, err)
 		}
@@ -96,9 +99,9 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 	if n.rebuilds[p.Broker] != 1 || n.instances[p.Reconciler].StatusCode != api.Stopped {
 		t.Fatal("broker rebuild replayed or new writer started without ack")
 	}
-	writeAck(t, ad, current, cutover.BrokerStopped.Add(-time.Millisecond))
+	setStatus(newSession, cutover.BrokerStopped.Add(-time.Millisecond))
 	step(broker, true)
-	writeAck(t, ad, current, time.Now())
+	setStatus(newSession, time.Now())
 	step(released, false)
 	if MayOpenJournal(dir, p.Owner, p.From) == nil || MayOpenJournal(dir, p.Owner, p.To) != nil {
 		t.Fatal("released checkpoint did not exclusively admit the successor")
@@ -131,17 +134,6 @@ func openTestRoot(t *testing.T, dir string) *os.Root {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	return root
-}
-
-func writeAck(t *testing.T, root *os.Root, rev policy.Revision, timestamp time.Time) {
-	t.Helper()
-	body, err := json.Marshal(policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: timestamp})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policy.WriteFile(root, policy.AckFile, body, 0600); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type fakeNative struct {

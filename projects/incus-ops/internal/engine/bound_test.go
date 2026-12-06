@@ -4,9 +4,7 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -43,12 +42,13 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 		t.Fatal("fixture did not prepare a binding")
 	}
 	bindingID := snapshot.Bundle.Bindings[0].ID
-	root, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+	session := uuid.New()
+	hub := brokercontrol.NewStatusHub(session)
+	client := startTestBrokerControl(t, testControlDir(t), testBrokerControl{hub: hub})
+	queue := workQueue{store: journalStore, launch: &boundLauncher{rpc: client, epoch: epoch}}
+	writeAck := func(ack policy.Ack) {
+		hub.Publish(session, ack.Revision, ack, policy.RefreshReport{}, nil, ack.RefreshedAt)
 	}
-	t.Cleanup(func() { _ = root.Close() })
-	queue := workQueue{store: journalStore, launch: &boundLauncher{ack: root, epoch: epoch}}
 	bound := node{key: key, binding: &manifest.SecretBinding{Spec: manifest.SecretBindingSpec{
 		Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}},
 	}}}
@@ -63,12 +63,12 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	missing := ack
 	missing.Ready = []string{}
 	for _, bad := range []policy.Ack{stale, equivocated, missing} {
-		writeFixtureAck(t, root, bad)
+		writeAck(bad)
 		if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
 			t.Fatal("launch allowed with the wrong acknowledgment")
 		}
 	}
-	writeFixtureAck(t, root, ack)
+	writeAck(ack)
 	grant, gotRevision, err := queue.readyGrant(ctx, bound, revision)
 	if err != nil || grant.ID != bindingID || gotRevision != prepared.Revision {
 		t.Fatal("launch refused despite exact broker acknowledgment")
@@ -76,17 +76,6 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	bound.binding.Spec.Env[0].Key = "REPLACED_KEY"
 	if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
 		t.Fatal("launch allowed with an acknowledged obsolete mapping")
-	}
-}
-
-func writeFixtureAck(t *testing.T, root *os.Root, ack policy.Ack) {
-	t.Helper()
-	data, err := json.Marshal(ack)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policy.WriteFile(root, policy.AckFile, data, 0644); err != nil {
-		t.Fatal(err)
 	}
 }
 

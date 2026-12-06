@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -17,56 +16,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
-
-func TestPolicyPublicationRefusesAnOlderOrEquivocatedBundle(t *testing.T) {
-	cfg := BrokerPolicyConfig{PolicyDir: t.TempDir(), AckDir: t.TempDir(), Epoch: uuid.New()}
-	volumes, err := openPolicyVolumes(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = volumes.close() })
-	if duplicate, err := openPolicyVolumes(cfg); err == nil {
-		_ = duplicate.close()
-		t.Fatal("second reconciler acquired the policy writer volume")
-	}
-	makePublication := func(generation uint64, epoch uuid.UUID) journal.PolicyPublication {
-		t.Helper()
-		raw, rev, err := (policy.Bundle{
-			Version: policy.Version, Generation: generation, Epoch: epoch, Bindings: []policy.Binding{},
-		}).Encode()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return journal.PolicyPublication{Revision: rev, Data: raw}
-	}
-	current := makePublication(2, cfg.Epoch)
-	if err := volumes.publish(current); err != nil {
-		t.Fatal(err)
-	}
-	differentRaw := append(bytes.Clone(current.Data), '\n')
-	different, err := policy.DecodeBundle(differentRaw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, invalid := range []journal.PolicyPublication{
-		makePublication(1, cfg.Epoch), makePublication(3, uuid.New()),
-		{Revision: different.Revision, Data: differentRaw},
-	} {
-		if err := volumes.publish(invalid); !errors.Is(err, errPolicyConflict) {
-			t.Fatalf("unsafe publication returned %v", err)
-		}
-	}
-	bundle, err := policy.ReadBundle(volumes.outgoing)
-	if err != nil || bundle.Revision != current.Revision {
-		t.Fatal("unsafe publication changed the broker's input")
-	}
-}
 
 type policyReaderFixture struct {
 	live      *api.Instance
@@ -84,12 +40,13 @@ func (f policyReaderFixture) OCIArgv(context.Context, *api.Instance) ([]string, 
 
 func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 	ctx := t.Context()
-	cfg := BrokerPolicyConfig{PolicyDir: t.TempDir(), AckDir: t.TempDir(), Epoch: uuid.New()}
-	volumes, err := openPolicyVolumes(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = volumes.close() })
+	epoch := uuid.New()
+	publications := make(chan []byte, 1)
+	fixture := testBrokerControl{apply: func(req *pb.PolicyRequest) (*pb.PolicyReceipt, error) {
+		publications <- req.GetCanonicalBundle()
+		return &pb.PolicyReceipt{Accepted: req.GetRevision()}, nil
+	}}
+	client := startTestBrokerControl(t, testControlDir(t), fixture)
 	store := newPolicyJournal(t)
 	a := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "old"}
 	b := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "keep"}
@@ -97,11 +54,11 @@ func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := store.PreparePolicy(ctx, current, cfg.Epoch, []policy.Binding{
+	before, err := store.PreparePolicy(ctx, current, epoch, []policy.Binding{
 		ownedPolicyGrant(t, store, current, a),
 		ownedPolicyGrant(t, store, current, b),
 	})
-	if err != nil || volumes.publish(before) != nil {
+	if err != nil {
 		t.Fatalf("setup policy publication failed: %v", err)
 	}
 	previous, err := policy.DecodeBundle(before.Data)
@@ -127,9 +84,12 @@ func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
 		t.Fatal(err)
 	}
-	publisher := policyController{store: store, native: policyReaderFixture{readErr: errors.New("synthetic API read failure")}, volumes: volumes, st: cache, epoch: cfg.Epoch}
+	publisher := policyController{store: store, native: policyReaderFixture{readErr: errors.New("synthetic API read failure")}, rpc: client, st: cache, epoch: epoch}
 	publisher.sync(ctx)
-	got, err := policy.ReadBundle(volumes.outgoing)
+	if len(publications) != 1 {
+		t.Fatal("controller did not submit the revised policy")
+	}
+	got, err := policy.DecodeBundle(<-publications)
 	if err != nil || got.Revision.Generation <= before.Revision.Generation ||
 		len(got.Bundle.Bindings) != 1 || got.Bundle.Bindings[0].ID != retainedID {
 		t.Fatalf("unrelated failed read prevented independent revocation: %v", err)
