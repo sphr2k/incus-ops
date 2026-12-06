@@ -75,7 +75,7 @@ func TestProjectionCollectionRevalidatesBeforeDelete(t *testing.T) {
 				case "/1.0":
 					reply(w, map[string]any{
 						"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fingerprint,
-						"config": map[string]string{}, "api_extensions": []string{"storage"},
+						"config": map[string]string{}, "api_extensions": []string{"projects", "storage"},
 					})
 				case "/1.0/certificates/" + fingerprint:
 					reply(w, map[string]any{"fingerprint": fingerprint, "type": api.CertificateTypeClient, "restricted": test.restricted})
