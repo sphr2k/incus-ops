@@ -29,3 +29,18 @@ mise run kairos:approve -- --image ingress "$digest"
 ```
 
 Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the Asport Quadlet and any persistent container storage through the deployment configuration.
+
+## Nightly host upgrades
+
+The [systemd units and installer](upgrade/) use the same release policy for the XPS and Ingress. On an already running AMD64 Kairos host, run the installer as root with the approved digest that is currently booted in `COS_ACTIVE`.
+
+```sh
+sudo ./projects/kairos/upgrade/install.sh xps "$(hostname)" "$installed_digest"
+sudo ./projects/kairos/upgrade/install.sh ingress "$(hostname)" "$installed_digest"
+```
+
+The installer pins the Cosign binary by SHA-256 and runs a read-only upgrade plan before enabling the timer. The candidate list comes from the 30 latest successful release runs on `main`. The timer resolves each candidate tag to an immutable digest and selects the highest verified approval sequence above the recorded one. Verification uses the profile's pinned build and approval identities over the same OCI digest. The public image and its OCI attestations are fetched without GitHub credentials.
+
+The timer starts at 03:00 Europe/Berlin without catching up missed runs. It stages the update and requests reboot only during 03:00–04:00. The persistent state under `/var/lib/kairos/upgrade` tracks the approved image, pending attempt and staged slot hash. After reboot, the boot check verifies the slot and image hash. On XPS it also waits for the previously running Incus instance identities on the persistent mount. On Ingress this check covers the host image and slot. The deployment owns Podman and tunnel service health.
+
+Kairos GRUB boot assessment selects the fallback on a failed boot that restarts before Kairos records boot success. A pending attempt blocks future automatic upgrades if the host falls back, the staged image does not match, or the post-boot check fails. For operator review, inspect `journalctl -u kairos-upgrade.service -u kairos-upgrade-boot-check.service` and the persistent state before retrying. Stopping `kairos-upgrade.timer` pauses scheduled checks. An interrupted or late staging operation can leave a prepared active image for the next reboot. [Kairos boot assessment](https://kairos.io/docs/v4.7.0/upgrade/boot_assessment/)

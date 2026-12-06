@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for an approved Kairos upgrade overnight
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Berlin
+Persistent=false
+
+[Install]
+WantedBy=timers.target

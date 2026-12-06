@@ -1,0 +1,10 @@
+[Unit]
+Description=Install a verified Kairos upgrade in the maintenance window
+Wants=network-online.target
+After=network-online.target kairos-upgrade-boot-check.service
+RequiresMountsFor=/var/lib/kairos /usr/local
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/kairos-upgrade
+TimeoutStartSec=infinity
