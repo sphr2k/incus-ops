@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"maps"
 	"slices"
-	"time"
+	"strings"
 
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -89,53 +91,94 @@ type manifestFileKey struct{ project, name string }
 
 const fileProjectionGC = "FileProjections///collect"
 
-func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) error {
-	if !q.apply || !active.Fresh || q.native == nil {
-		return nil
+type fileCollectionStatus struct {
+	Revision journal.Revision
+	deploymentstatus.VolumeMaintenance
+}
+
+func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCollectionStatus, error) {
+	result := fileCollectionStatus{Revision: active.Revision}
+	if !q.apply || q.native == nil {
+		result.Reason = "apply_paused"
+		return result, nil
+	}
+	if !active.Fresh {
+		result.Reason = "source_unverified"
+		return result, nil
 	}
 	if active.graph.managementPending() {
-		return nil
+		result.Reason = "management_handoff_unavailable"
+		return result, nil
 	}
 	if err := q.checkProject(ctx, active); err != nil {
-		return err
+		result.Reason = "managed_project_unavailable"
+		return result, err
 	}
 	entries, err := q.store.List(ctx)
 	if err != nil {
-		return err
+		result.Reason = "journal_unavailable"
+		return result, err
 	}
 	for _, entry := range entries {
 		if entry.Pending != nil {
-			return nil
+			result.Reason = "recovery_required"
+			return result, nil
 		}
 	}
 	keep := make(map[string]map[string]bool)
-	for _, node := range active.graph.nodes {
-		if len(node.files) == 0 {
-			continue
+	protect := func(pool, name string) {
+		if keep[pool] == nil {
+			keep[pool] = make(map[string]bool)
 		}
-		if keep[node.filePool] == nil {
-			keep[node.filePool] = make(map[string]bool)
+		keep[pool][name] = true
+	}
+	for _, node := range active.graph.nodes {
+		if node.key.Kind == manifest.StorageVolumeKind {
+			protect(node.key.Pool, node.key.Name)
+		}
+		for _, dependency := range node.requires {
+			if dependency.Kind == observer.VolumeType {
+				protect(dependency.Pool, dependency.Name)
+			}
 		}
 		for _, file := range node.files {
-			keep[node.filePool][string(journal.Hash([]byte(file.content)))] = true
+			digest := string(journal.Hash([]byte(file.content)))
+			protect(node.filePool, strings.TrimSuffix(incusapi.FileProjectionPath(q.controller, digest), "/content"))
 		}
-	}
-	guard := func() error {
-		current, err := readSource(ctx, q.st)
-		if err != nil || !current.Fresh || current.Revision != active.Revision {
-			return journal.ErrStale
-		}
-		return nil
 	}
 	for _, pool := range q.filePools {
-		if !q.covered(ctx, observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}) {
-			continue
-		}
-		if err := q.native.CollectFileProjections(ctx, pool, q.controller, keep[pool], guard); err != nil {
-			// A maintenance read or delete failure must not block workload
-			// reconciliation. The next verified snapshot retries collection.
-			q.metrics.Attempt(time.Now(), false, true)
+		scope := observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}
+		if !q.covered(ctx, scope) {
+			result.Reason = "inventory_incomplete"
+			return result, journal.ErrUncertain
 		}
 	}
-	return nil
+	result.Reason = "collection_complete"
+	for _, pool := range q.filePools {
+		scope := observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}
+		fence := func(remove func() error) error {
+			return q.store.WithActiveRevision(ctx, active.Revision, func() error {
+				current, err := readSource(ctx, q.st)
+				if err != nil || !current.Fresh || current.Revision != active.Revision ||
+					current.graph == nil || current.graph.managementPending() || !q.covered(ctx, scope) {
+					return journal.ErrStale
+				}
+				return remove()
+			})
+		}
+		counts, err := q.native.CollectFileProjections(ctx, pool, q.controller, keep[pool], fence)
+		result.Protected += counts.Protected
+		result.ManagementReferenced += counts.ManagementReferenced
+		result.ManagementUnreferenced += counts.ManagementUnreferenced
+		result.Desired += counts.Desired
+		result.Referenced += counts.Referenced
+		result.Snapshots += counts.Snapshots
+		result.Changed += counts.Changed
+		result.Collected += counts.Collected
+		if err != nil {
+			result.Reason = "collection_unresolved"
+			return result, err
+		}
+	}
+	return result, nil
 }

@@ -273,6 +273,52 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 	})
 }
 
+// SettleAbsent atomically archives a retired intent after authoritative
+// absence and operation evidence. The active revision fences the caller's proof.
+func (j *Journal) SettleAbsent(ctx context.Context, key manifest.Identity, rev Revision, expected Intent) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.checkActive(ctx, rev); err != nil {
+		return err
+	}
+	if expected.Revision.Generation >= rev.Generation || j.inFlight[expected.ID] {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, expected.ID, Submitting, Submitted, Uncertain)
+		if err != nil {
+			return err
+		}
+		if entry.Launch != nil || pending.Revision != expected.Revision || pending.Operation != expected.Operation ||
+			pending.Phase != expected.Phase || pending.Marker != expected.Marker {
+			return ErrUncertain
+		}
+		entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
+			IntentID: pending.ID, Operation: pending.Operation, Revision: pending.Revision,
+			SettledAt: rev, Action: pending.Action, Phase: pending.Phase, Marker: pending.Marker,
+		})
+		if entry.Applied != nil {
+			entry.Applied.Retained = true
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
+// WithActiveRevision prevents revision activation during a native submission.
+func (j *Journal) WithActiveRevision(ctx context.Context, rev Revision, submit func() error) error {
+	j.fence.RLock()
+	defer j.fence.RUnlock()
+	active, err := j.Active(ctx)
+	if err != nil {
+		return err
+	}
+	if active != rev || rev.Generation == 0 {
+		return ErrStale
+	}
+	return submit()
+}
+
 // Retain records removal from the active desired snapshot without changing the
 // Incus object, its marker, or the ownership needed for a future reappearance.
 func (j *Journal) Retain(ctx context.Context, key manifest.Identity, revision Revision, marker Marker) error {

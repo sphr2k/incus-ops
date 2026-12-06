@@ -24,19 +24,14 @@ func TestFileProjectionVolumeIdentity(t *testing.T) {
 			fileOwnerKey: owner.String(), fileDigestKey: digest, "security.shifted": "true",
 		}},
 	}
-	if !projectionVolume(volume, owner) {
+	if !ownedProjection(volume, owner) {
 		t.Fatal("collector did not recognize the unused volume")
 	}
-	if projectionVolume(volume, uuid.New()) {
+	if ownedProjection(volume, uuid.New()) {
 		t.Fatal("collector recognized a different controller's volume")
 	}
-	volume.UsedBy = []string{"/1.0/instances/fixture"}
-	if projectionVolume(volume, owner) {
-		t.Fatal("collector accepted an attached volume")
-	}
-	volume.UsedBy = nil
 	volume.Config[fileDigestKey] = hex.EncodeToString(make([]byte, sha256.Size))
-	if projectionVolume(volume, owner) {
+	if ownedProjection(volume, owner) {
 		t.Fatal("collector accepted a name and digest mismatch")
 	}
 }

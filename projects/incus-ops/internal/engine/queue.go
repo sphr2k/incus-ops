@@ -48,6 +48,7 @@ type actionStatus struct {
 	RebuildApproval        journal.Digest
 	RebuildFrom, RebuildTo string
 	Recovery               reconcile.RecoveryStatus
+	Collection             fileCollectionStatus
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }
@@ -169,7 +170,19 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	if id == fileProjectionGC {
 		q.fileOperations.Lock()
 		defer q.fileOperations.Unlock()
-		return q.collectFiles(ctx, active)
+		collection, err := q.collectFiles(ctx, active)
+		attempted, ready = true, err == nil
+		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
+		if publishErr := rt.Modify(ctx, item, func(value resource.Resource) error {
+			*value.(*statusResource).TypedSpec() = actionStatus{Revision: active.Revision, Collection: collection}
+			return nil
+		}); publishErr != nil {
+			return publishErr
+		}
+		if err != nil || collection.Reason == "recovery_required" {
+			return controller.NewRequeueInterval(10 * time.Second)
+		}
+		return nil
 	}
 	q.fileOperations.RLock()
 	defer q.fileOperations.RUnlock()
@@ -284,6 +297,9 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 	}
 	for _, entry := range items {
 		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
+			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
+				return settled, err
+			}
 			if _, err := q.revokeBound(ctx, entry.Key, rev); err != nil {
 				return false, err
 			}
