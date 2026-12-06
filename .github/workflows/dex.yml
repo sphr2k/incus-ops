@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: dex-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -36,78 +36,13 @@ jobs:
           cache: false
       - run: projects/dex/build.sh --test
 
-  build:
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+  image:
+    needs: token-tests
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE: ghcr.io/${{ github.repository }}/dex
-      IMAGE_TAG: ${{ github.sha }}-${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Skopeo
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
-      - name: Build and load the OCI archive
-        run: |
-          docker buildx create --driver docker-container --use
-          projects/dex/build.sh --oci-archive "$RUNNER_TEMP/dex.tar" "$IMAGE:$IMAGE_TAG"
-          # The runner's Docker store loads Docker archives. Publish the original OCI archive.
-          skopeo copy "oci-archive:$RUNNER_TEMP/dex.tar" "docker-archive:$RUNNER_TEMP/docker.tar:$IMAGE:$IMAGE_TAG"
-          docker load --input "$RUNNER_TEMP/docker.tar"
-          manifest=$(tar -xOf "$RUNNER_TEMP/dex.tar" index.json | jq -er '
-            if .mediaType == "application/vnd.oci.image.index.v1+json" and
-              (.manifests | length) == 1
-            then .manifests[0].digest | sub("^sha256:"; "")
-            else error("expected one OCI image")
-            end')
-          manifest_json=$(tar -xOf "$RUNNER_TEMP/dex.tar" "blobs/sha256/$manifest")
-          jq -e '
-            .mediaType == "application/vnd.oci.image.manifest.v1+json" and
-            .config.mediaType == "application/vnd.oci.image.config.v1+json" and
-            all(.layers[]; .mediaType == "application/vnd.oci.image.layer.v1.tar+gzip")
-            ' <<< "$manifest_json"
-      - run: projects/dex/smoke.sh "$IMAGE:$IMAGE_TAG"
-      - name: Push architecture image
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          skopeo copy --preserve-digests --dest-authfile "$HOME/.docker/config.json" \
-            "oci-archive:$RUNNER_TEMP/dex.tar" "docker://$IMAGE:$IMAGE_TAG"
-
-  publish:
-    if: github.event_name == 'push'
-    needs: [token-tests, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      packages: write
-    env:
-      IMAGE: ghcr.io/${{ github.repository }}/dex
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - name: Publish multi-platform index
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" \
-            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
-          docker buildx imagetools inspect --raw "$IMAGE:$GITHUB_SHA" | jq -e '
-            .mediaType == "application/vnd.oci.image.index.v1+json" and
-            ([.manifests[].platform.architecture] | sort) == ["amd64", "arm64"] and
-            all(.manifests[]; .mediaType == "application/vnd.oci.image.manifest.v1+json" and
-              .platform.os == "linux")'
-          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
+    uses: sphr2k/ci/.github/workflows/docker-oci-native.yml@efe858ac158a1a79312cd583878a296741349681
+    with:
+      image-name: dex
+      build-script: projects/dex/ci-build.sh
+      smoke-script: projects/dex/smoke.sh
