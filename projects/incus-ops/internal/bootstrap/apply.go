@@ -30,7 +30,6 @@ type Options struct {
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
-	BrokerControlRPC                            bool
 }
 
 type checkpoint struct {
@@ -45,7 +44,6 @@ type deployment struct {
 	state    checkpoint
 	identity string
 	uid, gid uint32
-	rpc      bool
 	volumes  map[string]incusapi.BootstrapVolume
 }
 
@@ -124,11 +122,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	defer func() { _ = lock.Close() }()
 	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity}
-	if cfg.BrokerControlRPC {
-		bindingParts = append(bindingParts, "broker-control-rpc-v1")
-	}
+	bindingParts = append(bindingParts, "broker-control-rpc-v1")
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
-	d := deployment{writer: writer, layout: l, identity: identity, rpc: cfg.BrokerControlRPC, volumes: make(map[string]incusapi.BootstrapVolume)}
+	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
 	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]))
 	if err != nil {
 		return err
@@ -300,34 +296,12 @@ func (d deployment) rolesReady(ctx context.Context, marker string) (bool, error)
 }
 
 func (d deployment) policyAcknowledged(ctx context.Context) (bool, error) {
-	if d.rpc {
-		role, err := d.readRole(ctx, d.layout.roles[0])
-		if err != nil {
-			return false, err
-		}
-		if role.StatusCode != api.Running {
-			return false, nil
-		}
-		return d.writer.ProbeBrokerControl(ctx, role.Name, d.uid, d.gid, d.state.Epoch)
+	role, err := d.readRole(ctx, d.layout.roles[0])
+	if err != nil {
+		return false, err
 	}
-	raw, err := d.volumes[policyVolume].Read(ctx, "/"+policy.BundleFile, d.uid, d.gid, 0644, policy.MaxBundleSize)
-	if api.StatusErrorCheck(err, http.StatusNotFound) {
+	if role.StatusCode != api.Running {
 		return false, nil
 	}
-	if err != nil {
-		return false, errors.New("cannot read the initial reconciler policy")
-	}
-	bundle, err := policy.DecodeBundle(raw)
-	if err != nil || bundle.Revision.Epoch != d.state.Epoch {
-		return false, errors.New("initial reconciler policy does not match the bootstrap epoch")
-	}
-	raw, err = d.volumes[ackVolume].Read(ctx, "/"+policy.AckFile, d.uid, d.gid, 0644, policy.MaxBundleSize)
-	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, errors.New("cannot read the broker policy acknowledgment")
-	}
-	var ack policy.Ack
-	return policy.DecodeStrict(raw, &ack) == nil && ack.Current(bundle.Revision, time.Now(), 30*time.Second), nil
+	return d.writer.ProbeBrokerControl(ctx, role.Name, d.uid, d.gid, d.state.Epoch)
 }

@@ -27,8 +27,6 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&config.ControlDir, "control-dir", "", "dedicated broker management socket volume")
 	flags.StringVar(&config.ImportPolicyDir, "import-policy-dir", "", "explicit read-only legacy policy import for RPC migration")
-	flags.StringVar(&config.PolicyDir, "policy-dir", "", "read-only policy volume")
-	flags.StringVar(&config.AckDir, "ack-dir", "", "writable acknowledgment volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
 	flags.StringVar(&config.RegistrySocketDir, "registry-socket-dir", "", "private management-only RegistryAuth socket volume")
@@ -48,23 +46,11 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	paths := []string{config.StateDir, config.SocketDir}
-	if config.ControlDir != "" && (config.PolicyDir != "" || config.AckDir != "") {
-		_, _ = fmt.Fprintln(stderr, "broker control and legacy policy/ack volumes are mutually exclusive")
-		return 2
-	}
-	if config.ControlDir == "" {
-		paths = append(paths, config.PolicyDir, config.AckDir)
-	}
-	for _, path := range paths {
+	for _, path := range []string{config.StateDir, config.SocketDir, config.ControlDir} {
 		if !filepath.IsAbs(path) {
-			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its configured volumes")
+			_, _ = fmt.Fprintln(stderr, "broker requires absolute state, workload socket and RPC control paths")
 			return 2
 		}
-	}
-	if config.ControlDir != "" && !filepath.IsAbs(config.ControlDir) {
-		_, _ = fmt.Fprintln(stderr, "broker control directory must be absolute")
-		return 2
 	}
 	if (token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
 		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) {

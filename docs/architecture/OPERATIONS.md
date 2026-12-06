@@ -71,9 +71,8 @@ Journal, Controller-ID, Broker-Epoch, High-Water-Mark, Credentials und Laufzeit-
 
 ### Broker-Control-RPC-Migration
 
-Ein neues Bootstrap kann nach Prüfung des gepinnten Release mit
-`-broker-control-rpc` ausgeführt werden. Der Bootstrap-Checkpoint bindet
-den gewählten Transport; der Schalter ist keine In-place-Migration.
+Bootstrap verwendet das dedizierte RPC-Socket-Volume. Der
+Bootstrap-Checkpoint bindet den Transport.
 Der Bootstrap prüft Live-Readiness per Incus-Exec des gepinnten
 `broker ready`-Kommandos im Reconciler unter dessen UID/GID, ohne
 Ausgabeaufzeichnung. Ein Management-Release-Wechsel im RPC-Modus speichert

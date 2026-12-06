@@ -35,7 +35,7 @@ const (
 	credentialTarget    = "/ops-credentials"
 )
 
-var controlVolumes = []string{policyVolume, ackVolume, brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
+var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec
@@ -208,7 +208,7 @@ func findCredential(set manifest.Set, ref manifest.SecretReference) (credential,
 		for _, provider := range set.Providers {
 			local := provider.Spec.LocalFile
 			if provider.Metadata.Name == secret.Spec.Provider && local != nil && output.Key != "" &&
-				output.Template == "" && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
+				output.Template == "" && local.Volume != policyVolume && local.Volume != ackVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
 				return credential{local: *local, key: output.Key}, nil
 			}
 		}

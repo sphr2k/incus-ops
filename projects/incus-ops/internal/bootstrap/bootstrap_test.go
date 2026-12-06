@@ -74,7 +74,7 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	cfg := Options{BrokerControlRPC: true, ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {

@@ -43,8 +43,7 @@ Capture sample timestamps, then restart the workloads and query the same interva
 
 ### Broker control RPC
 
-For a fresh deployment using a compatible release, add
-`-broker-control-rpc` to the bootstrap apply command to select the
-dedicated Unix socket. No workload manifest changes are required.
+Bootstrap gives both management roles a dedicated Unix control socket.
+Workload manifests continue to use their separate secret sockets.
 Existing deployments require a separately approved migration; see
 [operations and migration](../../docs/architecture/OPERATIONS.md#broker-control-rpc-migration).

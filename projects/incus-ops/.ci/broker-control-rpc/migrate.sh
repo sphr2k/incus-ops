@@ -3,9 +3,10 @@ set -euo pipefail
 incus() { sudo incus "$@"; }
 epoch=3253d115-32b1-476b-bc9f-bdcefa84a61a
 incus file push "$RUNNER_TEMP/apply-policy" broker/usr/local/bin/apply-policy --mode=0755
+incus file push "$RUNNER_TEMP/legacy-broker" broker/usr/local/bin/legacy-broker --mode=0755
 incus exec broker -- install -d -o 65532 -g 65532 -m 0700 /ops-old-policy /ops-old-ack /ops-migrate-state /ops-migrate-socket /ops-broker-control/migration
 incus exec broker --user 65532 --group 65532 -- apply-policy /ops-old-policy/policy.json "$epoch" legacy
-incus exec broker --user 65532 --group 65532 -- sh -c 'incus-ops broker run -policy-dir /ops-old-policy -ack-dir /ops-old-ack -state-dir /ops-migrate-state -socket-dir /ops-migrate-socket -credentials-dir /ops-credentials -initialize-state -epoch "$1" </dev/null >/tmp/migration.log 2>&1 & echo $! >/tmp/migration.pid' sh "$epoch"
+incus exec broker --user 65532 --group 65532 -- sh -c 'legacy-broker "$1" </dev/null >/tmp/migration.log 2>&1 & echo $! >/tmp/migration.pid' sh "$epoch"
 for try in $(seq 1 30); do
   if incus exec broker -- test -f /ops-old-ack/ack.json; then
     break

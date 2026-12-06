@@ -31,6 +31,7 @@ jobs:
           scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops"
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
+          go build -trimpath -o "$RUNNER_TEMP/legacy-broker" ./.ci/broker-control-rpc/legacy
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
       - name: Run Unix socket checks on Incus 7.7
         run: bash .ci/broker-control-rpc/shifted-volume.sh
