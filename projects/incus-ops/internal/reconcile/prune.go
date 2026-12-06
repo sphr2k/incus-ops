@@ -126,6 +126,11 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 		if !retained[volume] {
 			return ErrUnsupported
 		}
+		actual, _, err := a.native.GetCustomVolume(ctx, volume.Pool, volume.Name)
+		if err != nil || actual == nil || actual.Name != volume.Name || actual.Type != "custom" ||
+			actual.ContentType != "filesystem" || (actual.Project != "" && actual.Project != volume.Project) {
+			return ErrUnsupported
+		}
 	}
 	if !root {
 		return ErrUnsupported
