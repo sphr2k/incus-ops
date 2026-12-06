@@ -1,6 +1,7 @@
 import runpy
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 gate = runpy.run_path(Path(__file__).with_name("protected-integration.py"))
@@ -32,6 +33,25 @@ class WireproxyRoutingTest(unittest.TestCase):
         for path in (workflow, "projects/wireproxy/reverse-udp.patch"):
             with self.subTest(path=path):
                 self.assertIn(workflow, gate["required_workflows"]({path}))
+
+
+class WorkflowRunSelectionTest(unittest.TestCase):
+    def test_newer_run_wins_when_creation_timestamps_match(self):
+        head = "0" * 40
+        common = {
+            "created_at": "2026-01-01T12:00:00Z",
+            "head_sha": head,
+            "path": gate["INCUS"],
+            "pull_requests": [{"number": 123}],
+            "status": "completed",
+        }
+        older = dict(common, run_number=207, conclusion="cancelled")
+        newer = dict(common, run_number=208, conclusion="success")
+        wait_for_workflows = gate["wait_for_workflows"]
+        with patch.dict(wait_for_workflows.__globals__, {
+            "api": lambda _endpoint: {"workflow_runs": [newer, older]},
+        }):
+            wait_for_workflows("example/repo", head, 123, {gate["INCUS"]})
 
 
 class NativeRoutingTest(unittest.TestCase):

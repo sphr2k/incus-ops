@@ -63,7 +63,7 @@ def wait_for_workflows(repo, head, number, expected):
     while time.monotonic() < until:
         result = api(f"repos/{repo}/actions/runs?head_sha={head}&event=pull_request&per_page=100")
         current = {}
-        for run in sorted(result["workflow_runs"], key=lambda run: run["created_at"]):
+        for run in sorted(result["workflow_runs"], key=lambda run: (run["created_at"], run["run_number"])):
             if run["head_sha"] == head and any(pr["number"] == number for pr in run["pull_requests"]):
                 current[run["path"].split("@", 1)[0]] = run
         failed = sorted(path for path in expected & current.keys()
