@@ -1,0 +1,265 @@
+// Package deploymentstatus defines the read-only, versioned rollout evidence.
+package deploymentstatus
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	SchemaVersion = 1
+	Directory     = "status"
+	Filename      = "status.json"
+	GuestPath     = "/ops-handoff/" + Directory + "/" + Filename
+	MaxBytes      = 2 << 20
+	MaxAge        = 30 * time.Second
+	MaxAckAge     = 20 * time.Second
+)
+
+const (
+	Verified      = "Verified"
+	Unhealthy     = "Unhealthy"
+	Pending       = "Pending"
+	Unknown       = "Unknown"
+	NotApplicable = "NotApplicable"
+)
+
+var (
+	commitPattern      = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	descriptorPattern  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	fingerprintPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	versionPattern     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+)
+
+func ValidCommit(value string) bool  { return commitPattern.MatchString(value) }
+func ValidDigest(value string) bool  { return descriptorPattern.MatchString(value) }
+func ValidVersion(value string) bool { return versionPattern.MatchString(value) }
+
+type Condition struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+}
+
+type Deployment struct {
+	SchemaVersion   int         `json:"schemaVersion"`
+	ServerID        uuid.UUID   `json:"serverId"`
+	ControllerID    uuid.UUID   `json:"controllerId"`
+	Project         string      `json:"project"`
+	PublishedAt     time.Time   `json:"publishedAt"`
+	ActiveRevision  string      `json:"activeRevision,omitempty"`
+	AppliedRevision string      `json:"appliedRevision,omitempty"`
+	Source          Source      `json:"source"`
+	Observation     Condition   `json:"observation"`
+	Journal         Condition   `json:"journal"`
+	PendingOps      *int        `json:"pendingOperations"`
+	Handoff         Condition   `json:"handoff"`
+	Release         Release     `json:"release"`
+	Broker          Broker      `json:"broker"`
+	Resources       []Resource  `json:"resources"`
+	Conditions      []Condition `json:"conditions"`
+	Verification    *Condition  `json:"verification,omitempty"`
+}
+
+type Source struct {
+	Condition
+	CandidateRevision string    `json:"candidateRevision,omitempty"`
+	VerifiedAt        time.Time `json:"verifiedAt,omitzero"`
+	ValidUntil        time.Time `json:"validUntil,omitzero"`
+}
+
+type Release struct {
+	Condition
+	ManagementIdentity string `json:"managementIdentity,omitempty"`
+	PinnedDigest       string `json:"pinnedDigest,omitempty"`
+	Version            string `json:"version,omitempty"`
+	SourceRevision     string `json:"sourceRevision,omitempty"`
+	Roles              []Role `json:"roles"`
+}
+
+type Role struct {
+	Role           string    `json:"role"`
+	Name           string    `json:"name"`
+	State          string    `json:"state"`
+	Architecture   string    `json:"architecture,omitempty"`
+	Fingerprint    string    `json:"fingerprint,omitempty"`
+	PlatformDigest string    `json:"platformDigest,omitempty"`
+	ObservedAt     time.Time `json:"observedAt,omitzero"`
+	StartedAt      time.Time `json:"startedAt,omitzero"`
+}
+
+type Broker struct {
+	Condition
+	PolicyEpoch      uuid.UUID `json:"policyEpoch"`
+	PolicyGeneration uint64    `json:"policyGeneration,omitempty"`
+	PolicyHash       string    `json:"policyHash,omitempty"`
+	Session          uuid.UUID `json:"session"`
+	ObservedAt       time.Time `json:"observedAt,omitzero"`
+}
+
+type Resource struct {
+	Kind             string    `json:"kind"`
+	Name             string    `json:"name"`
+	Project          string    `json:"project,omitempty"`
+	Pool             string    `json:"pool,omitempty"`
+	Accepted         bool      `json:"accepted"`
+	AcceptedRevision string    `json:"acceptedRevision,omitempty"`
+	Retained         bool      `json:"retained"`
+	AppliedRevision  string    `json:"appliedRevision,omitempty"`
+	Desired          *Desired  `json:"desired,omitempty"`
+	Observed         Observed  `json:"observed"`
+	Reconciliation   Condition `json:"reconciliation"`
+	Health           Condition `json:"health"`
+	Diff             Diff      `json:"diff"`
+	LastAction       *Action   `json:"lastAction,omitempty"`
+}
+
+type Desired struct {
+	InstanceType   string            `json:"instanceType,omitempty"`
+	Architecture   string            `json:"architecture,omitempty"`
+	PowerState     string            `json:"powerState,omitempty"`
+	RootLifecycle  string            `json:"rootLifecycle,omitempty"`
+	UpdatePolicy   string            `json:"updatePolicy,omitempty"`
+	DeletionPolicy string            `json:"deletionPolicy,omitempty"`
+	RestartOnCrash *bool             `json:"restartOnCrash,omitempty"`
+	AllowRestart   *bool             `json:"allowRestart,omitempty"`
+	HealthMode     string            `json:"healthMode,omitempty"`
+	ContentType    string            `json:"contentType,omitempty"`
+	Config         map[string]string `json:"config,omitempty"`
+	Profiles       []string          `json:"profiles,omitempty"`
+	Dependencies   []string          `json:"dependencies,omitempty"`
+}
+
+type Observed struct {
+	State  string `json:"state"`
+	Digest string `json:"configurationDigest,omitempty"`
+	Type   string `json:"type,omitempty"`
+	Power  string `json:"power,omitempty"`
+}
+
+type Diff struct {
+	State  string   `json:"state"`
+	Reason string   `json:"reason"`
+	Fields []string `json:"fields,omitempty"`
+}
+
+type Action struct {
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+	Revision  string `json:"revision"`
+	Reason    string `json:"reason,omitempty"`
+	Operation string `json:"operation,omitempty"`
+}
+
+func Decode(reader io.Reader) (Deployment, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, MaxBytes+1))
+	if err != nil || len(data) > MaxBytes {
+		return Deployment{}, errors.New("deployment status is unavailable or too large")
+	}
+	var result Deployment
+	if err := json.Unmarshal(data, &result); err != nil {
+		return Deployment{}, errors.New("deployment status is invalid JSON")
+	}
+	if result.SchemaVersion != SchemaVersion || result.ControllerID == uuid.Nil || result.ServerID == uuid.Nil ||
+		result.Project == "" || result.PublishedAt.IsZero() {
+		return Deployment{}, errors.New("deployment status schema or identity is invalid")
+	}
+	result.Verification = nil
+	return result, nil
+}
+
+func recent(timestamp, now time.Time, age time.Duration) bool {
+	return !timestamp.IsZero() && !timestamp.After(now) && now.Sub(timestamp) <= age
+}
+
+// Evaluate fails closed unless all evidence needed for the exact rollout is
+// present. The caller must independently verify current native role identities
+// and worker absence before writing a successful verification result.
+func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
+	switch {
+	case !ValidCommit(revision) || !ValidDigest(digest):
+		return Condition{Unknown, "invalid_expectation"}
+	case !recent(d.PublishedAt, now, MaxAge):
+		return Condition{Unknown, "status_stale"}
+	case d.ActiveRevision != revision:
+		return Condition{Pending, "revision_mismatch"}
+	case d.Source.State != Verified || d.Source.CandidateRevision != revision ||
+		d.Source.ValidUntil.IsZero() || !d.Source.ValidUntil.After(now) ||
+		d.Source.VerifiedAt.IsZero() || d.Source.VerifiedAt.After(d.PublishedAt):
+		return Condition{Unknown, "source_unverified"}
+	case d.Observation.State != Verified:
+		return Condition{Unknown, "observation_incomplete"}
+	case d.Journal.State != Verified || d.PendingOps == nil:
+		return Condition{Unknown, "journal_unavailable"}
+	case *d.PendingOps != 0:
+		return Condition{Pending, "pending_operations"}
+	case d.Handoff.State != Verified:
+		return Condition{Pending, "handoff_unverified"}
+	case d.Release.State != Verified || !ValidVersion(d.Release.Version) ||
+		!ValidCommit(d.Release.SourceRevision) || !ValidDigest(d.Release.PinnedDigest) ||
+		!fingerprintPattern.MatchString(d.Release.ManagementIdentity):
+		return Condition{Unknown, "release_unverified"}
+	case len(d.Release.Roles) != 2 || len(d.Resources) == 0:
+		return Condition{Unknown, "roles_unverified"}
+	}
+	seen := make(map[string]bool, len(d.Release.Roles))
+	first := d.Release.Roles[0]
+	for _, role := range d.Release.Roles {
+		if (role.Role != "reconciler" && role.Role != "broker") || seen[role.Role] ||
+			role.Name == "" || (role.Role != first.Role && role.Name == first.Name) ||
+			role.Architecture == "" || role.Architecture != first.Architecture ||
+			!fingerprintPattern.MatchString(role.Fingerprint) || role.Fingerprint != first.Fingerprint ||
+			!ValidDigest(role.PlatformDigest) || role.PlatformDigest != first.PlatformDigest ||
+			!recent(role.ObservedAt, now, MaxAge) || role.ObservedAt.After(d.PublishedAt) ||
+			role.StartedAt.IsZero() || role.StartedAt.After(role.ObservedAt) {
+			return Condition{Unknown, "roles_unverified"}
+		}
+		if role.State != "Running" {
+			return Condition{Unhealthy, "role_not_running"}
+		}
+		if digest != d.Release.PinnedDigest && digest != role.PlatformDigest {
+			return Condition{Unhealthy, "release_digest_mismatch"}
+		}
+		seen[role.Role] = true
+	}
+	for _, role := range d.Release.Roles {
+		if role.Role == "broker" && d.Broker.ObservedAt.Before(role.StartedAt) {
+			return Condition{Unknown, "broker_ack_unverified"}
+		}
+	}
+	if d.Broker.State != Verified || d.Broker.PolicyEpoch == uuid.Nil || d.Broker.Session == uuid.Nil ||
+		d.Broker.PolicyGeneration == 0 || !fingerprintPattern.MatchString(d.Broker.PolicyHash) ||
+		!recent(d.Broker.ObservedAt, now, MaxAckAge) || d.Broker.ObservedAt.After(d.PublishedAt) {
+		return Condition{Unknown, "broker_ack_unverified"}
+	}
+	observedRoles := make(map[string]bool, len(d.Release.Roles))
+	for _, resource := range d.Resources {
+		if !resource.Accepted && resource.Retained {
+			continue
+		}
+		if !resource.Accepted || resource.Reconciliation.State != Verified {
+			return Condition{Pending, "resource_not_converged"}
+		}
+		if resource.Kind == "Instance" {
+			for _, role := range d.Release.Roles {
+				if resource.Name == role.Name && resource.Project == d.Project {
+					observedRoles[role.Role] = true
+				}
+			}
+		}
+		if resource.Health.State != Verified && resource.Health.State != NotApplicable {
+			return Condition{Unhealthy, "resource_health_unverified"}
+		}
+	}
+	if len(observedRoles) != len(d.Release.Roles) {
+		return Condition{Unknown, "role_resources_unverified"}
+	}
+	if d.AppliedRevision != revision {
+		return Condition{Pending, "revision_not_applied"}
+	}
+	return Condition{Verified, "rollout_converged"}
+}

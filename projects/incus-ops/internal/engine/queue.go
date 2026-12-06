@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,7 @@ type workQueue struct {
 	poolApprovals      []string
 	controller         uuid.UUID
 	managementIdentity string
+	statusDirectory    string
 	st                 state.State
 	store              *journal.Journal
 	applier            *reconcile.Applier
@@ -343,6 +345,16 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	}
 	if !desired || intended == retainResource {
 		return reconcile.ErrGuard
+	}
+	if layout := active.graph.incusOps; layout != nil && layout.Spec.StatusConsumer != nil && key.Kind == manifest.InstanceKind &&
+		key.Name == layout.Spec.StatusConsumer.Name {
+		if q.native == nil || !q.native.SupportsDeploymentStatusMount() {
+			return errManagementStorage
+		}
+		dir, err := os.Lstat(q.statusDirectory)
+		if err != nil || !dir.IsDir() {
+			return errDependency
+		}
 	}
 	if n.instance != nil && n.instance.Spec.NetworkRef != nil {
 		network, exists := active.graph.networks[n.instance.Spec.NetworkRef.Name]

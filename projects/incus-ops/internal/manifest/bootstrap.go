@@ -104,6 +104,11 @@ func (set Set) validateManagementRoles() error {
 			return err
 		}
 	}
+	if ref := set.IncusOps.Spec.StatusConsumer; ref != nil {
+		if err := set.ValidateStatusConsumer(ref.Name); err != nil {
+			return err
+		}
+	}
 	_, err = set.managementPools(plan)
 	return err
 }
@@ -131,6 +136,38 @@ func (set Set) validateMetricsConsumer(name string) error {
 		return nil
 	}
 	return errors.New("metrics consumer reference must select a declared same-project Instance")
+}
+
+// ValidateStatusConsumer prevents the generated read-only attachment from
+// masking a declared disk or file and excludes both management roles.
+func (set Set) ValidateStatusConsumer(name string) error {
+	for _, instance := range set.Instances {
+		if instance.Metadata.Name != name || set.IncusOps == nil || instance.Metadata.Project != set.IncusOps.Metadata.Project {
+			continue
+		}
+		if instance.Spec.Incus.Type != api.InstanceTypeContainer || ManagementName(name) ||
+			name == set.IncusOps.Spec.ReconcilerRef.Name || name == set.IncusOps.Spec.BrokerRef.Name {
+			break
+		}
+		collides := func(path string) bool {
+			return path != "" && path != "/" && (path == DeploymentStatusMount ||
+				strings.HasPrefix(path, DeploymentStatusMount+"/") || strings.HasPrefix(DeploymentStatusMount, path+"/"))
+		}
+		if instance.Spec.Incus.Devices != nil {
+			for _, device := range *instance.Spec.Incus.Devices {
+				if collides(device["path"]) {
+					return errors.New("deployment status mount conflicts with an Instance disk")
+				}
+			}
+		}
+		for path := range instance.Spec.Files {
+			if collides(path) {
+				return errors.New("deployment status mount conflicts with an Instance file")
+			}
+		}
+		return nil
+	}
+	return errors.New("deployment status consumer must select a declared same-project container")
 }
 
 func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {

@@ -274,6 +274,7 @@ if [[ "$new_generation" == "$old_generation" ]]; then
   test "$new_hash" = "$old_hash"
 fi
 test "$(app_pid legacy-app)" = "$old_app_pid"
+bash "$root_dir/.ci/broker-control-rpc/lifecycle/check-status" "$fixture" "$project" "$endpoint" "$upgrade" "${digests[1]}"
 sed -i 's/powerState: Running/powerState: Stopped/' legacy-app.yaml
 git add legacy-app.yaml
 git commit -qm "stop the legacy bound workload through Git"

@@ -146,12 +146,7 @@ func instanceItem(key Key, value api.Instance) (resource.Resource, error) {
 	if !inProject(key, value.Project) || value.StatusCode == api.Error {
 		return nil, errInvalidInventory
 	}
-	fields := value.Writable()
-	fields.Config = stableConfig(fields.Config)
-	// These fields are request controls, never observed configuration.
-	fields.Restore = ""
-	fields.Stateful = false
-	digest, err := digestFields(fields)
+	digest, err := InstanceDigest(value)
 	return typed.NewResource[InstanceSpec, instanceExtension](key.Pointer(), InstanceSpec{
 		Observation:  Observation{key, digest},
 		InstanceType: value.Type,
@@ -163,14 +158,30 @@ func volumeItem(key Key, value api.StorageVolume) (resource.Resource, error) {
 	if !inProject(key, value.Project) || value.Type != "custom" {
 		return nil, errInvalidInventory
 	}
-	fields := value.Writable()
-	fields.Config = stableConfig(fields.Config)
-	fields.Restore = ""
-	digest, err := digestFields(fields)
+	digest, err := VolumeDigest(value)
 	return typed.NewResource[VolumeSpec, volumeExtension](key.Pointer(), VolumeSpec{
 		Observation: Observation{key, digest},
 		ContentType: value.ContentType,
 	}), err
+}
+
+// InstanceDigest normalizes native writable fields for both observer events
+// and authoritative deployment readback.
+func InstanceDigest(value api.Instance) ([32]byte, error) {
+	fields := value.Writable()
+	fields.Config = stableConfig(fields.Config)
+	// These fields are request controls, never observed configuration.
+	fields.Restore = ""
+	fields.Stateful = false
+	return digestFields(fields)
+}
+
+// VolumeDigest uses the same normalization as the volume observer.
+func VolumeDigest(value api.StorageVolume) ([32]byte, error) {
+	fields := value.Writable()
+	fields.Config = stableConfig(fields.Config)
+	fields.Restore = ""
+	return digestFields(fields)
 }
 
 func profileItem(key Key, value api.Profile) (resource.Resource, error) {

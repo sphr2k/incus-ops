@@ -35,6 +35,9 @@ const (
 	IncusMetricsVolumePrefix = "ops-incus-metrics-"
 	IncusMetricsMount        = "/ops-incus-metrics"
 	IncusMetricsSocket       = IncusMetricsMount + "/metrics.sock"
+	HandoffVolume            = "ops-bootstrap-state"
+	DeploymentStatusMount    = "/ops-deployment-status"
+	DeploymentStatusDevice   = "ops-deployment-status"
 )
 
 // IncusMetricsVolume keeps a different consumer on a separate socket mount.
@@ -48,6 +51,7 @@ type IncusOpsSpec struct {
 	BrokerRef       NamedReference        `json:"brokerRef"`
 	BrokerProviders []string              `json:"brokerProviders"`
 	Credentials     ManagementCredentials `json:"credentials"`
+	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
 	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
 }
 
@@ -151,6 +155,10 @@ func (spec *IncusOpsSpec) normalize() error {
 	if ref := spec.MetricsConsumer; ref != nil &&
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("metrics consumer must select a workload Instance")
+	}
+	if ref := spec.StatusConsumer; ref != nil &&
+		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
+		return errors.New("deployment status consumer must select a workload Instance")
 	}
 	if !spec.Credentials.IncusClientCertificate.valid() || !spec.Credentials.IncusClientKey.valid() ||
 		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {

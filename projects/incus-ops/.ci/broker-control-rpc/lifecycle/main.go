@@ -14,6 +14,7 @@ import (
 	"net/http/cgi"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -80,11 +81,26 @@ func serve(dir, address string) error {
 		if err != nil {
 			return err
 		}
-		if err := remote.Write(tag, image); err != nil {
-			return err
-		}
 		digest, err := image.Digest()
 		if err != nil {
+			return err
+		}
+		if version == "after" {
+			index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+				Add:        image,
+				Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			})
+			if err := remote.WriteIndex(tag, index); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dir, "after-platform-digest"), []byte(digest.String()), 0644); err != nil {
+				return err
+			}
+			digest, err = index.Digest()
+			if err != nil {
+				return err
+			}
+		} else if err := remote.Write(tag, image); err != nil {
 			return err
 		}
 		digests[version] = digest.String()
@@ -185,5 +201,13 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	config.OS = "linux"
 	config.Architecture = "amd64"
 	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
+	versionLabel, revisionLabel := "v0.1.0", strings.Repeat("a", 40)
+	if version == "after" {
+		versionLabel, revisionLabel = "v0.1.1", strings.Repeat("b", 40)
+	}
+	config.Config.Labels = map[string]string{
+		"org.opencontainers.image.version":  versionLabel,
+		"org.opencontainers.image.revision": revisionLabel,
+	}
 	return mutate.ConfigFile(image, config)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/resource"
 
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -122,6 +123,11 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		}
 		g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: name}, id)
 	}
+	if set.IncusOps != nil && set.IncusOps.Spec.StatusConsumer != nil {
+		if !launch.Enabled() || set.ValidateStatusConsumer(set.IncusOps.Spec.StatusConsumer.Name) != nil {
+			return nil, errManagementStorage
+		}
+	}
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 		n := node{key: key, instance: &instance}
@@ -204,6 +210,24 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			n.addRequirement(observer.Key{Scope: observer.Scope{
 				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
 			}, Name: volume})
+		}
+		if set.IncusOps != nil && set.IncusOps.Spec.StatusConsumer != nil &&
+			key.Name == set.IncusOps.Spec.StatusConsumer.Name {
+			devices := make(map[string]map[string]string)
+			if instance.Spec.Incus.Devices != nil {
+				maps.Copy(devices, *instance.Spec.Incus.Devices)
+			}
+			devices[manifest.DeploymentStatusDevice] = map[string]string{
+				"type": "disk", "pool": launch.Pool, "source": manifest.HandoffVolume + "/" + deploymentstatus.Directory,
+				"path": manifest.DeploymentStatusMount, "readonly": "true", "required": "true",
+			}
+			instance.Spec.Incus.Devices = &devices
+			if !slices.Contains(n.pools, launch.Pool) {
+				n.pools = append(n.pools, launch.Pool)
+			}
+			n.addRequirement(observer.Key{Scope: observer.Scope{
+				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
+			}, Name: manifest.HandoffVolume})
 		}
 		if err := g.addNode(n, project); err != nil {
 			return nil, err

@@ -187,3 +187,15 @@ Outcome values are the only application labels. Samples carry no resource identi
 [ADR-018](../adr/018-oidc.md) and [ADR-019](../adr/019-mcp-portal.md) are deferred. Keep the existing certificate-based bootstrap and management recovery operational. Do not expose Incus or an unauthenticated MCP backend publicly. Validate on a disposable environment before any approved cutover.
 
 Public issues cover generic integration and test evidence. Private host installation and actual routing/credentials/cutover belong to private deployment work; do not copy private source manifests into the public repo.
+
+## Read-only deployment status
+
+`incus-ops status -o json` reads the versioned projection of the reconciler's accepted Git snapshot. `get <kind> [name]`, `describe <kind> <name>` and `diff <kind> <name>` use the same snapshot. The output shows redacted effective desired fields, observed configuration digests and power, applied or retained state, conditions and recovery. Diff uses the native ownership planners for Instances and StorageVolumes. Unavailable, missing and stale observations are distinct.
+
+The reconciler atomically writes `status.json` into the `status/` subdirectory of its existing handoff volume. When an accepted `IncusOps.spec.statusConsumerRef` names a container, the controller mounts only that subdirectory read-only in the consumer at `/ops-deployment-status`. The current runtime must already support the declaration before Git can add it. Adding or removing the mount follows the normal configuration-file restart policy. The status directory contains only the sanitized projection. The host needs Incus support for custom-volume subpaths.
+
+Run `incus-ops status --status-file /ops-deployment-status/status.json --endpoint … --project … --server-cert … --client-cert … --client-key … --expect-revision … --expect-digest … -o json` from the status consumer. The certificate needs view access to both role instances and the management handoff worker if present. The CLI independently re-reads both role fingerprints and last-start timestamps, checks that the worker is absent and rechecks snapshot freshness and the exact requested rollout. The response provides the observed release source commit, version, native fingerprints and verified platform digests. Promotion compares them with the immutable release record and checks any required external smoke tests.
+
+An operator with existing File API privileges can use `--reconciler NAME` and the same TLS flags instead of `--status-file`. Incus 7.7 assigns the same entitlement to file reads, writes and deletes, so the automation identity uses the read-only subdirectory and instance view privileges. The consumer requires no Incus File API entitlement.
+
+Exit codes are 0 for a successful display or verified exact rollout, 1 for an unavailable or incompatible report or failed command, 2 for invalid usage, and 3 for unverified rollout evidence. Exact mode requires both expectations. Nonzero verification results include a reason code in the JSON when the report could be read. An ordinary status read can succeed while the deployment is pending or unhealthy.

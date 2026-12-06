@@ -250,3 +250,23 @@ func TestConnectRejectsUntrustedPeers(t *testing.T) {
 		}
 	})
 }
+
+func TestReadbackNeedsOnlyAuthenticatedProjectInventory(t *testing.T) {
+	config := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/1.0/instances" || r.URL.Query().Get("recursion") != "1" {
+			t.Errorf("readback unexpectedly used %s", r.URL)
+			replyError(w, http.StatusForbidden)
+			return
+		}
+		reply(w, []api.Instance{{Name: "fixture-reconciler"}})
+	})
+	client, err := ConnectReadback(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	instances, err := client.ListInstances(t.Context())
+	if err != nil || len(instances) != 1 || instances[0].Name != "fixture-reconciler" {
+		t.Fatalf("readback received %v, %v", instances, err)
+	}
+}

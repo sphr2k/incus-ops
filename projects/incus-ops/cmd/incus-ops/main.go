@@ -24,6 +24,12 @@ Commands:
   bootstrap enroll   Establish first Incus HTTPS access on Kairos
   prepare-disk       Stage a pinned QCOW2 as a split Incus image
 
+Read-only:
+  status             Report or verify deployment convergence
+  get                List accepted resources and their sync state
+  describe           Show effective desired and observed resource state
+  diff               Show managed-field drift
+
 Options:
   -h, --help    Show help
   --version     Show the version
@@ -59,6 +65,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	case "--version", "--build-info":
+	case "status", "get", "describe", "diff":
+		return runStatusCommand(args[0], args[1:], stdout, stderr)
 	case "prepare-disk":
 		return diskimage.Command(args[1:], stdout, stderr)
 	case "plan", "apply":

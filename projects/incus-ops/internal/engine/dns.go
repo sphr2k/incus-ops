@@ -28,7 +28,10 @@ type dnsPlan struct {
 	config       manifest.DNSProviderSpec
 	publications []instancedns.Publication
 }
-type dnsStatus struct{ Revision, Reason string }
+type dnsStatus struct {
+	Revision, Reason string
+	ObservedAt       time.Time
+}
 
 func (s dnsStatus) DeepCopy() dnsStatus { return s }
 
@@ -121,7 +124,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 				reason = c.reconcileProvider(ctx, provider, plan, prepared)
 			}
 		}
-		statuses[provider] = dnsStatus{Revision: active.Revision.Commit, Reason: reason}
+		statuses[provider] = dnsStatus{Revision: active.Revision.Commit, Reason: reason, ObservedAt: time.Now().UTC()}
 	}
 	return statuses
 }

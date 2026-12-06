@@ -196,6 +196,21 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 	return true
 }
 
+// StatusLaunchInstance renders the same desired launch fields using the
+// existing journal binding. It never publishes or reads a launch contract.
+func StatusLaunchInstance(desired manifest.Instance, live *api.Instance, volumes *LaunchVolumes, entry journal.Entry,
+	hasSecretFiles bool,
+) (manifest.Instance, error) {
+	if volumes == nil || entry.Launch == nil || live == nil {
+		return manifest.Instance{}, ErrLaunch
+	}
+	devices, err := launchDevices(volumes, *entry.Launch, live, hasSecretFiles)
+	if err != nil {
+		return manifest.Instance{}, err
+	}
+	return renderLaunch(desired, devices, launchCommand(*entry.Launch)), nil
+}
+
 func renderLaunch(instance manifest.Instance, reserved api.DevicesMap, command string) manifest.Instance {
 	config := make(map[string]string)
 	if instance.Spec.Incus.Config != nil {

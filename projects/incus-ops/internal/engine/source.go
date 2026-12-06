@@ -27,11 +27,12 @@ const sourceID = "active"
 var errSnapshotScope = errors.New("manifest snapshot exceeds the configured project or pool scope")
 
 type sourceSpec struct {
-	Revision  journal.Revision
-	Candidate string
-	Fresh     bool
-	Reason    string
-	graph     *graph
+	Revision   journal.Revision
+	Candidate  string
+	Fresh      bool
+	VerifiedAt time.Time
+	Reason     string
+	graph      *graph
 }
 
 type sourceExtension struct{}
@@ -88,6 +89,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 		}
 		if last.Fresh {
 			verifiedCommit = last.Revision.Commit
+			last.VerifiedAt = time.Now().UTC()
 		}
 		if err := publishSource(ctx, r, last); err != nil {
 			return err

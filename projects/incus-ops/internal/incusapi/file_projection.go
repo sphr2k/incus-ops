@@ -17,6 +17,7 @@ import (
 
 const fileOwnerKey = "user.incus-ops.file-owner"
 const fileDigestKey = "user.incus-ops.file-digest"
+const fileProjectionContent = "/content"
 
 var ErrFileProjection = errors.New("configuration file projection unavailable")
 
@@ -54,7 +55,7 @@ func (w *Writer) StageFileProjection(ctx context.Context, pool string, owner uui
 		return "", ErrFileProjection
 	}
 
-	const file = "/content"
+	const file = fileProjectionContent
 	current, err := w.ReadCustomVolumeFile(ctx, pool, name, file, int64(len(data)))
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		if len(volume.UsedBy) != 0 {
@@ -70,7 +71,7 @@ func (w *Writer) StageFileProjection(ctx context.Context, pool string, owner uui
 	if err != nil || !bytes.Equal(current, data) {
 		return "", ErrFileProjection
 	}
-	return name + file, nil
+	return FileProjectionPath(owner, digest), nil
 }
 
 // CollectFileProjections deletes only verified local artifacts in the
@@ -123,6 +124,12 @@ func projectionVolume(volume api.StorageVolume, owner uuid.UUID) bool {
 	}
 	return volume.Config[fileOwnerKey] == owner.String() && volume.Config["security.shifted"] == "true" &&
 		volume.Type == "custom" && volume.ContentType == "filesystem" && len(volume.UsedBy) == 0
+}
+
+// FileProjectionPath is the deterministic, read-only mount source for content
+// that StageFileProjection prepares. Calculating it does not stage a volume.
+func FileProjectionPath(owner uuid.UUID, digest string) string {
+	return fileProjectionName(owner, digest) + fileProjectionContent
 }
 
 func fileProjectionName(owner uuid.UUID, digest string) string {
