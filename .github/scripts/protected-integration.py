@@ -10,6 +10,7 @@ import time
 INCUS = ".github/workflows/incus-ops.yml"
 INCUS_BUILD = ".github/workflows/incus-ops-build.yml"
 BROKER = ".github/workflows/broker-control-rpc.yml"
+BROKER_ROUTING = ".github/scripts/native-incus-ci.py"
 KVM = ".github/workflows/image-import-kvm.yml"
 RENOVATE = ".github/workflows/renovate-config.yml"
 KAIROS_MEDIA = ".github/workflows/kairos-install-media.yml"
@@ -43,7 +44,7 @@ def required_workflows(paths):
     for path in paths:
         if path.startswith("projects/incus-ops/") or path in (INCUS, INCUS_BUILD, "docs/architecture/MANIFESTS.md", "LICENSE"):
             workflows.add(INCUS)
-        if path.startswith("projects/incus-ops/") or path == BROKER:
+        if path.startswith("projects/incus-ops/") or path in (BROKER, BROKER_ROUTING):
             workflows.add(BROKER)
         if path.startswith("projects/incus-ops/experiments/image-import-acceptance/") or path in (KVM, "projects/incus-ops/go.mod"):
             workflows.add(KVM)
