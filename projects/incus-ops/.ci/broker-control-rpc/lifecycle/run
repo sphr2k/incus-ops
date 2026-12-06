@@ -59,7 +59,7 @@ for try in $(seq 1 30); do
   sleep 1
 done
 readarray -t digests < "$fixture/digests"
-[[ ${#digests[@]} == 3 && ${digests[0]} != "${digests[1]}" ]]
+[[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
@@ -264,4 +264,27 @@ if incus_project file pull split-app/ops-init/incus-ops - >/dev/null 2>&1; then
   echo 'The split workload exposes the legacy management executable.' >&2
   exit 1
 fi
-echo "Verified native bootstrap, digest-only replacement of both roles, retained state, unchanged legacy workload, and dedicated init for new bindings."
+split_pid=$(app_pid split-app)
+sed -i "s/${digests[1]}/${digests[3]}/g" management.yaml
+git add management.yaml
+git commit -qm "reject a mismatched OCI init"
+invalid=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+for try in $(seq 1 90); do
+  plan=$(incus_project file pull "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null || true)
+  if jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null &&
+    incus_project console ops-management-upgrade --show-log 2>/dev/null |
+      grep -q 'release init executable is missing or does not match the packaged digest'; then
+    break
+  fi
+  sleep 2
+done
+incus_project console ops-management-upgrade --show-log 2>/dev/null |
+  grep 'release init executable is missing or does not match the packaged digest' >/dev/null
+jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
+  app_pid "$role" >/dev/null
+done
+test "$(app_pid split-app)" = "$split_pid"
+echo "Verified native bootstrap, digest-only replacement of both roles, retained state, both wrapper generations, and refusal to fence with mismatched init."

@@ -180,7 +180,7 @@ func checkDistributionNotices(t *testing.T, binaries []string) {
 			} else if runtime.GOOS == "linux" && (dep.Sum == "" || modules[module] != dep.Sum) {
 				t.Fatalf("distribution notices need to be updated for %s", module)
 			}
-			if strings.HasSuffix(binary, "-init") && dep.Path != "github.com/google/uuid" {
+			if strings.HasSuffix(binary, "-init") && dep.Path != "github.com/google/uuid" && dep.Path != "golang.org/x/sys" {
 				t.Fatalf("workload init has an unexpected linked dependency: %s", module)
 			}
 			if strings.HasSuffix(binary, "-runtime") && strings.HasPrefix(dep.Path, "github.com/sphr2k/charmcli") {

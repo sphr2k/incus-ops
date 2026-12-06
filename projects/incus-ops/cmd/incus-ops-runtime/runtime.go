@@ -154,6 +154,14 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		cfg.ManagementDir, cfg.BootstrapRevision = *bootstrapDir, *bootstrapRevision
+		if cfg.Launch.Enabled() {
+			binary, err := initartifact.Read()
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
+			cfg.Launch.Init = &reconcile.InitPayload{Owner: cfg.ControllerID, Binary: binary}
+		}
 		if *upgradeWorker {
 			cli, err := incusapi.Connect(ctx, cfg.Incus)
 			if err == nil {
@@ -188,14 +196,6 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	if *upgradeWorker {
 		_, _ = fmt.Fprintln(stderr, "management upgrade worker requires bootstrap runtime configuration")
 		return 2
-	}
-	if cfg.Launch.Enabled() && cfg.ManagementIdentity != "" {
-		binary, _, err := initartifact.Read()
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-			return 1
-		}
-		cfg.Launch.Init = &reconcile.InitPayload{Owner: cfg.ControllerID, Binary: binary}
 	}
 	if *metricsAddress != "" || *incusMetrics {
 		cfg.Metrics = telemetry.NewReconcile()

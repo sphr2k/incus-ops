@@ -67,7 +67,7 @@ func serve(dir, address string) error {
 	go func() { served <- server.ServeTLS(listener, "", "") }()
 	defer server.Close()
 	digests := make(map[string]string)
-	for _, version := range []string{"before", "after", "workload"} {
+	for _, version := range []string{"before", "after", "workload", "bad-init"} {
 		image, err := fixtureImage(dir, version)
 		if err != nil {
 			return err
@@ -90,7 +90,7 @@ func serve(dir, address string) error {
 		digests[version] = digest.String()
 	}
 	digestFile := filepath.Join(dir, "digests")
-	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"), 0644); err != nil {
+	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"), 0644); err != nil {
 		return err
 	}
 	if err := os.Rename(digestFile+".tmp", digestFile); err != nil {
@@ -103,7 +103,7 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 	entrypoint := "/ko-app/incus-ops"
 	binaryName := "incus-ops-before"
 	switch version {
-	case "after":
+	case "after", "bad-init":
 		entrypoint = "/ko-app/incus-ops-runtime"
 		binaryName = "incus-ops-runtime"
 	case "workload":
@@ -142,14 +142,18 @@ func fixtureImage(dir, version string) (v1.Image, error) {
 		{"etc/group", 0644, []byte("fixture:x:65532:\n")},
 		{"fixture-version", 0644, []byte(version + "\n")},
 	}
-	if version == "after" {
+	if version == "after" || version == "bad-init" {
 		init, err := os.ReadFile(filepath.Join(dir, "incus-ops-init"))
 		if err != nil {
 			return nil, err
 		}
+		digest := sha256.Sum256(init)
+		if version == "bad-init" {
+			digest = sha256.Sum256([]byte("mismatched dedicated init fixture"))
+		}
 		files = append(files, fixtureFile{"ko-app/incus-ops", 0755, binary},
 			fixtureFile{"ko-app/incus-ops-init", 0755, init},
-			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", sha256.Sum256(init)))})
+			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", digest))})
 	}
 	for _, file := range files {
 		if err := archive.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.data))}); err != nil {

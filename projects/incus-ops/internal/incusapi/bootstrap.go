@@ -238,8 +238,7 @@ func (w *Writer) VerifyBootstrapInit(ctx context.Context, instance string) error
 	if err != nil {
 		return initartifact.ErrArtifact
 	}
-	_, err = initartifact.Verify(binary, digest)
-	return err
+	return initartifact.Verify(binary, digest)
 }
 
 func (w *Writer) readManagementFile(ctx context.Context, instance, path string, limit int64, executable bool) ([]byte, error) {
