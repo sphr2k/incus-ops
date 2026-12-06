@@ -30,6 +30,7 @@ spec:
     architecture: x86_64
     config:
       boot.autostart: "false"
+      # Both all-in-one and split management releases support this path.
       oci.entrypoint: /ko-app/incus-ops reconcile run
 ---
 apiVersion: incus-ops.io/v1alpha1
@@ -51,4 +52,5 @@ spec:
     architecture: x86_64
     config:
       boot.autostart: "false"
+      # Both all-in-one and split management releases support this path.
       oci.entrypoint: /ko-app/incus-ops broker run

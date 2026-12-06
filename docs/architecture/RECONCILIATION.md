@@ -49,7 +49,7 @@ Mit der aktiven Revision speichert das Journal die normalisierten Sollressourcen
 ### Laufende native Reconciliation
 
 ```sh
-incus-ops reconcile run \
+incus-ops-runtime reconcile run \
   -endpoint https://INCUS_HOST:8443 -project PROJECT -pool POOL \
   -server-cert /credentials/incus-server.crt \
   -client-cert /credentials/incus-client.crt -client-key /credentials/incus-client.key \
