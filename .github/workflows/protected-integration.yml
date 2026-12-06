@@ -6,14 +6,23 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue whose documentation acceptance has been verified
+        required: true
+      pull_request:
+        description: Merged documentation PR linked to the issue
+        required: true
 
 concurrency:
-  group: protected-integration-${{ github.event.pull_request.number }}
+  group: protected-integration-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions: {}
 jobs:
   verify:
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 47
     permissions:
@@ -27,5 +36,37 @@ jobs:
           persist-credentials: false
       - run: python3 -B .github/scripts/test_protected_integration.py
       - run: python3 .github/scripts/protected-integration.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+  coordinator-evidence:
+    needs: verify
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'pull_request_target' && needs.verify.result == 'success' &&
+        !github.event.pull_request.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - run: python3 -B .github/scripts/workflow-evidence.py prepare
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.proof.outputs.marker }}
+          path: workflow-proof.json
+          if-no-files-found: error
+          retention-days: 90
+      - run: python3 -B .github/scripts/workflow-evidence.py publish
         env:
           GH_TOKEN: ${{ github.token }}

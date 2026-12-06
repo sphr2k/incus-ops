@@ -36,10 +36,23 @@
         ".workflow/policy.json",
         ".github/workflows/protected-integration.yml",
         ".github/scripts/protected-integration.py",
+        ".github/scripts/workflow-evidence.py",
         ".agents/skills/incus-ops-autopilot/**",
         "docs/adr/023-agent-autopilot.md"
       ]
     }
   ],
+  "requiredChecks": [
+    {
+      "name": "coordinator-source-verify",
+      "appId": 15368,
+      "workflow": ".github/workflows/protected-integration.yml"
+    }
+  ],
+  "acceptance": {
+    "appId": 15368,
+    "check": "coordinator-source-acceptance",
+    "workflow": ".github/workflows/protected-integration.yml"
+  },
   "completion": { "kind": "source" }
 }
