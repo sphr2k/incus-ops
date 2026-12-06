@@ -40,8 +40,10 @@ jobs:
           sudo install -m 644 "$RUNNER_TEMP/incus.asc" /etc/apt/keyrings/zabbly-incus.asc
           echo 'deb [signed-by=/etc/apt/keyrings/zabbly-incus.asc] https://pkgs.zabbly.com/incus/stable noble main' | sudo tee /etc/apt/sources.list.d/zabbly-incus.list
           sudo apt-get update -qq
+          incus_version=1:7.7-ubuntu24.04-202612010031
           sudo apt-get install -y --no-install-recommends \
-            'incus=1:7.7-ubuntu24.04-202612010031' gnu-efi dosfstools mtools parted qemu-utils
+            "incus=$incus_version" "incus-base=$incus_version" "incus-client=$incus_version" \
+            gnu-efi dosfstools mtools parted qemu-utils
           sudo incus admin waitready --timeout 30
       - name: Boot and restart the tiny QCOW2 fixture
         run: projects/incus-ops/experiments/image-import-acceptance/run

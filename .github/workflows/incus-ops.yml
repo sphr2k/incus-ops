@@ -6,6 +6,7 @@ on:
       - 'projects/incus-ops/**'
       - '.github/workflows/incus-ops.yml'
       - '.github/workflows/incus-ops-build.yml'
+      - '.github/workflows/release-installer-proof.yml'
       - 'docs/architecture/MANIFESTS.md'
       - 'LICENSE'
   push:
@@ -84,38 +85,14 @@ jobs:
   installer-smoke:
     needs: finalize
     if: needs.finalize.outputs.version != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sphr2k/ci
-          ref: 3ab4a71ea529d679d2b8586bedc60123579f3cfd
-          path: .ci
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sphr2k/mise-oci
-          ref: 735443a22ac705ed9fd0d7ab8d979a041086dc47
-          path: .mise-oci
-          persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
-        with:
-          version: 2026.12.2
-          install: false
-          cache: false
-      - run: .ci/scripts/install-tools.sh oras cosign gh
-      - name: Verify the native release archive and mise-oci installation
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.finalize.outputs.version }}
-          SOURCE: ${{ needs.finalize.outputs.source-revision }}
-        run: projects/incus-ops/.ci/verify-release-installation.sh
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-installer-proof.yml
+    with:
+      version: ${{ needs.finalize.outputs.version }}
+      source-revision: ${{ needs.finalize.outputs.source-revision }}
 
   notify:
     needs: [finalize, installer-smoke]
