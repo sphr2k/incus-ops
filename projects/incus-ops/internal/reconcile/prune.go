@@ -79,6 +79,9 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			if err := a.checkPrune(ctx, current, entry, target, retained); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
 			}
+			if err := a.guard(ctx, key, rev); err != nil {
+				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
+			}
 			final, err := a.read(ctx, key)
 			if err != nil || final.instance == nil || final.live() != current.live() || final.instance.StatusCode != api.Stopped ||
 				!maps.Equal(final.instance.ExpandedConfig, current.instance.ExpandedConfig) ||
