@@ -32,7 +32,7 @@ jobs:
     permissions:
       # Only the protected reusable job can read unpublished draft metadata.
       contents: write
-    uses: sphr2k/ci/.github/workflows/release-plan.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    uses: sphr2k/ci/.github/workflows/release-plan.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
     with:
       approve-v1: ${{ inputs.approve_v1 == true }}
       shipped-paths: >-
@@ -68,7 +68,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@d8eb2606f5fe9f78fb9c4682983448c879d83c42
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
     with:
       binary: incus-ops
       version: ${{ needs.plan.outputs.version }}
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sphr2k/ci
-          ref: d8eb2606f5fe9f78fb9c4682983448c879d83c42
+          ref: 060fa577d1ccc1ede03df8bd70175e073d755e4b
           path: .ci
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
