@@ -34,5 +34,24 @@ class WireproxyRoutingTest(unittest.TestCase):
                 self.assertIn(workflow, gate["required_workflows"]({path}))
 
 
+class NativeRoutingTest(unittest.TestCase):
+    def test_require_the_native_workflow_when_the_router_changes(self):
+        self.assertIn(gate["BROKER"], gate["required_workflows"]({gate["BROKER_ROUTING"]}))
+
+    def test_separate_native_and_artifact_inputs(self):
+        classify = runpy.run_path(Path(__file__).with_name("native-incus-ci.py"))["checks"]
+        cases = {
+            "internal/manifest/manifest_test.go": (False, False),
+            "internal/engine/volume_lifecycle_incus_test.go": (True, False),
+            ".ci/artifacts/compare": (False, True),
+            ".ci/broker-control-rpc/lifecycle/run": (True, False),
+            ".ci/verify-release-installation.sh": (False, False),
+            "Dockerfile.management": (True, True),
+        }
+        for path, required in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(classify([f"projects/incus-ops/{path}"]), required)
+
+
 if __name__ == "__main__":
     unittest.main()

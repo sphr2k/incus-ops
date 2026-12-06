@@ -23,7 +23,7 @@ def checks(paths):
         if relative.endswith("_test.go"):
             native |= relative.startswith("internal/engine/")
             continue
-        if relative.startswith("experiments/"):
+        if relative.startswith("experiments/") or relative == ".ci/verify-release-installation.sh":
             continue
         native |= not relative.startswith(".ci/artifacts/")
         artifacts |= not relative.startswith(".ci/broker-control-rpc/")
