@@ -1,0 +1,3 @@
+[tasks."kairos:approve"]
+description = "Approve a Kairos OCI digest, or select a recent candidate"
+run = "uv run --script projects/kairos/approve.py"

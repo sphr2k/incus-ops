@@ -1,6 +1,15 @@
 # Kairos installation media
 
-**Kairos OCI release** builds the amd64 Bake target with Debian, Kairos Core and the pinned Incus packages. It smoke-tests the archive and publishes the same tested digest to `ghcr.io/sphr2k/incus-ops/kairos` with build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The repository owner can run **Approve Kairos release** on `main` with the digest shown in the release run. The separate in-toto approval is bound to the same image. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
+**Kairos OCI release** builds the amd64 Bake target with Debian, Kairos Core and the pinned Incus packages. It smoke-tests the archive and publishes the same tested digest to `ghcr.io/sphr2k/incus-ops/kairos` with build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The separate in-toto approval is bound to the same image. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
+
+From the repository root, use `mise`, `uv`, and the repository owner's `gh` login on GitHub.com to approve a candidate.
+
+```sh
+mise run kairos:approve                       # Select a GHCR candidate, newest first
+mise run kairos:approve -- "$digest"           # Use the exact sha256 digest from a release run
+```
+
+Selecting a candidate dispatches **Approve Kairos release** on `main`. Escape cancels the selection. The task waits for the run returned by GitHub and verifies that the approval attestation for the selected digest is readable in GHCR and references that run.
 
 Run **Kairos install media** on `main` with the approved digest. The public workflow verifies both attestations, builds the generic USB ISO from that OCI image, and uploads `kairos-debian13-incus-amd64` with `OCI_IMAGE` and `SHA256SUMS`. The `OCI_IMAGE` reference is also the digest-pinned `oci:` source for `kairos-agent upgrade`. [ADR-024](../../docs/adr/024-kairos-host-updates.md)
 
