@@ -47,24 +47,39 @@ type Condition struct {
 	Reason string `json:"reason"`
 }
 
+type VolumeMaintenance struct {
+	ManagementReferenced   int `json:"managementReferenced"`
+	ManagementUnreferenced int `json:"managementUnreferenced"`
+	Condition
+	Protected       int `json:"protected"`
+	Desired         int `json:"desired"`
+	Referenced      int `json:"referenced"`
+	Snapshots       int `json:"snapshots"`
+	Changed         int `json:"changed"`
+	Collected       int `json:"collected"`
+	RetiredIntents  int `json:"retiredIntents"`
+	PendingRecovery int `json:"pendingRecovery"`
+}
+
 type Deployment struct {
-	SchemaVersion   int         `json:"schemaVersion"`
-	ServerID        uuid.UUID   `json:"serverId"`
-	ControllerID    uuid.UUID   `json:"controllerId"`
-	Project         string      `json:"project"`
-	PublishedAt     time.Time   `json:"publishedAt"`
-	ActiveRevision  string      `json:"activeRevision,omitempty"`
-	AppliedRevision string      `json:"appliedRevision,omitempty"`
-	Source          Source      `json:"source"`
-	Observation     Condition   `json:"observation"`
-	Journal         Condition   `json:"journal"`
-	PendingOps      *int        `json:"pendingOperations"`
-	Handoff         Condition   `json:"handoff"`
-	Release         Release     `json:"release"`
-	Broker          Broker      `json:"broker"`
-	Resources       []Resource  `json:"resources"`
-	Conditions      []Condition `json:"conditions"`
-	Verification    *Condition  `json:"verification,omitempty"`
+	VolumeMaintenance *VolumeMaintenance `json:"volumeMaintenance,omitempty"`
+	SchemaVersion     int                `json:"schemaVersion"`
+	ServerID          uuid.UUID          `json:"serverId"`
+	ControllerID      uuid.UUID          `json:"controllerId"`
+	Project           string             `json:"project"`
+	PublishedAt       time.Time          `json:"publishedAt"`
+	ActiveRevision    string             `json:"activeRevision,omitempty"`
+	AppliedRevision   string             `json:"appliedRevision,omitempty"`
+	Source            Source             `json:"source"`
+	Observation       Condition          `json:"observation"`
+	Journal           Condition          `json:"journal"`
+	PendingOps        *int               `json:"pendingOperations"`
+	Handoff           Condition          `json:"handoff"`
+	Release           Release            `json:"release"`
+	Broker            Broker             `json:"broker"`
+	Resources         []Resource         `json:"resources"`
+	Conditions        []Condition        `json:"conditions"`
+	Verification      *Condition         `json:"verification,omitempty"`
 }
 
 type Source struct {

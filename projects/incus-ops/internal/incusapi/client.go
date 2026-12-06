@@ -235,6 +235,10 @@ func listInventory[T any](ctx context.Context, c *Client, path string, recursive
 		return nil, err
 	}
 
+	if response == nil {
+		return nil, errors.New("missing Incus inventory response")
+	}
+
 	// The SDK's typed lists can normalize null metadata to an empty slice.
 	// Only an actual empty array is evidence of an empty native inventory.
 	var items []T

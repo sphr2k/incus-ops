@@ -1,0 +1,189 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
+)
+
+// This fixture runs only against the disposable pinned Incus CI server.
+func TestVolumeLifecycleOnIncus(t *testing.T) {
+	dir := os.Getenv("INCUS_VOLUME_FIXTURE_TLS")
+	if dir == "" {
+		t.Skip("requires the isolated Incus 7.7 CI fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	const project = "default"
+	client, err := incusapi.Connect(ctx, incusapi.Config{
+		Endpoint: "https://127.0.0.1:8443", Project: project,
+		ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	native, err := incusapi.NewWriter(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !client.AuthoritativeInventory(ctx) {
+		t.Fatal("fixture certificate does not have authoritative inventory")
+	}
+
+	const pool = "volume-lifecycle-fixture"
+	run := func(args ...string) {
+		t.Helper()
+		output, err := exec.CommandContext(ctx, "sudo", append([]string{"incus"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("Incus fixture command %v failed: %v\n%s", args, err, output)
+		}
+	}
+	run("storage", "create", pool, "dir")
+	run("storage", "volume", "create", pool, "fixture-data")
+	run("storage", "volume", "create", pool, "ops-legacy-fixture")
+
+	path := filepath.Join(t.TempDir(), "journal")
+	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
+	store, err := journal.Initialize(ctx, path, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := store.Activate(ctx, journal.Revision{}, strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []manifest.Identity{
+		{Kind: manifest.InstanceKind, Project: project, Name: "retired-submitted"},
+		{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: "retired-uncertain"},
+	}
+	for i, key := range keys {
+		intent, err := store.Prepare(ctx, journal.Request{Key: key, Revision: old, Action: journal.Create,
+			Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = store.Submit(ctx, key, intent.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
+			if i == 0 {
+				return uuid.New(), nil // Incus no longer advertises the old operation.
+			}
+			return uuid.Nil, errors.New("fixture disconnected before operation readback")
+		})
+		if i == 0 && err != nil || i == 1 && !errors.Is(err, journal.ErrUncertain) {
+			t.Fatalf("unexpected submission result: %v", err)
+		}
+	}
+	rev, err := store.Activate(ctx, old, strings.Repeat("b", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = journal.Open(ctx, path, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	stage := func(content string) string {
+		t.Helper()
+		name, err := native.StageFileProjection(ctx, pool, binding.Controller, string(journal.Hash([]byte(content))), []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(name, "/content")
+	}
+	obsolete := stage("old")
+	desired := stage("new")
+	attached := stage("attached")
+	snapshot := stage("snapshot")
+	run("config", "device", "add", "workload", "fixture-projection", "disk",
+		"pool="+pool, "source="+attached+"/content", "path=/fixture-projection", "readonly=true")
+	run("config", "device", "add", "workload", "fixture-update", "disk",
+		"pool="+pool, "source="+obsolete+"/content", "path=/fixture-update", "readonly=true")
+	run("storage", "volume", "snapshot", "create", pool, snapshot, "keep")
+
+	active := sourceSpec{Fresh: true, Revision: rev, graph: &graph{nodes: map[resource.ID]node{
+		"fixture": {files: []desiredFile{{content: "new"}}, filePool: pool},
+	}}}
+	st := state.WrapCore(inmem.NewState())
+	source := typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)
+	if err := st.Create(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		scope := observation(key).Scope
+		if err := st.Create(ctx, observer.NewCoverage(observer.CoverageSpec{Scope: scope, Connected: true, Complete: true})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := workQueue{st: st, store: store, native: native, apply: true, project: project, controller: binding.Controller, filePools: []string{pool}}
+	if status, err := q.collectFiles(ctx, active); err != nil || status.Reason != "recovery_required" {
+		t.Fatalf("collection crossed unresolved recovery: %+v, %v", status, err)
+	}
+	for _, key := range keys {
+		if settled, err := q.retain(ctx, nativeID(key), rev); err != nil || !settled {
+			t.Fatalf("retired intent was not settled: %t, %v", settled, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = journal.Open(ctx, path, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.store = store
+	for _, key := range keys {
+		entry, err := store.Get(ctx, key)
+		if err != nil || entry.Pending != nil || len(entry.RetiredIntents) != 1 || entry.RetiredIntents[0].SettledAt != rev {
+			t.Fatalf("terminal history did not survive reopen: %+v, %v", entry, err)
+		}
+	}
+	if status, err := q.collectFiles(ctx, active); err != nil || status.Collected != 0 || status.Referenced != 2 {
+		t.Fatalf("collection crossed the old mount reference: %+v, %v", status, err)
+	}
+	run("stop", "workload", "--force")
+	run("config", "device", "set", "workload", "fixture-update", "source="+desired+"/content")
+	run("start", "workload")
+	for _, count := range []int{1, 0} {
+		status, err := q.collectFiles(ctx, active)
+		if err != nil || status.Collected != count || status.Desired != 1 || status.Referenced != 1 || status.Snapshots != 1 ||
+			status.ManagementUnreferenced != 1 || status.Protected != 1 {
+			t.Fatalf("unexpected collection result: %+v, %v", status, err)
+		}
+	}
+	if volume, _, err := native.GetCustomVolume(ctx, pool, obsolete); volume != nil || !api.StatusErrorCheck(err, http.StatusNotFound) {
+		t.Fatalf("obsolete projection still exists: %v", err)
+	}
+	for _, name := range []string{desired, attached, snapshot, "fixture-data", "ops-legacy-fixture"} {
+		if volume, _, err := native.GetCustomVolume(ctx, pool, name); err != nil || volume == nil {
+			t.Fatalf("retained volume %s missing: %v", name, err)
+		}
+	}
+}

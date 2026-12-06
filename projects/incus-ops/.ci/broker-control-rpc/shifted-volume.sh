@@ -53,6 +53,14 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 incus config trust add-certificate "$tls_dir/client.crt" --restricted --projects default
 sudo cat /var/lib/incus/server.crt > "$tls_dir/server.crt"
 "$RUNNER_TEMP/probe-broker" "$tls_dir" "$epoch"
+if [[ "${SCENARIO:-}" == status ]]; then
+  lifecycle_tls=$(mktemp -d)
+  cp "$tls_dir/server.crt" "$lifecycle_tls/server.crt"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -subj /CN=incus-volume-fixture -keyout "$lifecycle_tls/client.key" -out "$lifecycle_tls/client.crt"
+  incus config trust add-certificate "$lifecycle_tls/client.crt"
+  INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^TestVolumeLifecycleOnIncus$' -v ./internal/engine
+fi
 if incus exec reconciler -- touch /ops-broker-control/write-probe; then
   echo 'Unexpectedly wrote through the reconciler mount' >&2
   exit 1

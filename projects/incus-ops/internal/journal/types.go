@@ -193,14 +193,27 @@ type Applied struct {
 	Retained      bool
 }
 
+// RetiredIntent records that the resource was absent after the operation
+// became inactive, without asserting whether the original mutation succeeded.
+type RetiredIntent struct {
+	IntentID  uuid.UUID
+	Operation uuid.UUID
+	Revision  Revision
+	SettledAt Revision
+	Action    Action
+	Phase     Phase
+	Marker    Marker
+}
+
 type Entry struct {
-	StartAttempts uint8     `json:",omitempty"`
-	LastStart     time.Time `json:",omitzero"`
-	Started       bool      `json:",omitempty"`
-	Key           manifest.Identity
-	Pending       *Intent  `json:",omitempty"`
-	Applied       *Applied `json:",omitempty"`
-	Launch        *Launch  `json:",omitempty"`
+	RetiredIntents []RetiredIntent `json:",omitempty"`
+	StartAttempts  uint8           `json:",omitempty"`
+	LastStart      time.Time       `json:",omitzero"`
+	Started        bool            `json:",omitempty"`
+	Key            manifest.Identity
+	Pending        *Intent  `json:",omitempty"`
+	Applied        *Applied `json:",omitempty"`
+	Launch         *Launch  `json:",omitempty"`
 }
 
 var (

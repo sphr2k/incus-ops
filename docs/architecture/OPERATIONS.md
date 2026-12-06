@@ -226,3 +226,29 @@ allocating another version. Downstream reconciliation can recover a missed
 notification from the complete immutable release. See the [shared release
 contract](https://github.com/sphr2k/ci/blob/main/docs/coordinated-release.md)
 for verification and recovery details.
+
+### Volume maintenance and legacy management inventory
+
+The deployment status includes a bounded `volumeMaintenance` summary. Its
+pending recovery count includes intents that readback can exclude from rollout
+gates. A collection attempt reports protected, desired, referenced and
+snapshotted volumes, changed candidates, and successful native deletions.
+Retired intent history records the original operation and the revision that
+settled it as absent. This outcome leaves the original mutation's success
+undetermined.
+
+File projection collection requires an authoritative project inventory, a
+fresh accepted revision, settled management handoff, and no pending journal
+intents. Incus 7.7 has no conditional custom-volume DELETE. The controller's
+reserved projection namespace requires a single writer. Stop collection before
+performing administrative changes to that namespace. If the inventory is
+filtered by authorization, the controller retains the volumes.
+
+Management volume counts report observed native references. To plan retirement
+for a specific release, inventory each management pool read-only and record the
+volume identity, bootstrap owner, project, native references and snapshots in
+the private deployment repository. Compare the inventory with the running and
+rollback releases, their handoff inputs and their backup and restore paths.
+Document a replacement or retention decision for each volume and separately
+approve the exact retirement scope. Unreferenced management volumes remain
+protected.
