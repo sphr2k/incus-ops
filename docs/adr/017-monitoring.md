@@ -31,6 +31,18 @@ broker remains independent of Incus credentials. Server-wide metric samples
 are excluded from the socket. The direct mTLS scrape below also works for
 remote collectors.
 
+## Portable scrape discovery (proposed extension)
+
+Declare project-scoped `ScrapeTarget` resources in the same verified Git source as application workloads. They describe a Prometheus-compatible pull endpoint (managed instance/network reference or external HTTP(S) URL), not a particular scraper. The management roles are ordinary targets; no special discovery API or extra runtime role is required.
+
+Reuse the native observer and COSI state from [ADR-004](004-cosi-gitops.md) for running instance addresses and coverage. A logical discovery controller derives deterministic Prometheus file-SD target groups and publishes them atomically to a dedicated controller-owned volume, exposed read-only only to declared scraper consumers. No scraper receives management credentials. Keep target identity stable across IP changes; omit unresolved or unsafe dynamic targets rather than guessing addresses. Monitoring failure does not block the workload lifecycle or core reconciliation.
+
+The scraper owns scrape jobs, authentication/TLS, metric relabeling, storage and alerts. VictoriaMetrics remains the reference deployment, not an API dependency. Prometheus and VictoriaMetrics must consume the same discovery output; verify the portable subset (including interval and timeout overrides) against pinned versions. Existing Incus socket and mTLS collection remain independent. No automatic network exposure, general management API, full scrape-configuration generator or additional operator.
+
+Alternatives: static scrape YAML remains supported but requires manual address maintenance; a scraper-specific operator would introduce unnecessary coupling; HTTP discovery would add a listener and its trust boundary without a demonstrated need for this co-located deployment. File discovery avoids those costs but requires explicit volume ownership, consumer binding and handling of stale publication on failure.
+
+Implementation and acceptance are tracked in [#153](https://github.com/sphr2k/incus-ops/issues/153); operational instrumentation remains under [#17](https://github.com/sphr2k/incus-ops/issues/17). This section is a proposed design extension, not a claim of implemented behavior.
+
 ## Deployment defaults (proposed)
 
 - Incus: dedicated `core.metrics_address` on a private interface, port 8444; `core.metrics_authentication=true`. A dedicated Incus certificate of type `metrics` grants scraper access, never administrative API privileges. Validate server certificate and SAN; no insecure TLS bypass. Provision and rotate credentials out of band or via a verified secret/file provisioning path. Do not depend on unimplemented file injection.
