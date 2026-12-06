@@ -99,12 +99,26 @@ func TestStatusConsumerProjectionOnlyMountsSanitizedSubtree(t *testing.T) {
 	}
 	set := manifest.Set{
 		Instances: []manifest.Instance{instance("reader"), instance("other")},
+		Providers: []manifest.SecretProvider{{
+			Metadata: manifest.Metadata{Name: "fixture-input-provider", Project: project},
+			Spec: manifest.SecretProviderSpec{Type: "localFile",
+				LocalFile: &manifest.LocalFileSpec{Volume: "fixture-inputs", Directory: "management"}},
+		}},
+		Secrets: []manifest.Secret{{
+			Metadata: manifest.Metadata{Name: "fixture-client", Project: project},
+			Spec: manifest.SecretSpec{Provider: "fixture-input-provider", Type: "Workload",
+				Keys: map[string]manifest.SecretOutput{"cert": {Key: "client.crt"}, "key": {Key: "client.key"}}},
+		}},
 		IncusOps: &manifest.IncusOps{
 			Metadata: manifest.Metadata{Name: "example", Project: project},
 			Spec: manifest.IncusOpsSpec{
 				ReconcilerRef:  manifest.NamedReference{Name: "fixture-reconciler"},
 				BrokerRef:      manifest.NamedReference{Name: "fixture-broker"},
 				StatusConsumer: &manifest.NamedReference{Name: "reader"},
+				Credentials: manifest.ManagementCredentials{
+					IncusClientCertificate: manifest.SecretReference{Name: "fixture-client", Key: "cert"},
+					IncusClientKey:         manifest.SecretReference{Name: "fixture-client", Key: "key"},
+				},
 			},
 		},
 	}
