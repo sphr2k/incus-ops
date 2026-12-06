@@ -22,7 +22,7 @@ Multiple agents implement independent issues concurrently. The repository curren
 
 ### Concurrency and ownership
 
-One isolated branch/worktree per agent/issue, including the shared remote build environment. Check active PRs/claims and dependencies before work; coordinate overlapping contracts. Required checks must cover the current integration state. Use a native merge queue if supported; otherwise strict up-to-date required checks and exact-head merge guards. Never bypass server-side protection.
+One isolated branch/worktree per agent/issue, including the shared remote build environment. Check active PRs/claims and dependencies before work; coordinate overlapping contracts. Required checks must cover the current integration state. Use a native merge queue if supported; otherwise strict up-to-date required checks and exact-head merge guards. Never bypass server-side protection. In the owner-approved private deployment repository where GitHub protection is unavailable, the repository instructions and installed Git hooks prohibit direct commits and pushes to main. Promotion verifies the current validation head and base, matches the exact head at merge, and verifies the resulting parent and tree before advancing. These controls are procedural and local. The forge can still accept writes outside them. The public source repository requires server-side protection.
 
 Release allocation/publication is serialized per product (ADR-022). Deployment promotion is serialized per target across automated sources. Compatible changes can coalesce into one release or deployment; preserve required migration order, prevent stale overwrites, retain durable progress and catch up missed events. Do not rely on an ephemeral CI queue alone for correctness.
 
@@ -36,7 +36,7 @@ An issue can close after a later compatible deployment if the source change is i
 
 Routine compatible source merges, preapproved GitOps rollouts and non-destructive fix-forward are autonomous once activated. Persistent data loss, irreversible migrations, destructive production operations outside the approved lifecycle, credential/trust or network cutovers, incompatible rollback and security-policy bypass remain explicitly gated. A failed or unknown rollout stops further promotion until safely resolved. No skill overrides these rules.
 
-Do not change the default in AGENTS.md until minimal CLI/status (#165), unified SemVer publication (#162), protected merge and private deployment promotion/readback have been proven end to end and activation is approved. Executable separation (#160) is coordinated with the release work; the status contract need not wait for the physical split.
+Do not change the default in AGENTS.md until minimal CLI/status (#165), unified SemVer publication (#162), protected source merge and private deployment promotion/readback have been proven end to end and activation is approved. Executable separation (#160) is coordinated with the release work; the status contract need not wait for the physical split.
 
 ## Alternatives
 
