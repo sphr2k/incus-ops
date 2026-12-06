@@ -96,7 +96,7 @@ func (c *scrapeDiscoveryController) initialize(ctx context.Context, published ma
 		if bytes.Equal(published[consumer], emptyDiscovery) {
 			continue
 		}
-		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil {
+		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil && !errors.Is(err, incusapi.ErrScrapeDiscoveryVolumeMissing) {
 			failures = errors.Join(failures, err)
 		} else {
 			published[consumer] = emptyDiscovery
@@ -122,7 +122,7 @@ func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec,
 		if _, wanted := next[consumer]; wanted {
 			continue
 		}
-		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil {
+		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil && !errors.Is(err, incusapi.ErrScrapeDiscoveryVolumeMissing) {
 			failures = errors.Join(failures, err)
 		} else {
 			delete(published, consumer)
@@ -158,6 +158,9 @@ func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec,
 			}
 		}
 		if err := c.publish(ctx, consumer, data, false); err != nil {
+			if errors.Is(err, incusapi.ErrScrapeDiscoveryVolumeMissing) {
+				delete(published, consumer)
+			}
 			failures = errors.Join(failures, err)
 		} else {
 			published[consumer] = data

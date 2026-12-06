@@ -20,6 +20,7 @@ const scrapeOwnerKey = "user.incus-ops.scrape-discovery-owner"
 const scrapeConsumerKey = "user.incus-ops.scrape-discovery-consumer"
 
 var ErrScrapeDiscoveryVolume = errors.New("scrape discovery volume unavailable")
+var ErrScrapeDiscoveryVolumeMissing = errors.New("scrape discovery volume missing")
 
 func (w *Writer) ScrapeDiscoveryConsumers(ctx context.Context, pool string, owner uuid.UUID) ([]string, error) {
 	if w.CheckVolumeProject(ctx) != nil {
@@ -60,7 +61,7 @@ func (w *Writer) VerifyScrapeDiscoveryVolume(ctx context.Context, pool string, o
 }
 
 // PublishScrapeDiscovery atomically replaces the public file in a dedicated
-// owned volume. Missing retired volumes are harmless and are never recreated.
+// owned volume. Without create, a missing volume is reported and left absent.
 func (w *Writer) PublishScrapeDiscovery(ctx context.Context, pool string, owner uuid.UUID, consumer string, data []byte, create bool) error {
 	if owner == uuid.Nil || consumer == "" || !w.server.HasExtension("custom_volume_sftp") || w.CheckVolumeProject(ctx) != nil {
 		return ErrScrapeDiscoveryVolume
@@ -69,7 +70,7 @@ func (w *Writer) PublishScrapeDiscovery(ctx context.Context, pool string, owner 
 	volume, _, err := w.GetCustomVolume(ctx, pool, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		if !create {
-			return nil
+			return ErrScrapeDiscoveryVolumeMissing
 		}
 		_, createErr := w.CreateVolume(ctx, pool, api.StorageVolumesPost{
 			Name: name, Type: "custom", ContentType: "filesystem",
