@@ -7,43 +7,28 @@ on:
         default: ''
     outputs:
       cli-image:
-        value: ${{ jobs.cli.outputs.image }}
+        value: ${{ jobs.artifacts.outputs.cli-image }}
       cli-digest:
-        value: ${{ jobs.cli.outputs.digest }}
+        value: ${{ jobs.artifacts.outputs.cli-digest }}
       runtime-image:
-        value: ${{ jobs.go.outputs.image }}
+        value: ${{ jobs.artifacts.outputs.runtime-image }}
       runtime-digest:
-        value: ${{ jobs.go.outputs.digest }}
+        value: ${{ jobs.artifacts.outputs.runtime-digest }}
 permissions: {}
 
 jobs:
-  go:
+  artifacts:
     permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    uses: sphr2k/ci/.github/workflows/go-oci.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
-    with:
-      directory: projects/incus-ops
-      dockerfile: Dockerfile.management
-      target: ./cmd/incus-ops-runtime
-      coordinated-release: true
-      version: ${{ inputs.version }}
-      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
-
-  cli:
-    permissions:
-      # GitHub validates the shared workflow's legacy tag job even though
-      # that job is skipped in coordinated-release mode.
       contents: write
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-cli.yml@060fa577d1ccc1ede03df8bd70175e073d755e4b
+    uses: sphr2k/ci/.github/workflows/go-product.yml@3ab4a71ea529d679d2b8586bedc60123579f3cfd
     with:
       binary: incus-ops
       directory: projects/incus-ops
-      target: ./cmd/incus-ops
-      coordinated-release: true
+      cli-target: ./cmd/incus-ops
+      runtime-target: ./cmd/incus-ops-runtime
+      dockerfile: Dockerfile.management
+      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
       version: ${{ inputs.version }}
