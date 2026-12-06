@@ -6,12 +6,8 @@ on:
     paths:
       - .github/workflows/kairos-release.yml
       - projects/kairos/**
-  pull_request:
-    paths:
-      - .github/workflows/kairos-release.yml
-      - projects/kairos/**
 concurrency:
-  group: kairos-release-caller-${{ github.event.pull_request.number || github.run_id }}
+  group: kairos-release-caller-${{ github.run_id }}
   cancel-in-progress: true
 permissions: {}
 jobs:
