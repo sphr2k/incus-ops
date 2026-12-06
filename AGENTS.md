@@ -6,7 +6,7 @@ Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-
 
 ## Route and complete work
 
-1. Claim the [GitHub issue](docs/agents/issue-tracker.md) through the workflow skill before editing. Search before creating a new issue. Use native subissues for independently deliverable outcomes.
+1. Claim the [GitHub issue](docs/agents/issue-tracker.md) through the workflow skill before editing. The [project policy](.workflow/policy.json) defines priorities and reservation domains. Search before creating a new issue. Use native subissues for independently deliverable outcomes.
 2. Before editing consult [architecture/ADR policy](docs/agents/architecture.md), accepted decisions and authoritative upstream source. Never invent a required OpenSpec Change or another tasks.md ledger.
 3. Implement in an isolated branch or worktree. Run deterministic tests, review the final diff, and resolve PR and CI feedback. Squash-merge the exact checked head through protected `main` once the required checks pass against the current base. Refresh and revalidate after the base advances.
 4. Follow runtime changes through CI publication and the authorized GitOps rollout. Verify the exact deployed revision and immutable release with fresh, read-only status and the required health and feature checks. Pause promotion after a failed or unknown readback and follow the reviewed recovery path.

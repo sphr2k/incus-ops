@@ -33,7 +33,7 @@
     {
       "name": "protected-integration",
       "paths": [
-        ".github/workflow-policy.json",
+        ".workflow/policy.json",
         ".github/workflows/protected-integration.yml",
         ".github/scripts/protected-integration.py",
         ".agents/skills/incus-ops-autopilot/**",
