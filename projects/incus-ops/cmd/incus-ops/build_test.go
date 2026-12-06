@@ -15,7 +15,7 @@ func TestVersionedBuild(t *testing.T) {
 		t.Skip("the build script requires a POSIX shell")
 	}
 	const version = "v0.0.0-test"
-	const revision = "f0123456789abcdef0123456789abcdef01234567"
+	const revision = "0123456789abcdef0123456789abcdef01234567"
 	t.Setenv("RELEASE_SOURCE_REVISION", revision)
 	dir := t.TempDir()
 	first := filepath.Join(dir, "incus-ops")
