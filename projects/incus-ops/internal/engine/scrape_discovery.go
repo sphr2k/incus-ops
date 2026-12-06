@@ -45,6 +45,7 @@ func (c *scrapeDiscoveryController) Run(ctx context.Context, rt controller.Runti
 	defer ticker.Stop()
 	published := make(map[string][]byte)
 	initialized, failed := false, false
+	nextVerify := time.Now().Add(time.Minute)
 	for ctx.Err() == nil {
 		active, err := readSource(ctx, c.store)
 		if state.IsNotFoundError(err) {
@@ -52,7 +53,11 @@ func (c *scrapeDiscoveryController) Run(ctx context.Context, rt controller.Runti
 		}
 		if err == nil {
 			if initialized {
-				err = c.sync(ctx, active, published)
+				verify := !time.Now().Before(nextVerify)
+				err = c.sync(ctx, active, published, verify)
+				if verify {
+					nextVerify = time.Now().Add(time.Minute)
+				}
 			} else {
 				err = c.initialize(ctx, published)
 				initialized = err == nil
@@ -100,7 +105,7 @@ func (c *scrapeDiscoveryController) initialize(ctx context.Context, published ma
 	return failures
 }
 
-func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec, published map[string][]byte) error {
+func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec, published map[string][]byte, verify bool) error {
 	next := make(map[string][]byte)
 	if g := active.graph; g != nil && g.handedOff && g.incusOps != nil && g.incusOps.Metadata.Project == c.project {
 		data, err := c.desired(ctx, g)
@@ -125,13 +130,22 @@ func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec,
 	}
 	for _, consumer := range slices.Sorted(maps.Keys(next)) {
 		data := next[consumer]
-		if bytes.Equal(published[consumer], data) {
+		if verify {
+			query, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := c.native.VerifyScrapeDiscoveryVolume(query, c.pool, c.owner, consumer)
+			cancel()
+			if err != nil {
+				delete(published, consumer)
+			}
+		}
+		if !verify && bytes.Equal(published[consumer], data) {
 			continue
 		}
 		if _, known := published[consumer]; !known {
 			// A new volume always starts with an empty file. Creating
 			// native storage requires fresh verification of the source.
 			if !active.Fresh {
+				failures = errors.Join(failures, incusapi.ErrScrapeDiscoveryVolume)
 				continue
 			}
 			if err := c.publish(ctx, consumer, emptyDiscovery, true); err != nil {
