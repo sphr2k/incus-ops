@@ -208,7 +208,7 @@ erneuten Restart allein aufgrund desselben Events. Der vorhandene
 Operationsjournal-Pfad übernimmt die Recovery bereits eingeleiteter
 nativer Operationen. Die Werte, Baselines und Kandidaten bleiben im Broker-RAM.
 
-Neues Bootstrap ist mit `-broker-control-rpc` explizit wählbar. Bestehende
-Deployments bleiben im bisherigen Dateimodus, bis die kontrollierte
-Migration und der reale Incus-Sicherheits-PoC abgeschlossen sind.
+Neue Installationen verwenden den Unix-Socket. Bestehende Dateimodus-
+Installationen benötigen vor dem regulären Upgrade eine einmalige Migration
+des privaten Broker-State.
 Siehe [Operations](OPERATIONS.md#broker-control-rpc-migration).

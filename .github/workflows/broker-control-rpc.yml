@@ -34,6 +34,17 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
       - name: Run Unix socket checks on Incus 7.7
         run: bash .ci/broker-control-rpc/shifted-volume.sh
+      - name: Check out the legacy broker for the migration fixture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ffb129675d3d92b58b85320f903c00aa27b09910
+          path: .legacy-broker
+          persist-credentials: false
+      - name: Build the pinned legacy broker
+        working-directory: .legacy-broker/projects/incus-ops
+        env:
+          CGO_ENABLED: '0'
+        run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-legacy"
       - name: Verify legacy policy migration and rollback refusal
         run: bash .ci/broker-control-rpc/migrate.sh
       - name: Bootstrap and upgrade fresh management containers through Incus

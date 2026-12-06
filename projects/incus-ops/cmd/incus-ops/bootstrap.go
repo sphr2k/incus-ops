@@ -26,7 +26,7 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.TokenFile, "token-file", "", "Absolute path to the read-only Git token")
 	flags.StringVar(&config.CAFile, "ca-file", "", "Absolute path to the Git server CA bundle")
 	apply := flags.Bool("apply", false, "Stage and start management roles, then hand off to the reconciler")
-	flags.BoolVar(&cfg.BrokerControlRPC, "broker-control-rpc", false, "Use the dedicated broker control socket for a new bootstrap")
+	rpc := flags.Bool("broker-control-rpc", true, "Deprecated compatibility flag; bootstrap always uses the broker control socket")
 	flags.StringVar(&cfg.Revision, "revision", "", "Exact verified Git revision authorized for bootstrap")
 	flags.StringVar(&cfg.StateDir, "state-dir", "", "Persistent private local bootstrap checkpoint directory")
 	flags.StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin reachable by both workstation and reconciler")
@@ -59,13 +59,17 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "bootstrap requires a Git URL and ref")
 		return 2
 	}
+	if !*rpc {
+		_, _ = fmt.Fprintln(stderr, "file-based broker bootstrap has been removed")
+		return 2
+	}
 	cfg.Git = config
 	if *apply {
 		if err := cfg.Validate(); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 2
 		}
-	} else if cfg.BrokerControlRPC || cfg.StateDir != "" || cfg.Endpoint != "" || cfg.ServerCert != "" || cfg.ClientCert != "" ||
+	} else if cfg.StateDir != "" || cfg.Endpoint != "" || cfg.ServerCert != "" || cfg.ClientCert != "" ||
 		cfg.ClientKey != "" || cfg.Network != "" || len(cfg.BrokerTokens) != 0 || len(cfg.PoolApprovals) != 0 {
 		_, _ = fmt.Fprintln(stderr, "Incus deployment inputs require -apply")
 		return 2

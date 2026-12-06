@@ -34,33 +34,21 @@ type upgradeWorker struct {
 
 // RunWorker continues the checkpoint independently of both management
 // containers. It keeps polling through transient API and readiness failures.
-func (c Coordinator) RunWorker(ctx context.Context, policyDir, ackDir, controlDir string, epoch uuid.UUID, output io.Writer) error {
-	worker := upgradeWorker{Coordinator: c, epoch: epoch}
-	if controlDir != "" {
-		if policyDir != "" || ackDir != "" {
-			return errUpgrade
-		}
-		client, err := brokercontrol.NewClient(filepath.Join(controlDir, brokercontrol.SocketName))
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		worker.rpc = client
+func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uuid.UUID, output io.Writer) error {
+	if !filepath.IsAbs(controlDir) {
+		return errUpgrade
 	}
-	for _, item := range []struct {
-		path string
-		root **os.Root
-	}{{c.Dir, &worker.root}, {policyDir, &worker.policyDir}, {ackDir, &worker.ackDir}} {
-		if item.root != &worker.root && worker.rpc != nil {
-			continue
-		}
-		root, err := os.OpenRoot(item.path)
-		if err != nil {
-			return errUpgrade
-		}
-		defer func() { _ = root.Close() }()
-		*item.root = root
+	client, err := brokercontrol.NewClient(filepath.Join(controlDir, brokercontrol.SocketName))
+	if err != nil {
+		return err
 	}
+	defer client.Close()
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return errUpgrade
+	}
+	defer func() { _ = root.Close() }()
+	worker := upgradeWorker{Coordinator: c, epoch: epoch, rpc: client, root: root}
 	lock, err := policy.LockWriter(worker.root)
 	if err != nil {
 		return errUpgrade
