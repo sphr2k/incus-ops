@@ -28,7 +28,25 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
+	type observedScrape struct {
+		agent string
+		path  string
+		time  time.Time
+	}
+	requests := make(chan observedScrape, 128)
 	app := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		select {
+		case requests <- observedScrape{agent: r.UserAgent(), path: r.URL.Path, time: started}:
+		default:
+		}
+		if r.URL.Path == "/fixture/slow" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
 		if r.URL.Path != "/fixture/metrics" {
 			http.NotFound(w, r)
 			return
@@ -184,6 +202,48 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
 			sample := result.Data.Result[0]
 			return len(sample.Value) == 2 && sample.Value[1] == "42" &&
 				sample.Metric["job"] == "application" && sample.Metric["instance"] == "fixture/application"
+		})
+	}
+	// Both clients must repeat successful requests on the generated cadence,
+	// which differs from the shared job's one-minute fallback.
+	first := make(map[string]time.Time)
+	cadence := make(map[string]bool)
+	await("both scrapers applying the two-second interval", func() bool {
+		for {
+			select {
+			case request := <-requests:
+				if request.path != "/fixture/metrics" {
+					continue
+				}
+				if previous, ok := first[request.agent]; ok {
+					elapsed := request.time.Sub(previous)
+					if elapsed >= time.Second && elapsed <= 4*time.Second {
+						cadence[request.agent] = true
+					}
+				}
+				first[request.agent] = request.time
+			default:
+				return len(cadence) == 2
+			}
+		}
+	})
+
+	targets[0].Spec.Endpoint = app.URL + "/fixture/slow"
+	publish(targets)
+	for _, address := range []string{prom, vm} {
+		await(address+" reporting a timed-out scrape", func() bool {
+			actual, ok := activeTargets(address)
+			if !ok || len(actual) != 1 {
+				return false
+			}
+			var status struct {
+				ScrapeURL          string
+				LastError          string
+				LastScrapeDuration float64
+			}
+			return json.Unmarshal(actual[0], &status) == nil &&
+				status.ScrapeURL == targets[0].Spec.Endpoint && status.LastError != "" &&
+				status.LastScrapeDuration >= 0.5 && status.LastScrapeDuration < 3
 		})
 	}
 	publish(nil)
