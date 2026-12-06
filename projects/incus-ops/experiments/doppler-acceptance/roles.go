@@ -29,7 +29,7 @@ func (r managementRoles) start(role string) error {
 	}
 	mount("ops-bins", "/ops-bins", "true")
 	config := map[string]string{"boot.autostart": "false", "security.idmap.isolated": "true"}
-	args := []string{"/ops-bins/candidate", role, "run"}
+	args := []string{"/ops-bins/runtime", role, "run"}
 	switch role {
 	case "broker":
 		mount("ops-broker-control", "/ops-broker-control", "false")
