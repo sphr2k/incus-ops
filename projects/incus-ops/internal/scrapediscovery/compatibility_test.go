@@ -70,7 +70,6 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
       ca_file: %q
     file_sd_configs:
       - files: [%q]
-        refresh_interval: 1s
 `, ca, filepath.Join(dir, "targets.json"))
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
@@ -114,7 +113,7 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
 	})
 	vm := start("victoria", victoria, "v1.157.0", "-version", func(address string) []string {
 		return []string{"-promscrape.config=" + config, "-storageDataPath=" + filepath.Join(dir, "vm"),
-			"-httpListenAddr=" + address, "-search.latencyOffset=0s", "-inmemoryDataFlushInterval=1s"}
+			"-httpListenAddr=" + address, "-promscrape.fileSDCheckInterval=1s", "-search.latencyOffset=0s", "-inmemoryDataFlushInterval=1s"}
 	})
 	client := &http.Client{Timeout: time.Second}
 	read := func(address string, value any) bool {
