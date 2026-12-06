@@ -2,6 +2,11 @@ name: Approve Kairos release
 on:
   workflow_dispatch:
     inputs:
+      image:
+        description: Kairos image variant
+        type: choice
+        options: [xps, ingress]
+        default: xps
       digest:
         description: Kairos candidate SHA-256 digest from the release run
         type: string
@@ -9,9 +14,21 @@ on:
 permissions: {}
 jobs:
   approve:
+    if: inputs.image == 'xps'
     uses: sphr2k/ci/.github/workflows/kairos-approve.yml@90176e11e5f24363e8b154e1a6c94d014710719e
     with:
       digest: ${{ inputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+  ingress:
+    if: inputs.image == 'ingress'
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+    with:
+      digest: ${{ inputs.digest }}
+      ingress: true
     permissions:
       contents: read
       packages: write

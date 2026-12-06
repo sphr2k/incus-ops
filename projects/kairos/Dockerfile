@@ -1,11 +1,32 @@
-FROM debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+FROM debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS kairos-base
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG INCUS_VERSION=1:7.7-debian13-202612010029
 ARG KAIROS_VERSION=v0.1.0
 
 RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
     /kairos-init --version "$KAIROS_VERSION"
+
+FROM kairos-base AS ingress
+
+RUN <<'SH'
+set -eu
+apt-get update
+apt-get install -y --no-install-recommends podman crun netavark aardvark-dns
+apt-get clean
+
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+printf '%s\n' '[Container]' 'Image=docker.io/library/busybox:1' 'Exec=true' > "$fixture/smoke.container"
+QUADLET_UNIT_DIRS="$fixture" /usr/lib/systemd/system-generators/podman-system-generator --dryrun > "$fixture/result"
+grep -E '^ExecStart=/usr/bin/podman run .*docker\.io/library/busybox:1 true$' "$fixture/result"
+SH
+
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+    /kairos-init validate
+
+FROM kairos-base AS incus
+
+ARG INCUS_VERSION=1:7.7-debian13-202612010029
 
 RUN set -eux; \
     apt-get update; \

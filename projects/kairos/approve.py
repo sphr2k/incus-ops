@@ -12,7 +12,7 @@ import sys
 
 REPO = "sphr2k/incus-ops"
 OWNER = REPO.split("/")[0]
-IMAGE = f"ghcr.io/{REPO}/kairos"
+IMAGE_NAMES = {"xps": "kairos", "ingress": "kairos-ingress"}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PREDICATE = "https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1"
 
@@ -30,14 +30,14 @@ def api(path, *args, **kwargs):
     return json.loads(response.stdout)
 
 
-def select_digest():
+def select_digest(image_name):
     from iterfzf import iterfzf
 
     if not sys.stdin.isatty():
         raise SystemExit("Pass a SHA-256 digest when running without a terminal.")
 
     versions = api(
-        f"users/{OWNER}/packages/container/incus-ops%2Fkairos/versions?per_page=100",
+        f"users/{OWNER}/packages/container/incus-ops%2F{image_name}/versions?per_page=100",
         "--paginate", "--slurp",
     )
     candidates = []
@@ -63,6 +63,7 @@ def select_digest():
 def main():
     parser = argparse.ArgumentParser(description="Publish an owner approval for a Kairos digest.")
     parser.add_argument("digest", nargs="?", help="Exact SHA-256 OCI digest")
+    parser.add_argument("--image", choices=IMAGE_NAMES, default="xps", help="Kairos image variant")
     args = parser.parse_args()
     if args.digest is not None and not DIGEST.fullmatch(args.digest):
         parser.error("expected sha256: followed by 64 lowercase hexadecimal digits")
@@ -71,11 +72,15 @@ def main():
     if login.casefold() != OWNER:
         raise SystemExit(f"Authenticate gh on github.com as {OWNER} before approving a release.")
 
-    digest = args.digest if args.digest is not None else select_digest()
+    image_name = IMAGE_NAMES[args.image]
+    image = f"ghcr.io/{REPO}/{image_name}"
+    digest = args.digest if args.digest is not None else select_digest(image_name)
     dispatch = api(
         f"repos/{REPO}/actions/workflows/kairos-approve.yml/dispatches",
         "--method", "POST", "--header", "X-GitHub-Api-Version: 2026-03-10", "--input", "-",
-        input=json.dumps({"ref": "main", "inputs": {"digest": digest}, "return_run_details": True}),
+        input=json.dumps({
+            "ref": "main", "inputs": {"digest": digest, "image": args.image}, "return_run_details": True,
+        }),
     )
     run_id = dispatch["workflow_run_id"]
     run_url = f"https://github.com/{REPO}/actions/runs/{run_id}"
@@ -83,7 +88,7 @@ def main():
     gh("run", "watch", str(run_id), "--repo", f"github.com/{REPO}", "--exit-status")
 
     verified = json.loads(gh(
-        "attestation", "verify", f"oci://{IMAGE}@{digest}",
+        "attestation", "verify", f"oci://{image}@{digest}",
         "--bundle-from-oci", "--repo", REPO,
         "--source-ref", "refs/heads/main", "--predicate-type", PREDICATE,
         "--signer-workflow", "sphr2k/ci/.github/workflows/kairos-approve.yml",
@@ -94,7 +99,7 @@ def main():
         for entry in verified
     ):
         raise SystemExit(f"No published approval attestation for {run_url}.")
-    print(f"Approval published and verified for {IMAGE}@{digest}.")
+    print(f"Approval published and verified for {image}@{digest}.")
 
 
 if __name__ == "__main__":
