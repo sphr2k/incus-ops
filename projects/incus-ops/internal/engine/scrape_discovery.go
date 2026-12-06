@@ -1,0 +1,206 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/cosi-project/runtime/pkg/controller"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/scrapediscovery"
+	"github.com/sphr2k/incus-ops/internal/telemetry"
+)
+
+type scrapeDiscoveryController struct {
+	store   state.State
+	project string
+	native  *incusapi.Writer
+	owner   uuid.UUID
+	pool    string
+	metrics *telemetry.Reconcile
+}
+
+func (*scrapeDiscoveryController) Name() string { return "ScrapeDiscoveryController" }
+
+func (*scrapeDiscoveryController) Inputs() []controller.Input {
+	return []controller.Input{
+		{Namespace: observer.Namespace, Type: sourceType, Kind: controller.InputWeak},
+		{Namespace: observer.Namespace, Type: observer.InstanceType, Kind: controller.InputWeak},
+		{Namespace: observer.Namespace, Type: observer.CoverageType, Kind: controller.InputWeak},
+	}
+}
+
+func (*scrapeDiscoveryController) Outputs() []controller.Output { return nil }
+
+func (c *scrapeDiscoveryController) Run(ctx context.Context, rt controller.Runtime, logger *zap.Logger) error {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	published := make(map[string][]byte)
+	initialized, failed := false, false
+	for ctx.Err() == nil {
+		active, err := readSource(ctx, c.store)
+		if state.IsNotFoundError(err) {
+			err = nil
+		}
+		if err == nil {
+			if initialized {
+				err = c.sync(ctx, active, published)
+			} else {
+				err = c.initialize(ctx, published)
+				initialized = err == nil
+				if initialized {
+					continue
+				}
+			}
+		}
+		c.metrics.ScrapeDiscoveryStale(err != nil)
+		if err != nil && !failed {
+			logger.Warn("scrape discovery output is stale")
+		}
+		failed = err != nil
+		rt.ResetRestartBackoff()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-rt.EventCh():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+var emptyDiscovery = []byte("[]")
+
+func (c *scrapeDiscoveryController) initialize(ctx context.Context, published map[string][]byte) error {
+	query, cancel := context.WithTimeout(ctx, 5*time.Second)
+	consumers, err := c.native.ScrapeDiscoveryConsumers(query, c.pool, c.owner)
+	cancel()
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, consumer := range consumers {
+		if bytes.Equal(published[consumer], emptyDiscovery) {
+			continue
+		}
+		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil {
+			failures = errors.Join(failures, err)
+		} else {
+			published[consumer] = emptyDiscovery
+		}
+	}
+	return failures
+}
+
+func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec, published map[string][]byte) error {
+	next := make(map[string][]byte)
+	if g := active.graph; g != nil && g.handedOff && g.incusOps != nil && g.incusOps.Metadata.Project == c.project {
+		data, err := c.desired(ctx, g)
+		if err != nil {
+			return err
+		}
+		for _, ref := range g.incusOps.Spec.ScrapeConsumers {
+			next[ref.Name] = data
+		}
+	}
+	var failures error
+	// Clear retired volumes even if the old consumer instance is retained.
+	for _, consumer := range slices.Sorted(maps.Keys(published)) {
+		if _, wanted := next[consumer]; wanted {
+			continue
+		}
+		if err := c.publish(ctx, consumer, emptyDiscovery, false); err != nil {
+			failures = errors.Join(failures, err)
+		} else {
+			delete(published, consumer)
+		}
+	}
+	for _, consumer := range slices.Sorted(maps.Keys(next)) {
+		data := next[consumer]
+		if bytes.Equal(published[consumer], data) {
+			continue
+		}
+		if _, known := published[consumer]; !known {
+			// A new volume always starts with an empty file. Creating
+			// native storage requires fresh verification of the source.
+			if !active.Fresh {
+				continue
+			}
+			if err := c.publish(ctx, consumer, emptyDiscovery, true); err != nil {
+				failures = errors.Join(failures, err)
+				continue
+			}
+			published[consumer] = emptyDiscovery
+			if bytes.Equal(data, emptyDiscovery) {
+				continue
+			}
+		}
+		if err := c.publish(ctx, consumer, data, false); err != nil {
+			failures = errors.Join(failures, err)
+		} else {
+			published[consumer] = data
+		}
+	}
+	return failures
+}
+
+func (c *scrapeDiscoveryController) publish(ctx context.Context, consumer string, data []byte, create bool) error {
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return c.native.PublishScrapeDiscovery(bounded, c.pool, c.owner, consumer, data, create)
+}
+
+func (c *scrapeDiscoveryController) desired(ctx context.Context, g *graph) ([]byte, error) {
+	// An invalid Git candidate leaves the last accepted graph in place.
+	// Coverage controls dynamic targets independently of Git freshness.
+	scope := observer.Scope{Kind: observer.InstanceType, Project: c.project}
+	instances := make(map[observer.Key]observer.InstanceSpec)
+	coverage, err := c.store.Get(ctx, scope.CoveragePointer())
+	if state.IsNotFoundError(err) {
+		return scrapediscovery.Render(g.scrapeTargets, instances)
+	}
+	if err != nil {
+		return nil, err
+	}
+	report := coverage.(*observer.Coverage).TypedSpec()
+	if !report.Connected || !report.Complete {
+		return scrapediscovery.Render(g.scrapeTargets, instances)
+	}
+	for _, target := range g.scrapeTargets {
+		ref := target.Spec.InstanceRef
+		if ref == nil {
+			continue
+		}
+		key := observer.Key{Scope: scope, Name: ref.Name}
+		if _, read := instances[key]; read {
+			continue
+		}
+		item, err := c.store.Get(ctx, key.Pointer())
+		if state.IsNotFoundError(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		instances[key] = *item.(*observer.ObservedInstance).TypedSpec()
+	}
+
+	// Guard against invalidation across the non-atomic COSI reads.
+	current, err := c.store.Get(ctx, scope.CoveragePointer())
+	if state.IsNotFoundError(err) {
+		clear(instances)
+	} else if err != nil {
+		return nil, err
+	} else if !current.Metadata().Version().Equal(coverage.Metadata().Version()) {
+		clear(instances)
+	}
+	return scrapediscovery.Render(g.scrapeTargets, instances)
+}

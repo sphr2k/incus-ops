@@ -220,6 +220,13 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 	}
+	if cfg.Launch.Enabled() && cfg.Apply {
+		discovery := &scrapeDiscoveryController{store: r.st, project: cfg.Incus.Project,
+			native: w, owner: cfg.ControllerID, pool: cfg.Launch.Pool, metrics: cfg.Metrics}
+		if err := r.engine.RegisterController(discovery); err != nil {
+			return err
+		}
+	}
 	if s.upgrade != nil && cfg.Apply {
 		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
 		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}

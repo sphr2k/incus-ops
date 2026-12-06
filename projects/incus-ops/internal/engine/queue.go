@@ -369,6 +369,15 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if !desired || intended == retainResource {
 		return reconcile.ErrGuard
 	}
+	if layout := active.graph.incusOps; layout != nil && key.Kind == manifest.InstanceKind &&
+		layout.Spec.AuthorizesScrapeConsumer(key.Name) {
+		if q.native == nil {
+			return errManagementStorage
+		}
+		if err := q.native.VerifyScrapeDiscoveryVolume(ctx, active.graph.launch.Pool, q.controller, key.Name); err != nil {
+			return errDependency
+		}
+	}
 	if layout := active.graph.incusOps; layout != nil && layout.Spec.StatusConsumer != nil && key.Kind == manifest.InstanceKind &&
 		key.Name == layout.Spec.StatusConsumer.Name {
 		if q.native == nil || !q.native.SupportsDeploymentStatusMount() {

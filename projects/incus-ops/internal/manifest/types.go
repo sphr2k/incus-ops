@@ -28,6 +28,7 @@ const (
 	IncusOpsKind       Kind = "IncusOps"
 	DNSProviderKind    Kind = "DNSProvider"
 	NetworkKind        Kind = "Network"
+	ScrapeTargetKind   Kind = "ScrapeTarget"
 )
 
 type Metadata struct {

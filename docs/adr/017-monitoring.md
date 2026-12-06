@@ -80,3 +80,26 @@ VictoriaMetrics and Grafana run as separate OCI workloads with retained volumes.
 - https://linuxcontainers.org/incus/docs/main/server_config/
 - https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/
 - https://grafana.com/grafana/dashboards/19727-incus/
+
+## Portable application discovery
+
+A logical controller in the reconciler combines verified `ScrapeTarget`
+declarations with the Incus observer's runtime network projection. It publishes
+standard file-SD JSON. Scrapers supply their own configuration and transport
+credentials. The existing Incus metrics socket and direct mTLS pull continue
+independently.
+
+The publisher owns one project-local discovery volume per explicitly authorized
+scraper. Each consumer receives a read-only mount of its volume. The publisher
+uses the native custom-volume SFTP endpoint and requires atomic POSIX rename.
+Broker state, policy, control sockets and credentials are outside this volume.
+Removed consumers receive an empty discovery file even if their instance is
+retained.
+
+Publication retries independently of workload reconciliation. A failed
+replacement leaves the previous complete file visible and marks the discovery
+output stale. A disconnected observer removes dynamic targets as soon as the
+publisher can replace that file. If publication itself is unavailable, the
+scraper can keep using old addresses and could reach a reassigned IP. The
+scraper's access and TLS policy must account for that possibility. The
+controller reinitializes owned discovery volumes to empty on startup.

@@ -1,0 +1,11 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: ScrapeTarget
+metadata:
+  name: example-app
+spec:
+  instanceRef:
+    name: example-app
+    network: private
+  port: 9090
+  labels:
+    application: example-app
