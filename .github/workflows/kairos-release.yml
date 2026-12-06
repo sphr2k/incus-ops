@@ -1,0 +1,20 @@
+name: Kairos OCI release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/kairos-release.yml
+      - projects/kairos/**
+concurrency:
+  group: kairos-release-caller-${{ github.run_id }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  release:
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@90176e11e5f24363e8b154e1a6c94d014710719e
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write

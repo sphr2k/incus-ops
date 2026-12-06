@@ -8,4 +8,4 @@
 
 **Alternativen:** Raspberry Pi 4 (vorhanden, begrenzter RAM/ARM-Kompatibilität), klassisches Debian/Podman/libvirt (flexibel, mehr Host-Betrieb), erneutes Kubernetes (unnötig), HAOS bare metal (weniger universell).
 
-**Folgen:** Installation und Recovery werden für den Kairos-Zielhost dokumentiert. IncusOS-spezifische Eigenschaften werden separat auf einem tatsächlichen IncusOS-System geprüft. Lokale Daten benötigen externe Backups.
+**Folgen:** Installation und Recovery werden für den Kairos-Zielhost dokumentiert. Der Update-Pfad für den Zielhost ist in [ADR-024](024-kairos-host-updates.md) festgelegt. IncusOS-spezifische Eigenschaften werden separat auf einem tatsächlichen IncusOS-System geprüft. Lokale Daten benötigen externe Backups.
