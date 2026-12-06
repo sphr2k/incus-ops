@@ -20,12 +20,12 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
     xps)
         package=kairos
         workflow=kairos-release.yml
-        signer=90176e11e5f24363e8b154e1a6c94d014710719e
+        signers=(90176e11e5f24363e8b154e1a6c94d014710719e)
         ;;
     ingress)
         package=kairos-ingress
         workflow=kairos-ingress-release.yml
-        signer=bbce0117aeaaee457b2bd44e36d9d6c057f18e31
+        signers=(bbce0117aeaaee457b2bd44e36d9d6c057f18e31 a34481acc41aea87f2c33cf0a60a565511c16186)
         ;;
     *) fail 'Set KAIROS_UPGRADE_PROFILE to xps or ingress.' ;;
 esac
@@ -57,7 +57,7 @@ slot_hash() { sha256sum "$slot_file" | cut -d ' ' -f1; }
 valid_digest() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
 
 verify() {
-    local kind=$1 type=$2 digest=$3
+    local signer=$1 kind=$2 type=$3 digest=$4
     timeout 75 "$cosign" verify-attestation --type "$type" \
         --certificate-identity "https://github.com/sphr2k/ci/.github/workflows/kairos-$kind.yml@$signer" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -66,8 +66,8 @@ verify() {
 }
 
 approval_sequence() {
-    local digest=$1
-    verify approve "$approval_type" "$digest" |
+    local signer=$1 digest=$2
+    verify "$signer" approve "$approval_type" "$digest" |
         jq -ser --arg image "$image" --arg digest "${digest#sha256:}" --arg type "$approval_type" '
             map(.payload | @base64d | fromjson)
             | map(select(.predicateType == $type
@@ -96,8 +96,14 @@ if [[ ${1:-} == --initialize ]]; then
     [[ $# == 2 && ! -e $state ]] || fail 'Initialization requires one digest and an empty upgrade state.'
     valid_digest "$2" || fail 'Initialization requires the known approved digest.'
     active_slot || fail 'Initialization requires COS_ACTIVE.'
-    sequence=$(approval_sequence "$2")
-    verify release https://slsa.dev/provenance/v1 "$2" >/dev/null
+    sequence=
+    for signer in "${signers[@]}"; do
+        if sequence=$(approval_sequence "$signer" "$2" 2>/dev/null); then
+            verify "$signer" release https://slsa.dev/provenance/v1 "$2" >/dev/null
+            break
+        fi
+    done
+    [[ -n $sequence ]] || fail 'The booted digest has no trusted approval.'
     save_state -n --arg digest "$2" --argjson seq "$sequence" --arg hash "$(slot_hash)" \
         '{installed: {digest: $digest, sequence: $seq, slotHash: $hash}, pending: null}'
     printf 'Recorded current approval %s for %s.\n' "$sequence" "$2"
@@ -151,11 +157,13 @@ while IFS= read -r tag; do
     valid_digest "$digest" || fail "No valid OCI digest for $tag."
     [[ -z ${checked[$digest]+present} ]] || continue
     checked[$digest]=1
-    if sequence=$(approval_sequence "$digest" 2>/dev/null) && ((sequence > best_sequence)); then
-        verify release https://slsa.dev/provenance/v1 "$digest" >/dev/null
-        best_sequence=$sequence
-        best=$digest
-    fi
+    for signer in "${signers[@]}"; do
+        if sequence=$(approval_sequence "$signer" "$digest" 2>/dev/null) && ((sequence > best_sequence)); then
+            verify "$signer" release https://slsa.dev/provenance/v1 "$digest" >/dev/null
+            best_sequence=$sequence
+            best=$digest
+        fi
+    done
 done <<< "$tags"
 
 if [[ $best == "$installed" ]]; then

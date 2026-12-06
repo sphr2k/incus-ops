@@ -44,3 +44,8 @@ The installer pins the Cosign binary by SHA-256 and runs a read-only upgrade pla
 The timer starts at 03:00 Europe/Berlin without catching up missed runs. It stages the update and requests reboot only during 03:00–04:00. The persistent state under `/var/lib/kairos/upgrade` tracks the approved image, pending attempt and staged slot hash. After reboot, the boot check verifies the slot and image hash. On XPS it also waits for the previously running Incus instance identities on the persistent mount. On Ingress this check covers the host image and slot. The deployment verifies the native WireGuard service and public HTTP/2 and HTTP/3.
 
 Kairos GRUB boot assessment selects the fallback on a failed boot that restarts before Kairos records boot success. A pending attempt blocks future automatic upgrades if the host falls back, the staged image does not match, or the post-boot check fails. For operator review, inspect `journalctl -u kairos-upgrade.service -u kairos-upgrade-boot-check.service` and the persistent state before retrying. Stopping `kairos-upgrade.timer` pauses scheduled checks. An interrupted or late staging operation can leave a prepared active image for the next reboot. [Kairos boot assessment](https://kairos.io/docs/v4.7.0/upgrade/boot_assessment/)
+
+Both profiles install the same units and script. Keep the host profile,
+approved digest, and upgrade state on the persistent mounts. A fresh host
+must initialize its own approved digest before enabling the timer. A change
+to the ingress workflow pin does not require updating the XPS host profile.
