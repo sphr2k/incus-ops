@@ -142,6 +142,28 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
 		}
 	}
 
+	activeTargets := func(address string) ([]json.RawMessage, bool) {
+		var result struct {
+			Data struct {
+				ActiveTargets *[]json.RawMessage
+			}
+		}
+		if !read(address+"/api/v1/targets", &result) || result.Data.ActiveTargets == nil {
+			return nil, false
+		}
+		return *result.Data.ActiveTargets, true
+	}
+	awaitEmpty := func(phase, address string) {
+		t.Helper()
+		await(address+" "+phase, func() bool {
+			targets, ok := activeTargets(address)
+			return ok && len(targets) == 0
+		})
+	}
+	for _, address := range []string{prom, vm} {
+		awaitEmpty("initial empty discovery", address)
+	}
+
 	targets := []manifest.ScrapeTarget{{
 		Metadata: manifest.Metadata{Project: "fixture", Name: "application"},
 		Spec:     manifest.ScrapeTargetSpec{Endpoint: app.URL + "/fixture/metrics", Interval: "2s", Timeout: "1s"},
@@ -167,14 +189,6 @@ func TestPinnedScraperFileDiscovery(t *testing.T) {
 	}
 	publish(nil)
 	for _, address := range []string{prom, vm} {
-		await(address+" target removal", func() bool {
-			var result struct {
-				Data struct {
-					ActiveTargets *[]json.RawMessage
-				}
-			}
-			return read(address+"/api/v1/targets", &result) &&
-				result.Data.ActiveTargets != nil && len(*result.Data.ActiveTargets) == 0
-		})
+		awaitEmpty("target removal", address)
 	}
 }
