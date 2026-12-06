@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -98,14 +99,14 @@ func (w *Writer) PublishScrapeDiscovery(ctx context.Context, pool string, owner 
 		return ErrScrapeDiscoveryVolume
 	}
 	defer func() { _ = fs.Close() }()
-	return replaceDiscoveryFile(fs, data)
+	return replaceDiscoveryFile(fs, "/", data)
 }
 
-func replaceDiscoveryFile(fs *sftp.Client, data []byte) error {
+func replaceDiscoveryFile(fs *sftp.Client, directory string, data []byte) error {
 	if _, ok := fs.HasExtension("posix-rename@openssh.com"); !ok {
 		return ErrScrapeDiscoveryVolume
 	}
-	destination := "/" + manifest.ScrapeDiscoveryFilename
+	destination := path.Join(directory, manifest.ScrapeDiscoveryFilename)
 	info, err := fs.Lstat(destination)
 	if err == nil {
 		if !info.Mode().IsRegular() {
@@ -128,7 +129,7 @@ func replaceDiscoveryFile(fs *sftp.Client, data []byte) error {
 		return ErrScrapeDiscoveryVolume
 	}
 
-	temp := "/.targets-" + uuid.NewString()
+	temp := path.Join(directory, ".targets-"+uuid.NewString())
 	file, err := fs.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return ErrScrapeDiscoveryVolume
