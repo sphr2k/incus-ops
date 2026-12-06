@@ -27,6 +27,7 @@ incus-ops is licensed under [Apache-2.0](LICENSE). The release image carries [th
 | --- | --- | --- |
 | Incus Ops | [Go module, examples and acceptance fixtures](projects/incus-ops/) | Incus Ops, Image import KVM |
 | Dex | [OIDC workload](projects/dex/README.md) | Dex OCI |
+| CI Runner | [GitHub Actions runner with Incus tooling](projects/ci-runner/README.md) | CI runner image |
 | Kairos | [Incus installation medium](projects/kairos/README.md) | Kairos install media |
 
 ## Local tooling
