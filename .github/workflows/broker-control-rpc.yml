@@ -1,23 +1,40 @@
 name: Broker RPC on Incus
 on:
   pull_request:
-    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml']
+    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml', '.github/scripts/native-incus-ci.py']
   push:
     branches: [main]
-    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml']
+    paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml', '.github/scripts/native-incus-ci.py']
   workflow_dispatch:
+concurrency:
+  group: broker-rpc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     working-directory: projects/incus-ops
 permissions:
   contents: read
 jobs:
-  broker-rpc:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [upgrade, fresh, status]
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.paths.outputs.native }}
+      artifacts: ${{ steps.paths.outputs.artifacts }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        working-directory: .
+        run: python3 -B .github/scripts/native-incus-ci.py >> "$GITHUB_OUTPUT"
+
+  prepare-native:
+    needs: plan
+    if: >-
+      needs.plan.outputs.native == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -40,10 +57,6 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           go build -trimpath -o "$RUNNER_TEMP/lifecycle-services" ./.ci/broker-control-rpc/lifecycle
           go build -trimpath -o "$RUNNER_TEMP/fixture-workload" ./.ci/broker-control-rpc/workload
-      - name: Run native checks on Incus 7.7
-        env:
-          SCENARIO: ${{ matrix.scenario }}
-        run: bash .ci/broker-control-rpc/shifted-volume.sh
       - name: Check out the legacy broker for the migration fixture
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -55,8 +68,6 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-legacy"
-      - name: Verify legacy policy migration and rollback refusal
-        run: bash .ci/broker-control-rpc/migrate.sh
       - name: Check out the all-in-one management baseline
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -66,11 +77,55 @@ jobs:
       - name: Build the all-in-one management baseline
         working-directory: .legacy-management/projects/incus-ops
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
+      - name: Archive the exact fixture binaries
+        run: |
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" \
+            incus-ops incus-ops-runtime incus-ops-init apply-policy probe-broker \
+            lifecycle-services fixture-workload incus-ops-legacy incus-ops-before
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: broker-rpc-fixtures
+          path: ${{ runner.temp }}/broker-rpc-fixtures.tgz
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  broker-rpc:
+    needs: prepare-native
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [upgrade, fresh, status]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: broker-rpc-fixtures
+          path: ${{ runner.temp }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: matrix.scenario == 'status'
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - name: Restore fixture binaries
+        run: tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/broker-rpc-fixtures.tgz"
+      - name: Run native checks on Incus 7.7
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash .ci/broker-control-rpc/shifted-volume.sh
+      - name: Verify legacy policy migration and rollback refusal
+        run: bash .ci/broker-control-rpc/migrate.sh
       - name: Bootstrap and verify the split management lifecycle
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: bash .ci/broker-control-rpc/lifecycle/run
   artifact-comparison:
+    needs: plan
+    if: needs.plan.outputs.artifacts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
