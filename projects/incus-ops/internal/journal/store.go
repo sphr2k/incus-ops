@@ -272,13 +272,13 @@ func (j *Journal) validate(ctx context.Context) error {
 			default:
 				return ErrWrongJournal
 			}
-			if pending.ID == uuid.Nil || (pending.BaseImage != "" &&
+			if pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
 				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}
 		}
-		if applied := entry.Applied; applied != nil && (applied.ID == uuid.Nil ||
+		if applied := entry.Applied; applied != nil && (applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
 			!j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
 				applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal
@@ -592,4 +592,12 @@ func (j *Journal) modify(ctx context.Context, empty *entryResource, edit func(*d
 		return ErrUnavailable
 	}
 	return err
+}
+
+func validNativeUUID(key manifest.Identity, value string) bool {
+	if value == "" {
+		return true
+	}
+	id, err := uuid.Parse(value)
+	return key.Kind == manifest.InstanceKind && err == nil && id != uuid.Nil && value == id.String()
 }

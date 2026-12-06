@@ -122,6 +122,7 @@ func (m Marker) Values() map[string]string {
 // Live must come from an authoritative read in the effective project. The
 // fingerprint covers the native identity and concurrency preconditions.
 type Live struct {
+	NativeUUID  string
 	Present     bool
 	Marker      Marker
 	Fingerprint Digest
@@ -167,6 +168,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	NativeUUID    string `json:",omitempty"`
 	PowerTarget   string `json:",omitempty"`
 	ID            uuid.UUID
 	Revision      Revision
@@ -183,6 +185,7 @@ type Intent struct {
 }
 
 type Applied struct {
+	NativeUUID    string `json:",omitempty"`
 	ID            uuid.UUID
 	Revision      Revision
 	Marker        Marker
