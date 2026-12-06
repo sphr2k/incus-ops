@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"github.com/sphr2k/incus-ops/internal/manifest"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 )
 
