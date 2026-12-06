@@ -24,9 +24,9 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
-func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry) []deploymentstatus.Resource {
+func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry) ([]deploymentstatus.Resource, map[manifest.Identity]journal.Entry) {
 	if set.Count()+len(entries) > maxStatusResources {
-		return nil
+		return nil, nil
 	}
 	g := active.graph
 	result := make([]deploymentstatus.Resource, 0, set.Count())
@@ -44,6 +44,8 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		byIdentity[n.key] = item.Reconciliation
 		result = append(result, item)
 	}
+	absent := make(map[manifest.Identity]journal.Entry)
+	evidence := orphanEvidence{ctx: ctx, native: p.runtime.client, project: p.project, source: active}
 	for key, entry := range entries {
 		if _, exists := g.nodes[nativeID(key)]; exists || key.Project != p.project ||
 			(entry.Applied == nil && entry.Pending == nil) {
@@ -55,6 +57,12 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		if item.Retained && entry.Pending == nil {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
+		} else if err == nil && live[key.Name] == nil && item.Observed.State == "Missing" && evidence.absent(entry) {
+			item.Reconciliation = condition(deploymentstatus.Verified, deploymentstatus.AbsentOrphanReason)
+			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: deploymentstatus.AbsentOrphanReason}
+			absent[key] = entry
+		} else if entry.Pending != nil {
+			item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
 		}
 		result = append(result, item)
 	}
@@ -119,7 +127,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	slices.SortFunc(result, func(a, b deploymentstatus.Resource) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Name, b.Name))
 	})
-	return result
+	return result, absent
 }
 
 func resourceStatus(kind manifest.Kind, name, project, pool string, accepted bool) deploymentstatus.Resource {

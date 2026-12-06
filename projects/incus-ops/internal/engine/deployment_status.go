@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"time"
 
@@ -146,11 +147,6 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 	for _, entry := range journalView.Entries {
 		byKey[entry.Key] = entry
 	}
-	d.PendingOps = &journalView.Pending
-	d.Journal = condition(deploymentstatus.Verified, "journal_available")
-	if journalView.Pending != 0 {
-		d.Journal.Reason = "journal_operations_pending"
-	}
 	if p.coverageComplete(ctx, active.graph) {
 		d.Observation = condition(deploymentstatus.Verified, "observation_complete")
 	}
@@ -158,9 +154,22 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Handoff = condition(deploymentstatus.Verified, "handoff_settled")
 	}
 	d.Release = p.release(ctx, set)
-	d.Resources = p.resources(ctx, active, set, byKey)
+	resources, absent := p.resources(ctx, active, set, byKey)
+	d.Resources = resources
+	pending := journalView.Pending
+	for _, entry := range absent {
+		if entry.Pending != nil {
+			pending--
+		}
+	}
+	d.PendingOps = &pending
+	d.Journal = condition(deploymentstatus.Verified, "journal_available")
+	if pending != 0 {
+		d.Journal.Reason = "journal_operations_pending"
+	}
 	p.broker(ctx, active, d)
-	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending {
+	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending ||
+		!absentEntriesUnchanged(current.Entries, absent) {
 		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
 	}
 	if current, err := readSource(ctx, r.st); err != nil || !current.Fresh || current.Revision != active.Revision {
@@ -173,6 +182,22 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Resources = []deploymentstatus.Resource{}
 		d.Observation = condition(deploymentstatus.Unknown, "resource_projection_too_large")
 	}
+}
+
+func absentEntriesUnchanged(entries []journal.Entry, absent map[manifest.Identity]journal.Entry) bool {
+	if len(absent) == 0 {
+		return true
+	}
+	matched := 0
+	for _, entry := range entries {
+		if before, exists := absent[entry.Key]; exists {
+			if !reflect.DeepEqual(before, entry) {
+				return false
+			}
+			matched++
+		}
+	}
+	return matched == len(absent)
 }
 
 func (p *statusPublisher) coverageComplete(ctx context.Context, g *graph) bool {
