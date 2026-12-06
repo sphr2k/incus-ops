@@ -178,11 +178,8 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		}
 		preview.images = append(preview.images, Object[ImageSpec]{env.APIVersion, env.Kind, env.Metadata, spec})
 	case ScrapeTargetKind:
-		var spec ScrapeTargetSpec
-		if decodeStrict(env.Spec, &spec) != nil {
-			return errors.New("invalid ScrapeTarget spec")
-		}
-		if err := spec.normalize(); err != nil {
+		spec, err := decodeScrapeTarget(env.Spec)
+		if err != nil {
 			return err
 		}
 		set.ScrapeTargets = append(set.ScrapeTargets, ScrapeTarget{env.APIVersion, env.Kind, env.Metadata, spec})

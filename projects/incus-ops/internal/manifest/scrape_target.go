@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -48,6 +49,31 @@ var (
 	scrapeLabelName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	scrapePath      = regexp.MustCompile(`^/[A-Za-z0-9/._~-]*$`)
 )
+
+func decodeScrapeTarget(raw []byte) (ScrapeTargetSpec, error) {
+	var spec ScrapeTargetSpec
+	if decodeStrict(raw, &spec) != nil {
+		return ScrapeTargetSpec{}, errors.New("invalid ScrapeTarget spec")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return ScrapeTargetSpec{}, errors.New("invalid ScrapeTarget spec")
+	}
+	_, endpoint := fields["endpoint"]
+	_, instance := fields["instanceRef"]
+	if endpoint == instance {
+		return ScrapeTargetSpec{}, errors.New("ScrapeTarget requires exactly one endpoint or instanceRef")
+	}
+	if endpoint {
+		for _, name := range []string{"port", "scheme", "path"} {
+			if _, present := fields[name]; present {
+				return ScrapeTargetSpec{}, errors.New("ScrapeTarget endpoint cannot set port, scheme or path separately")
+			}
+		}
+	}
+	err := spec.normalize()
+	return spec, err
+}
 
 func (spec *ScrapeTargetSpec) normalize() error {
 	if (spec.InstanceRef == nil) == (spec.Endpoint == "") {
@@ -101,7 +127,7 @@ func (spec ScrapeTargetSpec) ExternalTarget() (address, scheme, path string, err
 	host := strings.ToLower(u.Hostname())
 	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
 		host = ip.String()
-	} else if !ValidDNSName(strings.ToLower(host)) {
+	} else if strings.HasPrefix(u.Host, "[") || !ValidDNSName(host) {
 		return "", "", "", invalid
 	}
 	port := u.Port()

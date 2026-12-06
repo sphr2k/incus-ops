@@ -35,6 +35,8 @@ func TestScrapeTargetSnapshot(t *testing.T) {
 func TestScrapeTargetStrictValidation(t *testing.T) {
 	for name, spec := range map[string]string{
 		"both":          `{"endpoint":"https://example.invalid", "instanceRef":{"name":"app","network":"net"},"port":1}`,
+		"zero port":     `{"endpoint":"https://example.invalid", "port":0}`,
+		"null ref":      `{"endpoint":"https://example.invalid", "instanceRef":null}`,
 		"endpoint port": `{"endpoint":"https://example.invalid", "port":443}`,
 		"query":         `{"endpoint":"https://example.invalid/?token=synthetic"}`,
 		"userinfo":      `{"endpoint":"https://user:synthetic@example.invalid"}`,
