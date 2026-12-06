@@ -19,30 +19,74 @@ src=$(cd -- "$(dirname -- "$0")" && pwd)
 config=/etc/sysconfig/kairos-upgrade
 state_dir=/var/lib/kairos/upgrade
 scratch=$(mktemp -d)
-trap 'rm -f -- "$scratch/cosign" "$scratch/config"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$scratch/cosign" "$scratch/config" "$scratch/unit"; rmdir -- "$scratch"' EXIT
 printf 'KAIROS_UPGRADE_PROFILE=%s\nKAIROS_UPGRADE_HOST=%s\n' "$profile" "$host" > "$scratch/config"
 if [[ -f $config ]]; then
     cmp -s "$config" "$scratch/config" ||
         { echo 'Existing upgrade profile differs. Review before changing it.' >&2; exit 1; }
 fi
 
-curl --fail --silent --show-error --location --connect-timeout 10 --max-time 180 \
-    https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o "$scratch/cosign"
-printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 "$scratch/cosign" |
-    sha256sum --check --status
+image_updater=/usr/libexec/kairos-upgrade
+unit_dir=/usr/lib/systemd/system
+persistent_unit_dir=/etc/systemd/system
+units=(kairos-upgrade.service kairos-upgrade-boot-check.service kairos-upgrade.timer)
+
+if systemctl is-active --quiet kairos-upgrade.service; then
+    echo 'Wait for the current upgrade service to finish.' >&2
+    exit 1
+fi
 
 install -d -m 0700 "$state_dir"
-install -d -m 0755 /usr/local/libexec
-install -m 0755 "$scratch/cosign" /usr/local/libexec/kairos-upgrade-cosign
-install -m 0755 "$src/kairos-upgrade" /usr/local/libexec/kairos-upgrade
 install -m 0600 "$scratch/config" "$config"
-for unit in "$src"/kairos-upgrade*.service "$src"/kairos-upgrade.timer; do
-    install -m 0644 "$unit" "/etc/systemd/system/${unit##*/}"
-done
-if [[ ! -e $state_dir/state.json ]]; then
-    /usr/local/libexec/kairos-upgrade --initialize "$initial"
+
+if [[ -x $image_updater ]]; then
+    for unit in "${units[@]}"; do
+        test -f "$unit_dir/$unit"
+    done
+    test -x /usr/libexec/kairos-upgrade-cosign
+    updater=$image_updater
+else
+    curl --fail --silent --show-error --location --connect-timeout 10 --max-time 180 \
+        https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o "$scratch/cosign"
+    printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 "$scratch/cosign" |
+        sha256sum --check --status
+
+    updater=/usr/local/libexec/kairos-upgrade
+    install -d -m 0755 /usr/local/libexec
+    install -m 0755 "$scratch/cosign" "${updater}-cosign"
+    install -m 0755 "$src/kairos-upgrade" "$updater"
+    for unit in "${units[@]}"; do
+        sed 's|^ExecStart=/usr/libexec/|ExecStart=/usr/local/libexec/|' "$src/$unit" > "$scratch/unit"
+        install -m 0644 "$scratch/unit" "$persistent_unit_dir/$unit"
+    done
 fi
-/usr/local/libexec/kairos-upgrade --plan
-systemctl daemon-reload
-systemctl enable kairos-upgrade-boot-check.service
-systemctl enable --now kairos-upgrade.timer
+
+if [[ ! -e $state_dir/state.json ]]; then
+    "$updater" --initialize "$initial"
+fi
+"$updater" --plan
+
+if [[ $updater == "$image_updater" ]]; then
+    legacy_files=(
+        "$persistent_unit_dir/kairos-upgrade.service"
+        "$persistent_unit_dir/kairos-upgrade-boot-check.service"
+        "$persistent_unit_dir/kairos-upgrade.timer"
+        /usr/local/libexec/kairos-upgrade /usr/local/libexec/kairos-upgrade-cosign
+    )
+    archive=
+    for file in "${legacy_files[@]}"; do
+        [[ -e $file ]] || continue
+        if [[ -z $archive ]]; then
+            systemctl stop kairos-upgrade.timer
+            archive=$(mktemp -d "$state_dir/legacy-updater.XXXXXXXX")
+        fi
+        mv -T -- "$file" "$archive/${file##*/}"
+    done
+    systemctl daemon-reload
+    systemctl reenable kairos-upgrade-boot-check.service kairos-upgrade.timer
+    systemctl start kairos-upgrade.timer
+else
+    systemctl daemon-reload
+    systemctl enable kairos-upgrade-boot-check.service
+    systemctl enable --now kairos-upgrade.timer
+fi

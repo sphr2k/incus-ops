@@ -2,11 +2,11 @@
 Description=Verify the prepared Kairos image and workload recovery
 Wants=network-online.target
 After=network-online.target
-RequiresMountsFor=/var/lib/kairos /usr/local
+RequiresMountsFor=/var/lib/kairos /etc/sysconfig
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/libexec/kairos-upgrade --boot-check
+ExecStart=/usr/libexec/kairos-upgrade --boot-check
 TimeoutStartSec=5min
 
 [Install]

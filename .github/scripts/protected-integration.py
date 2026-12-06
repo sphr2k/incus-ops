@@ -51,7 +51,7 @@ def required_workflows(paths):
             workflows.add(KVM)
         if path.startswith("projects/kairos/") or path in (KAIROS_MEDIA, KAIROS_RELEASE, KAIROS_APPROVE):
             workflows.add(KAIROS_MEDIA)
-        if path == KAIROS_INGRESS or path in KAIROS_INGRESS_INPUTS:
+        if path == KAIROS_INGRESS or path in KAIROS_INGRESS_INPUTS or path.startswith("projects/kairos/upgrade/"):
             workflows.add(KAIROS_INGRESS)
         for project, workflow in PROJECT_WORKFLOWS.items():
             if path.startswith(f"projects/{project}/") or path == workflow:
