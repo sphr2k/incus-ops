@@ -32,8 +32,7 @@ func (r managementRoles) start(role string) error {
 	args := []string{"/ops-bins/candidate", role, "run"}
 	switch role {
 	case "broker":
-		mount("ops-policy", "/ops-policy", "true")
-		mount("ops-broker-ack", "/ops-ack", "false")
+		mount("ops-broker-control", "/ops-broker-control", "false")
 		mount("ops-broker-state", "/ops-state", "false")
 		mount("ops-sockets", "/ops-socket", "false")
 		providerPath := "/ops-provider"
@@ -45,13 +44,12 @@ func (r managementRoles) start(role string) error {
 		mount("ops-broker-keys", providerPath, "true")
 		config["environment.SSL_CERT_FILE"] = providerPath + "/ca.crt"
 		args = append(args,
-			"-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack", "-state-dir", "/ops-state/private",
+			"-control-dir", "/ops-broker-control", "-state-dir", "/ops-state/private",
 			"-socket-dir", "/ops-socket", "-epoch", r.epoch.String(),
 			"-metrics-listen", "127.0.0.1:19090", "-initialize-state")
 		args = append(args, providerArgs...)
 	case "reconcile":
-		mount("ops-policy", "/ops-policy", "false")
-		mount("ops-broker-ack", "/ops-ack", "true")
+		mount("ops-broker-control", "/ops-broker-control", "true")
 		mount("ops-journal", "/ops-journal", "false")
 		mount("ops-reconcile-keys", "/ops-keys", "true")
 		mount("ops-launch-contracts", "/ops-contracts", "false")
@@ -59,7 +57,7 @@ func (r managementRoles) start(role string) error {
 			"-controller-id", r.controller.String(), "-endpoint", r.endpoint, "-project", r.project,
 			"-server-cert", "/ops-keys/server.crt", "-client-cert", "/ops-keys/client.crt", "-client-key", "/ops-keys/client.key",
 			"-url", r.gitURL, "-ref", sourceRef, "-ca-file", "/ops-keys/git-ca.crt", "-token-file", "/ops-keys/git-token", "-poll-interval", "2s",
-			"-pool", pool, "-journal", "/ops-journal/journal.db", "-policy-dir", "/ops-policy", "-ack-dir", "/ops-ack", "-policy-epoch", r.epoch.String(),
+			"-pool", pool, "-journal", "/ops-journal/journal.db", "-control-dir", "/ops-broker-control", "-policy-epoch", r.epoch.String(),
 			"-launch-pool", pool, "-wrapper-volume", "ops-launch-wrapper", "-contract-volume", "ops-launch-contracts", "-socket-volume", "ops-sockets",
 			"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power")
 	default:
