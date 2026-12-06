@@ -1,0 +1,31 @@
+name: Protected integration
+
+# The trusted base evaluates check metadata only. The PR workflow executes
+# builds separately with its normal permissions. Docs commits may use [skip ci].
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+concurrency:
+  group: protected-integration-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 47
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - run: python3 .github/scripts/protected-integration.py
+        env:
+          GH_TOKEN: ${{ github.token }}
