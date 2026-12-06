@@ -9,9 +9,10 @@ RUN go test ./...
 ARG TARGETARCH
 RUN GOOS=linux GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w" -o /wireproxy ./cmd/wireproxy
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime
 COPY --from=build /wireproxy /usr/bin/wireproxy
 COPY --from=build /src/LICENSE /usr/share/doc/wireproxy/LICENSE
+USER 65532:65532
 ENTRYPOINT ["/usr/bin/wireproxy"]
 CMD ["--config", "/etc/wireproxy/config"]
 
