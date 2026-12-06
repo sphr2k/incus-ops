@@ -46,6 +46,50 @@ jobs:
       directory: projects/incus-ops
       target: ./cmd/incus-ops
 
+  promote-cli:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: cli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: 0983ac6f5a6f4a8920c542a67e6537a9a26b4f23
+          path: .ci
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - run: .ci/scripts/install-tools.sh oras cosign gh
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the verified CLI index under a SemVer tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-cli"
+          candidate="candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          version="0.0.0-candidate.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          digest=$(oras manifest fetch --descriptor "$image:$candidate" | jq -er '
+            select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          ci_revision=$(git -C .ci rev-parse HEAD)
+          .ci/scripts/verify-oci.sh cli "$image" "$digest" \
+            "sphr2k/ci/.github/workflows/go-cli.yml@$ci_revision" "$ci_revision"
+          oras tag "$image@$digest" "$version"
+          published=$(oras manifest fetch --descriptor "$image:$version" | jq -er .digest)
+          [[ "$published" == "$digest" ]]
+
   promote-management:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
     needs: go
