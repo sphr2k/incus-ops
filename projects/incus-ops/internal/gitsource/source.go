@@ -2,11 +2,9 @@
 package gitsource
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"path/filepath"
@@ -46,7 +44,7 @@ type Snapshot struct {
 
 // Manifests returns an independent copy of the validated manifests.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
-	return decode(snapshot.project, snapshot.files)
+	return manifest.DecodeFiles(snapshot.project, snapshot.files)
 }
 
 type Result struct {
@@ -197,22 +195,18 @@ func (source *Source) candidate(ctx context.Context, previous string) (string, [
 		return revision, nil, errors.New("fetched revision does not descend from its history anchor")
 	}
 
-	files, err := fetched.readTree(ctx, source.config.Path)
+	inputs, err := fetched.readTree(ctx, source.config.Path)
 	if err != nil {
 		return revision, nil, err
 	}
-	if _, err := decode(source.config.Project, files); err != nil {
+	files, err := manifest.RenderSource(ctx, inputs)
+	if err != nil {
+		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+	}
+	if _, err := manifest.DecodeFiles(source.config.Project, files); err != nil {
 		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
 	return revision, files, nil
-}
-
-func decode(project string, files [][]byte) (manifest.Set, error) {
-	inputs := make([]io.Reader, 0, len(files))
-	for _, data := range files {
-		inputs = append(inputs, bytes.NewReader(data))
-	}
-	return manifest.Decode(project, inputs...)
 }
 
 func (source *Source) Close() error {

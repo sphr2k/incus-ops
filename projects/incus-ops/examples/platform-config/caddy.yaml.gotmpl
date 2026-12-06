@@ -1,0 +1,32 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: File
+metadata:
+  name: caddyfile
+spec:
+  content: |
+{{ include "includes/Caddyfile.gotmpl" | indent 4 }}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata:
+  name: caddy
+spec:
+  powerState: Stopped
+  rootLifecycle: Disposable
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  source:
+    oci:
+      registry: https://registry.example.test
+      repository: example/caddy-cloudflare
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  storagePool: {{ .Platform.storage.defaultPool | quote }}
+  files:
+    /etc/caddy/Caddyfile:
+      fileRef: caddyfile
+  incus:
+    type: container
+    architecture: x86_64
+    description: "Caddy ingress for *.{{ .Platform.network.baseDomain }}"
+    config:
+      boot.autostart: "false"
