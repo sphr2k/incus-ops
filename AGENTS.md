@@ -2,11 +2,11 @@
 
 This repository owns the public incus-ops implementation, resource/API contracts, architecture, examples and backlog. Real deployment manifests and credentials belong in a separate private configuration repository. GitHub Issues are the **only actionable task/acceptance tracker**; PRs, tests and runtime observations supply evidence, not a second task list.
 
-Implementation requests for actionable issues default to the [full-send workflow](.agents/skills/incus-ops-autopilot/SKILL.md) under [ADR-023](docs/adr/023-agent-autopilot.md). Explicit analysis, specification-only, full-stop and no-merge requests override this default. The guardrails below apply to every workflow.
+Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). Use the centrally maintained [workflow skill](https://github.com/sphr2k/workflow/blob/main/.agents/skills/workflow/SKILL.md) for coordination and the [incus-ops-autopilot skill](.agents/skills/incus-ops-autopilot/SKILL.md) for project delivery. A valid coordinator lease is required for implementation. If the coordinator is unavailable or the lease is lost, pause implementation and record the blocker in the owning issue. Honor explicit analysis, specification-only, full-stop and no-merge requests.
 
 ## Route and complete work
 
-1. Search and read the owning [GitHub issue](docs/agents/issue-tracker.md), dependencies and relevant source. Create an issue only if no suitable one exists. An Epic is optional; use native subissues for independently deliverable outcomes.
+1. Claim the [GitHub issue](docs/agents/issue-tracker.md) through the workflow skill before editing. Search before creating a new issue. Use native subissues for independently deliverable outcomes.
 2. Before editing consult [architecture/ADR policy](docs/agents/architecture.md), accepted decisions and authoritative upstream source. Never invent a required OpenSpec Change or another tasks.md ledger.
 3. Implement in an isolated branch or worktree. Run deterministic tests, review the final diff, and resolve PR and CI feedback. Squash-merge the exact checked head through protected `main` once the required checks pass against the current base. Refresh and revalidate after the base advances.
 4. Follow runtime changes through CI publication and the authorized GitOps rollout. Verify the exact deployed revision and immutable release with fresh, read-only status and the required health and feature checks. Pause promotion after a failed or unknown readback and follow the reviewed recovery path.

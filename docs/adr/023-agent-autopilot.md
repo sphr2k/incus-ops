@@ -24,6 +24,8 @@ Multiple agents implement independent issues concurrently. The repository curren
 
 One isolated branch/worktree per agent/issue, including the shared remote build environment. Check active PRs/claims and dependencies before work; coordinate overlapping contracts. Required checks must cover the current integration state. Use a native merge queue if supported; otherwise strict up-to-date required checks and exact-head merge guards. Never bypass server-side protection. In the owner-approved private deployment repository where GitHub protection is unavailable, the repository instructions and installed Git hooks prohibit direct commits and pushes to main. Promotion verifies the current validation head and base, matches the exact head at merge, and verifies the resulting parent and tree before advancing. These controls are procedural and local. The forge can still accept writes outside them. The public source repository requires server-side protection.
 
+The external workflow coordinator owns claims, leases and contract reservations for registered coding sessions. The repository's autopilot skill invokes the reusable workflow skill for these operations. The existing protected integration and private GitOps promotion paths continue to authorize delivery during coordination-only onboarding. GitHub Issues retain acceptance authority.
+
 Release allocation/publication is serialized per product (ADR-022). Deployment promotion is serialized per target across automated sources. Compatible changes can coalesce into one release or deployment; preserve required migration order, prevent stale overwrites, retain durable progress and catch up missed events. Do not rely on an ephemeral CI queue alone for correctness.
 
 ### Read-only verification boundary
