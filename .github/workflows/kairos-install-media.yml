@@ -30,13 +30,11 @@ jobs:
             test -z "$(command -v k3s || true)"
           '
       - name: Generate the hybrid ISO
-        env:
-          # renovate: docker-image
-          AURORABOOT_IMAGE: quay.io/kairos/auroraboot:v4.7.0@sha256:cba8ccbc0914e439945b1d370e609c4ce70d5f1c1533d34506581243f3824899
         run: |
+          auroraboot_image=$(<projects/kairos/auroraboot.image)
           mkdir -p output
           docker run --rm -v "$PWD/output:/output" -v /var/run/docker.sock:/var/run/docker.sock \
-            "$AURORABOOT_IMAGE" build-iso --override-name kairos-debian13-incus77-amd64 \
+            "$auroraboot_image" build-iso --override-name kairos-debian13-incus77-amd64 \
             --output /output oci:kairos-incus:local
           cd output
           test "$(find . -maxdepth 1 -name '*.iso' | wc -l)" -eq 1

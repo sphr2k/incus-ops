@@ -17,11 +17,11 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^\\.github\\/workflows\\/.*\\.ya?ml$/",
+        "/^projects\\/.*\\.image$/",
         "/^projects\\/dex\\/base-images\\.patch$/"
       ],
       "matchStrings": [
-        "# renovate: docker-image[ \\t]*\\r?\\n[ \\t]+[A-Z_]+_IMAGE: (?<depName>[^\\s:@]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "^(?<depName>[^\\s:@]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\s*$",
         "(?:^|\\n)\\+ARG [A-Z_]+_IMAGE=(?<depName>[^\\s:@]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
@@ -57,7 +57,7 @@
       "managerFilePatterns": ["/^projects\\/incus-ops\\/\\.ci\\/broker-control-rpc\\/shifted-volume\\.sh$/"],
       "matchStrings": ["incus init images:alpine/(?<currentValue>[0-9.]+)[ \\t]"],
       "datasourceTemplate": "custom.incus-alpine",
-      "depNameTemplate": "alpine",
+      "depNameTemplate": "incus-alpine",
       "versioningTemplate": "semver-coerced"
     }
   ],
