@@ -6,8 +6,8 @@ source=${SOURCE:?}
 [[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ && "$source" =~ ^[a-f0-9]{40}$ ]]
 repo="ghcr.io/${GITHUB_REPOSITORY,,}-cli"
 signer=sphr2k/ci/.github/workflows/go-cli.yml
-trusted_revision=$(git -C .ci rev-parse HEAD)
 work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
 archive=incus-ops_linux_amd64.tar.gz
 plugin="$PWD/.mise-oci"
 
@@ -17,6 +17,13 @@ gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" \
 for asset in release.json "$archive"; do
   gh release verify-asset "$version" "$work/$asset" --repo "$GITHUB_REPOSITORY"
 done
+# Recover the reviewed workflow pin from the exact published source, including
+# when the proof is retried after main has adopted a different shared CI pin.
+trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/incus-ops-build.yml?ref=$source" --jq .content |
+  base64 --decode |
+  sed -nE 's|^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$|\2|p')
+[[ "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]
+
 digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" \
   --arg signer "$signer" --arg trusted "$trusted_revision" '
   select(.schemaVersion == 1 and .version == $version and .sourceRevision == $source)
@@ -40,3 +47,10 @@ member=$(tar -tzf "$work/$archive")
 [[ "$member" == incus-ops || "$member" == ./incus-ops ]]
 tar -xOzf "$work/$archive" "$member" > "$work/archive-executable"
 cmp "$work/archive-executable" "$(mise --cd "$work" which incus-ops)"
+
+evidence=${INSTALLER_EVIDENCE_DIRECTORY:?Expected the qualification output directory}
+mkdir -p "$evidence"
+cp -- "$work/release.json" "$evidence/release.json"
+jq -n --arg version "$version" --arg source "$source" --arg digest "$digest" '{
+  version: $version, sourceRevision: $source, cliDigest: $digest, result: "passed"
+}' > "$evidence/predicate.json"
