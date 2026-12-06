@@ -74,7 +74,7 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	cfg := Options{BrokerControlRPC: true, ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	d := deployment{layout: l}
 	d.commands(cfg, set, strings.Repeat("b", 64))
 	for i, role := range d.layout.roles {
-		for _, name := range []string{policyVolume, ackVolume} {
+		for _, name := range []string{"ops-policy", "ops-broker-ack"} {
 			if _, ok := role.Devices[name]; ok {
 				t.Fatal("legacy IPC volume in RPC bootstrap")
 			}

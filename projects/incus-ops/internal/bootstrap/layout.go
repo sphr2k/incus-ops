@@ -22,8 +22,6 @@ import (
 const maxInput = 1 << 20
 
 const (
-	policyVolume        = "ops-policy"
-	ackVolume           = "ops-broker-ack"
 	brokerControlVolume = "ops-broker-control"
 	brokerState         = "ops-broker-state"
 	sockets             = "ops-sockets"
@@ -35,7 +33,7 @@ const (
 	credentialTarget    = "/ops-credentials"
 )
 
-var controlVolumes = []string{policyVolume, ackVolume, brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
+var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec

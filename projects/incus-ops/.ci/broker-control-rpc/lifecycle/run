@@ -89,7 +89,7 @@ git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
 git push -q "$fixture/repos/desired.git" main
 
-bootstrap_args=(-broker-control-rpc -url "$origin/git/desired.git" -ref refs/heads/main
+bootstrap_args=(-url "$origin/git/desired.git" -ref refs/heads/main
   -ca-file "$fixture/ca.crt" -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge"
   -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt"
   -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token")

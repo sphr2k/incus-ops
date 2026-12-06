@@ -97,9 +97,6 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	}
 	volumes := make(map[string]bool)
 	for _, name := range controlVolumes {
-		if (cfg.BrokerControlRPC && (name == policyVolume || name == ackVolume)) || (!cfg.BrokerControlRPC && name == brokerControlVolume) {
-			continue
-		}
 		volumes[name] = true
 	}
 	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {

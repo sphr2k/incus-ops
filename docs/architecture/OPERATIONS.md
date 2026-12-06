@@ -73,9 +73,10 @@ Journal, Controller-ID, Broker-Epoch, High-Water-Mark, Credentials und Laufzeit-
 
 ### Broker-Control-RPC-Migration
 
-Ein neues Bootstrap kann nach Prüfung des gepinnten Release mit
-`-broker-control-rpc` ausgeführt werden. Der Bootstrap-Checkpoint bindet
-den gewählten Transport; der Schalter ist keine In-place-Migration.
+Ein neues Bootstrap verwendet das Broker-Control-RPC über den Unix-Socket.
+Der Bootstrap-Checkpoint bindet den Transport. Ein vorhandener
+Dateimodus-Checkpoint kann nicht mit einem neuen Bootstrap fortgesetzt
+werden. Migriere den laufenden Bestand mit dem folgenden Verfahren.
 Der Bootstrap prüft Live-Readiness per Incus-Exec des gepinnten
 `broker ready`-Kommandos im Reconciler unter dessen UID/GID, ohne
 Ausgabeaufzeichnung. Ein Management-Release-Wechsel im RPC-Modus speichert
@@ -83,8 +84,10 @@ nach dem Stopp des alten Reconcilers die akzeptierte Revision und
 Broker-Session im vorhandenen Übergabe-Checkpoint. Erst ein neuer Broker
 mit passender Revision und frischer Session gibt den Nachfolger frei.
 
-Bestehende Dateimodus-Installationen benötigen einen explizit freigegebenen
-Cutover. Vorher den konsistenten Management-Checkpoint sichern und bei
+Migriere bestehende Dateimodus-Installationen vor einem regulären
+Digest-Wechsel auf einen RPC-exklusiven Release. Für den explizit
+freigegebenen Cutover kann der neue Broker den privaten High-Water-State
+einmalig mit der vollständigen alten Policy übernehmen. Vorher den konsistenten Management-Checkpoint sichern und bei
 gestopptem Reconciler die letzte veröffentlichte und vom Broker akzeptierte
 Revision (Epoch, Generation, Hash) vergleichen; bei Abweichung abbrechen.
 Beide Managementrollen stoppen, unveränderte Journal-, Broker-State-,

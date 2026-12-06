@@ -1,6 +1,6 @@
 # ADR-020 — Typisierte Broker-Control-Plane über Unix Domain Sockets
 
-**Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Die Abschaltung des Alttransports folgt nach nachgewiesener Migration.
+**Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Neue Releases verwenden RPC für Bootstrap und Betrieb. Der explizite einmalige Import aus dem Dateimodus bleibt für bestehende Installationen verfügbar.
 
 **Bezug:** [Issue #97](https://github.com/sphr2k/incus-ops/issues/97); ersetzt den dateibasierten IPC-Transport aus ADR-010. Die Sicherheits- und Recovery-Invarianten aus ADR-010 und die Entscheidungen ADR-004, ADR-008, ADR-009 und ADR-011 gelten weiter.
 

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initwrap"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -34,6 +36,10 @@ const fixtureConfig = "git-projected-config"
 const fixtureSecretPath = policy.SecretDirectory + "/proof"
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "probe-rpc" {
+		check(probeRPC(os.Args[2], os.Args[3], os.Args[4], os.Args[5]))
+		return
+	}
 	if len(os.Args) == 3 {
 		switch os.Args[1] {
 		case "probe-provider":
@@ -165,12 +171,15 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 		return err
 	}
 	defer func() { result = errors.Join(result, admin.DeleteCertificate(fingerprint)) }()
-	volumes := []string{"ops-bins", "ops-journal", "ops-reconcile-keys", "ops-broker-keys", "ops-policy", "ops-broker-state", "ops-sockets", "ops-broker-ack", "ops-launch-contracts", "ops-launch-wrapper"}
+	volumes := []string{"ops-bins", "ops-journal", "ops-reconcile-keys", "ops-broker-keys", "ops-broker-control", "ops-broker-state", "ops-sockets", "ops-launch-contracts", "ops-launch-wrapper"}
 	for _, name := range volumes {
 		if err := native.createVolume(name); err != nil {
 			return err
 		}
 		defer func() { result = errors.Join(result, native.deleteVolume(name)) }()
+	}
+	if err := native.writeVolume("ops-broker-control", "", nil, 0700, "directory"); err != nil {
+		return fmt.Errorf("prepare broker control volume: %w", err)
 	}
 	defer func() { result = errors.Join(result, native.deleteVolume("app-data")) }()
 	defer func() { result = errors.Join(result, native.deleteProjectedFiles(ctl.String())) }()
@@ -332,7 +341,7 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 		data = append(data, log)
 	}
 
-	for _, file := range [][2]string{{"ops-journal", "journal.db"}, {"ops-policy", "policy.json"}, {"ops-broker-ack", "ack.json"}, {"ops-broker-state", "private/high-water.json"}} {
+	for _, file := range [][2]string{{"ops-journal", "journal.db"}, {"ops-broker-state", "private/high-water.json"}} {
 		value, err := native.readVolume(file[0], file[1], 16<<20)
 		if err != nil {
 			return err
@@ -349,7 +358,7 @@ func run(endpoint, binaryPath, tokenFile string, localFile bool, recovery string
 			return err
 		}
 	}
-	fmt.Printf("Checked native config, contract, role logs, journal, policy, acknowledgment and broker state for leakage. Git fixture revision %s.\n", source.revision)
+	fmt.Printf("Checked native config, contract, role logs, journal and broker state for leakage. Git fixture revision %s.\n", source.revision)
 	return nil
 }
 
@@ -397,11 +406,17 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 }
 
 func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID, localFile bool) ([]byte, error) {
-	policyBytes, err := native.readVolume("ops-policy", policy.BundleFile, policy.MaxBundleSize)
+	raw, err := native.readVolume("ops-broker-state", "private/high-water.json", 16<<20)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := policy.DecodeBundle(policyBytes)
+	var persisted struct {
+		Policy []byte `json:"policy"`
+	}
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		return nil, errors.New("broker state did not contain persisted policy")
+	}
+	snapshot, err := policy.DecodeBundle(persisted.Policy)
 	if err != nil || len(snapshot.Bundle.Bindings) != 1 || snapshot.Revision.Epoch != epoch {
 		return nil, errors.New("expected exactly one current launch binding")
 	}
@@ -421,14 +436,10 @@ func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID, lo
 		len(binding.Files) != 1 || binding.Files[fixtureSecretPath] != expectedKey {
 		return nil, errors.New("published policy does not match the fixture mapping")
 	}
-	ackBytes, err := native.readVolume("ops-broker-ack", policy.AckFile, policy.MaxBundleSize)
-	if err != nil {
-		return nil, err
-	}
-	var ack policy.Ack
-	if err := policy.DecodeStrict(ackBytes, &ack); err != nil || len(ack.Ready) != 1 ||
-		ack.Confirm(snapshot.Revision, binding.ID, time.Now(), 20*time.Second) != nil {
-		return nil, errors.New("real broker did not acknowledge the exact published binding")
+	if err := runGuest(native, "ops-reconcile", []string{
+		"/ops-bins/probe", "probe-rpc", epoch.String(), fmt.Sprint(snapshot.Revision.Generation), snapshot.Revision.Hash, binding.ID,
+	}); err != nil {
+		return nil, errors.New("real broker did not acknowledge the exact published binding over RPC")
 	}
 	instance, _, err := native.GetInstance(workload)
 	if err != nil {
@@ -562,4 +573,34 @@ func explain(native incus.InstanceServer, stage string, cause error) error {
 		}
 	}
 	return fmt.Errorf("%s (last reconciler reason %s): %w", stage, reason, cause)
+}
+
+func probeRPC(epoch, generation, hash, binding string) error {
+	id, err := uuid.Parse(epoch)
+	number, numberErr := strconv.ParseUint(generation, 10, 64)
+	revision := policy.Revision{Epoch: id, Generation: number, Hash: hash}
+	if err != nil || numberErr != nil || !revision.Valid() || !policy.ValidBindingID(binding) {
+		return errors.New("invalid RPC probe inputs")
+	}
+	client, err := brokercontrol.NewClient("/ops-broker-control/" + brokercontrol.SocketName)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status, err := client.GetStatus(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	ack, err := brokercontrol.Ack(status, revision, now, 20*time.Second)
+	if err != nil || len(ack.Ready) != 1 || ack.Confirm(revision, binding, now, 20*time.Second) != nil {
+		return errors.New("RPC status did not acknowledge the fixture binding")
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil || bytes.Contains(encoded, []byte(fixtureValue)) {
+		return errors.New("RPC status did not preserve the no-secret contract")
+	}
+	return nil
 }
