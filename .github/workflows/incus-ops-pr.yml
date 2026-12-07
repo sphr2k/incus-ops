@@ -50,3 +50,21 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
+
+  source-evidence:
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sphr2k/ci/.github/workflows/go-product.yml@395761100b2692b7162fb4df13f86e5ad8404778
+    with:
+      source-only: true
+      binary: incus-ops
+      directory: projects/incus-ops
+      cli-target: ./cmd/incus-ops
+      native-cli-smoke: false
+      runtime-target: ./cmd/incus-ops-runtime
+      dockerfile: Dockerfile.management
+      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init

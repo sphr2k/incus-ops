@@ -42,11 +42,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.mode == 'build'
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    uses: sphr2k/ci/.github/workflows/go-product.yml@395761100b2692b7162fb4df13f86e5ad8404778
     with:
       binary: incus-ops
       directory: projects/incus-ops
