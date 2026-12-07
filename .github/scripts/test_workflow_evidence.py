@@ -1,6 +1,7 @@
 from pathlib import Path
 from runpy import run_path
 import unittest
+from unittest.mock import patch
 
 verify = run_path(str(Path(__file__).with_name("workflow-evidence.py")))["native_merge_proof"]
 REPO = "example/incus-ops"
@@ -89,6 +90,60 @@ class NativeEvidenceTest(unittest.TestCase):
             self.proof(jobs=[*JOBS[:-1], {**JOBS[-1], "conclusion": "skipped"}])
         with self.assertRaises(ValueError):
             self.proof(value="91/jobs")
+
+
+class QualificationEvidenceTest(unittest.TestCase):
+    def proof(self, receipt_override=None, release_override=None, attempts=(3, 1, 1, 3)):
+        protected = "b" * 40
+        receipt = {
+            "version": 1, "repository": 42, "run": 92, "attempt": 1, "revision": protected,
+            "source": MERGE, "release": "v0.4.0", "index": "sha256:" + "a" * 64,
+            "platform": "sha256:" + "b" * 64,
+            "binaries": {name: "c" * 64 for name in ("incus-ops", "incus-ops-runtime", "incus-ops-init")},
+        }
+        published = {
+            "tag_name": "v0.4.0", "target_commitish": MERGE,
+            "immutable": True, "draft": False, "prerelease": False,
+        }
+        scope = verify.__globals__
+        with patch.dict(scope, {
+            "on_main": lambda *args: True,
+            "native_run": unittest.mock.Mock(side_effect=attempts),
+            "api": lambda *args: {**published, **(release_override or {})},
+        }):
+            links = scope["qualification_proof"](
+                REPO, 42, MERGE, protected, "91", "92", {**receipt, **(receipt_override or {})},
+            )
+            original, qualification, *_ = scope["native_run"].call_args_list
+            self.assertEqual(original.kwargs["failed"], "broker-rpc (upgrade)")
+            self.assertEqual(original.args[2], MERGE)
+            self.assertEqual(qualification.kwargs["event"], "workflow_dispatch")
+            self.assertTrue(qualification.kwargs["same_attempt"])
+            self.assertEqual(qualification.args[2], protected)
+            return links
+
+    def test_exact_release_qualification(self):
+        self.assertEqual(self.proof(), (
+            "https://github.com/example/incus-ops/actions/runs/91/attempts/3",
+            "https://github.com/example/incus-ops/actions/runs/92/attempts/1",
+        ))
+
+    def test_rejects_unrelated_or_incomplete_receipts(self):
+        for key, value in {
+            "source": "c" * 40, "revision": "c" * 40, "run": 93, "attempt": 2, "repository": 43,
+            "platform": "linux/amd64", "binaries": {"incus-ops": "c" * 64}, "release": "branch/main",
+        }.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.proof(receipt_override={key: value})
+
+    def test_rejects_unpublished_or_unrelated_release(self):
+        for key, value in {"immutable": False, "draft": True, "target_commitish": "c" * 40}.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.proof(release_override={key: value})
+
+    def test_rejects_retry_after_reading_receipt(self):
+        with self.assertRaises(ValueError):
+            self.proof(attempts=(3, 1, 2, 3))
 
 
 if __name__ == "__main__":

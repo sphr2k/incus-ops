@@ -110,7 +110,11 @@ jobs:
         run: bash .ci/broker-control-rpc/qualify-release
       - name: Archive the exact fixture binaries
         run: |
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" \
+          receipt=()
+          if [[ -f "$RUNNER_TEMP/release-binaries.sha256" ]]; then
+            receipt+=(release-binaries.sha256)
+          fi
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" "${receipt[@]}" \
             incus-ops incus-ops-runtime incus-ops-init apply-policy probe-broker \
             lifecycle-services fixture-workload incus-ops-legacy incus-ops-before
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -120,6 +124,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        with:
+          name: release-qualification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-qualification.json
+          if-no-files-found: error
+          retention-days: 30
 
   broker-rpc:
     needs: prepare-native
@@ -143,7 +155,13 @@ jobs:
           go-version-file: projects/incus-ops/go.mod
           cache: false
       - name: Restore fixture binaries
-        run: tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/broker-rpc-fixtures.tgz"
+        env:
+          QUALIFY_RELEASE: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '') }}
+        run: |
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/broker-rpc-fixtures.tgz"
+          if [[ "$QUALIFY_RELEASE" == true ]]; then
+            (cd "$RUNNER_TEMP" && sha256sum --strict --check release-binaries.sha256)
+          fi
       - name: Run native checks on Incus 7.7
         env:
           SCENARIO: ${{ matrix.scenario }}

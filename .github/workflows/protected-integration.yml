@@ -15,7 +15,11 @@ on:
         description: Merged PR linked to the issue
         required: true
       native_run:
-        description: Successful protected-merge native Incus run ID for code changes
+        description: Protected-merge native Incus run ID for code changes
+        required: false
+
+      qualification_run:
+        description: Protected release qualification run ID for an immutable release follow-up
         required: false
 
 concurrency:
@@ -25,7 +29,11 @@ concurrency:
 permissions: {}
 jobs:
   verify:
-    if: github.event_name == 'pull_request_target'
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.qualification_run != '')
+    outputs:
+      qualification-receipt: ${{ steps.qualification.outputs.receipt }}
     runs-on: ubuntu-latest
     timeout-minutes: 47
     permissions:
@@ -37,9 +45,17 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - run: python3 -B .github/scripts/test_protected_integration.py
-      - run: python3 -B .github/scripts/test_workflow_evidence.py
-      - run: python3 .github/scripts/protected-integration.py
+      - if: github.event_name == 'workflow_dispatch'
+        id: qualification
+        run: python3 -B .github/scripts/workflow-evidence.py qualification-receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: github.event_name == 'pull_request_target'
+        run: python3 -B .github/scripts/test_protected_integration.py
+      - if: github.event_name == 'pull_request_target'
+        run: python3 -B .github/scripts/test_workflow_evidence.py
+      - if: github.event_name == 'pull_request_target'
+        run: python3 .github/scripts/protected-integration.py
         env:
           GH_TOKEN: ${{ github.token }}
   coordinator-evidence:
@@ -48,7 +64,8 @@ jobs:
       always() && !cancelled() &&
       ((github.event_name == 'pull_request_target' && needs.verify.result == 'success' &&
         !github.event.pull_request.draft) ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         (inputs.qualification_run == '' || needs.verify.result == 'success')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -64,6 +81,7 @@ jobs:
       - run: python3 -B .github/scripts/workflow-evidence.py prepare
         id: proof
         env:
+          QUALIFICATION_RECEIPT: ${{ needs.verify.outputs.qualification-receipt }}
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
