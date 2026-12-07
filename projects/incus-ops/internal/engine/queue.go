@@ -22,6 +22,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -220,7 +221,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		case active.graph.managementPending():
 			err = errManagementUnavailable
 		case active.graph.managementRole(n.key):
-			err = q.managementRoleReady(ctx, n.key)
+			err = q.reconcileManagementRole(ctx, n, active.Revision)
 		case q.adopter != nil:
 			target := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
 			result.AdoptionApproval, err = q.adopter.Adopt(ctx, target, active.Revision, q.adoptionApprovals)
@@ -285,15 +286,44 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	return nil
 }
 
-func (q *workQueue) managementRoleReady(ctx context.Context, key manifest.Identity) error {
-	live, _, err := q.native.GetInstance(ctx, key.Name)
-	if err != nil || live == nil || live.Name != key.Name ||
-		(live.Project != "" && live.Project != key.Project) ||
-		live.Config[incusapi.BootstrapOwnerKey] != q.controller.String() ||
-		live.Config[incusapi.BootstrapIdentityKey] != q.managementIdentity || live.StatusCode != api.Running {
+func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision) error {
+	live, tag, err := q.native.GetInstance(ctx, n.key.Name)
+	if err != nil || !q.managementRoleReady(live, n.key) {
+		return errManagementUnavailable
+	}
+	changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config)
+	if len(changes) == 0 || !q.apply {
+		return nil
+	}
+	if live.Type != string(api.InstanceTypeContainer) || live.Ephemeral {
+		return reconcile.ErrUnsupported
+	}
+	if err := q.authorize(ctx, n.key, rev, updateManagementLimits); err != nil {
+		return err
+	}
+	payload := live.Writable()
+	payload.Config = ownership.ApplyInstanceLimitChanges(live.Config, changes)
+	payload.Restore, payload.Stateful = "", false
+	id, err := q.native.UpdateInstance(ctx, n.key.Name, tag, payload)
+	if err != nil {
+		return err
+	}
+	op, err := q.native.WaitOperation(ctx, id)
+	if err != nil || op.StatusCode != api.Success {
+		return errManagementUnavailable
+	}
+	observed, _, err := q.native.GetInstance(ctx, n.key.Name)
+	if err != nil || !q.managementRoleReady(observed, n.key) ||
+		len(ownership.InstanceLimitChanges(observed.Config, n.instance.Spec.Incus.Config)) != 0 {
 		return errManagementUnavailable
 	}
 	return nil
+}
+
+func (q *workQueue) managementRoleReady(live *api.Instance, key manifest.Identity) bool {
+	return live != nil && live.Name == key.Name && (live.Project == "" || live.Project == key.Project) &&
+		live.Config[incusapi.BootstrapOwnerKey] == q.controller.String() &&
+		live.Config[incusapi.BootstrapIdentityKey] == q.managementIdentity && live.StatusCode == api.Running
 }
 
 func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revision) (bool, error) {
@@ -345,13 +375,14 @@ const (
 	stageInstance
 	retainResource
 	adoptResource
+	updateManagementLimits
 )
 
 func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
 	if !q.apply && intended != adoptResource {
 		return errPaused
 	}
-	if manifest.ManagementName(key.Name) {
+	if manifest.ManagementName(key.Name) && intended != updateManagementLimits {
 		return errManagementStorage
 	}
 	active, err := readSource(ctx, q.st)
@@ -361,13 +392,19 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if err := q.checkProject(ctx, active); err != nil {
 		return err
 	}
-	if active.graph.managementPending() || active.graph.managementRole(key) {
+	if active.graph.managementPending() || active.graph.managementRole(key) != (intended == updateManagementLimits) {
 		return errManagementUnavailable
 	}
 	if !q.covered(ctx, observation(key).Scope) {
 		return reconcile.ErrGuard
 	}
 	n, desired := active.graph.nodes[nativeID(key)]
+	if intended == updateManagementLimits {
+		if !desired || n.instance == nil {
+			return reconcile.ErrGuard
+		}
+		return nil
+	}
 	if intended == retainResource && !desired {
 		return nil
 	}

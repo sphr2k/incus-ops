@@ -826,3 +826,31 @@ func TestConfirmedStartFollowedByCrashSettlesBeforeBackoff(t *testing.T) {
 		t.Fatalf("restart opt-out was bypassed: %v", err)
 	}
 }
+
+func TestInstanceRemovesNeverDeclaredMemoryOverride(t *testing.T) {
+	a, daemon, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.change(func(s *fixture) {
+		s.workload.Config["limits.memory"] = "1536MiB"
+		s.workload.Config["user.foreign"] = "keep"
+		s.workload.ExpandedConfig = api.ConfigMap{"limits.memory": "512MiB"}
+		s.etag++
+	})
+	for range 2 {
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon.change(func(s *fixture) {
+		if _, exists := s.workload.Config["limits.memory"]; exists {
+			t.Fatal("live-only memory override survived reconciliation")
+		}
+		if s.workload.Config["user.foreign"] != "keep" || s.workload.StatusCode != api.Running || s.changeCount != 3 {
+			t.Fatalf("expected one live update, a no-op retry and preserved foreign config; writes=%d", s.changeCount)
+		}
+	})
+}
