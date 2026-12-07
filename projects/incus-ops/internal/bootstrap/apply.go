@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,11 +33,14 @@ type Options struct {
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
+	Checkpoints                                 CheckpointStore
 }
 
 type checkpoint struct {
 	Owner, Epoch uuid.UUID
 	Binding      string
+	Scope        string `json:",omitempty"`
+	Revision     string `json:",omitempty"`
 	Authorized   bool
 	PlanOnly     bool `json:",omitempty"`
 }
@@ -55,7 +57,7 @@ type deployment struct {
 var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 func (cfg Options) Validate() error {
-	if !gitRevision.MatchString(cfg.Revision) || !filepath.IsAbs(cfg.StateDir) || (cfg.Network != "" && !networkName.MatchString(cfg.Network)) ||
+	if !gitRevision.MatchString(cfg.Revision) || (cfg.Checkpoints == nil && !filepath.IsAbs(cfg.StateDir)) || (cfg.Network != "" && !networkName.MatchString(cfg.Network)) ||
 		cfg.Endpoint == "" || !filepath.IsAbs(cfg.ServerCert) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {
 		return errors.New("apply requires an exact revision, absolute state and TLS paths and an Incus endpoint")
 	}
@@ -116,20 +118,29 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	if err != nil {
 		return err
 	}
-	root, err := openCheckpoint(cfg.StateDir)
-	if err != nil {
-		return err
+	store := cfg.Checkpoints
+	var scope, revision string
+	if store != nil {
+		scope = checkpointScope(cfg, project, pin)
+		revision = cfg.Revision
 	}
-	defer func() { _ = root.Close() }()
-	lock, err := policy.LockWriter(root)
-	if err != nil {
-		return errors.New("bootstrap checkpoint is already in use or cannot be locked")
+	if store == nil {
+		root, err := openCheckpoint(cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = root.Close() }()
+		lock, err := policy.LockWriter(root)
+		if err != nil {
+			return errors.New("bootstrap checkpoint is already in use or cannot be locked")
+		}
+		defer func() { _ = lock.Close() }()
+		store = fileCheckpointStore{root}
 	}
-	defer func() { _ = lock.Close() }()
 	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
-	d.state, err = loadCheckpoint(root, hex.EncodeToString(binding[:]), cfg.Preview != nil)
+	d.state, err = loadStoredCheckpoint(ctx, store, hex.EncodeToString(binding[:]), scope, revision, cfg.Preview != nil)
 	if err != nil {
 		return err
 	}
@@ -159,7 +170,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	if d.state.PlanOnly {
 		d.state.PlanOnly = false
-		if err := saveCheckpoint(root, d.state); err != nil {
+		if err := saveStoredCheckpoint(ctx, store, d.state); err != nil {
 			return err
 		}
 	}
@@ -190,7 +201,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 			return errors.New("the Git ref changed during bootstrap and the staged reconciler remains paused")
 		}
 		d.state.Authorized = true
-		if err := saveCheckpoint(root, d.state); err != nil {
+		if err := saveStoredCheckpoint(ctx, store, d.state); err != nil {
 			return err
 		}
 	}
@@ -220,39 +231,6 @@ func openCheckpoint(dir string) (*os.Root, error) {
 		return nil, errors.New("bootstrap checkpoint directory changed while opening")
 	}
 	return root, nil
-}
-
-const checkpointFile = "bootstrap.json"
-
-func loadCheckpoint(root *os.Root, binding string, preview bool) (checkpoint, error) {
-	var state checkpoint
-	raw, err := policy.ReadFile(root, checkpointFile, 1024)
-	if errors.Is(err, os.ErrNotExist) {
-		state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, PlanOnly: preview}
-		return state, saveCheckpoint(root, state)
-	}
-	if err != nil || policy.DecodeStrict(raw, &state) != nil || state.Owner == uuid.Nil || state.Epoch == uuid.Nil ||
-		(state.PlanOnly && state.Authorized) {
-		return checkpoint{}, errors.New("bootstrap checkpoint is invalid")
-	}
-	if state.Binding != binding {
-		// Planning has reserved identities locally but has created no Incus
-		// resources. A new review can supersede an earlier plan reservation.
-		if preview && state.PlanOnly {
-			state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, PlanOnly: true}
-			return state, saveCheckpoint(root, state)
-		}
-		return checkpoint{}, errors.New("bootstrap checkpoint does not match the authorized target, source and revision")
-	}
-	return state, nil
-}
-
-func saveCheckpoint(root *os.Root, state checkpoint) error {
-	raw, err := json.Marshal(state)
-	if err != nil || policy.WriteFile(root, checkpointFile, raw, 0600) != nil {
-		return errors.New("cannot persist the bootstrap checkpoint")
-	}
-	return nil
 }
 
 func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifest.BootstrapPlan, cfg Options) error {
