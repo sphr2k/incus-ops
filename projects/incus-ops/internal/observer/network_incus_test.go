@@ -2,7 +2,6 @@ package observer
 
 import (
 	"context"
-	"encoding/json"
 	"net/http/httptrace"
 	"net/netip"
 	"os"
@@ -64,7 +63,11 @@ func testRuntimeAddressesOnIncus(t *testing.T, dir, image string, vm bool) {
 	defer run("network", "delete", network)
 	run("profile", "create", profile)
 	defer run("profile", "delete", profile)
-	run("profile", "device", "add", profile, "profile-nic", "nic", "network="+network, "name=eth1")
+	device := []string{"profile", "device", "add", profile, "profile-nic", "nic", "network=" + network}
+	if !vm {
+		device = append(device, "name=eth1")
+	}
+	run(device...)
 	netClient, err := incusapi.Connect(ctx, incusapi.Config{
 		Endpoint: "https://127.0.0.1:8443", Project: "default",
 		ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
@@ -126,22 +129,17 @@ func testRuntimeAddressesOnIncus(t *testing.T, dir, image string, vm bool) {
 	}
 
 	mac := strings.TrimSpace(run("config", "get", workload, "volatile.profile-nic.hwaddr"))
-	var links []struct {
-		Name    string `json:"ifname"`
-		Address string `json:"address"`
-	}
-	if err := json.Unmarshal([]byte(run("exec", workload, "--", "ip", "-j", "link")), &links); err != nil {
-		t.Fatal(err)
-	}
-	var iface string
-	for _, link := range links {
-		if mac != "" && strings.EqualFold(link.Address, mac) {
-			iface = link.Name
-			break
-		}
-	}
-	if iface == "" {
-		t.Fatalf("guest has no interface for inherited NIC with MAC %q", mac)
+	// BusyBox ip has no JSON output. Both guests expose their NICs in sysfs.
+	iface := strings.TrimSpace(run("exec", workload, "--", "sh", "-c", `
+        for address in /sys/class/net/*/address; do
+            if [ "$(cat "$address")" = "$1" ]; then
+                device=${address%/address}
+                printf '%s\n' "${device##*/}"
+            fi
+        done
+    `, "sh", mac))
+	if iface == "" || strings.Contains(iface, "\n") {
+		t.Fatalf("expected one guest interface for inherited NIC with MAC %q, got %q", mac, iface)
 	}
 	run("exec", workload, "--", "ip", "link", "set", iface, "up")
 	run("exec", workload, "--", "ip", "addr", "add", "192.0.2.10/24", "dev", iface)
@@ -155,6 +153,12 @@ func testRuntimeAddressesOnIncus(t *testing.T, dir, image string, vm bool) {
 		}
 		return *item.(*ObservedInstance).TypedSpec(), true
 	}
+	defer func() {
+		if t.Failed() && !deleted {
+			observed, present := current()
+			t.Logf("last COSI observation (present=%t): %+v", present, observed.Network)
+		}
+	}()
 	hasAddress := func(expected string) bool {
 		instance, ok := current()
 		if !ok || instance.Network.State != NetworkKnown {
