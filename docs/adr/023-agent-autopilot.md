@@ -1,4 +1,4 @@
-# ADR-023 — Default full-send agent delivery and verified GitOps rollout
+# ADR-023 — Protected delivery and verified GitOps rollout
 
 **Status:** Accepted and active.
 
@@ -18,13 +18,13 @@ Multiple agents implement independent issues concurrently. The repository curren
 | Completion | Fresh post-deployment evidence of the exact revision and release, plus issue-specific acceptance |
 | Coordination | Independent branches/worktrees; shared caches only; protected integration and serialized release/promotion, not globally serialized agents |
 | State | GitHub Issues remain the task ledger; CI/rollout evidence is durable and machine-readable |
-| Skill | Repository-managed autopilot workflow; reuse full-send if available, with standalone equivalent; AGENTS.md is authoritative |
+| Workflow | The shared workflow skill owns the common delivery procedure and modes. AGENTS.md selects the repository default. Operations defines the Incus checks. |
 
 ### Concurrency and ownership
 
-One isolated branch/worktree per agent/issue, including the shared remote build environment. Check active PRs/claims and dependencies before work; coordinate overlapping contracts. Required checks must cover the current integration state. Use a native merge queue if supported; otherwise strict up-to-date required checks and exact-head merge guards. Never bypass server-side protection. In the owner-approved private deployment repository where GitHub protection is unavailable, the repository instructions and installed Git hooks prohibit direct commits and pushes to main. Promotion verifies the current validation head and base, matches the exact head at merge, and verifies the resulting parent and tree before advancing. These controls are procedural and local. The forge can still accept writes outside them. The public source repository requires server-side protection.
+One isolated branch/worktree per agent/issue, with native validation in GitHub Actions. Check active PRs/claims and dependencies before work; coordinate overlapping contracts. Required checks must cover the current integration state. Use a native merge queue if supported; otherwise strict up-to-date required checks and exact-head merge guards. Never bypass server-side protection. In the owner-approved private deployment repository where GitHub protection is unavailable, the repository instructions and installed Git hooks prohibit direct commits and pushes to main. Promotion verifies the current validation head and base, matches the exact head at merge, and verifies the resulting parent and tree before advancing. These controls are procedural and local. The forge can still accept writes outside them. The public source repository requires server-side protection.
 
-The external workflow coordinator owns claims, leases and contract reservations for registered coding sessions. The repository's autopilot skill invokes the reusable workflow skill for these operations. Protected integration and private GitOps promotion enforce their own delivery requirements alongside the coordinator gates. Pause if a required gate blocks or the rules cannot be satisfied together. GitHub Issues retain acceptance authority.
+The external workflow coordinator owns claims, leases and contract reservations for registered coding sessions. The shared workflow skill invokes the coordinator for these operations. Protected integration and private GitOps promotion enforce their own delivery requirements alongside the coordinator gates. Pause if a required gate blocks or the rules cannot be satisfied together. GitHub Issues retain acceptance authority.
 
 Release allocation/publication is serialized per product (ADR-022). Deployment promotion is serialized per target across automated sources. Compatible changes can coalesce into one release or deployment; preserve required migration order, prevent stale overwrites, retain durable progress and catch up missed events. Do not rely on an ephemeral CI queue alone for correctness.
 
@@ -50,5 +50,7 @@ Activation required owner approval and end-to-end evidence for CLI/status (#165)
 ## Consequences
 
 The agent remains responsible for acceptance, not for personally executing release/deployment operations. CI can continue independently of an agent session; durable evidence permits later resumption. More than one issue may be satisfied by a single verified rollout. The project needs strict merge protection, release identity, target-level promotion serialization, fresh post-deployment verification and a documented recovery path.
+
+The operational procedure lives in [Operations](../architecture/OPERATIONS.md#verify-delivery).
 
 Implementation and acceptance: [#166](https://github.com/sphr2k/incus-ops/issues/166), [#165](https://github.com/sphr2k/incus-ops/issues/165), [#162](https://github.com/sphr2k/incus-ops/issues/162). Actual deployment wiring and activation belong to the private deployment repository.

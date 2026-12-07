@@ -188,6 +188,14 @@ Outcome values are the only application labels. Samples carry no resource identi
 
 Public issues cover generic integration and test evidence. Private host installation and actual routing/credentials/cutover belong to private deployment work; do not copy private source manifests into the public repo.
 
+## Verify delivery
+
+1. Run the required GitHub Actions workflows for the change. Use the disposable native Incus fixtures when acceptance depends on Incus behavior. Check the pinned server's capabilities and review the public diff for private details before pushing.
+2. Before source integration, verify the coordinator's authorized next action and required GitHub checks for the exact PR head against the current protected base. Recheck if the base advances. Squash-merge with an exact-head guard and verify the resulting merge revision.
+3. For runtime changes, follow [product publication](#product-releases) and the authorized private GitOps promotion. Verify that the signed immutable release includes the accepted source change and that the deployment pins reference the verified artifacts. Check current target health before promotion.
+4. After rollout, use [exact read-only deployment status](#read-only-deployment-status) on the target, including XPS when the issue targets XPS. Match the desired Git revision, source revision, release version and actual platform digests for both management roles. Require a fresh broker policy acknowledgment, completed handoff, settled operations and the issue-specific runtime checks.
+5. Stop further promotion on failed or unknown readback and use the reviewed recovery path. Record redacted evidence in the owning issue and keep private operational evidence in the deployment repository. Close after the applicable source and runtime acceptance gates pass.
+
 ## Read-only deployment status
 
 `incus-ops status -o json` reads the versioned projection of the reconciler's accepted Git snapshot. `get <kind> [name]`, `describe <kind> <name>` and `diff <kind> <name>` use the same snapshot. The output shows redacted effective desired fields, observed configuration digests and power, applied or retained state, conditions and recovery. Diff uses the native ownership planners for Instances and StorageVolumes. Unavailable, missing and stale observations are distinct.
