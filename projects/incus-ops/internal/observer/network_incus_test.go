@@ -2,10 +2,14 @@ package observer
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,14 +26,29 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 	if dir == "" {
 		t.Skip("requires the disposable pinned Incus CI fixture")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	t.Run("container", func(t *testing.T) {
+		testRuntimeAddressesOnIncus(t, dir, "images:alpine/3.22", false)
+	})
+	t.Run("vm", func(t *testing.T) {
+		if _, err := os.Stat("/dev/kvm"); os.IsNotExist(err) {
+			t.Skip("the pinned native CI runner has no /dev/kvm")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		testRuntimeAddressesOnIncus(t, dir, "images:debian/13", true)
+	})
+}
+
+func testRuntimeAddressesOnIncus(t *testing.T, dir, image string, vm bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	run := func(args ...string) {
+	run := func(args ...string) string {
 		t.Helper()
 		output, err := exec.CommandContext(ctx, "sudo", append([]string{"incus"}, args...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("Incus fixture command %v failed: %v\n%s", args, err, output)
 		}
+		return string(output)
 	}
 	read := func(name string) string {
 		t.Helper()
@@ -39,9 +58,13 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		}
 		return string(data)
 	}
-	run("network", "create", "obs-fixture", "ipv4.address=none", "ipv6.address=none")
-	run("profile", "create", "observer-nic-fixture")
-	run("profile", "device", "add", "observer-nic-fixture", "profile-nic", "nic", "network=obs-fixture", "name=eth1")
+	const network = "obs-fixture"
+	const profile = "observer-nic-fixture"
+	run("network", "create", network, "ipv4.address=none", "ipv6.address=none")
+	defer run("network", "delete", network)
+	run("profile", "create", profile)
+	defer run("profile", "delete", profile)
+	run("profile", "device", "add", profile, "profile-nic", "nic", "network="+network, "name=eth1")
 	netClient, err := incusapi.Connect(ctx, incusapi.Config{
 		Endpoint: "https://127.0.0.1:8443", Project: "default",
 		ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key"),
@@ -64,9 +87,10 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := make(chan error, 1)
-	go func() { stopped <- engine.Run(ctx) }()
+	engineCtx, stopEngine := context.WithCancel(ctx)
+	go func() { stopped <- engine.Run(engineCtx) }()
 	defer func() {
-		cancel()
+		stopEngine()
 		if err := <-stopped; err != nil {
 			t.Errorf("observer runtime: %v", err)
 		}
@@ -76,9 +100,51 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 	scope := Scope{Project: "default", Kind: InstanceType}
 	key := Key{scope, workload}
 	await(t, func() bool { return coverageOf(t, st, scope).Complete })
-	run("launch", "images:alpine/3.22", workload, "-p", "default", "-p", "observer-nic-fixture")
-	run("exec", workload, "--", "ip", "link", "set", "eth1", "up")
-	run("exec", workload, "--", "ip", "addr", "add", "192.0.2.10/24", "dev", "eth1")
+	launch := []string{"launch", image, workload, "-p", "default", "-p", profile}
+	if vm {
+		launch = append(launch, "--vm")
+	}
+	run(launch...)
+	deleted := false
+	defer func() {
+		if !deleted {
+			run("delete", workload, "--force")
+		}
+	}()
+	readiness, stopWaiting := context.WithTimeout(ctx, 2*time.Minute)
+	defer stopWaiting()
+	for {
+		output, err := exec.CommandContext(readiness, "sudo", "incus", "exec", workload, "--", "true").CombinedOutput()
+		if err == nil {
+			break
+		}
+		select {
+		case <-readiness.Done():
+			t.Fatalf("guest did not become ready: %v\n%s", err, output)
+		case <-time.After(time.Second):
+		}
+	}
+
+	mac := strings.TrimSpace(run("config", "get", workload, "volatile.profile-nic.hwaddr"))
+	var links []struct {
+		Name    string `json:"ifname"`
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal([]byte(run("exec", workload, "--", "ip", "-j", "link")), &links); err != nil {
+		t.Fatal(err)
+	}
+	var iface string
+	for _, link := range links {
+		if mac != "" && strings.EqualFold(link.Address, mac) {
+			iface = link.Name
+			break
+		}
+	}
+	if iface == "" {
+		t.Fatalf("guest has no interface for inherited NIC with MAC %q", mac)
+	}
+	run("exec", workload, "--", "ip", "link", "set", iface, "up")
+	run("exec", workload, "--", "ip", "addr", "add", "192.0.2.10/24", "dev", iface)
 	current := func() (InstanceSpec, bool) {
 		item, err := st.Get(ctx, key.Pointer())
 		if state.IsNotFoundError(err) {
@@ -96,7 +162,7 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		}
 		for _, nic := range instance.Network.Attachments {
 			if nic.Device != "profile-nic" || nic.Mapping != MappingResolved ||
-				nic.Network != "obs-fixture" || nic.Project != "default" || nic.Interface != "eth1" {
+				nic.Network != "obs-fixture" || nic.Project != "default" || nic.Interface != iface {
 				continue
 			}
 			for _, addr := range nic.Addresses {
@@ -109,8 +175,8 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 	}
 	await(t, func() bool { return hasAddress("192.0.2.10/24") })
 	before, _ := current()
-	run("exec", workload, "--", "ip", "addr", "flush", "dev", "eth1", "scope", "global")
-	run("exec", workload, "--", "ip", "addr", "add", "192.0.2.11/24", "dev", "eth1")
+	run("exec", workload, "--", "ip", "addr", "flush", "dev", iface, "scope", "global")
+	run("exec", workload, "--", "ip", "addr", "add", "192.0.2.11/24", "dev", iface)
 	started := time.Now()
 	await(t, func() bool { return hasAddress("192.0.2.11/24") && !hasAddress("192.0.2.10/24") })
 	after, _ := current()
@@ -118,12 +184,40 @@ func TestRuntimeAddressesOnIncus(t *testing.T) {
 		t.Fatal("address-only changes altered the configuration digest")
 	}
 	t.Logf("profile-inherited NIC address changed in %s (refresh interval %s)", time.Since(started), refresh)
+	// Trace an actual refresh in isolation from the controller's ongoing polls.
+	var requests atomic.Int64
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { requests.Add(1) },
+	})
+	results := make(chan networkResult)
+	go observer.readNetworks(traced, results)
+	samples := 0
+	observed := false
+	for result := range results {
+		if result.failed {
+			t.Error("traced network refresh failed")
+			continue
+		}
+		samples++
+		if result.key == key && result.network.State == NetworkKnown {
+			observed = true
+		}
+	}
+	if !observed {
+		t.Error("traced network refresh did not observe the running fixture")
+	}
+	if got, want := requests.Load(), int64(1+samples); got != want {
+		t.Errorf("network refresh issued %d HTTP requests, expected %d for inventory and running-instance state", got, want)
+	}
+	t.Logf("network refresh issued %d HTTP requests for %d running instances (refresh interval %s)", requests.Load(), samples, refresh)
+
 	run("stop", workload, "--force")
 	await(t, func() bool {
 		instance, present := current()
 		return present && instance.Network.State == NetworkNotRunning
 	})
 	run("delete", workload)
+	deleted = true
 	await(t, func() bool {
 		_, present := current()
 		return !present
