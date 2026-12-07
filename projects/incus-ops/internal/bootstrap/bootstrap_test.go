@@ -130,7 +130,7 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "first", "", "", false)
+	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 	if err := saveStoredCheckpoint(t.Context(), fileCheckpointStore{root}, first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "first", "", "", false)
+	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false})
 	if err != nil || first != second {
 		t.Fatal("retry changed bootstrap identities or authorization")
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "other", "", "", false); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "other", PlanOnly: false}); err == nil {
 		t.Fatal("checkpoint was accepted for a different target")
 	}
 }
@@ -153,22 +153,22 @@ func TestBootstrapPreviewCheckpointCanReplanBeforeWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "first", "", "", true)
+	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: true})
 	if err != nil || !first.PlanOnly {
 		t.Fatalf("reserve initial plan: %v", err)
 	}
-	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "second", "", "", true)
+	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "second", PlanOnly: true})
 	if err != nil || !second.PlanOnly || second.Owner == first.Owner {
 		t.Fatalf("replan before apply: %v", err)
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "first", "", "", false); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false}); err == nil {
 		t.Fatal("apply accepted the plan replaced by a later review")
 	}
 	second.PlanOnly = false
 	if err := saveStoredCheckpoint(t.Context(), fileCheckpointStore{root}, second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, "third", "", "", true); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "third", PlanOnly: true}); err == nil {
 		t.Fatal("a new plan replaced a checkpoint already in use for apply")
 	}
 }

@@ -37,25 +37,28 @@ func (s fileCheckpointStore) Save(_ context.Context, raw []byte) error {
 	return policy.WriteFile(s.root, checkpointFile, raw, 0600)
 }
 
-func loadStoredCheckpoint(ctx context.Context, store CheckpointStore, binding, scope, revision string, preview bool) (checkpoint, error) {
+func loadStoredCheckpoint(ctx context.Context, store CheckpointStore, expected checkpoint) (checkpoint, error) {
 	var state checkpoint
 	raw, err := store.Load(ctx)
 	if errors.Is(err, os.ErrNotExist) {
-		state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, Scope: scope, Revision: revision, PlanOnly: preview}
+		expected.Owner, expected.Epoch = uuid.New(), uuid.New()
+		state = expected
 		return state, saveStoredCheckpoint(ctx, store, state)
 	}
 	if err != nil || policy.DecodeStrict(raw, &state) != nil || state.Owner == uuid.Nil || state.Epoch == uuid.Nil ||
 		(state.PlanOnly && state.Authorized) {
 		return checkpoint{}, errors.New("bootstrap checkpoint is invalid")
 	}
-	if state.Scope != scope {
+	if state.Scope != expected.Scope {
 		return checkpoint{}, errors.New("bootstrap checkpoint belongs to a different target or source")
 	}
-	if state.Binding != binding || state.Revision != revision {
+	if state.Binding != expected.Binding || state.Revision != expected.Revision ||
+		state.Broker != expected.Broker || state.Reconciler != expected.Reconciler {
 		// Planning has reserved identities locally but has created no Incus
 		// resources. A new review can supersede an earlier plan reservation.
-		if preview && state.PlanOnly {
-			state = checkpoint{Owner: uuid.New(), Epoch: uuid.New(), Binding: binding, Scope: scope, Revision: revision, PlanOnly: true}
+		if expected.PlanOnly && state.PlanOnly {
+			expected.Owner, expected.Epoch = uuid.New(), uuid.New()
+			state = expected
 			return state, saveStoredCheckpoint(ctx, store, state)
 		}
 		return checkpoint{}, errors.New("bootstrap checkpoint does not match the authorized target, source and revision")

@@ -41,6 +41,8 @@ type checkpoint struct {
 	Binding      string
 	Scope        string `json:",omitempty"`
 	Revision     string `json:",omitempty"`
+	Broker       string `json:",omitempty"`
+	Reconciler   string `json:",omitempty"`
 	Authorized   bool
 	PlanOnly     bool `json:",omitempty"`
 }
@@ -119,12 +121,13 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		return err
 	}
 	store := cfg.Checkpoints
-	var scope, revision string
+	expected := checkpoint{PlanOnly: cfg.Preview != nil}
 	if store != nil {
-		scope = checkpointScope(cfg, project, pin)
-		revision = cfg.Revision
-	}
-	if store == nil {
+		expected.Scope = checkpointScope(cfg, project, pin)
+		expected.Revision = cfg.Revision
+		expected.Broker = plan.Broker.Metadata.Name
+		expected.Reconciler = plan.Reconciler.Metadata.Name
+	} else {
 		root, err := openCheckpoint(cfg.StateDir)
 		if err != nil {
 			return err
@@ -139,8 +142,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
+	expected.Binding = hex.EncodeToString(binding[:])
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
-	d.state, err = loadStoredCheckpoint(ctx, store, hex.EncodeToString(binding[:]), scope, revision, cfg.Preview != nil)
+	d.state, err = loadStoredCheckpoint(ctx, store, expected)
 	if err != nil {
 		return err
 	}

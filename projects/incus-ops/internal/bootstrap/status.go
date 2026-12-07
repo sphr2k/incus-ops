@@ -61,9 +61,12 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if err != nil {
 		return false, err
 	}
+	if state.Broker == "" || state.Reconciler == "" || state.Broker == state.Reconciler {
+		return false, errors.New("the bootstrap checkpoint has invalid management roles")
+	}
 	var pool, managementIdentity string
 	var uid, gid uint64
-	for _, name := range []string{"incus-ops-broker", "incus-ops-reconcile"} {
+	for _, name := range []string{state.Broker, state.Reconciler} {
 		role, _, err := writer.GetInstance(ctx, name)
 		if err != nil || role == nil || role.Config[incusapi.BootstrapOwnerKey] != state.Owner.String() {
 			return false, errors.New("cannot verify the bootstrap owner of both management roles")
@@ -73,7 +76,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 			return false, errors.New("the live management identities do not match")
 		}
 		managementIdentity = identity
-		if name == "incus-ops-reconcile" {
+		if name == state.Reconciler {
 			for _, device := range role.Devices {
 				if device["type"] == "disk" && device["source"] == manifest.HandoffVolume {
 					pool = device["pool"]
@@ -103,5 +106,5 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if !ok || !gitRevision.MatchString(recordedRevision) || identity != managementIdentity+"\n" {
 		return false, errors.New("the live handoff marker does not match the running management roles")
 	}
-	return writer.ProbeBrokerControl(ctx, "incus-ops-reconcile", uint32(uid), uint32(gid), state.Epoch)
+	return writer.ProbeBrokerControl(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch)
 }
