@@ -15,7 +15,11 @@ on:
         description: Merged PR linked to the issue
         required: true
       native_run:
-        description: Successful protected-merge native Incus run ID for code changes
+        description: Protected-merge native Incus run ID for code changes
+        required: false
+
+      qualification_run:
+        description: Protected release qualification run ID for an immutable release follow-up
         required: false
 
 concurrency:

@@ -64,6 +64,18 @@ for binary in incus-ops incus-ops-runtime incus-ops-init; do
   install -m 0755 "$work/$binary" "$RUNNER_TEMP/$binary"
 done
 
+hashes=$(cd "$RUNNER_TEMP" && sha256sum incus-ops incus-ops-runtime incus-ops-init)
+printf '%s\n' "$hashes" > "$RUNNER_TEMP/release-binaries.sha256"
+jq -n --arg release "$version" --arg source "$source" --arg index "$index" \
+  --arg platform "$platform" --arg revision "$GITHUB_SHA" --arg hashes "$hashes" \
+  --argjson repository "$GITHUB_REPOSITORY_ID" --argjson run "$GITHUB_RUN_ID" \
+  --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+  '{version: 1, repository: $repository, run: $run, attempt: $attempt,
+    revision: $revision, release: $release, source: $source,
+    index: $index, platform: $platform,
+    binaries: ($hashes | split("\n") | map(split("  ") | {(.[1]): .[0]}) | add)}' \
+  > "$RUNNER_TEMP/release-qualification.json"
+
 {
   printf 'Qualified fixture inputs for release %s at source %s\n\n' "$version" "$source"
   printf 'Runtime index %s. Linux amd64 manifest %s.\n\n' "$index" "$platform"
