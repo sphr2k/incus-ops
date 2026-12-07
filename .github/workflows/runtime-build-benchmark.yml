@@ -1,0 +1,59 @@
+name: Native runtime build benchmark
+on:
+  pull_request:
+    paths:
+      - .github/workflows/runtime-build-benchmark.yml
+
+concurrency:
+  group: runtime-build-benchmark-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: projects/incus-ops
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: projects/incus-ops/go.mod
+          cache: false
+      - name: Measure cold and warm native builds
+        env:
+          ARCH: ${{ matrix.arch }}
+          RELEASE_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          export GOCACHE="$RUNNER_TEMP/native-gocache"
+          export GOMODCACHE="$RUNNER_TEMP/native-gomodcache"
+          test "$(go env GOARCH)" = "$ARCH"
+          printf '| Platform | Sample | Build seconds |\n|---|---|---:|\n' >> "$GITHUB_STEP_SUMMARY"
+          for sample in cold warm; do
+            version="v0.0.0-bench.$sample"
+            start=$SECONDS
+            for binary in incus-ops-runtime incus-ops-init; do
+              scripts/build "$version" "$RUNNER_TEMP/$binary" "$binary"
+            done
+            duration=$((SECONDS - start))
+            for binary in incus-ops-runtime incus-ops-init; do
+              "$RUNNER_TEMP/$binary" --build-info | jq -e --arg version "$version" --arg revision "$RELEASE_SOURCE_REVISION" '
+                .version == $version and .sourceRevision == $revision'
+            done
+            printf '| linux/%s | %s | %d |\n' "$ARCH" "$sample" "$duration" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
