@@ -37,7 +37,7 @@
         ".github/workflows/protected-integration.yml",
         ".github/scripts/protected-integration.py",
         ".github/scripts/workflow-evidence.py",
-        ".agents/skills/incus-ops-autopilot/**",
+        "AGENTS.md",
         "docs/adr/023-agent-autopilot.md"
       ]
     }
