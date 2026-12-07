@@ -19,10 +19,17 @@ for asset in release.json "$archive"; do
 done
 # Recover the reviewed workflow pin from the exact published source, including
 # when the proof is retried after main has adopted a different shared CI pin.
-trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/incus-ops-build.yml?ref=$source" --jq .content |
+workflows=".github/workflows"
+build_workflow=$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflows?ref=$source" --jq '
+  if any(.[]; .name == "incus-ops-release.yml") then "incus-ops-release.yml"
+  else "incus-ops-build.yml" end')
+trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflows/$build_workflow?ref=$source" --jq .content |
   base64 --decode |
   sed -nE 's#^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$#\2#p')
-[[ "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]
+if [[ ! "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Expected exactly one pinned CLI builder in $build_workflow at $source." >&2
+  exit 1
+fi
 
 digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" \
   --arg signer "$signer" --arg trusted "$trusted_revision" '
