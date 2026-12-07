@@ -422,3 +422,25 @@ Der Target-Typ bestimmt A, AAAA oder CNAME. Pro Zone und Hostname können A und 
 Der DNS-Controller läuft nach dem Handoff im bestehenden Reconciler. Er plant anhand der frischen Git-Revision und prüft Zone und Ownership vor Schreibzugriffen. Ein Cloudflare-Kommentar bindet den Record an Owner, Projekt und Instance. Fremde oder mehrdeutige Einträge blockieren den betroffenen Provider. Bei Opt-out bleibt der Record erhalten. Ein fehlender Token oder ein Cloudflare-Fehler blockiert den DNS-Abgleich für den betroffenen Provider.
 
 Für manuelle Inspektion und Änderungen unterstützt `cf dns records` die DNS-Operationen. Die CLI stellt keinen einbettbaren Go-Provider bereit. Der Reconciler muss den Token aus dem Broker pro Client übergeben und den Cloudflare-Aufruf innerhalb derselben revisionsgebundenen Schreibfreigabe abbrechen können. Dafür verwendet er den gepinnten ExternalDNS-Cloudflare-Provider mit dem offiziellen Cloudflare Go SDK. Im Verzeichnis `projects/incus-ops` reproduziert `go run ./internal/instancedns/cloudflaregen ./third_party/external-dns-cloudflare` den DST-Patch.
+
+## ScrapeTarget
+
+A project-scoped `ScrapeTarget` adds a target to Prometheus-compatible file
+discovery. Select an instance and its effective named network with
+`spec.instanceRef.name` and `spec.instanceRef.network`, and declare
+`spec.port`. The observer must find one usable global-scope address on one
+matching running attachment. Missing, unresolved, down or ambiguous
+attachments are omitted until the observer can resolve them. Instance
+references always resolve in the manifest project.
+
+Alternatively, set `spec.endpoint` to an absolute HTTP or HTTPS endpoint.
+The endpoint owns the host, scheme, port and path. URL userinfo, query
+strings, fragments and escaped paths are rejected. Keep authentication in
+the scraper configuration and leave credentials out of endpoint paths and
+labels. The manifest owns `job` and `instance` identity through its name and
+project. Application labels cannot override these or internal scrape labels.
+
+`IncusOps.spec.scrapeDiscoveryConsumerRefs` explicitly names each authorized
+same-project scraper container. The reconciler creates and verifies a dedicated
+owned volume per consumer and mounts it read-only on that consumer. It writes
+the same discovery JSON to every authorized volume. See the [examples](../../projects/incus-ops/examples/monitoring/scrape-discovery/).

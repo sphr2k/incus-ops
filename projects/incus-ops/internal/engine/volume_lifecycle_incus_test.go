@@ -70,6 +70,45 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	run("storage", "volume", "create", pool, "fixture-data")
 	run("storage", "volume", "create", pool, "ops-legacy-fixture")
 
+	t.Run("scrape discovery over native volume SFTP", func(t *testing.T) {
+		const consumer = "workload"
+		owner := uuid.New()
+		publish := func(data string, create bool) {
+			t.Helper()
+			if err := native.PublishScrapeDiscovery(ctx, pool, owner, consumer, []byte(data), create); err != nil {
+				t.Fatal(err)
+			}
+		}
+		publish("[]", true)
+		if err := native.VerifyScrapeDiscoveryVolume(ctx, pool, uuid.New(), consumer); err == nil {
+			t.Fatal("foreign owner accepted")
+		}
+		run("config", "device", "add", consumer, "fixture-discovery", "disk",
+			"pool="+pool, "source="+manifest.ScrapeDiscoveryVolume(consumer),
+			"path="+manifest.ScrapeDiscoveryMount, "readonly=true")
+		targets := manifest.ScrapeDiscoveryMount + "/" + manifest.ScrapeDiscoveryFilename
+		check := func(expected string) {
+			t.Helper()
+			output, err := exec.CommandContext(ctx, "sudo", "incus", "exec", consumer,
+				"--user", "65532", "--group", "65532", "--", "cat", targets).CombinedOutput()
+			if err != nil || string(output) != expected {
+				t.Fatalf("mounted discovery file = %q, err = %v", output, err)
+			}
+		}
+		check("[]")
+		group := `[{"targets":["192.0.2.1:9100"],"labels":{"job":"fixture"}}]`
+		publish(group, false)
+		check(group)
+		publish("[]", false)
+		check("[]")
+		if err := exec.CommandContext(ctx, "sudo", "incus", "exec", consumer, "--", "touch",
+			manifest.ScrapeDiscoveryMount+"/write-probe").Run(); err == nil {
+			t.Fatal("consumer wrote into its read-only discovery volume")
+		}
+		run("exec", consumer, "--", "test", "!", "-e", "/ops-broker-control")
+		run("exec", "broker", "--", "test", "!", "-e", manifest.ScrapeDiscoveryMount)
+	})
+
 	path := filepath.Join(t.TempDir(), "journal")
 	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
 	store, err := journal.Initialize(ctx, path, binding)

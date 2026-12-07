@@ -40,11 +40,12 @@ type Set struct {
 	Providers      []SecretProvider
 	Networks       []Network
 	DNSProviders   []DNSProvider
+	ScrapeTargets  []ScrapeTarget
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders)
+		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders) + len(set.ScrapeTargets)
 	if set.Project != nil {
 		count++
 	}
@@ -176,6 +177,12 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return errors.New("invalid or unsupported Image")
 		}
 		preview.images = append(preview.images, Object[ImageSpec]{env.APIVersion, env.Kind, env.Metadata, spec})
+	case ScrapeTargetKind:
+		spec, err := decodeScrapeTarget(env.Spec)
+		if err != nil {
+			return err
+		}
+		set.ScrapeTargets = append(set.ScrapeTargets, ScrapeTarget{env.APIVersion, env.Kind, env.Metadata, spec})
 	case InstanceKind:
 		var spec InstanceSpec
 		if lifecyclePreview {

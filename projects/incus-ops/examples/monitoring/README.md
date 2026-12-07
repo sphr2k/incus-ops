@@ -48,3 +48,19 @@ For a fresh deployment using a compatible release, add
 dedicated Unix socket. No workload manifest changes are required.
 Existing deployments require a separately approved migration; see
 [operations and migration](../../docs/architecture/OPERATIONS.md#broker-control-rpc-migration).
+
+## Application scrape discovery
+
+The [ScrapeTarget examples](scrape-discovery/) assume an ordinary running
+`example-app` instance with one usable address on its named `private`
+network and a scraper declared as a container in the same project. Add each
+authorized scraper to `IncusOps.spec.scrapeDiscoveryConsumerRefs` using an
+entry such as `{name: victoriametrics}`. Include the target manifests in the
+verified Git resource root. Point the scraper at the mounted file with the
+[sample scrape configuration](scrape-discovery/scraper.yaml). Put scraper
+configuration in its own file and keep its TLS and authentication policy there.
+
+The discovery file has its own read-only volume for each authorized scraper.
+Keep the existing project Incus metrics socket or mTLS scrape configured
+separately. A target declaration makes no changes to routes, listeners,
+firewalls or target instances.

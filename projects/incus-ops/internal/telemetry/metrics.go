@@ -13,32 +13,34 @@ import (
 const namespace = "incus_ops"
 
 type Reconcile struct {
-	registry          *prometheus.Registry
-	attempts          *prometheus.CounterVec
-	duration          *prometheus.HistogramVec
-	operations        *prometheus.HistogramVec
-	sourceFresh       prometheus.Gauge
-	lastVerified      prometheus.Gauge
-	verifiedAt        atomic.Int64
-	observerConnected prometheus.Gauge
-	observerResyncs   *prometheus.CounterVec
-	pendingOperations prometheus.Gauge
+	registry             *prometheus.Registry
+	attempts             *prometheus.CounterVec
+	duration             *prometheus.HistogramVec
+	operations           *prometheus.HistogramVec
+	sourceFresh          prometheus.Gauge
+	lastVerified         prometheus.Gauge
+	verifiedAt           atomic.Int64
+	observerConnected    prometheus.Gauge
+	observerResyncs      *prometheus.CounterVec
+	pendingOperations    prometheus.Gauge
+	scrapeDiscoveryStale prometheus.Gauge
 }
 
 func NewReconcile() *Reconcile {
 	r := &Reconcile{
-		registry:          prometheus.NewRegistry(),
-		attempts:          counter("reconcile_attempts_total", "Resource reconciliation attempts.", "outcome"),
-		duration:          histogram("reconcile_duration_seconds", "Duration of resource reconciliation attempts.", "outcome"),
-		operations:        histogram("native_operation_duration_seconds", "Duration of journaled native operations through verification.", "outcome"),
-		sourceFresh:       gauge("source_fresh", "Whether the last Git snapshot verification succeeded."),
-		lastVerified:      gauge("source_last_verified_timestamp_seconds", "Time of the last successful Git snapshot verification in Unix seconds, or zero."),
-		observerConnected: gauge("observer_connected", "Whether the native Incus event stream is connected."),
-		observerResyncs:   counter("observer_resyncs_total", "Full Incus inventory synchronization attempts.", "outcome"),
-		pendingOperations: gauge("pending_operations", "Number of journaled native operations awaiting settlement."),
+		registry:             prometheus.NewRegistry(),
+		attempts:             counter("reconcile_attempts_total", "Resource reconciliation attempts.", "outcome"),
+		duration:             histogram("reconcile_duration_seconds", "Duration of resource reconciliation attempts.", "outcome"),
+		operations:           histogram("native_operation_duration_seconds", "Duration of journaled native operations through verification.", "outcome"),
+		sourceFresh:          gauge("source_fresh", "Whether the last Git snapshot verification succeeded."),
+		lastVerified:         gauge("source_last_verified_timestamp_seconds", "Time of the last successful Git snapshot verification in Unix seconds, or zero."),
+		observerConnected:    gauge("observer_connected", "Whether the native Incus event stream is connected."),
+		observerResyncs:      counter("observer_resyncs_total", "Full Incus inventory synchronization attempts.", "outcome"),
+		scrapeDiscoveryStale: gauge("scrape_discovery_stale", "Whether the last scrape discovery publication failed."),
+		pendingOperations:    gauge("pending_operations", "Number of journaled native operations awaiting settlement."),
 	}
 	r.registry.MustRegister(r.attempts, r.duration, r.operations, r.sourceFresh, r.lastVerified,
-		r.observerConnected, r.observerResyncs, r.pendingOperations)
+		r.observerConnected, r.observerResyncs, r.pendingOperations, r.scrapeDiscoveryStale)
 	for _, outcome := range []string{"success", "error", "skipped"} {
 		r.attempts.WithLabelValues(outcome)
 		r.duration.WithLabelValues(outcome)
@@ -99,6 +101,17 @@ func (r *Reconcile) ObserverConnected(connected bool) {
 func (r *Reconcile) ObserverResync(success bool) {
 	if r != nil {
 		r.observerResyncs.WithLabelValues(result(success)).Inc()
+	}
+}
+
+func (r *Reconcile) ScrapeDiscoveryStale(stale bool) {
+	if r == nil {
+		return
+	}
+	if stale {
+		r.scrapeDiscoveryStale.Set(1)
+	} else {
+		r.scrapeDiscoveryStale.Set(0)
 	}
 }
 

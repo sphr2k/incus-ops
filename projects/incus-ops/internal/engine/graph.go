@@ -34,17 +34,18 @@ type eventKey struct {
 }
 
 type graph struct {
-	dns        map[string]policy.DNSGrant
-	dnsPlans   map[string]dnsPlan
-	registries []policy.RegistryGrant
-	nodes      map[resource.ID]node
-	routes     map[eventKey][]resource.ID
-	launch     reconcile.LaunchConfig
-	pools      map[string]manifest.StoragePool
-	networks   map[string]manifest.Network
-	project    *manifest.Project
-	incusOps   *manifest.IncusOps
-	handedOff  bool
+	scrapeTargets []manifest.ScrapeTarget
+	dns           map[string]policy.DNSGrant
+	dnsPlans      map[string]dnsPlan
+	registries    []policy.RegistryGrant
+	nodes         map[resource.ID]node
+	routes        map[eventKey][]resource.ID
+	launch        reconcile.LaunchConfig
+	pools         map[string]manifest.StoragePool
+	networks      map[string]manifest.Network
+	project       *manifest.Project
+	incusOps      *manifest.IncusOps
+	handedOff     bool
 }
 
 func (g *graph) managementPending() bool {
@@ -122,6 +123,18 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			g.route(eventKey{statusType, networkID(ref.Name)}, id)
 		}
 		g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: name}, id)
+	}
+	if len(set.ScrapeTargets) != 0 && (set.IncusOps == nil || len(set.IncusOps.Spec.ScrapeConsumers) == 0) {
+		return nil, errManagementStorage
+	}
+	for _, target := range set.ScrapeTargets {
+		if target.Metadata.Project != project {
+			return nil, errSnapshotScope
+		}
+	}
+	g.scrapeTargets = set.ScrapeTargets
+	if set.IncusOps != nil && len(set.IncusOps.Spec.ScrapeConsumers) != 0 && !launch.Enabled() {
+		return nil, errManagementStorage
 	}
 	if set.IncusOps != nil && set.IncusOps.Spec.StatusConsumer != nil {
 		if !launch.Enabled() || set.ValidateStatusConsumer(set.IncusOps.Spec.StatusConsumer.Name) != nil {
@@ -202,6 +215,24 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			devices["ops-incus-metrics"] = map[string]string{
 				"type": "disk", "pool": launch.Pool, "source": volume,
 				"path": manifest.IncusMetricsMount, "readonly": "true",
+			}
+			instance.Spec.Incus.Devices = &devices
+			if !slices.Contains(n.pools, launch.Pool) {
+				n.pools = append(n.pools, launch.Pool)
+			}
+			n.addRequirement(observer.Key{Scope: observer.Scope{
+				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
+			}, Name: volume})
+		}
+		if set.IncusOps != nil && set.IncusOps.Spec.AuthorizesScrapeConsumer(key.Name) {
+			devices := make(map[string]map[string]string)
+			if instance.Spec.Incus.Devices != nil {
+				maps.Copy(devices, *instance.Spec.Incus.Devices)
+			}
+			volume := manifest.ScrapeDiscoveryVolume(key.Name)
+			devices["ops-scrape-discovery"] = map[string]string{
+				"type": "disk", "pool": launch.Pool, "source": volume,
+				"path": manifest.ScrapeDiscoveryMount, "readonly": "true", "required": "true",
 			}
 			instance.Spec.Incus.Devices = &devices
 			if !slices.Contains(n.pools, launch.Pool) {

@@ -284,6 +284,9 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate() error {
+	if err := set.validateScrapeTargets(); err != nil {
+		return err
+	}
 	if err := set.validateDNS(); err != nil {
 		return err
 	}

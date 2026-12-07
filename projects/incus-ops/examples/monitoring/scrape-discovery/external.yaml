@@ -1,0 +1,6 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: ScrapeTarget
+metadata:
+  name: external-exporter
+spec:
+  endpoint: https://metrics.example.invalid/metrics

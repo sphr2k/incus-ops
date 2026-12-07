@@ -54,6 +54,7 @@ type IncusOpsSpec struct {
 	Credentials     ManagementCredentials `json:"credentials"`
 	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
 	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
+	ScrapeConsumers []NamedReference      `json:"scrapeDiscoveryConsumerRefs,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -157,6 +158,16 @@ func (spec *IncusOpsSpec) normalize() error {
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("metrics consumer must select a workload Instance")
 	}
+	if len(spec.ScrapeConsumers) > 16 {
+		return errors.New("too many scrape discovery consumers")
+	}
+	slices.SortFunc(spec.ScrapeConsumers, func(a, b NamedReference) int { return strings.Compare(a.Name, b.Name) })
+	for i, ref := range spec.ScrapeConsumers {
+		if !validName(ref.Name) || ManagementName(ref.Name) || ref == spec.ReconcilerRef || ref == spec.BrokerRef ||
+			(i > 0 && ref == spec.ScrapeConsumers[i-1]) {
+			return errors.New("scrape discovery consumers must select distinct workload Instances")
+		}
+	}
 	if ref := spec.StatusConsumer; ref != nil &&
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("deployment status consumer must select a workload Instance")
@@ -227,6 +238,12 @@ func (set *Set) bindProject(configured string) error {
 	metadata = appendMetadata(metadata, set.Secrets)
 	metadata = appendMetadata(metadata, set.Providers)
 	metadata = appendMetadata(metadata, set.DNSProviders)
+	metadata = appendMetadata(metadata, set.ScrapeTargets)
+	for _, target := range set.ScrapeTargets {
+		if configured != "" && target.Metadata.Project != "" && target.Metadata.Project != configured {
+			return errors.New("ScrapeTarget must belong to the configured project")
+		}
+	}
 	if set.IncusOps != nil {
 		metadata = append(metadata, &set.IncusOps.Metadata)
 	}

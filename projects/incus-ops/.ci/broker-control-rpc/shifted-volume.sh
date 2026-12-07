@@ -63,6 +63,7 @@ if [[ "${SCENARIO:-}" == status ]]; then
   incus config trust add-certificate "$lifecycle_tls/client.crt"
   INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^TestVolumeLifecycleOnIncus$' -v ./internal/engine
   INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^TestRuntimeAddressesOnIncus$' -v ./internal/observer
+  bash .ci/broker-control-rpc/scraper-compatibility.sh
 fi
 if incus exec reconciler -- touch /ops-broker-control/write-probe; then
   echo 'Unexpectedly wrote through the reconciler mount' >&2

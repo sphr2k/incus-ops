@@ -31,6 +31,7 @@ func (set Set) ManagementIdentity() (string, error) {
 	// either bootstrap management role's configuration or credentials.
 	config.Spec.StatusConsumer = nil
 	config.Spec.Prune = nil
+	config.Spec.ScrapeConsumers = nil
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = role.Spec
 	}
