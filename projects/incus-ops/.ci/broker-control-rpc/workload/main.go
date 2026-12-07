@@ -11,8 +11,10 @@ import (
 )
 
 func main() {
-	if os.Args[0] == "/ko-app/incus-ops-runtime" {
-		os.Exit(recordInvalidCandidateExit())
+	if slices.Contains(os.Args[1:], "-management-upgrade-worker") {
+		if _, err := os.Stat("/fixture-record-init-rejection"); err == nil {
+			os.Exit(recordInvalidCandidateExit())
+		}
 	}
 	if len(os.Args) > 1 {
 		runManagementFixture()
@@ -54,11 +56,12 @@ func runManagementFixture() {
 	os.Exit(126)
 }
 
-// Only the deliberately invalid OCI image places this binary at the runtime
-// path. Execute the unmodified runtime and preserve its result on the shared
+// Only the deliberately invalid OCI image enables this probe. Execute the
+// unmodified runtime and preserve its result on the shared
 // handoff volume, even if Incus discards output from a short-lived container.
 func recordInvalidCandidateExit() int {
-	command := exec.Command("/ko-app/incus-ops-runtime-under-test", os.Args[1:]...)
+	command := exec.Command("/ko-app/incus-ops-runtime", os.Args[1:]...)
+	command.Args[0] = os.Args[0]
 	output, err := command.CombinedOutput()
 	status := 0
 	var exit *exec.ExitError
