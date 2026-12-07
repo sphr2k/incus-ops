@@ -181,6 +181,9 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 		if err != nil {
 			return nil, err
 		}
+		if version == "bad-init" {
+			files = append(files, fixtureFile{"fixture-record-init-rejection", 0444, nil})
+		}
 		files = append(files, fixtureFile{"ko-app/incus-ops", 0755, launcher},
 			fixtureFile{"ko-app/incus-ops-init", 0755, init},
 			fixtureFile{"ko-app/incus-ops-init.sha256", 0644, []byte(fmt.Sprintf("%x\n", digest))})

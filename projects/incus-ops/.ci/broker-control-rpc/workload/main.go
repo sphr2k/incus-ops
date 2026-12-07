@@ -2,13 +2,20 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"slices"
 	"syscall"
 )
 
 func main() {
+	if slices.Contains(os.Args[1:], "-management-upgrade-worker") {
+		if _, err := os.Stat("/fixture-record-init-rejection"); err == nil {
+			os.Exit(recordInvalidCandidateExit())
+		}
+	}
 	if len(os.Args) > 1 {
 		runManagementFixture()
 		return
@@ -47,4 +54,39 @@ func runManagementFixture() {
 	}
 	_ = syscall.Exec("/ko-app/incus-ops-runtime", os.Args, os.Environ())
 	os.Exit(126)
+}
+
+// Only the deliberately invalid OCI image enables this probe. Execute the
+// unmodified runtime and preserve its result on the shared
+// handoff volume, even if Incus discards output from a short-lived container.
+func recordInvalidCandidateExit() int {
+	command := exec.Command("/ko-app/incus-ops-runtime", os.Args[1:]...)
+	command.Args[0] = os.Args[0]
+	output, err := command.CombinedOutput()
+	status := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		status = exit.ExitCode()
+	} else if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 126
+	}
+	receipt, err := os.CreateTemp("/ops-handoff", ".fixture-init-result-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 125
+	}
+	defer os.Remove(receipt.Name())
+	_, writeErr := fmt.Fprintf(receipt, "%d\n%s", status, output)
+	closeErr := receipt.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 125
+	}
+	if err := os.Rename(receipt.Name(), "/ops-handoff/fixture-init-result"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 125
+	}
+	_, _ = os.Stderr.Write(output)
+	return status
 }
