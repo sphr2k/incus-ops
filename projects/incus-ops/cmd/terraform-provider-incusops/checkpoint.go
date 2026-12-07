@@ -32,7 +32,7 @@ func (s *checkpointStore) Load(ctx context.Context) ([]byte, error) {
 		}
 		return nil, err
 	}
-	defer out.Body.Close()
+	defer func() { _ = out.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(out.Body, 1025))
 	if err != nil {
 		return nil, err

@@ -46,6 +46,9 @@ func provider() *schema.Provider {
 		field.ForceNew = true
 	}
 	fields["review_digest"] = &schema.Schema{Type: schema.TypeString, Computed: true}
+	fields["review_actions"] = &schema.Schema{
+		Type: schema.TypeList, Computed: true, Elem: &schema.Schema{Type: schema.TypeString},
+	}
 
 	return &schema.Provider{ResourcesMap: map[string]*schema.Resource{
 		"incusops_bootstrap": {
@@ -108,7 +111,7 @@ func run(ctx context.Context, settings bootstrap.Options, project string) error 
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	defer func() { _ = source.Close() }()
 	snapshot, err := source.Poll(ctx)
 	if err != nil {
 		return err
@@ -141,11 +144,25 @@ func plan(ctx context.Context, diff *schema.ResourceDiff, _ any) error {
 		return err
 	}
 	if done {
+		if err := diff.SetNew("review_actions", []string{"Existing Incus handoff verified"}); err != nil {
+			return err
+		}
 		return diff.SetNew("review_digest", "handed-off")
 	}
 	settings.Preview = func(plan bootstrap.LivePlan) error {
-		if plan.Blocked() {
-			return errors.New("the Incus bootstrap plan has blockers")
+		var actions, blockers []string
+		for _, change := range plan.Resources {
+			action := fmt.Sprintf("%s %s %s/%s", change.Action, change.Kind, change.Scope, change.Name)
+			actions = append(actions, action)
+			if change.Action == "blocked" {
+				blockers = append(blockers, action+": "+change.Blocker)
+			}
+		}
+		if len(blockers) != 0 {
+			return fmt.Errorf("the Incus bootstrap plan has blockers: %s", strings.Join(blockers, "; "))
+		}
+		if err := diff.SetNew("review_actions", actions); err != nil {
+			return err
 		}
 		return diff.SetNew("review_digest", plan.Digest)
 	}

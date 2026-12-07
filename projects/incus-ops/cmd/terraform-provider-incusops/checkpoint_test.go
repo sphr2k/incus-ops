@@ -20,10 +20,10 @@ func TestCheckpointConditionalWrites(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && !exists.Load():
 			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, "<Error><Code>NoSuchKey</Code></Error>")
+			_, _ = fmt.Fprint(w, "<Error><Code>NoSuchKey</Code></Error>")
 		case r.Method == http.MethodGet:
 			w.Header().Set("ETag", `"old"`)
-			fmt.Fprint(w, "{}")
+			_, _ = fmt.Fprint(w, "{}")
 		case r.Method == http.MethodPut && !exists.Load() && r.Header.Get("If-None-Match") == "*":
 			exists.Store(true)
 			w.Header().Set("ETag", `"old"`)
@@ -31,7 +31,7 @@ func TestCheckpointConditionalWrites(t *testing.T) {
 			w.Header().Set("ETag", `"new"`)
 		default:
 			w.WriteHeader(http.StatusPreconditionFailed)
-			fmt.Fprint(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			_, _ = fmt.Fprint(w, "<Error><Code>PreconditionFailed</Code></Error>")
 		}
 	}))
 	defer host.Close()
