@@ -2,9 +2,11 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/util"
 
@@ -14,6 +16,73 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+var ErrBindingRestartDisabled = errors.New("first secret binding requires permission to stop the running instance")
+
+func (a *Applier) holdForBinding(ctx context.Context, spec manifest.InstanceSpec, key manifest.Identity, rev journal.Revision,
+	entry journal.Entry, live resourceState,
+) error {
+	if !OwnedOCIInstance(live.instance) {
+		return ErrUnsupported
+	}
+	running := live.instance.StatusCode == api.Running
+	if running && (!a.options.AllowPower || spec.PowerState == "Unmanaged" ||
+		(spec.PowerState != "Stopped" && (spec.AllowRestart == nil || !*spec.AllowRestart))) {
+		return ErrBindingRestartDisabled
+	}
+	if err := a.disableBindingBoot(ctx, key, rev, entry, live); err != nil {
+		return err
+	}
+	if !running {
+		return nil
+	}
+	// A journaled stop re-arms a one-shot workload even if the controller
+	// loses the stop response before the broker grants the binding.
+	restart := false
+	return a.powerWithPolicy(ctx, key, rev, "Stopped", func(current resourceState) bool {
+		return OwnedOCIInstance(current.instance) && bindingBootDisabled(current.instance)
+	}, nil, &restart)
+}
+
+func bindingBootDisabled(live *api.Instance) bool {
+	return live.Config["boot.autostart"] == "false" && live.ExpandedConfig["boot.autostart"] == "false" &&
+		!util.IsTrue(live.ExpandedConfig["boot.autorestart"])
+}
+
+func (a *Applier) disableBindingBoot(ctx context.Context, key manifest.Identity, rev journal.Revision,
+	entry journal.Entry, live resourceState,
+) error {
+	if bindingBootDisabled(live.instance) {
+		return nil
+	}
+	payload := live.instance.Writable()
+	payload.Config = maps.Clone(payload.Config)
+	payload.Restore, payload.Stateful = "", false
+	fields := slices.Clone(entry.Applied.OwnedFields)
+	for _, name := range []string{"boot.autostart", "boot.autorestart"} {
+		field := ownership.Field{Kind: ownership.Config, Name: name}
+		if !slices.Contains(fields, field) {
+			if value, exists := live.instance.ExpandedConfig[name]; exists && value != "false" {
+				return &ownership.ConflictError{Field: field}
+			}
+			fields = append(fields, field)
+		}
+		payload.Config[name] = "false"
+	}
+	postcondition, err := ownership.InstanceProjection(payload, fields)
+	if err != nil {
+		return err
+	}
+	request := journal.Request{
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Update,
+		Lifecycle: entry.Applied.Lifecycle, RootSource: entry.Applied.RootSource, DesiredHash: live.marker.Desired,
+		OwnedFields: fields, Postcondition: journal.Hash(postcondition),
+	}
+	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
+	}})
+}
 
 // BoundRefresh supplies broker-side startup authorization and a one-time
 // restart decision. Native writes still run through the journal and guard.
@@ -177,6 +246,24 @@ func (a *Applier) canReserveEntrypoint(ctx context.Context, live *api.Instance, 
 	return err == nil && process.Defaults()["oci.entrypoint"] == current
 }
 
+func (a *Applier) planWrappedEntrypoint(ctx context.Context, live resourceState, entry journal.Entry) (resourceState, error) {
+	if slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
+		return live, nil
+	}
+	if !a.canReserveEntrypoint(ctx, live.instance, entry) {
+		return live, ErrLaunch
+	}
+	// The wrapper can replace an Incus-supplied entrypoint without taking
+	// ownership of an unrelated local override.
+	planning := *live.instance
+	planning.Config = maps.Clone(planning.Config)
+	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
+	delete(planning.Config, "oci.entrypoint")
+	delete(planning.ExpandedConfig, "oci.entrypoint")
+	live.instance = &planning
+	return live, nil
+}
+
 func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry journal.Entry, volumes *LaunchVolumes) bool {
 	owned := entry.Applied.OwnedFields
 	reserved := volumes.devices(journal.Launch{})
@@ -309,24 +396,51 @@ func (a *Applier) originalLaunch(ctx context.Context, spec manifest.InstanceFiel
 	return original, origin, err
 }
 
-// RevokeBound stops an owned app and releases its contract and socket mounts.
-// The revoked wrapper stays in place, so a manual startup remains fail-closed.
+// RevokedInstance projects the launch fields intentionally kept after revocation.
+func RevokedInstance(desired manifest.Instance, live *api.Instance, launch *journal.Launch) manifest.Instance {
+	if launch != nil {
+		devices := make(api.DevicesMap)
+		if wrapper := live.Devices["ops-init"]; wrapper != nil {
+			devices["ops-init"] = wrapper
+		}
+		result := renderLaunch(desired, devices, launchCommand(*launch))
+		result.Spec.PowerState = desired.Spec.PowerState
+		return result
+	}
+	config := make(map[string]string)
+	if desired.Spec.Incus.Config != nil {
+		maps.Copy(config, *desired.Spec.Incus.Config)
+	}
+	config["boot.autostart"] = "false"
+	if live.Config["boot.autorestart"] == "false" {
+		config["boot.autorestart"] = "false"
+	}
+	desired.Spec.Incus.Config = &config
+	return desired
+}
+
+// RevokeBound holds an owned app after revocation. A previously installed
+// wrapper stays in place while the contract and socket mounts are removed.
 func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
 	}
-	if entry.Launch == nil || entry.Applied == nil || !OwnedOCIInstance(live.instance) {
+	if entry.Applied == nil || !OwnedOCIInstance(live.instance) {
 		return journal.ErrOwnership
 	}
 	if entry.Applied.Retained {
 		return nil
 	}
+	if entry.Launch == nil {
+		return a.holdForBinding(ctx, manifest.InstanceSpec{PowerState: "Stopped"}, key, rev, entry, live)
+	}
 	if live.instance.StatusCode == api.Running {
 		if !a.options.AllowPower {
 			return ErrUnsupported
 		}
-		if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
+		restart := false
+		if err := a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, &restart); err != nil {
 			return err
 		}
 		entry, live, err = a.entryAndRead(ctx, key, rev)
@@ -355,11 +469,21 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 	}
 	spec.Config = &config
 	spec.Devices = &devices
-	lifecycle := "Persistent"
-	if entry.Applied.Lifecycle == journal.Disposable {
-		lifecycle = "Disposable"
+	live, err = a.planWrappedEntrypoint(ctx, live, entry)
+	if err != nil {
+		return err
 	}
-	workload := manifest.Instance{Metadata: manifest.Metadata{Name: key.Name, Project: key.Project},
-		Spec: manifest.InstanceSpec{PowerState: "Unmanaged", RootLifecycle: lifecycle, Incus: spec}}
-	return a.instance(ctx, workload, rev, true)
+	desired, err := digest(spec)
+	if err != nil {
+		return err
+	}
+	request := journal.Request{
+		Key: key, Revision: rev, Live: live.live(), Lifecycle: entry.Applied.Lifecycle,
+		RootSource: entry.Applied.RootSource, DesiredHash: desired,
+	}
+	update, changed, err := instanceUpdate(request, live, spec, entry, a)
+	if err != nil || !changed {
+		return err
+	}
+	return a.execute(ctx, update)
 }

@@ -16,17 +16,26 @@ func main() {
 			os.Exit(recordInvalidCandidateExit())
 		}
 	}
-	if len(os.Args) > 1 {
+	unboundOK := slices.Equal(os.Args[1:], []string{"allow-unbound"})
+	if len(os.Args) > 1 && !unboundOK {
 		runManagementFixture()
 		return
 	}
-	if os.Getenv("FIXTURE_SECRET") != "fixture-authorized" {
+	marker := "authorized"
+	switch os.Getenv("FIXTURE_SECRET") {
+	case "fixture-authorized":
+	case "":
+		if !unboundOK {
+			os.Exit(1)
+		}
+		marker = "unbound"
+	default:
 		os.Exit(1)
 	}
 	stopped := make(chan os.Signal, 1)
 	signal.Notify(stopped, syscall.SIGTERM, syscall.SIGPWR)
 	defer signal.Stop(stopped)
-	if err := os.WriteFile("/fixture-ready/authorized", []byte("ready"), 0644); err != nil {
+	if err := os.WriteFile("/fixture-ready/"+marker, []byte("ready"), 0644); err != nil {
 		os.Exit(1)
 	}
 	<-stopped

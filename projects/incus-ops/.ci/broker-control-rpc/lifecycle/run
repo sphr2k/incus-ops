@@ -209,6 +209,73 @@ verify_split_init() {
     return 1
   fi
 }
+verify_first_binding_rollout() {
+  local app=first-binding original_pid original_uuid revision
+  workload_manifest "$app"
+  sed -i '/^  secretEnv:/d; s@/v1alpha1$@/v1alpha2@; /^  powerState:/a\  restartOnCrash: false\n  allowRestart: false' "$app.yaml"
+  cat >> "$app.yaml" <<'YAML'
+    config:
+      oci.entrypoint: /fixture-workload allow-unbound
+YAML
+  git add "$app.yaml"
+  git commit -qm "run a managed OCI workload without a secret"
+  git push -q "$fixture/repos/desired.git" main
+  for _ in $(seq 1 90); do
+    if [[ $(incus_project file pull "$app/fixture-ready/unbound" - 2>/dev/null) == ready ]]; then
+      break
+    fi
+    sleep 2
+  done
+  test "$(incus_project file pull "$app/fixture-ready/unbound" -)" = ready
+  original_pid=$(app_pid "$app")
+  original_uuid=$(incus_project config get "$app" volatile.uuid)
+  test -n "$original_uuid"
+  if incus_project file pull "$app/fixture-ready/authorized" - >/dev/null 2>&1; then
+    echo 'Unbound workload already had the authorization marker.' >&2
+    return 1
+  fi
+
+  sed -i '/^  allowRestart:/a\  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}' "$app.yaml"
+  git add "$app.yaml"
+  git commit -qm "request the first binding without permitting a restart"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$app" "$revision" '.reconciliation.reason == "secret_binding_restart_disabled"'
+  test "$(app_pid "$app")" = "$original_pid"
+
+  sed -i 's/allowRestart: false/allowRestart: true/' "$app.yaml"
+  git add "$app.yaml"
+  git commit -qm "roll out the first binding with restart permitted"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_app "$app" >/dev/null
+  wait_binding_status "$app" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  test "$(app_pid "$app")" != "$original_pid"
+  test "$(incus_project config get "$app" volatile.uuid)" = "$original_uuid"
+  test "$(incus_project file pull "$app/fixture-ready/unbound" -)" = ready
+
+  sed -i '/^  secretEnv:/d; s/powerState: Running/powerState: Stopped/' "$app.yaml"
+  git add "$app.yaml"
+  git commit -qm "revoke the binding and stop the managed workload"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$app" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Stopped"'
+  test "$(incus_project config get "$app" volatile.uuid)" = "$original_uuid"
+}
+wait_binding_status() {
+  local app=$1 revision=$2 predicate=$3
+  for _ in $(seq 1 90); do
+    if incus_project file pull "$reconciler/ops-handoff/status/status.json" - 2>/dev/null |
+      jq -e --arg app "$app" --arg revision "$revision" '
+        .activeRevision == $revision and
+        any(.resources[]; .name == $app and .kind == "Instance" and ('"$predicate"'))
+      ' >/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
 wait_app "$initial_app" >/dev/null
 if [[ "$scenario" == fresh ]]; then
   for role in "$reconciler" "$broker"; do
@@ -216,6 +283,7 @@ if [[ "$scenario" == fresh ]]; then
     test "$(incus_project file pull "$role/fixture-version" -)" = after
   done
   verify_split_init "$initial_app"
+  verify_first_binding_rollout
   echo "Verified direct CLI bootstrap of both split roles and dedicated init for a new workload."
   exit 0
 fi

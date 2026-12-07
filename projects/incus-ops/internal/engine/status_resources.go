@@ -174,7 +174,12 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	p.journalResource(&item, entry, action)
 	item.Health = p.health(ctx, active, id, n, live)
 	if n.instance != nil && inventoryOK {
-		item.Diff = p.instanceDiff(n, entry, live, active.graph.managementRole(n.key))
+		target := n
+		if action.Ready && action.Reason == statusReason(errRevoked) && live != nil {
+			instance := reconcile.RevokedInstance(*n.instance, live, entry.Launch)
+			target.instance = &instance
+		}
+		item.Diff = p.instanceDiff(target, entry, live, active.graph.managementRole(n.key))
 		// Native data may change ahead of the COSI invalidation stream.
 		// This fence prevents using an older successful action against it.
 		if live != nil && item.Observed.State == "Present" {
