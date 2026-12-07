@@ -66,7 +66,7 @@ done
 
 {
   printf 'Qualified fixture inputs for release %s at source %s\n\n' "$version" "$source"
-  printf 'Runtime index `%s`. Linux amd64 manifest `%s`.\n\n' "$index" "$platform"
+  printf 'Runtime index %s. Linux amd64 manifest %s.\n\n' "$index" "$platform"
   printf '```text\n'
   (cd "$work" && sha256sum incus-ops incus-ops-runtime incus-ops-init)
   printf '```\n'
