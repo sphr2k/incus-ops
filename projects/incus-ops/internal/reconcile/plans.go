@@ -267,6 +267,11 @@ func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec man
 	}
 	wanted, requested := (*spec.Config)["oci.gid"]
 	current := live.instance.Config["oci.gid"]
+	if requested && live.instance.StatusCode == api.Running && live.instance.ExpandedConfig["oci.gid"] != wanted {
+		// OCI group changes are not live-updatable. Never imply that a running
+		// process has acquired the new identity before an explicit stop/start.
+		return live, ErrUnsupported
+	}
 	if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: "oci.gid"}) {
 		return live, nil
 	}
