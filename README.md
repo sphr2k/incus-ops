@@ -15,6 +15,7 @@ One Go codebase supports three roles: `reconcile` (COSI), `broker` (Doppler, iso
 - [Sources and evidence](docs/architecture/SOURCES.md)
 - [Decision records](docs/adr/README.md)
 - [Agent workflow](AGENTS.md)
+- [Contributor delivery workflow](AGENTS.md#delivery-workflow)
 - [GitHub Issues](https://github.com/sphr2k/incus-ops/issues)
 
 VictoriaMetrics/Grafana, native human OIDC and private MCP portal integration are separate optional workloads/integrations, not required for core runtime. OIDC and MCP are deferred. Real deployment manifests, credentials and network details are private.
