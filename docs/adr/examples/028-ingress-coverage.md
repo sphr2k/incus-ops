@@ -17,7 +17,7 @@ implementation acceptance.
 | External Cloudflare OIDC issuer, RS256, no login fallback, allowed-email file in tmpfs | ExternalOIDC and OIDCBearer; expected audience clientID, explicit Secret output, generated isolated OAuth2 Proxy. |
 | 202 with verified email required; missing email 403 | Fixed bearer contract; never accept caller identity. Strip auth-owned headers and cookies upstream. |
 | Metrics upstream DNS resolver | Backend resolvers. |
-| Console/Preview separate sessions, client IDs, cookies | Shared console-login policy, independent Ingress.auth binding and generated runtimes. |
+| Console/Preview separate sessions, client IDs, cookies | Shared console-login policy and ForwardAuthTemplate, independent Ingress.auth.forwardAuth bindings and generated runtimes. |
 | Explicit Dex authorization/token/JWKS/userinfo endpoints | AuthProvider.dex.endpoints. |
 | Scope with Incus audience; Workspace group and email domain; S256 and nonce; secure host cookies, 30m lifetime, 3m refresh | OIDCLogin policy, fixed adapter security options and per-host cookie name. |
 | OAuth2 start/callback/sign-out; no caller Authorization to auth | Fixed reserved endpoints and compiler header handling. |
@@ -25,7 +25,7 @@ implementation acceptance.
 | Browser GET /ui/ login redirect, preserve original URI; other unauthorized 401 | loginRedirect; safe local return URI. |
 | 202 with access token required; refresh Set-Cookie copied | requireAccessToken and fixed auth-result handling; no fall-through on missing token. |
 | Console catch-all to Incus origin; Preview /ui/ to preview app and /1.0 segment match to Incus; otherwise 404 after auth | Ordered route rules, fixed login miss semantics. |
-| Preview UI receives no credentials; Incus gets trusted token, not original Authorization/Cookie/Incus ID token | Per-rule forwardAccessToken; backend header removals and fixed credential isolation. |
+| Preview UI receives no credentials; Incus gets trusted token, not original Authorization/Cookie/Incus ID token | Ingress.auth.forwardAccessToken grants the named rule AND backend; backend header removals and fixed credential isolation. |
 | Incus upstream TLS server name, pinned CA, preserve Host | Incus backend TLS and requestHeaders. |
 | Cache-Control no-store; only successful CSS/JS UI asset compression | responseHeaders and compression. |
 | Dex direct ingress and resolver | Public Ingress, catch-all backend. |
@@ -60,7 +60,7 @@ local Unix socket reload is gated by a separate activation proof.
 
 ## Fixture dependencies
 
-The five new resource kinds, Caddy/Dex Instances and persistent volumes are
+The six new resource kinds, Caddy/Dex Instances and persistent volumes are
 shown in the example. Existing Network edge, pool workloads, SecretProvider
 doppler, CA File origin-ca and device-ca, preview UI, HA and Metrics origins
 are supplied by the deployment. DNS publication is still a native Instance
@@ -98,12 +98,17 @@ double escaping) with both proxy and origin. Exercise HTTP/1.1, HTTP/2,
 HTTP/3 and WebSocket upgrades. Verify native Incus CLI device login and TLS
 recovery access; ensure the existing Dex data is retained.
 
-Inject runtime failures: duplicate host/client, generated name collision,
-unready issuer, unavailable auth runtime, credential mismatch, activation
+Inject failures: duplicate host/client, generated name collision, missing rule
+or mismatched token grant, same-name backend retargeting, effective CA and
+route match changes, unready issuer, unavailable auth runtime, credential
+mismatch, activation
 failure, interrupted reconciliation, deliberate route/permission revocation
 and attempted rollback. A rejected candidate must not replace active config;
 an accepted revocation must not restore revoked access. Inspect actual
 runtime configuration identity and status, not merely a successful restart.
+Verify candidate expansion precedes full graph validation and atomic publication;
+reject incomplete graphs without advancing ActiveRevision. Runtime address
+resolution and auth readiness must not mutate the accepted desired snapshot.
 
 The example can be parsed and reference-checked before implementation.
 Schema validation, Caddy JSON adaptation, OAuth2 Proxy/Dex compatibility,

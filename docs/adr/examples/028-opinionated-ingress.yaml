@@ -22,16 +22,21 @@ spec:
           credentialRef: {name: edge-dns, key: token}
           propagationDelay: 45s
           resolvers: [192.0.2.53]
-  oauth2Proxy:
-    source:
-      oci:
-        registry: https://quay.io
-        repository: oauth2-proxy/oauth2-proxy
-        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-    networkRef: {kind: Network, name: edge}
-    storagePool: workloads
-    architecture: x86_64
-    allowRestart: true
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: ForwardAuthTemplate
+metadata: {name: oauth2-proxy}
+spec:
+  implementation: OAuth2Proxy
+  source:
+    oci:
+      registry: https://quay.io
+      repository: oauth2-proxy/oauth2-proxy
+      digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  networkRef: {kind: Network, name: edge}
+  storagePool: workloads
+  architecture: x86_64
+  allowRestart: true
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: AuthProvider
@@ -208,10 +213,15 @@ spec:
   hostname: console.example.test
   auth:
     policyRef: {name: console-login}
-    clientID: console-web
-    clientSecretRef: {name: console-auth, key: client-secret}
-    cookieSecretRef: {name: console-auth, key: cookie-secret}
-    cookieName: __Host-console_session
+    forwardAccessToken:
+      - ruleName: api
+        backendRef: {name: incus-api}
+    forwardAuth:
+      templateRef: {name: oauth2-proxy}
+      clientID: console-web
+      clientSecretRef: {name: console-auth, key: client-secret}
+      cookieSecretRef: {name: console-auth, key: cookie-secret}
+      cookieName: __Host-console_session
   publicRules:
     - matches:
         - {methods: [GET, HEAD], path: {type: Exact, value: /}}
@@ -236,7 +246,6 @@ spec:
   rules:
     - name: api
       backendRef: {name: incus-api}
-      forwardAccessToken: true
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Ingress
@@ -246,10 +255,15 @@ spec:
   hostname: preview.example.test
   auth:
     policyRef: {name: console-login}
-    clientID: preview-web
-    clientSecretRef: {name: preview-auth, key: client-secret}
-    cookieSecretRef: {name: preview-auth, key: cookie-secret}
-    cookieName: __Host-preview_session
+    forwardAccessToken:
+      - ruleName: api
+        backendRef: {name: incus-api}
+    forwardAuth:
+      templateRef: {name: oauth2-proxy}
+      clientID: preview-web
+      clientSecretRef: {name: preview-auth, key: client-secret}
+      cookieSecretRef: {name: preview-auth, key: cookie-secret}
+      cookieName: __Host-preview_session
   publicRules:
     - matches:
         - {methods: [GET, HEAD], path: {type: Exact, value: /}}
@@ -278,7 +292,6 @@ spec:
     - name: api
       matches: [{path: {type: PathPrefix, value: /1.0}}]
       backendRef: {name: incus-api}
-      forwardAccessToken: true
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Ingress
@@ -288,9 +301,11 @@ spec:
   hostname: metrics.example.test
   auth:
     policyRef: {name: metrics-bearer}
-    clientID: example-metrics-client
-    clientSecretRef: {name: metrics-auth, key: client-secret}
-    cookieSecretRef: {name: metrics-auth, key: cookie-secret}
+    forwardAuth:
+      templateRef: {name: oauth2-proxy}
+      clientID: example-metrics-client
+      clientSecretRef: {name: metrics-auth, key: client-secret}
+      cookieSecretRef: {name: metrics-auth, key: cookie-secret}
   rules:
     - name: prometheus-read
       matches:
@@ -310,10 +325,12 @@ spec:
     clientAuthentication: {mode: VerifyIfPresented, caFileRef: {name: device-ca}}
   auth:
     policyRef: {name: ha-login}
-    clientID: ha-web
-    clientSecretRef: {name: ha-auth, key: client-secret}
-    cookieSecretRef: {name: ha-auth, key: cookie-secret}
-    cookieName: __Host-ha_session
+    forwardAuth:
+      templateRef: {name: oauth2-proxy}
+      clientID: ha-web
+      clientSecretRef: {name: ha-auth, key: client-secret}
+      cookieSecretRef: {name: ha-auth, key: cookie-secret}
+      cookieName: __Host-ha_session
   rules:
     - name: app
       backendRef: {name: home-assistant}
