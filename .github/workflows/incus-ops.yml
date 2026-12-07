@@ -69,8 +69,9 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@4df21ee99d6ee0b572047fd821a8b5f2f5665580
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@29e1253dc4e3d03ae6b94002b4158793a9421e01
     with:
+      native-cli-smoke: false
       binary: incus-ops
       version: ${{ needs.plan.outputs.version }}
       release-id: ${{ needs.plan.outputs.release-id }}

@@ -23,12 +23,12 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@4df21ee99d6ee0b572047fd821a8b5f2f5665580
+    uses: sphr2k/ci/.github/workflows/go-product.yml@29e1253dc4e3d03ae6b94002b4158793a9421e01
     with:
       binary: incus-ops
       directory: projects/incus-ops
       cli-target: ./cmd/incus-ops
-      darwin-pr-smoke: false
+      native-cli-smoke: false
       runtime-target: ./cmd/incus-ops-runtime
       dockerfile: Dockerfile.management
       release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
