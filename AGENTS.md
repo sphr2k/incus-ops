@@ -4,9 +4,9 @@ This repository owns the public incus-ops implementation, resource/API contracts
 
 ## Delivery workflow
 
-Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). Load the centrally maintained [workflow skill](https://github.com/sphr2k/workflow/blob/main/.agents/skills/workflow/SKILL.md) before claiming an implementation issue or editing source. Use its shared Full-send or Full-stop mode. Honor explicit analysis, specification-only, full-stop and no-merge requests.
+Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). Honor explicit analysis, specification-only, full-stop and no-merge requests.
 
-Claim the [GitHub issue](docs/agents/issue-tracker.md) and reserve affected contracts through the coordinator using the [project policy](.workflow/policy.json). Pause implementation and record the blocker in the issue if the workflow skill or coordinator is unavailable, the lease becomes stale, or applicable rules conflict.
+Own the [GitHub issue](docs/agents/issue-tracker.md) before editing. Check its dependencies and open PRs, and coordinate overlapping work in the issue.
 
 Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Keep the issue open until its applicable evidence gates pass.
 
