@@ -19,19 +19,21 @@ jobs:
     outputs:
       id: ${{ steps.database.outputs.artifact-id }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: 483364655b10ca9518ace856f3cbbd946b0f79b7
+          persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:
           install: false
           cache: false
-      - name: Fetch and pack the current Grype database
+      - name: Fetch the current upstream Grype database archive
         run: |
           set -euo pipefail
-          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db"
           start=$SECONDS
-          mise x grype@0.122.1 -- grype db update
-          printf 'Fresh database ready in %d seconds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
-          tar --zstd -C "$GRYPE_DB_CACHE_DIR" -cf "$RUNNER_TEMP/grype-db.tar.zst" .
-          printf 'Fresh database packed in %d seconds total\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          mise x grype@0.122.1 -- bash scripts/grype-db.sh download "$RUNNER_TEMP/grype-db.tar.zst"
+          printf 'Verified upstream archive in %d seconds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
       - id: database
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -58,13 +60,19 @@ jobs:
           mise x syft@1.57.2 -- syft scan "registry:$IMAGE" -o "spdx-json=$RUNNER_TEMP/sbom.json"
           mise x grype@0.122.1 -- grype "sbom:$RUNNER_TEMP/sbom.json" --fail-on high -o json > "$RUNNER_TEMP/report.json"
           printf 'Cold SBOM and scan in %d seconds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
-          jq -c '{packages: (.source.target.artifacts | length), findings: (.matches | length), db: .descriptor.db.status.built }' "$RUNNER_TEMP/report.json"
+          jq -nc --slurpfile sbom "$RUNNER_TEMP/sbom.json" --slurpfile report "$RUNNER_TEMP/report.json" \
+            '{packages: ($sbom[0].packages | length), findings: ($report[0].matches | length), db: $report[0].descriptor.db.status.built }'
 
   prepared:
     runs-on: ubuntu-24.04
     needs: database
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: 483364655b10ca9518ace856f3cbbd946b0f79b7
+          persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:
           install: false
@@ -81,9 +89,9 @@ jobs:
           set -euo pipefail
           export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-prepared"
           start=$SECONDS
-          mkdir "$GRYPE_DB_CACHE_DIR"
-          tar --zstd -C "$GRYPE_DB_CACHE_DIR" -xf "$RUNNER_TEMP/scanner-artifact/grype-db.tar.zst"
           mise x syft@1.57.2 -- syft scan "registry:$IMAGE" -o "spdx-json=$RUNNER_TEMP/sbom.json"
+          mise x grype@0.122.1 -- bash scripts/grype-db.sh import "$RUNNER_TEMP/scanner-artifact/grype-db.tar.zst"
           GRYPE_DB_AUTO_UPDATE=false mise x grype@0.122.1 -- grype "sbom:$RUNNER_TEMP/sbom.json" --fail-on high -o json > "$RUNNER_TEMP/report.json"
-          printf 'Prepared SBOM and scan in %d seconds, including unpacking\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
-          jq -c '{packages: (.source.target.artifacts | length), findings: (.matches | length), db: .descriptor.db.status.built }' "$RUNNER_TEMP/report.json"
+          printf 'Prepared SBOM and scan in %d seconds, including verified import\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -nc --slurpfile sbom "$RUNNER_TEMP/sbom.json" --slurpfile report "$RUNNER_TEMP/report.json" \
+            '{packages: ($sbom[0].packages | length), findings: ($report[0].matches | length), db: $report[0].descriptor.db.status.built }'
