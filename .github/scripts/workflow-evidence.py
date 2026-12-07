@@ -45,25 +45,63 @@ def documentation_only(paths):
 def native_merge_proof(repo, repository, merge, value):
     if re.fullmatch(r"[1-9][0-9]*", value) is None:
         raise ValueError("Code acceptance requires a native Incus run ID.")
-    run = api(f"repos/{repo}/actions/runs/{value}")
+    run_endpoint = f"repos/{repo}/actions/runs/{value}"
+    run = api(run_endpoint)
+    identity = {
+        "id": int(value),
+        "path": ".github/workflows/broker-control-rpc.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": merge,
+        "status": "completed",
+        "conclusion": "success",
+    }
+    attempt = run["run_attempt"]
     if (
-        run["id"] != int(value)
-        or run["path"] != ".github/workflows/broker-control-rpc.yml"
-        or run["event"] != "push"
-        or run["head_branch"] != "main"
-        or run["head_sha"] != merge
+        any(run.get(key) != expected for key, expected in identity.items())
         or run["head_repository"]["id"] != repository
-        or run["status"] != "completed"
-        or run["conclusion"] != "success"
+        or type(attempt) is not int
+        or attempt < 1
     ):
         raise ValueError("Native Incus proof must be a successful run on the exact protected merge.")
-    attempt = int(run["run_attempt"])
-    endpoint = f"repos/{repo}/actions/runs/{value}/attempts/{attempt}/jobs?per_page=100"
-    jobs = [job for page in api(endpoint, paginate=True) for job in page["jobs"]]
-    for name in ("artifact-comparison", "broker-rpc (fresh)", "broker-rpc (status)", "broker-rpc (upgrade)"):
-        matching = [job for job in jobs if job["name"] == name]
-        if len(matching) != 1 or matching[0]["conclusion"] != "success":
+
+    # GitHub keeps successful jobs from older attempts after a partial rerun.
+    # Select each job's latest observed result rather than its latest success.
+    pages = api(f"{run_endpoint}/jobs?filter=all&per_page=100", paginate=True)
+    jobs = [job for page in pages for job in page["jobs"]]
+    if not pages or any(page["total_count"] != len(jobs) for page in pages):
+        raise ValueError("The complete native Incus job list is required.")
+    required = ("artifact-comparison", "broker-rpc (fresh)", "broker-rpc (status)", "broker-rpc (upgrade)")
+    latest = {}
+    seen = set()
+    for job in jobs:
+        name = job["name"]
+        if name not in required:
+            continue
+        job_attempt = job.get("run_attempt")
+        if (
+            job.get("run_id") != int(value)
+            or job.get("head_sha") != merge
+            or type(job_attempt) is not int
+            or not 1 <= job_attempt <= attempt
+            or (name, job_attempt) in seen
+        ):
+            raise ValueError(f"Native Incus proof contains ambiguous or unrelated {name} evidence.")
+        seen.add((name, job_attempt))
+        if name not in latest or job_attempt > latest[name]["run_attempt"]:
+            latest[name] = job
+    for name in required:
+        job = latest.get(name, {})
+        if job.get("status") != "completed" or job.get("conclusion") != "success":
             raise ValueError(f"Native Incus proof requires a successful {name} job.")
+
+    current = api(run_endpoint)
+    if (
+        any(current.get(key) != expected for key, expected in identity.items())
+        or current["head_repository"]["id"] != repository
+        or current["run_attempt"] != attempt
+    ):
+        raise ValueError("Native Incus proof changed while checking job evidence.")
     return f"https://github.com/{repo}/actions/runs/{value}/attempts/{attempt}"
 
 
