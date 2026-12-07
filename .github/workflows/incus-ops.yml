@@ -69,7 +69,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@29e1253dc4e3d03ae6b94002b4158793a9421e01
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
     with:
       native-cli-smoke: false
       binary: incus-ops
