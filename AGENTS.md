@@ -4,11 +4,11 @@ This repository owns the public incus-ops implementation, resource/API contracts
 
 ## Delivery workflow
 
-Implementation requests default to Full-send under [ADR-023](docs/adr/023-agent-autopilot.md). Honor explicit analysis, specification-only, full-stop and no-merge requests.
+Use the upstream [Archon SDLC pack](https://github.com/coleam00/Archon/blob/v0.18.0/.archon/workflows/sdlc/README.md) for issue delivery under [ADR-023](docs/adr/023-agent-autopilot.md). Honor explicit scope and merge restrictions.
 
 Own the [GitHub issue](docs/agents/issue-tracker.md) before editing. Check its dependencies and open PRs, and coordinate overlapping work in the issue.
 
-Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Keep the issue open until its applicable evidence gates pass.
+Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Require GitHub's protected integration and the Archon maintainer's approval of the current pull request head. If acceptance extends beyond the source merge, record a dated `Current scope` section in the issue requiring `Refs #N` until the remaining evidence gates pass.
 
 ## Read only when relevant
 
