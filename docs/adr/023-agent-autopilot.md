@@ -11,7 +11,7 @@ Multiple agents implement independent issues concurrently. The repository curren
 | Concern | Contract |
 | --- | --- |
 | Default | Deliver through GitHub Issues and protected pull requests. Explicit scope and merge restrictions take precedence. |
-| Agent | Own the issue through implementation, validation and review. A maintainer approves the exact PR head for merge. Close the issue after its acceptance evidence is verified. |
+| Agent | Own the issue through implementation, validation and review. Close the issue after its acceptance evidence is verified. |
 | CI | Allocate SemVer, build/test/attest and publish complete immutable releases |
 | Deployment automation | Sole automated promotion writer; update verified version and digest in Git; validate and serialize per target |
 | Runtime | Converge accepted desired revision and complete management handoff |
