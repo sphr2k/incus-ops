@@ -310,26 +310,34 @@ incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-op
 wait_app split-app >/dev/null
 verify_split_init split-app
 split_pid=$(app_pid split-app)
+legacy_pid=$(app_pid legacy-app)
+broker_pid=$(app_pid "$broker")
+reconciler_pid=$(app_pid "$reconciler")
 sed -i "s/${digests[1]}/${digests[3]}/g" management.yaml
 git add management.yaml
 git commit -qm "reject a mismatched OCI init"
 invalid=$(git rev-parse HEAD)
 git push -q "$fixture/repos/desired.git" main
+expected_result=$'1\nrelease init executable is missing or does not match the packaged digest'
 for try in $(seq 1 90); do
   plan=$(incus_project file pull "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null || true)
-  if jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null &&
-    incus_project console ops-management-upgrade --show-log 2>/dev/null |
-      grep -q 'release init executable is missing or does not match the packaged digest'; then
+  result=$(incus_project file pull "$reconciler/ops-handoff/fixture-init-result" - 2>/dev/null || true)
+  if [[ "$result" == "$expected_result" ]] &&
+    jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null; then
     break
   fi
   sleep 2
 done
-incus_project console ops-management-upgrade --show-log 2>/dev/null |
-  grep 'release init executable is missing or does not match the packaged digest' >/dev/null
+if [[ "$result" != "$expected_result" ]]; then
+  printf 'Invalid management candidate did not record the expected runtime rejection. Observed result:\n%s\n' "$result" >&2
+  exit 1
+fi
 jq -e --arg revision "$invalid" '.Phase == "staged" and .Commit == $revision' <<<"$plan" >/dev/null
+test "$(app_pid "$broker")" = "$broker_pid"
+test "$(app_pid "$reconciler")" = "$reconciler_pid"
+test "$(app_pid legacy-app)" = "$legacy_pid"
 for role in "$reconciler" "$broker"; do
   test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
-  app_pid "$role" >/dev/null
 done
 test "$(app_pid split-app)" = "$split_pid"
 echo "Verified native bootstrap, digest-only replacement of both roles, retained state, both wrapper generations, and refusal to fence with mismatched init."
