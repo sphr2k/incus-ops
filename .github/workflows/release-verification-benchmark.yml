@@ -1,0 +1,50 @@
+name: Published release verification benchmark
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-verification-benchmark.yml
+
+permissions:
+  attestations: read
+  contents: read
+
+jobs:
+  verify-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v0.5.1, v0.5.2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: 86ca73c474f20f46043429018059248379d5f5e6
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - run: scripts/install-tools.sh oras cosign gh
+      - name: Time full verification of the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          options=()
+          case "$RELEASE" in
+            v0.5.1) signer=3ab4a71ea529d679d2b8586bedc60123579f3cfd ;;
+            v0.5.2)
+              signer=5c7c7b3665949e6845e907c96382d20c5576c94f
+              options=(--installer-workflow sphr2k/incus-ops/.github/workflows/release-installer-proof.yml)
+              ;;
+            *) exit 2 ;;
+          esac
+          start=$SECONDS
+          python3 -B scripts/release/verify.py --repository sphr2k/incus-ops \
+            --version "$RELEASE" --binary incus-ops --signer-revision "$signer" "${options[@]}" \
+            > "$RUNNER_TEMP/accepted-release.json"
+          jq -e --arg version "$RELEASE" '.version == $version' "$RUNNER_TEMP/accepted-release.json" >/dev/null
+          printf 'Verified %s in %d seconds\n' "$RELEASE" "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
