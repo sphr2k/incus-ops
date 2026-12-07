@@ -214,6 +214,10 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
+		live, err = a.planOCIGroup(ctx, live, spec, entry)
+		if err != nil {
+			return err
+		}
 		if live.instance.StatusCode == api.Running && fileDevicesChanged(live.instance, spec, appliedFields(entry)) {
 			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
 				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
@@ -234,6 +238,10 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 			request.Live = live.live()
+			live, err = a.planOCIGroup(ctx, live, spec, entry)
+			if err != nil {
+				return err
+			}
 		}
 		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
 		if err != nil {
@@ -249,6 +257,37 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		return nil
 	}
 	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
+}
+
+// planOCIGroup may replace only an Incus-supplied image default, never a
+// foreign override. The journal's original live precondition remains intact.
+func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
+	if spec.Config == nil || live.instance == nil || !OwnedOCIInstance(live.instance) {
+		return live, nil
+	}
+	wanted, requested := (*spec.Config)["oci.gid"]
+	current := live.instance.Config["oci.gid"]
+	if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: "oci.gid"}) {
+		return live, nil
+	}
+	process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
+	if err != nil {
+		return live, err
+	}
+	live.instance = planOCIGroupDefault(live.instance, process.Defaults()["oci.gid"])
+	return live, nil
+}
+
+func planOCIGroupDefault(instance *api.Instance, imageGroup string) *api.Instance {
+	if imageGroup != instance.Config["oci.gid"] {
+		return instance // The ownership planner rejects the foreign value.
+	}
+	planning := *instance
+	planning.Config = maps.Clone(planning.Config)
+	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
+	delete(planning.Config, "oci.gid")
+	delete(planning.ExpandedConfig, "oci.gid")
+	return &planning
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
