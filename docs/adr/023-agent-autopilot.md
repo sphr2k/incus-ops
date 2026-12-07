@@ -10,8 +10,8 @@ Multiple agents implement independent issues concurrently. The repository curren
 
 | Concern | Contract |
 | --- | --- |
-| Default | Full-send for implementation requests on actionable issues. Explicit analysis, specification-only, full-stop and no-merge requests override. |
-| Agent | Own the issue, develop, test, review the diff, respond to feedback, merge within policy, verify acceptance and close |
+| Default | The upstream Archon SDLC pack coordinates issue delivery. Explicit scope and merge restrictions take precedence. |
+| Agent | Own the issue through implementation, validation and review. A maintainer approves the exact PR head for merge. Close the issue after its acceptance evidence is verified. |
 | CI | Allocate SemVer, build/test/attest and publish complete immutable releases |
 | Deployment automation | Sole automated promotion writer; update verified version and digest in Git; validate and serialize per target |
 | Runtime | Converge accepted desired revision and complete management handoff |
