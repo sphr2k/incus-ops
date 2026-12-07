@@ -19,11 +19,12 @@ permissions: {}
 jobs:
   artifacts:
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    uses: sphr2k/ci/.github/workflows/go-product.yml@8c310a87052c9888cd61cb680bcf0c2878de3a92
     with:
       binary: incus-ops
       directory: projects/incus-ops
