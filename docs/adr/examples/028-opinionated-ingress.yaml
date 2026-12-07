@@ -1,0 +1,405 @@
+# Proposed API; synthetic, not deployable before implementation.
+# Image digests, CA fixtures and secret-provider values are illustrative.
+# Platform supplies Network edge, pool workloads, SecretProvider doppler,
+# CA Files origin-ca and device-ca, and the Secret resources listed in the
+# coverage document. Existing Instance manifests are shown separately below.
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressProvider
+metadata: {name: edge}
+spec:
+  instanceRef: {name: caddy}
+  listener:
+    port: 443
+    httpVersions: ["1.1", "2", "3"]
+    strictSNIHost: true
+    redirectHTTP: false
+    tls:
+      acme:
+        certificateNames: ["*.example.test"]
+        dns01:
+          provider: cloudflare
+          credentialRef: {name: edge-dns, key: token}
+          propagationDelay: 45s
+          resolvers: [192.0.2.53]
+  oauth2Proxy:
+    source:
+      oci:
+        registry: https://quay.io
+        repository: oauth2-proxy/oauth2-proxy
+        digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    networkRef: {kind: Network, name: edge}
+    storagePool: workloads
+    architecture: x86_64
+    allowRestart: true
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthProvider
+metadata: {name: dex}
+spec:
+  type: Dex
+  issuer: https://login.example.test
+  instanceRef: {name: dex}
+  dex:
+    config:
+      web: {http: "0.0.0.0:5556"}
+      storage:
+        type: sqlite3
+        config: {file: /var/dex/dex.db}
+      expiry:
+        idTokens: 5m
+        refreshTokens: {absoluteLifetime: 30m}
+      oauth2:
+        skipApprovalScreen: true
+        pkce:
+          enforce: false
+          codeChallengeMethodsSupported: [S256]
+        grantTypes:
+          - authorization_code
+          - refresh_token
+          - urn:ietf:params:oauth:grant-type:device_code
+      staticClients:
+        - id: incus
+          name: Incus
+          public: true
+          trustedPeers: [console-web, preview-web]
+          redirectURIs:
+            - https://incus.lan.example.test:8443/oidc/callback
+            - /device/callback
+            - https://console.example.test/oidc/callback
+      connectors:
+        - type: oidc
+          id: workspace
+          name: Workspace
+          config:
+            issuer: https://access.example.test/cdn-cgi/access/sso/oidc/workspace
+            redirectURI: https://login.example.test/callback
+            scopes: [email, profile, groups, offline_access]
+            insecureEnableGroups: true
+            allowedGroups: [example-admins, example-admins@example.test]
+            insecureSkipEmailVerified: true
+    connectorCredentials:
+      workspace:
+        clientIDRef: {name: dex-upstream, key: client-id}
+        clientSecretRef: {name: dex-upstream, key: client-secret}
+    endpoints:
+      authorization: https://login.example.test/auth
+      token: https://login.example.test/token
+      jwks: https://login.example.test/keys
+      userInfo: https://login.example.test/userinfo
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthProvider
+metadata: {name: metrics-issuer}
+spec:
+  type: ExternalOIDC
+  issuer: https://access.example.test/cdn-cgi/access/sso/oidc/metrics
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata: {name: console-login}
+spec:
+  type: OIDCLogin
+  providerRef: {name: dex}
+  oidcLogin:
+    scopes: [openid, email, profile, groups, offline_access, "audience:server:client_id:incus"]
+    allowedGroups: [example-admins, example-admins@example.test]
+    emailDomains: [example.test]
+    pkce: S256
+    verifyNonce: true
+    requireAccessToken: true
+    session: {cookieExpire: 30m, cookieRefresh: 3m, cookieSameSite: lax}
+    loginRedirect:
+      matches:
+        - methods: [GET]
+          path: {type: StartsWith, value: /ui/}
+      returnTo: {type: OriginalURI}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata: {name: ha-login}
+spec:
+  type: OIDCLogin
+  providerRef: {name: dex}
+  oidcLogin:
+    scopes: [openid, email, profile, groups, offline_access]
+    allowedGroups: [example-admins, example-admins@example.test]
+    emailDomains: [example.test]
+    pkce: S256
+    verifyNonce: true
+    acceptVerifiedClientCertificate: true
+    session: {cookieExpire: 30m, cookieRefresh: 3m, cookieSameSite: lax}
+    loginRedirect:
+      matches:
+        - methods: [GET]
+          headers:
+            - {name: Accept, type: Contains, value: text/html}
+      returnTo: {type: Fixed, path: /}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata: {name: metrics-bearer}
+spec:
+  type: OIDCBearer
+  providerRef: {name: metrics-issuer}
+  oidcBearer:
+    tokenHeader: X-Id-Token
+    signingAlgorithms: [RS256]
+    allowedEmailsSecretRef: {name: metrics-auth, key: allowed-email}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata: {name: incus-api}
+spec:
+  host: incus.lan.example.test
+  port: 8443
+  scheme: HTTPS
+  tls:
+    serverName: incus-origin.example.test
+    caFileRef: {name: origin-ca}
+  requestHeaders:
+    preserveHost: true
+    delete: [Cookie, X-Incus-OIDC-idtoken]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata: {name: preview-ui}
+spec:
+  host: preview-ui.incus
+  port: 8080
+  scheme: HTTP
+  requestHeaders:
+    delete: [Authorization, Cookie]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata: {name: metrics}
+spec:
+  host: victoria-metrics.incus
+  port: 8428
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+  requestHeaders:
+    delete: [X-Metrics-Verified-Email]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata: {name: home-assistant}
+spec:
+  host: home-assistant.incus
+  port: 80
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata: {name: dex}
+spec:
+  host: dex.incus
+  port: 5556
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: console}
+spec:
+  providerRef: {name: edge}
+  hostname: console.example.test
+  auth:
+    policyRef: {name: console-login}
+    clientID: console-web
+    clientSecretRef: {name: console-auth, key: client-secret}
+    cookieSecretRef: {name: console-auth, key: cookie-secret}
+    cookieName: __Host-console_session
+  publicRules:
+    - matches:
+        - {methods: [GET, HEAD], path: {type: Exact, value: /}}
+        - {methods: [GET, HEAD], path: {type: Exact, value: /ui}}
+        - {methods: [GET, HEAD], path: {type: Exact, value: /ui/}}
+      redirect: {status: 302, location: /ui/project/default/overview}
+    - matches: [{path: {type: Exact, value: /oidc/logout}}]
+      redirect: {status: 303, location: "/oauth2/sign_out?rd=/signed-out"}
+    - matches: [{path: {type: Exact, value: /signed-out}}]
+      respond: {status: 200, body: Signed out}
+    - matches: [{path: {type: StartsWith, value: /oidc/}}]
+      respond: {status: 404}
+  responseHeaders:
+    set: {Cache-Control: no-store}
+  compression:
+    path: {type: RegularExpression, value: '^/ui/assets/[^/]+[.](css|js)$'}
+    encodings: [zstd, gzip]
+    match:
+      statusCode: [200]
+      headers:
+        Content-Type: ["text/css*", "text/javascript*", "application/javascript*"]
+  rules:
+    - name: api
+      backendRef: {name: incus-api}
+      forwardAccessToken: true
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: preview}
+spec:
+  providerRef: {name: edge}
+  hostname: preview.example.test
+  auth:
+    policyRef: {name: console-login}
+    clientID: preview-web
+    clientSecretRef: {name: preview-auth, key: client-secret}
+    cookieSecretRef: {name: preview-auth, key: cookie-secret}
+    cookieName: __Host-preview_session
+  publicRules:
+    - matches:
+        - {methods: [GET, HEAD], path: {type: Exact, value: /}}
+        - {methods: [GET, HEAD], path: {type: Exact, value: /ui}}
+        - {methods: [GET, HEAD], path: {type: Exact, value: /ui/}}
+      redirect: {status: 302, location: /ui/instances}
+    - matches: [{path: {type: Exact, value: /oidc/logout}}]
+      redirect: {status: 303, location: "/oauth2/sign_out?rd=/signed-out"}
+    - matches: [{path: {type: Exact, value: /signed-out}}]
+      respond: {status: 200, body: Signed out}
+    - matches: [{path: {type: StartsWith, value: /oidc/}}]
+      respond: {status: 404}
+  responseHeaders:
+    set: {Cache-Control: no-store}
+  compression:
+    path: {type: RegularExpression, value: '^/ui/assets/[^/]+[.](css|js)$'}
+    encodings: [zstd, gzip]
+    match:
+      statusCode: [200]
+      headers:
+        Content-Type: ["text/css*", "text/javascript*", "application/javascript*"]
+  rules:
+    - name: ui
+      matches: [{path: {type: StartsWith, value: /ui/}}]
+      backendRef: {name: preview-ui}
+    - name: api
+      matches: [{path: {type: PathPrefix, value: /1.0}}]
+      backendRef: {name: incus-api}
+      forwardAccessToken: true
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: metrics}
+spec:
+  providerRef: {name: edge}
+  hostname: metrics.example.test
+  auth:
+    policyRef: {name: metrics-bearer}
+    clientID: example-metrics-client
+    clientSecretRef: {name: metrics-auth, key: client-secret}
+    cookieSecretRef: {name: metrics-auth, key: cookie-secret}
+  rules:
+    - name: prometheus-read
+      matches:
+        - methods: [GET, POST]
+          path:
+            type: RegularExpression
+            value: '^/api/v1/(query|query_range|query_exemplars|series|labels|label/[^/]+/values|metadata|status/buildinfo)$'
+      backendRef: {name: metrics}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: home-assistant}
+spec:
+  providerRef: {name: edge}
+  hostname: ha.example.test
+  tls:
+    clientAuthentication: {mode: VerifyIfPresented, caFileRef: {name: device-ca}}
+  auth:
+    policyRef: {name: ha-login}
+    clientID: ha-web
+    clientSecretRef: {name: ha-auth, key: client-secret}
+    cookieSecretRef: {name: ha-auth, key: cookie-secret}
+    cookieName: __Host-ha_session
+  rules:
+    - name: app
+      backendRef: {name: home-assistant}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: dex}
+spec:
+  providerRef: {name: edge}
+  hostname: login.example.test
+  rules:
+    - name: issuer
+      backendRef: {name: dex}
+---
+# Existing native resources: retain their ownership and explicit lifecycle.
+apiVersion: incus-ops.io/v1alpha1
+kind: StorageVolume
+metadata: {name: caddy-data}
+spec:
+  pool: workloads
+  deletionPolicy: Retain
+  incus: {content_type: filesystem}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: StorageVolume
+metadata: {name: dex-data}
+spec:
+  pool: workloads
+  deletionPolicy: Retain
+  incus: {content_type: filesystem}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: caddy}
+spec:
+  powerState: Running
+  allowRestart: true
+  storagePool: workloads
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: caddy-dns/cloudflare
+      digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  networkRef: {kind: Network, name: edge}
+  mounts:
+    data: {volume: caddy-data, path: /data}
+  files:
+    /etc/caddy/config.json: {fileRef: edge-caddy-config}
+    /etc/caddy/origin-ca.pem: {fileRef: origin-ca}
+    /etc/caddy/device-ca.pem: {fileRef: device-ca}
+  secretEnv:
+    CLOUDFLARE_DNS_TOKEN: {name: edge-dns, key: token}
+  incus:
+    architecture: x86_64
+    type: container
+    profiles: []
+    config:
+      oci.entrypoint: "/usr/bin/caddy run --config /etc/caddy/config.json"
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: dex}
+spec:
+  powerState: Running
+  allowRestart: true
+  storagePool: workloads
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/incus-ops/dex
+      digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  networkRef: {kind: Network, name: edge}
+  mounts:
+    database: {volume: dex-data, path: /var/dex}
+  files:
+    /etc/dex/config.yaml: {fileRef: dex-provider-config}
+  # Explicit launch grants. Compiler verifies these against client bindings.
+  secretEnv:
+    DEX_WORKSPACE_CLIENT_ID: {name: dex-upstream, key: client-id}
+    DEX_WORKSPACE_CLIENT_SECRET: {name: dex-upstream, key: client-secret}
+    DEX_CONSOLE_WEB_SECRET: {name: console-auth, key: client-secret}
+    DEX_PREVIEW_WEB_SECRET: {name: preview-auth, key: client-secret}
+    DEX_HA_WEB_SECRET: {name: ha-auth, key: client-secret}
+  incus:
+    architecture: x86_64
+    type: container
+    profiles: []
+    config:
+      oci.entrypoint: "/usr/local/bin/dex serve /etc/dex/config.yaml"
