@@ -157,7 +157,7 @@ def read_qualification_receipt(repo, repository, revision, value, attempt):
         return json.loads(archive.read(files[0]))
 
 
-def qualification_proof(repo, repository, merge, protected, native, qualification):
+def qualification_proof(repo, repository, merge, protected, native, qualification, receipt):
     if not on_main(repo, merge, protected) or merge == protected:
         raise ValueError("Release qualification must use reviewed fixture changes after the exact source merge.")
     original = native_run(
@@ -167,7 +167,6 @@ def qualification_proof(repo, repository, merge, protected, native, qualificatio
         repo, repository, protected, qualification, event="workflow_dispatch",
         required=QUALIFICATION_JOBS, same_attempt=True,
     )
-    receipt = read_qualification_receipt(repo, repository, protected, qualification, attempt)
     expected = {"version": 1, "repository": repository, "run": int(qualification), "attempt": attempt,
                 "revision": protected, "source": merge}
     binaries = receipt.get("binaries", {})
@@ -196,6 +195,22 @@ def qualification_proof(repo, repository, merge, protected, native, qualificatio
     ):
         raise ValueError("Native evidence changed while checking the release qualification.")
     return native_link(repo, native, original), native_link(repo, qualification, attempt)
+
+
+def qualification_receipt():
+    repo = os.environ["GITHUB_REPOSITORY"]
+    repository = int(os.environ["GITHUB_REPOSITORY_ID"])
+    protected = os.environ["GITHUB_WORKFLOW_SHA"]
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    value = event["inputs"]["qualification_run"]
+    if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/main":
+        raise ValueError("Read release qualification from a protected dispatch.")
+    attempt = native_run(
+        repo, repository, protected, value, event="workflow_dispatch", required=QUALIFICATION_JOBS, same_attempt=True,
+    )
+    receipt = read_qualification_receipt(repo, repository, protected, value, attempt)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        print(f"receipt={compact(receipt)}", file=output)
 
 
 def prepare():
@@ -252,7 +267,8 @@ def prepare():
                 raise ValueError("Native acceptance covers only incus-ops source and documentation.")
             native = event["inputs"].get("native_run", "")
             links = (
-                qualification_proof(repo, repository, merge, protected, native, qualification)
+                qualification_proof(repo, repository, merge, protected, native, qualification,
+                                    json.loads(os.environ["QUALIFICATION_RECEIPT"]))
                 if qualification else (native_merge_proof(repo, repository, merge, native),)
             )
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
@@ -294,4 +310,4 @@ def publish():
 
 
 if __name__ == "__main__":
-    {"prepare": prepare, "publish": publish}[sys.argv[1]]()
+    {"prepare": prepare, "publish": publish, "qualification-receipt": qualification_receipt}[sys.argv[1]]()

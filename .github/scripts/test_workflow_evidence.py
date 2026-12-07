@@ -109,10 +109,11 @@ class QualificationEvidenceTest(unittest.TestCase):
         with patch.dict(scope, {
             "on_main": lambda *args: True,
             "native_run": unittest.mock.Mock(side_effect=attempts),
-            "read_qualification_receipt": lambda *args: {**receipt, **(receipt_override or {})},
             "api": lambda *args: {**published, **(release_override or {})},
         }):
-            links = scope["qualification_proof"](REPO, 42, MERGE, protected, "91", "92")
+            links = scope["qualification_proof"](
+                REPO, 42, MERGE, protected, "91", "92", {**receipt, **(receipt_override or {})},
+            )
             original, qualification, *_ = scope["native_run"].call_args_list
             self.assertEqual(original.kwargs["failed"], "broker-rpc (upgrade)")
             self.assertEqual(original.args[2], MERGE)
