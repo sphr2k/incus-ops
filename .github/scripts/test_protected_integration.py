@@ -62,23 +62,15 @@ class WorkflowRunSelectionTest(unittest.TestCase):
             wait_for_workflows("example/repo", head, 123, {gate["INCUS"]})
 
 
-class NativeRoutingTest(unittest.TestCase):
-    def test_require_the_native_workflow_when_the_router_changes(self):
-        self.assertIn(gate["BROKER"], gate["required_workflows"]({gate["BROKER_ROUTING"]}))
-
-    def test_separate_native_and_artifact_inputs(self):
-        classify = runpy.run_path(Path(__file__).with_name("native-incus-ci.py"))["checks"]
-        cases = {
-            "internal/manifest/manifest_test.go": (False, False),
-            "internal/engine/volume_lifecycle_incus_test.go": (True, False),
-            ".ci/artifacts/compare": (False, True),
-            ".ci/broker-control-rpc/lifecycle/run": (True, False),
-            ".ci/verify-release-installation.sh": (False, False),
-            "Dockerfile.management": (True, True),
-        }
-        for path, required in cases.items():
+class IncusProductRoutingTest(unittest.TestCase):
+    def test_require_the_product_check_for_its_inputs(self):
+        for path in (*gate["INCUS_INPUTS"], "projects/incus-ops/cmd/incus-ops/main.go"):
             with self.subTest(path=path):
-                self.assertEqual(classify([f"projects/incus-ops/{path}"]), required)
+                self.assertIn(gate["INCUS"], gate["required_workflows"]({path}))
+
+    def test_retired_incus_workflows_are_not_required(self):
+        for path in (".github/workflows/incus-ops.yml", ".github/workflows/broker-control-rpc.yml"):
+            self.assertEqual(gate["required_workflows"]({path}), {gate["RENOVATE"]})
 
 
 if __name__ == "__main__":

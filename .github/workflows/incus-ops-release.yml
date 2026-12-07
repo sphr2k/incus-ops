@@ -1,0 +1,112 @@
+name: Incus Ops release
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '19,49 * * * *'
+  workflow_dispatch:
+    inputs:
+      approve_v1:
+        description: Explicitly approve the first stable v1.0.0 product release
+        type: boolean
+        default: false
+
+# All release events share one group. An interrupted or replaced queued run
+# is covered by the next plan over merged history and any durable draft.
+concurrency:
+  group: incus-ops-release
+  cancel-in-progress: false
+permissions: {}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && vars.INCUS_OPS_PUBLISH_RELEASES == 'true'
+    permissions:
+      # Only the protected reusable job can read unpublished draft metadata.
+      contents: write
+    uses: sphr2k/ci/.github/workflows/release-plan.yml@3ab4a71ea529d679d2b8586bedc60123579f3cfd
+    with:
+      approve-v1: ${{ inputs.approve_v1 == true }}
+      shipped-paths: >-
+        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml", "LICENSE",
+         ":(exclude,glob)projects/incus-ops/**/*_test.go",
+         ":(exclude,glob)projects/incus-ops/**/testdata/**",
+         ":(exclude,glob)projects/incus-ops/**/*.md",
+         ":(exclude)projects/incus-ops/examples",
+         ":(exclude)projects/incus-ops/experiments",
+         ":(exclude)projects/incus-ops/mise.toml",
+         ":(exclude)projects/incus-ops/mise.lock",
+         ":(exclude)projects/incus-ops/.ci"]
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.mode == 'build'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sphr2k/ci/.github/workflows/go-product.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    with:
+      binary: incus-ops
+      directory: projects/incus-ops
+      cli-target: ./cmd/incus-ops
+      native-cli-smoke: false
+      runtime-target: ./cmd/incus-ops-runtime
+      dockerfile: Dockerfile.management
+      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
+      version: ${{ needs.plan.outputs.version }}
+
+  finalize:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.mode == 'recover' ||
+       (needs.plan.outputs.mode == 'build' && needs.build.result == 'success'))
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    with:
+      native-cli-smoke: false
+      binary: incus-ops
+      version: ${{ needs.plan.outputs.version }}
+      release-id: ${{ needs.plan.outputs.release-id }}
+      previous-version: ${{ needs.plan.outputs.previous-version }}
+      breaking: ${{ needs.plan.outputs.breaking }}
+      notes: ${{ needs.plan.outputs.notes }}
+      cli-image: ${{ needs.build.outputs.cli-image }}
+      cli-digest: ${{ needs.build.outputs.cli-digest }}
+      runtime-image: ${{ needs.build.outputs.runtime-image }}
+      runtime-digest: ${{ needs.build.outputs.runtime-digest }}
+
+  installer-smoke:
+    needs: finalize
+    if: needs.finalize.outputs.version != ''
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-installer-proof.yml
+    with:
+      version: ${{ needs.finalize.outputs.version }}
+      source-revision: ${{ needs.finalize.outputs.source-revision }}
+
+  notify:
+    needs: [finalize, installer-smoke]
+    if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Notify downstream promotion
+        env:
+          GH_TOKEN: ${{ secrets.MANAGEMENT_UPDATE_TOKEN }}
+          TARGET: ${{ secrets.MANAGEMENT_UPDATE_TARGET }}
+          VERSION: ${{ needs.finalize.outputs.version }}
+          SOURCE: ${{ needs.finalize.outputs.source-revision }}
+        run: |
+          set -euo pipefail
+          test -n "$TARGET" && test -n "$GH_TOKEN"
+          gh workflow run management-promotion.yml --repo "$TARGET" --ref main \
+            -f release_tag="$VERSION" -f source_revision="$SOURCE"
