@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -160,6 +161,11 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 				}
 				if strings.ContainsAny(value, "\r\n\x00") {
 					return errors.New("OCI launch fields must be single-line strings")
+				}
+			case "oci.gid":
+				gid, err := strconv.ParseUint(value, 10, 32)
+				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) || err != nil || gid == 0 || gid == 1<<32-1 || strconv.FormatUint(gid, 10) != value {
+					return errors.New("OCI process GID must be a nonzero numeric container group")
 				}
 			default:
 				return errors.New("unsupported instance config key")
