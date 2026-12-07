@@ -93,7 +93,6 @@
     {
       "matchDatasources": ["docker"],
       "matchPackageNames": [
-        "ghcr.io/sphr2k/incus-ops/asport-server",
         "ghcr.io/sphr2k/incus-ops/ci-runner"
       ],
       "versioning": "regex:^candidate-(?<patch>\\d+)-(?<build>\\d+)$"

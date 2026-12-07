@@ -20,7 +20,6 @@ KAIROS_RELEASE = ".github/workflows/kairos-release.yml"
 KAIROS_APPROVE = ".github/workflows/kairos-approve.yml"
 KAIROS_INGRESS_INPUTS = {"projects/kairos/Dockerfile", "projects/kairos/docker-bake.hcl"}
 PROJECT_WORKFLOWS = {
-    "asport": ".github/workflows/asport.yml",
     "ci-runner": ".github/workflows/ci-runner.yml",
     "dex": ".github/workflows/dex.yml",
     "wireproxy": ".github/workflows/wireproxy.yml",

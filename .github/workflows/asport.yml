@@ -1,24 +1,19 @@
-name: Asport image
+name: Asport retirement
+
 on:
   pull_request:
     paths:
       - 'projects/asport/**'
       - '.github/workflows/asport.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'projects/asport/**'
-      - '.github/workflows/asport.yml'
-concurrency:
-  group: asport-caller-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-permissions: {}
+
+permissions:
+  contents: read
+
 jobs:
-  image:
-    uses: sphr2k/ci/.github/workflows/docker-oci.yml@c531851d20c27f42f00bb40ccef1d6e45f9e3f05
-    permissions:
-      contents: read
-      packages: write
-    with:
-      bake-file: projects/asport/docker-bake.hcl
-      image-name: asport-server
+  verify-retirement:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: test ! -e projects/asport
