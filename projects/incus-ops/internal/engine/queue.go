@@ -232,9 +232,14 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 			}
 		case n.instance != nil:
 			var revoked bool
-			revoked, err = q.revokeBound(ctx, n.key, active.Revision)
+			stopped := n.instance.Spec.PowerState == "Stopped"
+			revoked, err = q.revokeBound(ctx, n.key, active.Revision, stopped)
 			if err == nil && revoked {
-				err = errRevoked
+				if stopped {
+					result.Reason = statusReason(errRevoked)
+				} else {
+					err = errRevoked
+				}
 			} else if err == nil {
 				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
 				if err == nil && n.diskImage != nil {
@@ -307,7 +312,7 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
 				return settled, err
 			}
-			if _, err := q.revokeBound(ctx, entry.Key, rev); err != nil {
+			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
 				return false, err
 			}
 			err := q.retainer.Retain(ctx, entry.Key, rev)
@@ -486,6 +491,8 @@ func statusReason(err error) string {
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
 		return "adoption_unavailable"
+	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
+		return "secret_binding_restart_disabled"
 	case errors.Is(err, journal.ErrRestartDisabled):
 		return "crash_restart_disabled"
 	case errors.Is(err, journal.ErrRestartBackoff):

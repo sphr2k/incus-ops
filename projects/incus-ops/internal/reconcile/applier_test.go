@@ -133,18 +133,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			f.workload.InstancePut = decode[api.InstancePut](f.t, r)
+			if f.workload.Config["image.type"] == "oci" {
+				f.workload.ExpandedConfig = f.workload.Config
+			}
 			f.etag++
 			f.changeCount++
-			if f.loseResponse {
-				f.loseResponse = false
-				conn, _, err := http.NewResponseController(w).Hijack()
-				if err != nil {
-					f.t.Errorf("simulate disconnect: %v", err)
-					return
-				}
-				_ = conn.Close()
-				return
-			}
 			f.accept(w)
 		default:
 			f.t.Errorf("unexpected mutation %s", r.Method)
@@ -220,6 +213,16 @@ func (f *fixture) instanceTag() string {
 }
 
 func (f *fixture) accept(w http.ResponseWriter) {
+	if f.loseResponse {
+		f.loseResponse = false
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			f.t.Errorf("simulate disconnect: %v", err)
+			return
+		}
+		_ = conn.Close()
+		return
+	}
 	id := uuid.NewString()
 	f.operations[id] = true
 	reply(w, http.StatusAccepted, api.Operation{ID: id, StatusCode: api.Running})

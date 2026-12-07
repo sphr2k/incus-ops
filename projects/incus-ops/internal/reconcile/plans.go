@@ -18,8 +18,8 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// StageInstance creates a bound OCI instance with boot disabled. Its separate
-// guard permits provisioning only; the ordinary reconciler cannot start it.
+// StageInstance provisions or holds an OCI instance before its first grant.
+// The staging guard never authorizes a start.
 func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
@@ -61,10 +61,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 				return err
 			}
 		}
-		if !HeldOCIInstance(live.instance) {
-			return ErrUnsupported
-		}
-		return nil
+		return a.holdForBinding(ctx, instance.Spec, key, rev, entry, live)
 	}
 	if spec.Source == nil {
 		return ErrUnsupported
@@ -211,18 +208,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
 			return ErrUnsupported
 		}
-		if wrapped && !slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
-			if !a.canReserveEntrypoint(ctx, live.instance, entry) {
-				return ErrLaunch
+		if wrapped {
+			live, err = a.planWrappedEntrypoint(ctx, live, entry)
+			if err != nil {
+				return err
 			}
-			// Keep the inherited profile or image default as launch intent.
-			// The actual local override belongs to the wrapper after apply.
-			planning := *live.instance
-			planning.Config = maps.Clone(planning.Config)
-			planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
-			delete(planning.Config, "oci.entrypoint")
-			delete(planning.ExpandedConfig, "oci.entrypoint")
-			live.instance = &planning
 		}
 		if live.instance.StatusCode == api.Running && fileDevicesChanged(live.instance, spec, appliedFields(entry)) {
 			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&

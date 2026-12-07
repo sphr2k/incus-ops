@@ -33,6 +33,9 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err != nil {
 		return err
 	}
+	if q.launch == nil && entry.Applied != nil && !entry.Applied.Retained {
+		return errBinding
+	}
 	if entry.Launch == nil || entry.Applied != nil && entry.Applied.Retained {
 		if err := q.stager.StageInstance(ctx, *n.instance, rev); err != nil {
 			return err
@@ -117,13 +120,22 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	return policy.Binding{}, policy.Revision{}, errBinding
 }
 
-func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
+func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision, stopUnlaunched bool) (bool, error) {
 	if q.launch == nil || key.Kind != manifest.InstanceKind || manifest.ManagementName(key.Name) {
 		return false, nil
 	}
 	entry, err := q.store.Get(ctx, key)
-	if err != nil || entry.Launch == nil {
+	if err != nil {
 		return false, err
+	}
+	if entry.Launch == nil {
+		if !stopUnlaunched {
+			return false, nil
+		}
+		bound, err := q.store.BoundInstance(ctx, key)
+		if err != nil || !bound {
+			return false, err
+		}
 	}
 	guard := func(ctx context.Context, requested manifest.Identity, active journal.Revision) error {
 		if requested != key || active != rev || !q.apply || !q.covered(ctx, observation(key).Scope) {
