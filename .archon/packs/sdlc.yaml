@@ -1,4 +1,0 @@
-settings:
-  ci: forge
-  merge_lane: manual
-  protected_paths: ".archon/**,.github/workflows/**,.github/scripts/**,.ci/**,AGENTS.md"
