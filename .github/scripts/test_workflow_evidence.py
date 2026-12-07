@@ -24,7 +24,7 @@ JOBS = [
 
 
 class NativeEvidenceTest(unittest.TestCase):
-    def proof(self, run=None, jobs=None, value="91", next_run=None, total_count=None):
+    def proof(self, run=None, jobs=None, value="91", next_run=None, total_count=None, fixture_only=False):
         reads = 0
 
         def api(endpoint, paginate=False):
@@ -41,10 +41,26 @@ class NativeEvidenceTest(unittest.TestCase):
             return [{"jobs": found[:2], "total_count": count}, {"jobs": found[2:], "total_count": count}]
 
         verify.__globals__["api"] = api
-        return verify(REPO, 42, MERGE, value)
+        return verify(REPO, 42, MERGE, value, fixture_only=fixture_only)
 
     def test_exact_merge_and_attempt(self):
         self.assertEqual(self.proof(), "https://github.com/example/incus-ops/actions/runs/91/attempts/2")
+
+    def test_fixture_proof_requires_explicit_skip_and_all_native_jobs(self):
+        fixture_jobs = [{**JOBS[0], "conclusion": "skipped"}, *JOBS[1:]]
+        self.assertEqual(self.proof(jobs=fixture_jobs, fixture_only=True), self.proof())
+        with self.assertRaises(ValueError):
+            self.proof(jobs=fixture_jobs)
+        for jobs in (JOBS, fixture_jobs[1:], fixture_jobs[:-1]):
+            with self.subTest(jobs=jobs), self.assertRaises(ValueError):
+                self.proof(jobs=jobs, fixture_only=True)
+
+    def test_fixture_path_scope(self):
+        fixture_only = verify.__globals__["native_fixture_only"]
+        fixture = "projects/incus-ops/.ci/broker-control-rpc/lifecycle/main.go"
+        self.assertTrue(fixture_only([fixture]))
+        self.assertFalse(fixture_only([fixture, "projects/incus-ops/main.go"]))
+        self.assertFalse(fixture_only([]))
 
     def test_partial_rerun_retains_earlier_green_jobs(self):
         older = [{**job, "run_attempt": 1} for job in JOBS]

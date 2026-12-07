@@ -44,11 +44,15 @@ def documentation_only(paths):
     )
 
 
+def native_fixture_only(paths):
+    return bool(paths) and all(path.startswith("projects/incus-ops/.ci/broker-control-rpc/") for path in paths)
+
+
 NATIVE_JOBS = ("artifact-comparison", "broker-rpc (fresh)", "broker-rpc (status)", "broker-rpc (upgrade)")
 QUALIFICATION_JOBS = (*NATIVE_JOBS, "plan", "prepare-native")
 
 
-def native_run(repo, repository, revision, value, *, event, required, failed=None, same_attempt=False):
+def native_run(repo, repository, revision, value, *, event, required, failed=None, skipped=None, same_attempt=False):
     if re.fullmatch(r"[1-9][0-9]*", value) is None:
         raise ValueError("Code acceptance requires a native Incus run ID.")
     run_endpoint = f"repos/{repo}/actions/runs/{value}"
@@ -97,7 +101,7 @@ def native_run(repo, repository, revision, value, *, event, required, failed=Non
             latest[name] = job
     for name in required:
         job = latest.get(name, {})
-        expected = "failure" if name == failed else "success"
+        expected = {failed: "failure", skipped: "skipped"}.get(name, "success")
         if (
             job.get("status") != "completed"
             or job.get("conclusion") != expected
@@ -119,8 +123,9 @@ def native_link(repo, value, attempt):
     return f"https://github.com/{repo}/actions/runs/{value}/attempts/{attempt}"
 
 
-def native_merge_proof(repo, repository, merge, value):
-    attempt = native_run(repo, repository, merge, value, event="push", required=NATIVE_JOBS)
+def native_merge_proof(repo, repository, merge, value, *, fixture_only=False):
+    skipped = "artifact-comparison" if fixture_only else None
+    attempt = native_run(repo, repository, merge, value, event="push", required=NATIVE_JOBS, skipped=skipped)
     return native_link(repo, value, attempt)
 
 
@@ -213,6 +218,102 @@ def qualification_receipt():
         print(f"receipt={compact(receipt)}", file=output)
 
 
+VERIFIER_PATHS = {
+    ".github/scripts/workflow-evidence.py",
+    ".github/scripts/test_workflow_evidence.py",
+    ".github/workflows/protected-integration.yml",
+}
+
+
+def verifier_identity(repo, repository, pull):
+    merge = pull["merge_commit_sha"]
+    head = pull["head"]["sha"]
+    merged = api(f"repos/{repo}/git/commits/{merge}")
+    parents = merged["parents"]
+    if len(parents) != 1 or merged["tree"] != api(f"repos/{repo}/git/commits/{head}")["tree"]:
+        raise ValueError("Verifier proof requires a protected squash merge with the exact PR tree.")
+    base = parents[0]["sha"]
+    return compact(["workflow", 1, "merge", repository, pull["number"], head, base, base])
+
+
+def verify_verifier_run(repo, repository, pull, value):
+    if re.fullmatch(r"[1-9][0-9]*", value) is None:
+        raise ValueError("Verifier acceptance requires the protected integration run ID.")
+    endpoint = f"repos/{repo}/actions/runs/{value}"
+    run = api(endpoint)
+    head = pull["head"]["sha"]
+    expected = {
+        "id": int(value), "event": "pull_request_target", "head_sha": head,
+        "path": ".github/workflows/protected-integration.yml",
+        "status": "completed", "conclusion": "success",
+    }
+    attempt = run["run_attempt"]
+    if (
+        any(run.get(key) != expected_value for key, expected_value in expected.items())
+        or run["head_repository"]["id"] != repository
+        or any(pr["number"] != pull["number"] for pr in run.get("pull_requests", []))
+        or type(attempt) is not int or attempt < 1
+    ):
+        raise ValueError("Verifier evidence requires a successful protected PR run on the exact head.")
+    jobs = api(f"{endpoint}/attempts/{attempt}/jobs?per_page=100")
+    required = ("verify", "coordinator-evidence")
+    if jobs["total_count"] != len(jobs["jobs"]) or any(
+        sum(
+            job["name"] == name and job["run_id"] == int(value) and job["run_attempt"] == attempt
+            and job["head_sha"] == head and job["status"] == "completed" and job["conclusion"] == "success"
+            for job in jobs["jobs"]
+        ) != 1 for name in required
+    ):
+        raise ValueError("Verifier evidence requires a successful verify and proof producer in the same attempt.")
+
+    identity = verifier_identity(repo, repository, pull)
+    marker = f"workflow-proof-{digest(identity)}"
+    result = api(f"{endpoint}/artifacts?name={marker}&per_page=100")
+    if result["total_count"] != 1 or len(result["artifacts"]) != 1:
+        raise ValueError("Exactly one exact-head verifier proof artifact is required.")
+    artifact = result["artifacts"][0]
+    if (
+        artifact["name"] != marker or artifact["expired"] is not False
+        or not 0 < artifact["size_in_bytes"] <= 16384
+        or artifact["workflow_run"]["id"] != int(value)
+        or artifact["workflow_run"]["repository_id"] != repository
+        or artifact["workflow_run"]["head_sha"] != head
+    ):
+        raise ValueError("Verifier proof artifact is unrelated or expired.")
+    blob = subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/actions/artifacts/{int(artifact['id'])}/zip"], timeout=30,
+    )
+    if len(blob) > 16384 or artifact["digest"] != f"sha256:{hashlib.sha256(blob).hexdigest()}":
+        raise ValueError("Verifier proof archive digest does not match.")
+    with ZipFile(BytesIO(blob)) as archive:
+        files = archive.infolist()
+        if (
+            len(files) != 1 or files[0].filename != "workflow-proof.json" or files[0].file_size > 8192
+            or archive.read(files[0]) != (identity + "\n").encode()
+        ):
+            raise ValueError("Verifier proof does not bind the exact checked head and merge parent.")
+    current = api(endpoint)
+    if current["run_attempt"] != attempt or any(current.get(key) != v for key, v in expected.items()):
+        raise ValueError("Verifier proof changed while checking the protected run.")
+    return attempt
+
+
+def verifier_receipt():
+    repo = os.environ["GITHUB_REPOSITORY"]
+    repository = int(os.environ["GITHUB_REPOSITORY_ID"])
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    inputs = event["inputs"]
+    pull = api(f"repos/{repo}/pulls/{int(inputs['pull_request'])}")
+    paths = pull_files(repo, pull)
+    if not pull["merged"] or not set(paths) <= VERIFIER_PATHS:
+        raise ValueError("Verifier acceptance requires a merged PR limited to protected verifier paths.")
+    value = inputs["verifier_run"]
+    attempt = verify_verifier_run(repo, repository, pull, value)
+    receipt = [repository, pull["number"], pull["merge_commit_sha"], sorted(paths), value, attempt]
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        print(f"receipt={compact(receipt)}", file=output)
+
+
 def prepare():
     repo = os.environ["GITHUB_REPOSITORY"]
     repository = int(os.environ["GITHUB_REPOSITORY_ID"])
@@ -257,9 +358,27 @@ def prepare():
             raise ValueError("Source acceptance requires an open issue and its linked merge on main.")
         paths = pull_files(repo, current)
         qualification = event["inputs"].get("qualification_run", "")
-        if documentation_only(paths):
+        verifier = event["inputs"].get("verifier_run", "")
+        if set(paths) <= VERIFIER_PATHS:
+            if qualification or event["inputs"].get("native_run", "") or not verifier:
+                raise ValueError("Verifier-only acceptance requires exactly the protected verifier run.")
+            receipt = json.loads(os.environ["VERIFIER_RECEIPT"])
+            if receipt[:5] != [repository, number, merge, sorted(paths), verifier]:
+                raise ValueError("Verifier receipt does not match the linked merge.")
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+                print(f"Verified protected verifier evidence: {native_link(repo, verifier, receipt[5])}", file=summary)
+        elif verifier:
+            raise ValueError("Verifier proof cannot attest to changes outside the protected verifier paths.")
+        elif documentation_only(paths):
             if qualification:
                 raise ValueError("Release qualification requires product source changes.")
+        elif native_fixture_only(paths):
+            if qualification:
+                raise ValueError("Release qualification requires product source changes.")
+            native = event["inputs"].get("native_run", "")
+            link = native_merge_proof(repo, repository, merge, native, fixture_only=True)
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+                print(f"Verified native Incus fixture evidence: {link}", file=summary)
         else:
             if not any(path.startswith("projects/incus-ops/") for path in paths) or any(
                 not path.startswith(("projects/incus-ops/", "docs/")) for path in paths
@@ -310,4 +429,5 @@ def publish():
 
 
 if __name__ == "__main__":
-    {"prepare": prepare, "publish": publish, "qualification-receipt": qualification_receipt}[sys.argv[1]]()
+    {"prepare": prepare, "publish": publish, "qualification-receipt": qualification_receipt,
+     "verifier-receipt": verifier_receipt}[sys.argv[1]]()
