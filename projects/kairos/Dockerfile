@@ -3,7 +3,7 @@ FROM debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665
 ARG DEBIAN_FRONTEND=noninteractive
 ARG KAIROS_VERSION=v0.1.0
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.9.0@sha256:54562a1a4ca029e4e775fe4aa84cbf2be4d00847089007292813814daed3c4ec,src=/kairos-init,dst=/kairos-init \
     /kairos-init --version "$KAIROS_VERSION"
 
 RUN <<'SH'
@@ -25,7 +25,7 @@ COPY upgrade/kairos-upgrade.service upgrade/kairos-upgrade.timer upgrade/kairos-
 ADD --chmod=0755 --checksum=sha256:318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 /usr/libexec/kairos-upgrade-cosign
 RUN /usr/libexec/kairos-upgrade-cosign version && bash -n /usr/libexec/kairos-upgrade
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.9.0@sha256:54562a1a4ca029e4e775fe4aa84cbf2be4d00847089007292813814daed3c4ec,src=/kairos-init,dst=/kairos-init \
     /kairos-init validate
 
 FROM kairos-base AS ingress
@@ -52,5 +52,5 @@ RUN set -eux; \
     test -z "$(command -v k3s || true)"; \
     apt-get clean
 
-RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.7.0@sha256:ddce7e8b176be66d40c21ab58200c62c84d42907cec2f5bbf53a774ddd702421,src=/kairos-init,dst=/kairos-init \
+RUN --mount=type=bind,from=quay.io/kairos/kairos-init:v4.9.0@sha256:54562a1a4ca029e4e775fe4aa84cbf2be4d00847089007292813814daed3c4ec,src=/kairos-init,dst=/kairos-init \
     /kairos-init validate
