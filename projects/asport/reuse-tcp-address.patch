@@ -1,4 +1,0 @@
---- a/asport-server/src/connection/handle_bind.rs
-+++ b/asport-server/src/connection/handle_bind.rs
-@@ -35,0 +36 @@ async fn bind_tcp
-+        socket.set_reuse_address(true)?;
