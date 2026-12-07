@@ -6,6 +6,13 @@ on:
     branches: [main]
     paths: ['projects/incus-ops/**', '.github/workflows/broker-control-rpc.yml', '.github/scripts/native-incus-ci.py']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Immutable release to exercise in the native fixture
+        type: string
+      source_revision:
+        description: Exact protected source revision of that release
+        type: string
 concurrency:
   group: broker-rpc-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -77,6 +84,30 @@ jobs:
       - name: Build the all-in-one management baseline
         working-directory: .legacy-management/projects/incus-ops
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        with:
+          repository: sphr2k/ci
+          ref: 3ab4a71ea529d679d2b8586bedc60123579f3cfd
+          path: .release-ci
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        with:
+          version: 2026.12.2
+          install: false
+          cache: false
+      - name: Install release verification tools
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        working-directory: .
+        run: .release-ci/scripts/install-tools.sh oras cosign gh
+      - name: Replace candidate executables with the verified immutable release
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SOURCE: ${{ inputs.source_revision }}
+        run: bash .ci/broker-control-rpc/qualify-release
       - name: Archive the exact fixture binaries
         run: |
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" \

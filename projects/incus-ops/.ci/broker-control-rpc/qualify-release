@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=${RELEASE_TAG:?Expected the immutable release version}
+source=${RELEASE_SOURCE:?Expected the exact protected source revision}
+[[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
+[[ "$GITHUB_REPOSITORY" == sphr2k/incus-ops ]]
+[[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ && "$source" =~ ^[a-f0-9]{40}$ ]]
+repo=ghcr.io/sphr2k/incus-ops
+work=$(mktemp -d)
+container=
+cleanup() {
+  if [[ -n "$container" ]]; then
+    docker rm "$container" >/dev/null
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+# Derive the signer from the release's protected workflow, not its release record.
+trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/incus-ops-build.yml?ref=$source" --jq .content |
+  base64 --decode |
+  sed -nE 's#^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$#\2#p')
+[[ "$trusted_revision" =~ ^[a-f0-9]{40}$ ]]
+python3 -B "$GITHUB_WORKSPACE/.release-ci/scripts/release/verify.py" \
+  --repository "$GITHUB_REPOSITORY" --version "$version" --binary incus-ops \
+  --signer-revision "$trusted_revision" \
+  --installer-workflow sphr2k/incus-ops/.github/workflows/release-installer-proof.yml >"$work/verified.json"
+
+index=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" '
+  select(.version == $version and .sourceRevision == $source)
+  | .artifacts.runtime | select(.repository == $repo)
+  | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$work/verified.json")
+platform=$(jq -er '.artifacts.runtime.platforms["linux/amd64"] |
+  select(test("^sha256:[a-f0-9]{64}$"))' "$work/verified.json")
+oras manifest fetch "$repo@$index" |
+  jq -e --arg digest "$platform" '
+    [.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest]
+    == [$digest]' >/dev/null
+
+archive=incus-ops_linux_amd64.tar.gz
+gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" --pattern "$archive"
+gh release verify-asset "$version" "$work/$archive" --repo "$GITHUB_REPOSITORY"
+member=$(tar -tzf "$work/$archive")
+[[ "$member" == incus-ops || "$member" == ./incus-ops ]]
+tar -xOzf "$work/$archive" "$member" > "$work/incus-ops"
+
+docker pull --platform linux/amd64 "$repo@$platform"
+container=$(docker create --platform linux/amd64 "$repo@$platform")
+for binary in incus-ops-runtime incus-ops-init incus-ops-init.sha256; do
+  docker cp -L "$container:/ko-app/$binary" "$work/$binary"
+done
+(
+  cd "$work"
+  init_digest=$(cat incus-ops-init.sha256)
+  [[ "$init_digest" =~ ^[a-f0-9]{64}$ ]]
+  printf '%s  incus-ops-init\n' "$init_digest" | sha256sum --check
+)
+for binary in incus-ops incus-ops-runtime incus-ops-init; do
+  chmod +x "$work/$binary"
+  "$work/$binary" --build-info |
+    jq -e --arg name "$binary" --arg version "$version" --arg source "$source" '
+      .name == $name and .version == $version and .sourceRevision == $source' >/dev/null
+  install -m 0755 "$work/$binary" "$RUNNER_TEMP/$binary"
+done
+
+{
+  printf 'Qualified fixture inputs for release %s at source %s\n\n' "$version" "$source"
+  printf 'Runtime index `%s`. Linux amd64 manifest `%s`.\n\n' "$index" "$platform"
+  printf '```text\n'
+  (cd "$work" && sha256sum incus-ops incus-ops-runtime incus-ops-init)
+  printf '```\n'
+} >> "$GITHUB_STEP_SUMMARY"
