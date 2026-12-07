@@ -9,6 +9,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 func TestFirstBindingHoldRecoversLostResponse(t *testing.T) {
