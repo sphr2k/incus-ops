@@ -1,0 +1,334 @@
+# Synthetic documentation example for ADR-028. The resource types are proposed.
+# The deployment supplies the referenced Instance, Network, CA Files and Secrets.
+# The example OCI digest is illustrative.
+
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressProvider
+metadata:
+  name: public-https
+spec:
+  type: Caddy
+  instanceRef: {name: edge-proxy}
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      httpVersions: ["1.1", "2", "3"]
+      strictSNIHost: true
+      tls:
+        acme:
+          certificateNames: ["*.example.com"]
+          dns01:
+            provider: cloudflare
+            credentialRef: {name: edge-dns, key: token}
+            propagationDelay: 45s
+            resolvers: [192.0.2.53]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: console-api
+spec:
+  host: api.internal.example
+  port: 8443
+  scheme: HTTPS
+  tls:
+    serverName: console-origin.example
+    caFileRef: {name: console-origin-ca}
+  requestHeaders:
+    preserveHost: true
+    delete: [Cookie, X-Incus-OIDC-idtoken]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: preview-ui
+spec:
+  host: preview.internal.example
+  port: 8080
+  scheme: HTTP
+  requestHeaders:
+    delete: [Authorization, Cookie]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata:
+  name: incus
+spec:
+  providerRef: {name: public-https}
+  hostnames: [console.example.com]
+  pipelineRef: {name: incus-ui}
+  pipelineParameters:
+    landingPath: /ui/project/default/overview
+  auth:
+    policyRef: {name: incus-browser}
+    forwardAuth:
+      templateRef: {name: edge-oauth2-proxy}
+      clientSecretRef: {name: console-oidc-client}
+      session:
+        cookieSecretRef: {name: console-oidc-client, key: cookie-secret}
+  rules:
+    - name: api
+      backendRefs: [{name: console-api}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata:
+  name: incus-preview
+spec:
+  providerRef: {name: public-https}
+  hostnames: [preview.example.com]
+  pipelineRef: {name: incus-ui}
+  pipelineParameters:
+    landingPath: /ui/instances
+  auth:
+    policyRef: {name: incus-browser}
+    forwardAuth:
+      templateRef: {name: edge-oauth2-proxy}
+      clientSecretRef: {name: preview-oidc-client}
+      session:
+        cookieSecretRef: {name: preview-oidc-client, key: cookie-secret}
+  rules:
+    - name: ui
+      matches:
+        - path: {type: StartsWith, value: /ui/}
+      backendRefs: [{name: preview-ui}]
+    - name: api
+      matches:
+        - path: {type: PathPrefix, value: /1.0}
+      backendRefs: [{name: console-api}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressPipeline
+metadata:
+  name: incus-ui
+spec:
+  parameters:
+    landingPath: {type: AbsolutePath, required: true}
+  responseHeaders:
+    set:
+      Cache-Control: no-store
+  compression:
+    path: {type: RegularExpression, value: '^/ui/assets/[^/]+[.](css|js)$'}
+    encodings: [zstd, gzip]
+    match:
+      statusCode: [200]
+      headers:
+        Content-Type: [text/css*, text/javascript*, application/javascript*]
+  steps:
+    - publicRules:
+        - matches:
+            - methods: [GET, HEAD]
+              path: {type: Exact, value: /}
+            - methods: [GET, HEAD]
+              path: {type: Exact, value: /ui}
+            - methods: [GET, HEAD]
+              path: {type: Exact, value: /ui/}
+          redirect:
+            status: 302
+            locationFrom: {parameter: landingPath}
+        - matches:
+            - path: {type: Exact, value: /oidc/logout}
+          redirect: {status: 303, location: "/oauth2/sign_out?rd=/signed-out"}
+        - matches:
+            - path: {type: Exact, value: /signed-out}
+          respond: {status: 200, body: Abgemeldet}
+        - matches:
+            - path: {type: StartsWith, value: /oidc/}
+          respond: {status: 404}
+    - authEndpoints: {}
+    - authenticate: {}
+    - selectRoute:
+        onNoMatch: {status: 404}
+    - forwardSelectedRoute: {}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthProvider
+metadata:
+  name: platform-login
+spec:
+  type: OIDC
+  issuer: https://login.example.com
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: ForwardAuthTemplate
+metadata:
+  name: edge-oauth2-proxy
+spec:
+  implementation: OAuth2Proxy
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: oauth2-proxy/oauth2-proxy
+      digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  networkRef: {name: edge}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata:
+  name: incus-browser
+spec:
+  type: OIDCLogin
+  oidcLogin:
+    issuerRef: {name: platform-login}
+    pkce: S256
+    endpoints: [/oauth2/start, /oauth2/callback, /oauth2/sign_out]
+    requireAccessToken: true
+    onUnauthorized:
+      redirect:
+        matches:
+          - methods: [GET]
+            path: {type: StartsWith, value: /ui/}
+        returnTo: OriginalURI
+      otherwise: {status: 401}
+    forwardAccessToken:
+      - ruleName: api
+        backendRef: {name: console-api}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata:
+  name: dex
+spec:
+  providerRef: {name: public-https}
+  hostnames: [login.example.com]
+  rules:
+    - backendRefs: [{name: dex}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: dex
+spec:
+  host: dex.internal.example
+  port: 5556
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata:
+  name: metrics
+spec:
+  providerRef: {name: public-https}
+  hostnames: [metrics.example.com]
+  pipelineRef: {name: metrics-authorization}
+  auth:
+    policyRef: {name: metrics-bearer}
+  rules:
+    - matches:
+        - methods: [GET, POST]
+          path:
+            type: RegularExpression
+            value: '^/api/v1/(query|query_range|query_exemplars|series|labels|label/[^/]+/values|metadata|status/buildinfo)$'
+      backendRefs: [{name: metrics}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressPipeline
+metadata:
+  name: metrics-authorization
+spec:
+  steps:
+    - selectRoute:
+        onNoMatch: {status: 404}
+    - authenticate: {}
+    - forwardSelectedRoute: {}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata:
+  name: metrics-bearer
+spec:
+  type: ExternalBearer
+  externalBearer:
+    backendRef: {name: metrics-auth}
+    checkPath: /oauth2/auth
+    tokenHeader: X-Id-Token
+    identityResponseHeader: X-Auth-Request-Email
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: metrics-auth
+spec:
+  host: metrics-auth.internal.example
+  port: 4180
+  scheme: HTTP
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: metrics
+spec:
+  host: metrics.internal.example
+  port: 8428
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+  requestHeaders:
+    delete: [Authorization, X-Id-Token, Cookie, X-Metrics-Verified-Email]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata:
+  name: homeassistant
+spec:
+  providerRef: {name: public-https}
+  hostnames: [ha.example.com]
+  pipelineRef: {name: ha-authorization}
+  auth:
+    policyRef: {name: ha-browser-or-device}
+    forwardAuth:
+      templateRef: {name: edge-oauth2-proxy}
+      clientSecretRef: {name: ha-oidc-client}
+      session:
+        cookieSecretRef: {name: ha-oidc-client, key: cookie-secret}
+  tls:
+    clientAuthentication:
+      mode: VerifyIfPresented
+      caFileRef: {name: ha-device-ca}
+  rules:
+    - backendRefs: [{name: homeassistant}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressPipeline
+metadata:
+  name: ha-authorization
+spec:
+  steps:
+    - authEndpoints: {}
+    - authenticate: {}
+    - selectRoute:
+        onNoMatch: {status: 404}
+    - forwardSelectedRoute: {}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: AuthPolicy
+metadata:
+  name: ha-browser-or-device
+spec:
+  type: OIDCLogin
+  oidcLogin:
+    issuerRef: {name: platform-login}
+    endpoints: [/oauth2/start, /oauth2/callback, /oauth2/sign_out]
+    acceptVerifiedClientCertificate: true
+    onUnauthorized:
+      redirect:
+        matches:
+          - methods: [GET]
+            headers:
+              - {name: Accept, type: Contains, value: text/html}
+        returnTo: /
+      otherwise: {status: 401}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IngressBackend
+metadata:
+  name: homeassistant
+spec:
+  host: ha.internal.example
+  port: 80
+  scheme: HTTP
+  resolvers: [192.0.2.54]
+  requestCookies:
+    removeByNameRegex: '^__Host-ha_session(_[0-9]+|_csrf)?$'
