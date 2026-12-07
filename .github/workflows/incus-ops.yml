@@ -69,7 +69,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@3ab4a71ea529d679d2b8586bedc60123579f3cfd
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@4df21ee99d6ee0b572047fd821a8b5f2f5665580
     with:
       binary: incus-ops
       version: ${{ needs.plan.outputs.version }}
