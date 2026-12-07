@@ -24,7 +24,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@8c310a87052c9888cd61cb680bcf0c2878de3a92
+    uses: sphr2k/ci/.github/workflows/go-product.yml@6c98dc0e862ff1515b4dd0cc2ef65c04653353a9
     with:
       binary: incus-ops
       directory: projects/incus-ops
