@@ -31,7 +31,7 @@ Pause implementation and record the blocker in the owning issue if the workflow 
 
 ## Guardrails
 
-- Run Go builds and tests remotely. For ad hoc checks, reuse the Fly Sprite `homelab-ops` via `sprite exec -s homelab-ops -- <command>` and keep its Go build and module caches between runs. Local execution is prohibited, including via Docker or OrbStack.
+- Use the repository's GitHub Actions workflows for Go builds and tests, including the disposable native Incus fixtures where required. Apply this validation environment when following project skills. Local Go builds and tests remain prohibited.
 - IncusOS remains immutable; use supported API operations, no host hooks, SSH hacks, host packages or privileged bypass.
 - Preserve persistent data. Routine compatible rollouts to authorized targets use CI and GitOps. Obtain explicit approval for data loss, irreversible migrations, destructive rebuild, restore or pruning, credential, trust or network cutovers, incompatible rollbacks, and security-policy bypasses.
 - Preserve the three-role architecture, native API semantics and single-writer ownership. Verify capability gates against the pinned server. Do not claim source inspection as runtime validation.
