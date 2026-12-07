@@ -191,7 +191,7 @@ Public issues cover generic integration and test evidence. Private host installa
 ## Verify delivery
 
 1. Run the required GitHub Actions workflows for the change. Use the disposable native Incus fixtures when acceptance depends on Incus behavior. Check the pinned server's capabilities and review the public diff for private details before pushing.
-2. Before source integration, verify the coordinator's authorized next action and required GitHub checks for the exact PR head against the current protected base. Recheck if the base advances. Squash-merge with an exact-head guard and verify the resulting merge revision.
+2. Before source integration, verify the required GitHub checks for the exact PR head against the current protected base. Recheck if the base advances. Squash-merge with an exact-head guard and verify the resulting merge revision.
 3. For runtime changes, follow [product publication](#product-releases) and the authorized private GitOps promotion. Verify that the signed immutable release includes the accepted source change and that the deployment pins reference the verified artifacts. Check current target health before promotion.
 4. After rollout, use [exact read-only deployment status](#read-only-deployment-status) on the target, including XPS when the issue targets XPS. Match the desired Git revision, source revision, release version and actual platform digests for both management roles. Require a fresh broker policy acknowledgment, completed handoff, settled operations and the issue-specific runtime checks.
 5. Stop further promotion on failed or unknown readback and use the reviewed recovery path. Record redacted evidence in the owning issue and keep private operational evidence in the deployment repository. Close after the applicable source and runtime acceptance gates pass.
@@ -262,17 +262,3 @@ rollback releases, their handoff inputs and their backup and restore paths.
 Document a replacement or retention decision for each volume and separately
 approve the exact retirement scope. Unreferenced management volumes remain
 protected.
-
-### Coordinator source evidence
-
-The protected integration workflow publishes Coordinator evidence for the
-exact PR head that contains the current `main` base after native verification
-passes. The Coordinator reads the matching Check Run and independently
-verifies the protected Actions run and its proof artifact. If `main` advances,
-update the PR and run verification on the new candidate.
-
-For documentation-only acceptance, verify the issue's criteria before
-dispatching **Protected integration** on `main` with the open issue and its
-merged PR. Link the PR in its body with a standalone `Refs #<issue>` line.
-The proof binds the issue title and body, merge SHA, and project policy. For
-runtime changes follow the release, GitOps and runtime evidence requirements.

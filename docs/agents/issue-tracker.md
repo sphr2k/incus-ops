@@ -18,4 +18,4 @@ Epics group independently deliverable outcomes using native subissues; represent
 ## PR, rollout and closure
 Use Refs OWNER/REPO#NUMBER when merge does not meet full acceptance; Closes OWNER/REPO#NUMBER only if merge satisfies all criteria. Verify final diff, tests and architectural changes; verify operational gates separately. Close completed with evidence, not planned only with reason/successor. Keep externally blocked acceptance open with its next concrete action. Epics close only when required children and parent acceptance are satisfied. Use gh issue view/list/search and gh api for native subissues/dependencies.
 
-For documentation covered by Coordinator source acceptance, keep the owning issue open until the Coordinator returns `record_acceptance`. Link the verified protected Actions run in the issue before closing it.
+For documentation, verify the merged source against the issue criteria. Link the protected PR run and the issue-specific evidence before closing the issue.
