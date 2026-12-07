@@ -21,7 +21,10 @@ def checks(paths):
             continue
         relative = path.removeprefix(MODULE)
         if relative.endswith("_test.go"):
-            native |= relative.startswith("internal/engine/")
+            native |= (
+                relative.startswith("internal/engine/")
+                or relative == "internal/observer/network_incus_test.go"
+            )
             continue
         if relative.startswith("experiments/") or relative == ".ci/verify-release-installation.sh":
             continue
