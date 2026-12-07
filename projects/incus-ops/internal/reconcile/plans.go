@@ -219,7 +219,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
 				return ErrFileUpdatePending
 			}
-			if _, _, _, err := ownership.PlanInstance(*live.instance, spec, appliedFields(entry)); err != nil {
+			if _, _, _, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry)); err != nil {
 				return err
 			}
 			if !sameRootPool(*live.instance, spec) {
@@ -310,7 +310,7 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 }
 
 func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier) (plan, bool, error) {
-	payload, next, changed, err := ownership.PlanInstance(*live.instance, spec, appliedFields(entry))
+	payload, next, changed, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry))
 	if err != nil {
 		return plan{}, false, err
 	}
@@ -407,7 +407,7 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 		case "boot.autostart", "boot.autorestart", "security.protection.delete":
 			return true
 		default:
-			return live.Type == string(api.InstanceTypeContainer) && hotContainerLimit(key)
+			return live.Type == string(api.InstanceTypeContainer) && ownership.InstanceLimit(key)
 		}
 	}
 	for key, before := range live.Config {
@@ -560,14 +560,10 @@ func (s resourceState) project(fields []ownership.Field, action journal.Action) 
 func powerProjection(instance *api.Instance, fields []ownership.Field, status api.StatusCode) (journal.Digest, error) {
 	if instance.Type == string(api.InstanceTypeContainer) {
 		fields = slices.DeleteFunc(slices.Clone(fields), func(field ownership.Field) bool {
-			return field.Kind == ownership.Config && hotContainerLimit(field.Name)
+			return field.Kind == ownership.Config && ownership.InstanceLimit(field.Name)
 		})
 	}
 	return instanceProjection(instance.Writable(), fields, status)
-}
-
-func hotContainerLimit(key string) bool {
-	return key == "limits.cpu" || key == "limits.memory"
 }
 
 func instanceProjection(instance api.InstancePut, fields []ownership.Field, power api.StatusCode) (journal.Digest, error) {

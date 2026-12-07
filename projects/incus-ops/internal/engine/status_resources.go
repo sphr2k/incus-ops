@@ -335,6 +335,13 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 	if managementRole {
 		if live.Config[incusapi.BootstrapOwnerKey] == p.binding.Controller.String() &&
 			live.Config[incusapi.BootstrapIdentityKey] == p.runtime.source.managementIdentity && live.StatusCode == api.Running {
+			if changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config); len(changes) != 0 {
+				fields := make([]string, 0, len(changes))
+				for _, change := range changes {
+					fields = append(fields, "config."+change.Key)
+				}
+				return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
+			}
 			return deploymentstatus.Diff{State: "InSync", Reason: "management_identity_matched"}
 		}
 		return deploymentstatus.Diff{State: "Drifted", Reason: "management_identity_mismatch"}
@@ -351,7 +358,7 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 		}
 		desired = wrapped
 	}
-	planned, next, changed, err := ownership.PlanInstance(*live, desired.Spec.Incus, entry.Applied.OwnedFields)
+	planned, next, changed, err := ownership.PlanManagedInstance(*live, desired.Spec.Incus, entry.Applied.OwnedFields)
 	if err != nil {
 		return managedDiffError(err)
 	}
