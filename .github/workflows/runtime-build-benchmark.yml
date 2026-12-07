@@ -57,3 +57,42 @@ jobs:
             done
             printf '| linux/%s | %s | %d |\n' "$ARCH" "$sample" "$duration" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      - name: Package native outputs and smoke-test the exact image
+        env:
+          ARCH: ${{ matrix.arch }}
+          RELEASE_SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=v0.0.0-bench.warm
+          context=$(mktemp -d)
+          mkdir -p "$context/out"
+          mkdir -p "$context/cmd/incus-ops/kodata"
+          cp "$RUNNER_TEMP/incus-ops-runtime" "$RUNNER_TEMP/incus-ops-init" "$context/out/"
+          (
+            cd "$context/out"
+            ln incus-ops-runtime incus-ops
+            sha256sum incus-ops-init | cut -d ' ' -f 1 > incus-ops-init.sha256
+          )
+          cp cmd/incus-ops/kodata/third-party-notices.tar.gz "$context/cmd/incus-ops/kodata/"
+          {
+            printf 'FROM scratch AS build\nCOPY out/ /out/\n'
+            sed -n '/^FROM cgr[.]dev\//,$p' Dockerfile.management
+          } > "$context/Dockerfile"
+          start=$SECONDS
+          docker buildx build --platform "linux/$ARCH" --load --provenance=false --sbom=false \
+            --build-arg "RELEASE_VERSION=$version" --build-arg "SOURCE_REVISION=$RELEASE_SOURCE_REVISION" \
+            --iidfile "$context/image-id" "$context"
+          image=$(cat "$context/image-id")
+          printf '| linux/%s | package | %d |\n' "$ARCH" "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          start=$SECONDS
+          docker image inspect "$image" | jq -e --arg arch "$ARCH" --arg version "$version" --arg source "$RELEASE_SOURCE_REVISION" '
+            .[0] | .Architecture == $arch and .Os == "linux" and
+            .Config.Labels["org.opencontainers.image.version"] == $version and
+            .Config.Labels["org.opencontainers.image.revision"] == $source' >/dev/null
+          for binary in incus-ops-runtime incus-ops-init; do
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --entrypoint "/ko-app/$binary" "$image" --build-info |
+              jq -e --arg name "$binary" --arg version "$version" --arg source "$RELEASE_SOURCE_REVISION" '
+                .name == $name and .version == $version and .sourceRevision == $source' >/dev/null
+          done
+          printf '| linux/%s | image-smoke | %d |\n' "$ARCH" "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
