@@ -1,3 +1,5 @@
+ARG RELEASE_PAYLOAD_STAGE=build
+
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -6,18 +8,19 @@ COPY third_party/ ./third_party/
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-COPY scripts/build ./scripts/build
+COPY scripts/build scripts/build-runtime-payload ./scripts/
 ARG TARGETOS
 ARG TARGETARCH
 ARG RELEASE_VERSION=dev
 ARG SOURCE_REVISION
-RUN mkdir /out \
- && GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" RELEASE_SOURCE_REVISION="${SOURCE_REVISION}" \
-    ./scripts/build "${RELEASE_VERSION}" /out/incus-ops-runtime incus-ops-runtime \
- && GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" RELEASE_SOURCE_REVISION="${SOURCE_REVISION}" \
-    ./scripts/build "${RELEASE_VERSION}" /out/incus-ops-init incus-ops-init \
- && ln /out/incus-ops-runtime /out/incus-ops \
- && sha256sum /out/incus-ops-init | cut -d ' ' -f 1 > /out/incus-ops-init.sha256
+RUN GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" RELEASE_SOURCE_REVISION="${SOURCE_REVISION}" \
+    ./scripts/build-runtime-payload "${RELEASE_VERSION}" /out
+
+FROM scratch AS prebuilt
+ARG TARGETARCH
+COPY .release-native/${TARGETARCH}/ /out/
+
+FROM ${RELEASE_PAYLOAD_STAGE} AS payload
 
 FROM cgr.dev/chainguard/static@sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
 ARG RELEASE_VERSION=dev
@@ -25,7 +28,7 @@ ARG SOURCE_REVISION
 LABEL org.opencontainers.image.version="${RELEASE_VERSION}" \
       org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.source="https://github.com/sphr2k/incus-ops"
-COPY --from=build /out/ /ko-app/
+COPY --from=payload /out/ /ko-app/
 COPY cmd/incus-ops/kodata/third-party-notices.tar.gz /var/run/ko/third-party-notices.tar.gz
 USER 65532:65532
 WORKDIR /

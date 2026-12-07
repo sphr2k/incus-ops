@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+version=${1:?Expected release version}
+output=${2:?Expected payload output directory}
+mkdir -p "$output"
+for binary in incus-ops-runtime incus-ops-init; do
+    scripts/build "$version" "$output/$binary" "$binary"
+done
+ln "$output/incus-ops-runtime" "$output/incus-ops"
+sha256sum "$output/incus-ops-init" | cut -d ' ' -f 1 > "$output/incus-ops-init.sha256"
