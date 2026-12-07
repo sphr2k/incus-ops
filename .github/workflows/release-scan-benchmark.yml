@@ -1,0 +1,89 @@
+name: Release scanner database benchmark
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-scan-benchmark.yml
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/sphr2k/incus-ops@sha256:cc1e35973f47992afbbecc6e2e4dcb1973e83bdce26da0535481c20207d95cff
+  GRYPE_CHECK_FOR_APP_UPDATE: 'false'
+  SYFT_CHECK_FOR_APP_UPDATE: 'false'
+
+jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      id: ${{ steps.database.outputs.artifact-id }}
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - name: Fetch and pack the current Grype database
+        run: |
+          set -euo pipefail
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db"
+          start=$SECONDS
+          mise x grype@0.122.1 -- grype db update
+          printf 'Fresh database ready in %d seconds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          tar --zstd -C "$GRYPE_DB_CACHE_DIR" -cf "$RUNNER_TEMP/grype-db.tar.zst" .
+          printf 'Fresh database packed in %d seconds total\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: database
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-benchmark-grype-db-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/grype-db.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  cold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - name: Measure scan with a cold database
+        run: |
+          set -euo pipefail
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-cold"
+          mise install grype@0.122.1 syft@1.57.2
+          start=$SECONDS
+          mise x syft@1.57.2 -- syft scan "registry:$IMAGE" -o "spdx-json=$RUNNER_TEMP/sbom.json"
+          mise x grype@0.122.1 -- grype "sbom:$RUNNER_TEMP/sbom.json" --fail-on high -o json > "$RUNNER_TEMP/report.json"
+          printf 'Cold SBOM and scan in %d seconds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -c '{packages: (.source.target.artifacts | length), findings: (.matches | length), db: .descriptor.db.status.built }' "$RUNNER_TEMP/report.json"
+
+  prepared:
+    runs-on: ubuntu-24.04
+    needs: database
+    timeout-minutes: 8
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - name: Install pinned scanners
+        run: mise install grype@0.122.1 syft@1.57.2
+      - name: Restore fresh database from this attempt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.database.outputs.id }}
+          path: ${{ runner.temp }}/scanner-artifact
+      - name: Measure scan with the prepared database
+        run: |
+          set -euo pipefail
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-prepared"
+          start=$SECONDS
+          mkdir "$GRYPE_DB_CACHE_DIR"
+          tar --zstd -C "$GRYPE_DB_CACHE_DIR" -xf "$RUNNER_TEMP/scanner-artifact/grype-db.tar.zst"
+          mise x syft@1.57.2 -- syft scan "registry:$IMAGE" -o "spdx-json=$RUNNER_TEMP/sbom.json"
+          GRYPE_DB_AUTO_UPDATE=false mise x grype@0.122.1 -- grype "sbom:$RUNNER_TEMP/sbom.json" --fail-on high -o json > "$RUNNER_TEMP/report.json"
+          printf 'Prepared SBOM and scan in %d seconds, including unpacking\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -c '{packages: (.source.target.artifacts | length), findings: (.matches | length), db: .descriptor.db.status.built }' "$RUNNER_TEMP/report.json"
