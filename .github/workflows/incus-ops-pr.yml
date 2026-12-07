@@ -20,6 +20,8 @@ jobs:
   product:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
     defaults:
       run:
         working-directory: projects/incus-ops
