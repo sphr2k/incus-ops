@@ -8,7 +8,7 @@ Use the upstream [Archon SDLC pack](https://github.com/coleam00/Archon/blob/v0.1
 
 Own the [GitHub issue](docs/agents/issue-tracker.md) before editing. Check its dependencies and open PRs, and coordinate overlapping work in the issue.
 
-Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Require GitHub's protected integration and the Archon maintainer's approval of the current pull request head. If acceptance extends beyond the source merge, record a dated `Current scope` section in the issue requiring `Refs #N` until the remaining evidence gates pass.
+Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Use a Conventional Commit pull request title, including for documentation changes. Require GitHub's protected integration and the Archon maintainer's approval of the current pull request head. If acceptance extends beyond the source merge, record a dated `Current scope` section in the issue requiring `Refs #N` until the remaining evidence gates pass.
 
 ## Read only when relevant
 
