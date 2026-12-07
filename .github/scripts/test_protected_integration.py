@@ -37,8 +37,8 @@ class WireproxyRoutingTest(unittest.TestCase):
 
 
 class RetiredWorkflowRoutingTest(unittest.TestCase):
-    def test_asport_deletion_does_not_require_a_removed_workflow(self):
-        for path in (".github/workflows/asport.yml", "projects/asport/Dockerfile"):
+    def test_retired_project_does_not_require_a_removed_workflow(self):
+        for path in (".github/workflows/retired-example.yml", "projects/retired-example/Dockerfile"):
             with self.subTest(path=path):
                 self.assertEqual(gate["required_workflows"]({path}), {gate["RENOVATE"]})
 
