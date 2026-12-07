@@ -7,11 +7,14 @@ import re
 import subprocess
 import time
 
-INCUS = ".github/workflows/incus-ops.yml"
-INCUS_BUILD = ".github/workflows/incus-ops-build.yml"
-INSTALLER_PROOF = ".github/workflows/release-installer-proof.yml"
-BROKER = ".github/workflows/broker-control-rpc.yml"
-BROKER_ROUTING = ".github/scripts/native-incus-ci.py"
+INCUS = ".github/workflows/incus-ops-pr.yml"
+INCUS_INPUTS = {
+    INCUS,
+    ".github/workflows/incus-ops-release.yml",
+    ".github/workflows/release-installer-proof.yml",
+    "docs/architecture/MANIFESTS.md",
+    "LICENSE",
+}
 KVM = ".github/workflows/image-import-kvm.yml"
 RENOVATE = ".github/workflows/renovate-config.yml"
 KAIROS_MEDIA = ".github/workflows/kairos-install-media.yml"
@@ -42,10 +45,8 @@ def required_workflows(paths):
             return set()
     workflows = {RENOVATE}
     for path in paths:
-        if path.startswith("projects/incus-ops/") or path in (INCUS, INCUS_BUILD, INSTALLER_PROOF, "docs/architecture/MANIFESTS.md", "LICENSE"):
+        if path.startswith("projects/incus-ops/") or path in INCUS_INPUTS:
             workflows.add(INCUS)
-        if path.startswith("projects/incus-ops/") or path in (BROKER, BROKER_ROUTING):
-            workflows.add(BROKER)
         if path.startswith("projects/incus-ops/experiments/image-import-acceptance/") or path in (KVM, "projects/incus-ops/go.mod"):
             workflows.add(KVM)
         if path.startswith("projects/kairos/") or path in (KAIROS_MEDIA, KAIROS_RELEASE, KAIROS_APPROVE):
