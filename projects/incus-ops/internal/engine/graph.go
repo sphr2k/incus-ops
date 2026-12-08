@@ -157,6 +157,16 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		if cfg, exists := compiledConfigs[key]; exists {
 			cfgCopy := cfg
 			n.config = &cfgCopy
+			if len(cfgCopy.StaticEnv) > 0 {
+				envCfg := make(map[string]string)
+				if instance.Spec.Incus.Config != nil {
+					maps.Copy(envCfg, *instance.Spec.Incus.Config)
+				}
+				for envName, envVal := range cfgCopy.StaticEnv {
+					envCfg["environment."+envName] = envVal
+				}
+				instance.Spec.Incus.Config = &envCfg
+			}
 			if cfgCopy.Binding != nil {
 				n.binding, n.bound = cfgCopy.Binding, true
 			}

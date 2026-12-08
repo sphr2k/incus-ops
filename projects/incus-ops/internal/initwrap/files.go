@@ -19,10 +19,6 @@ var ErrSecretFiles = errors.New("private secret file mount is unavailable")
 // When replace is false (startup), files are created exclusively and cleanup
 // removes them on exec failure. When replace is true (Live materialize), files
 // are written to temp files and atomically renamed into place.
-func writeSecretFiles(values map[string]string) (func(), error) {
-	return writeMaterializedFiles(nil, nil, values, false)
-}
-
 func writeMaterializedFiles(mountRoots []string, staticFiles, secretFiles map[string]string, replace bool) (func(), error) {
 	all := make(map[string]string, len(staticFiles)+len(secretFiles))
 	for k, v := range staticFiles {

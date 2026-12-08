@@ -207,6 +207,7 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 			Env:             maps.Clone(n.binding.Env),
 			Files:           maps.Clone(n.binding.Files),
 			FileActivations: maps.Clone(n.binding.FileActivations),
+			MountRoots:      slices.Clone(n.binding.MountRoots),
 			Outputs:         maps.Clone(n.binding.Outputs),
 		}
 		if n.instance != nil && n.instance.Spec.PowerState == "Running" && n.binding.RefreshInterval > 0 {

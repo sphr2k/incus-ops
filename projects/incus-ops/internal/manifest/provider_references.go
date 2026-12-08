@@ -183,7 +183,7 @@ func compileDirectProjection(project string, ref DirectSecretRef, encoding strin
 	if doppler := provider.Doppler; doppler != nil {
 		tokenProvider, ok := providers[MetadataKey{project, doppler.TokenRef.Provider}]
 		if !ok || tokenProvider.LocalFile == nil {
-			return policy.Projection{}, errors.New("Doppler tokenRef must select a localFile provider")
+			return policy.Projection{}, errors.New("doppler tokenRef must select a localFile provider")
 		}
 		maxAge, _ := time.ParseDuration(provider.MaxAge)
 		projection.Source.Doppler = &policy.DopplerSource{

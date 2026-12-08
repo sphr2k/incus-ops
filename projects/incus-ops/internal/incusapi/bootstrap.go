@@ -313,3 +313,28 @@ func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, g
 	code, ok := result.Metadata["return"].(float64)
 	return result.StatusCode == api.Success && ok && code == 0, nil
 }
+
+// MaterializeInstance runs the already-mounted incus-ops-init binary in bounded
+// materialize mode inside a running container as its workload UID/GID.
+func (w *Writer) MaterializeInstance(ctx context.Context, instance string, uid, gid uint32, contractPath string) error {
+	if instance == "" || contractPath == "" {
+		return ErrBootstrapResource
+	}
+	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
+		Command: []string{"/ops-init/incus-ops-init", "materialize", "-contract", contractPath},
+		User:    uid, Group: gid,
+	}, nil)
+	id, err := operationID(op, err)
+	if err != nil {
+		return err
+	}
+	result, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	code, ok := result.Metadata["return"].(float64)
+	if result.StatusCode != api.Success || !ok || code != 0 {
+		return ErrBootstrapResource
+	}
+	return nil
+}

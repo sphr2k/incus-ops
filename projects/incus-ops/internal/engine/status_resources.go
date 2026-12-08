@@ -345,7 +345,7 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 	target := p.readOnlyFileDevices(n)
 	desired := *target.instance
 	if n.bound {
-		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, n.binding != nil && len(n.binding.Files) > 0)
+		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, n.binding != nil && len(n.binding.Files) > 0, n.binding.MountRoots...)
 		if err != nil {
 			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
 		}

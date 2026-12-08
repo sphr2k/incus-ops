@@ -662,6 +662,8 @@ type InstanceBinding struct {
 	Env             map[string]string            // env var -> selector
 	Files           map[string]string            // abs guest path -> selector
 	FileActivations map[string]string            // abs guest path -> Restart|Live
+	MountRoots      []string                     // outer private tmpfs mount roots
+	StaticTreeFiles map[string]string            // abs path -> non-secret sibling content inside sensitive trees
 	Outputs         map[string]policy.Projection // selector -> projection
 	RefreshInterval time.Duration
 	HasRestart      bool
@@ -958,6 +960,23 @@ func (set Set) compileOneInstance(
 	}
 
 	if len(binding.Env)+len(binding.Files) > 0 {
+		mountRootSet := make(map[string]bool)
+		for _, sf := range result.SecretFiles {
+			if sf.IsTree {
+				mountRootSet[sf.Target] = true
+			} else {
+				mountRootSet[path.Dir(sf.Target)] = true
+			}
+			for absPath, content := range sf.StaticFiles {
+				if binding.StaticTreeFiles == nil {
+					binding.StaticTreeFiles = make(map[string]string)
+				}
+				binding.StaticTreeFiles[absPath] = content
+			}
+		}
+		if len(mountRootSet) > 0 {
+			binding.MountRoots = slices.Sorted(maps.Keys(mountRootSet))
+		}
 		binding.RefreshInterval = minRefresh
 		result.Binding = binding
 	}

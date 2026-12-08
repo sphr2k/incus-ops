@@ -34,6 +34,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
 	flags.StringVar(&token, "token-file", "", "absolute path to the private Doppler service token file")
 	flags.StringVar(&config.CredentialsDir, "credentials-dir", "", "Absolute root with read-only mounts named by declared credential volume")
+	flags.StringVar(&config.CertExportDir, "cert-export-dir", "", "Absolute read-only certificate export directory mounted from reconcile")
 	flags.BoolVar(&config.InitializeState, "initialize-state", false, "bootstrap an empty private state and socket volume")
 	flags.StringVar(&config.BootstrapIdentity, "bootstrap-identity", "", "Record broker readiness for this management configuration")
 	if err := flags.Parse(args); err != nil {
@@ -53,7 +54,8 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if (token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
-		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) {
+		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) ||
+		(config.CertExportDir != "" && !filepath.IsAbs(config.CertExportDir)) {
 		_, _ = fmt.Fprintln(stderr, "broker requires an absolute credential root or Doppler token file")
 		return 2
 	}
