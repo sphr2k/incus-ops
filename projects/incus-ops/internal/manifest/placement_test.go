@@ -45,3 +45,18 @@ spec:
 		t.Fatal("standalone decoder accepted placement")
 	}
 }
+
+func TestManagementPoolsResolveClusterVolumeMembers(t *testing.T) {
+	devices := map[string]map[string]string{"root": {"pool": "local", "path": "/"}, "data": {"pool": "local", "path": "/data", "source": "data"}}
+	role := Instance{Metadata: Metadata{Project: "lab"}, Spec: InstanceSpec{Placement: &Placement{Member: "node-a"}, Incus: InstanceFields{Devices: &devices}, DependsOn: []Reference{{Kind: StorageVolumeKind, Pool: "local", Name: "data", Member: "node-a"}}}}
+	volume := StorageVolume{Metadata: Metadata{Project: "lab", Name: "data"}, Spec: StorageVolumeSpec{Pool: "local", Placement: &Placement{Member: "node-a"}}}
+	set := Set{StorageVolumes: []StorageVolume{volume}, StoragePools: []StoragePool{{Metadata: Metadata{Name: "local"}}}}
+	plan := BootstrapPlan{Reconciler: role, Broker: role}
+	if _, err := set.managementPools(plan); err != nil {
+		t.Fatal(err)
+	}
+	set.StorageVolumes[0].Spec.Placement = &Placement{Member: "node-b"}
+	if _, err := set.managementPools(plan); err == nil {
+		t.Fatal("wrong-member mount accepted")
+	}
+}
