@@ -24,6 +24,8 @@ type Reconcile struct {
 	observerResyncs      *prometheus.CounterVec
 	pendingOperations    prometheus.Gauge
 	scrapeDiscoveryStale prometheus.Gauge
+	certExpiry           *prometheus.GaugeVec
+	certErrors           *prometheus.CounterVec
 }
 
 func NewReconcile() *Reconcile {
@@ -38,9 +40,11 @@ func NewReconcile() *Reconcile {
 		observerResyncs:      counter("observer_resyncs_total", "Full Incus inventory synchronization attempts.", "outcome"),
 		scrapeDiscoveryStale: gauge("scrape_discovery_stale", "Whether the last scrape discovery publication failed."),
 		pendingOperations:    gauge("pending_operations", "Number of journaled native operations awaiting settlement."),
+		certExpiry:           prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "certificate_not_after_timestamp_seconds", Help: "Certificate NotAfter Unix timestamp in seconds."}, []string{"certificate"}),
+		certErrors:           counter("certificate_errors_total", "Certificate issuance or renewal errors.", "certificate"),
 	}
 	r.registry.MustRegister(r.attempts, r.duration, r.operations, r.sourceFresh, r.lastVerified,
-		r.observerConnected, r.observerResyncs, r.pendingOperations, r.scrapeDiscoveryStale)
+		r.observerConnected, r.observerResyncs, r.pendingOperations, r.scrapeDiscoveryStale, r.certExpiry, r.certErrors)
 	for _, outcome := range []string{"success", "error", "skipped"} {
 		r.attempts.WithLabelValues(outcome)
 		r.duration.WithLabelValues(outcome)
@@ -202,4 +206,17 @@ func result(success bool) string {
 		return "success"
 	}
 	return "error"
+}
+
+func (r *Reconcile) CertificateObserved(name string, notAfter time.Time, failed bool) {
+	if r == nil {
+		return
+	}
+	if failed {
+		r.certErrors.WithLabelValues(name).Inc()
+		return
+	}
+	if !notAfter.IsZero() {
+		r.certExpiry.WithLabelValues(name).Set(float64(notAfter.UTC().Unix()))
+	}
 }
