@@ -47,7 +47,7 @@ jobs:
       digest: ${{ inputs.digest }}
       format: ${{ inputs.format }}
       architecture: ${{ inputs.architecture }}
-      disk-size-mb: ${{ inputs.disk-size-mb }}
+      disk-size-mb: ${{ fromJSON(format('{0}', inputs.disk-size-mb)) }}
     permissions:
       contents: read
       packages: read
