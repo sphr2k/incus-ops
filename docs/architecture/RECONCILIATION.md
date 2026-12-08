@@ -1,5 +1,7 @@
 # GitOps und COSI Reconciliation
 
+**Target architecture:** [ADR-030](../adr/030-modular-control-plane.md) defines logical controller ownership, shared COSI-independent domain semantics, management handoff separation and configuration delivery. The current paths below remain authoritative until their respective implementation issues are verified. See [Configuration delivery](CONFIGURATION-DELIVERY.md) for the planned independently updated bundle contract.
+
 The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.
 
 ## 1. Git-Source und Commit-Aktivierung
