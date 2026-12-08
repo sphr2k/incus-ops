@@ -96,3 +96,20 @@ func (e EnrollmentIndex) LocalVolumeKey(declared Identity) (Identity, error) {
 	declared.Member = id.String()
 	return declared, nil
 }
+
+// CheckInstancePlacementTransition rejects an in-place move of an instance
+// present in both snapshots. Admission must use the authoritative predecessor;
+// this check does not replace durable ownership checks for redeclared names.
+func CheckInstancePlacementTransition(previous, next Set) error {
+	type key struct{ project, name string }
+	placements := make(map[key]string, len(previous.Instances))
+	for _, instance := range previous.Instances {
+		placements[key{instance.Metadata.Project, instance.Metadata.Name}] = placementMember(instance.Spec.Placement)
+	}
+	for _, instance := range next.Instances {
+		if member, exists := placements[key{instance.Metadata.Project, instance.Metadata.Name}]; exists && member != placementMember(instance.Spec.Placement) {
+			return fmt.Errorf("instance %s/%s cannot change cluster placement in place", instance.Metadata.Project, instance.Metadata.Name)
+		}
+	}
+	return nil
+}

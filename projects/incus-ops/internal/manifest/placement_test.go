@@ -80,3 +80,21 @@ func TestManagementPoolsResolveClusterVolumeMembers(t *testing.T) {
 		t.Fatal("wrong-member mount accepted")
 	}
 }
+
+func TestInstancePlacementTransition(t *testing.T) {
+	instance := func(project, member string) Instance {
+		return Instance{Metadata: Metadata{Name: "app", Project: project}, Spec: InstanceSpec{Placement: &Placement{Member: member}}}
+	}
+	previous := Set{Instances: []Instance{instance("lab", "node-a")}}
+	for _, tc := range []struct {
+		project, member string
+		reject          bool
+	}{
+		{"lab", "node-a", false}, {"lab", "node-b", true}, {"other", "node-b", false},
+	} {
+		next := Set{Instances: []Instance{instance(tc.project, tc.member)}}
+		if err := CheckInstancePlacementTransition(previous, next); (err != nil) != tc.reject {
+			t.Fatalf("unexpected result for %s/%s: %v", tc.project, tc.member, err)
+		}
+	}
+}
