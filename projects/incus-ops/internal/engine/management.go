@@ -38,6 +38,7 @@ type successorActivator interface {
 // persisted plan. GitSnapshotController remains the sole snapshot admission
 // and journal activation authority.
 type managementLifecycle struct {
+	manualOnly  bool
 	coordinator managementCoordinator
 	store       *journal.Journal
 	dir         string
@@ -57,6 +58,9 @@ func (m *managementLifecycle) Maintain(ctx context.Context) (bool, error) {
 }
 
 func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCandidate) error {
+	if m.manualOnly {
+		return errManagementUnavailable
+	}
 	if !candidate.ActiveValid {
 		return errManagementUnavailable
 	}

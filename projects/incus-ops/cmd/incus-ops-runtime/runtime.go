@@ -25,8 +25,10 @@ import (
 
 func runReconcile(args []string, stdout, stderr io.Writer) int {
 	var cfg engine.Config
+	var control tcpControlFlags
 	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	control.registerClient(flags)
 	incusMetrics := flags.Bool("incus-metrics", false, "Serve project metrics on the dedicated consumer socket")
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
@@ -133,6 +135,18 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
 		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
 			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an absolute control directory and an epoch UUID")
+			return 2
+		}
+	}
+	cfg.BrokerPolicy.TCPClient, err = control.client()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if cfg.BrokerPolicy.TCPClient != nil {
+		defer cfg.BrokerPolicy.TCPClient.Close()
+		if !cfg.Apply || *upgradeWorker || cfg.BrokerPolicy.Epoch == uuid.Nil {
+			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode, a control directory and epoch, and no upgrade worker")
 			return 2
 		}
 	}
