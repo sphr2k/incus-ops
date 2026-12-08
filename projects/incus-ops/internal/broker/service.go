@@ -2,15 +2,28 @@ package broker
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
+// TCPControlConfig opts into a dedicated mutually authenticated control listener.
+// The control directory is still needed for the separate local DNS socket.
+type TCPControlConfig struct {
+	Address        string
+	Identity       tls.Certificate
+	ClientRoots    *x509.CertPool
+	ReconcilerPins []brokercontrol.PeerPin
+}
+
 type ServiceConfig struct {
+	TCPControl        *TCPControlConfig
 	ControlDir        string
 	ImportPolicyDir   string
 	CredentialsDir    string

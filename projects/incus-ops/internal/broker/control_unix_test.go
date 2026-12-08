@@ -40,7 +40,7 @@ func TestControlStatusWatchAndRevocation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	hub := brokercontrol.NewStatusHub(s.session)
-	closeControl, err := s.startControl(ctx, hub)
+	closeControl, err := s.startControl(ctx, hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestControlRejectsOverlappingDirectoryAndUnexpectedFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if closeControl, err := s.startControl(t.Context(), hub); err == nil {
+	if closeControl, err := s.startControl(t.Context(), hub, nil); err == nil {
 		closeControl()
 		t.Fatal("unexpected file accepted")
 	}
@@ -244,7 +244,7 @@ func TestControlRetryAfterPartialListenerFailure(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session))
+	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestControlFencesConflictingPolicyAndKeepsHighWater(t *testing.T) {
 	defer s.close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session))
+	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

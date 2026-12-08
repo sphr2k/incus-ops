@@ -35,7 +35,7 @@ func TestDNSCredentialSocketRevisionAndRotation(t *testing.T) {
 	grant := policy.DNSGrant{ZoneID: zone, Token: policy.Projection{Key: "token", Source: policy.ProviderSource{LocalFile: &source}}}
 	s := openBroker(t, cfg, nil)
 	defer s.close()
-	closeControl, err := s.startControl(t.Context(), brokercontrol.NewStatusHub(s.session))
+	closeControl, err := s.startControl(t.Context(), brokercontrol.NewStatusHub(s.session), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

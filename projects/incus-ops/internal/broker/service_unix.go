@@ -79,7 +79,7 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 	}
 
 	hub := brokercontrol.NewStatusHub(service.session)
-	closeControl, err := service.startControl(ctx, hub)
+	closeControl, err := service.startControl(ctx, hub, cfg.TCPControl)
 	if err != nil {
 		return err
 	}
