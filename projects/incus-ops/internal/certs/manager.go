@@ -73,9 +73,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	}
 	cleanStorage := filepath.Clean(cfg.StorageDir)
 	cleanExport := filepath.Clean(cfg.ExportDir)
-	if cleanStorage == cleanExport ||
-		filepath.HasPrefix(cleanExport, cleanStorage+string(filepath.Separator)) ||
-		filepath.HasPrefix(cleanStorage, cleanExport+string(filepath.Separator)) {
+	if pathContains(cleanStorage, cleanExport) || pathContains(cleanExport, cleanStorage) {
 		return nil, errors.New("certificate storage and broker export directories must be strictly separate")
 	}
 	if err := os.MkdirAll(cleanStorage, 0o700); err != nil {
@@ -99,6 +97,12 @@ func NewManager(cfg Config) (*Manager, error) {
 		logger:   logger,
 		locks:    make(map[string]*sync.Mutex),
 	}, nil
+}
+
+// pathContains reports lexical containment, including equality.
+func pathContains(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func (m *Manager) lockFor(name string) func() {
