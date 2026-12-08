@@ -20,7 +20,9 @@ apt-get update
 apt-get install -y --no-install-recommends jq nftables
 apt-get clean
 
-/usr/sbin/nft --version
+# nft initializes Netlink even for --version, unsupported by QEMU user emulation.
+# Exercise it in the native ingress smoke; keep the cross-build check static.
+test -x /usr/sbin/nft
 /usr/bin/jq --version
 test -x /usr/lib/systemd/systemd-networkd
 test -x /usr/lib/systemd/systemd-networkd-wait-online
