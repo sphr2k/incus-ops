@@ -31,6 +31,7 @@ func TestNewManagerEnforcesStrictStorageExportSeparation(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range [][2]string{
 		{dir, dir},
+		{string(filepath.Separator), dir},
 		{dir, filepath.Join(dir, "export")},
 		{filepath.Join(dir, "storage"), dir},
 		{"relative/storage", filepath.Join(dir, "export")},
@@ -38,6 +39,11 @@ func TestNewManagerEnforcesStrictStorageExportSeparation(t *testing.T) {
 		if _, err := NewManager(Config{StorageDir: tc[0], ExportDir: tc[1]}); err == nil {
 			t.Fatalf("expected error for overlapping/relative dirs %v", tc)
 		}
+	}
+	storage := filepath.Join(dir, "state")
+	export := filepath.Join(dir, "state-export")
+	if _, err := NewManager(Config{StorageDir: storage, ExportDir: export}); err != nil {
+		t.Fatalf("expected sibling directories with a shared name prefix to be accepted: %v", err)
 	}
 }
 
