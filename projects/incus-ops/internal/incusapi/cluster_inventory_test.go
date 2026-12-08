@@ -111,7 +111,7 @@ func TestVerifyVolumeUpdateRequiresFreshRevision(t *testing.T) {
 		{"", nil, false},
 		{`"original"`, ErrClusterMember, false},
 	} {
-		err := verifyVolumeUpdate(`"original"`, func() (*api.StorageVolume, string, error) {
+		err := verifyMemberUpdate(`"original"`, func() (*api.StorageVolume, string, error) {
 			return &api.StorageVolume{}, tc.tag, tc.err
 		})
 		if tc.allow && err != nil || !tc.allow && !errors.Is(err, ErrNotDispatched) {
