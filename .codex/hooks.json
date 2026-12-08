@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent_mail_hook.py\"",
-            "timeout": 8
+            "command": "python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook.py\"",
+            "timeout": 20
           }
         ]
       }
@@ -17,8 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent_mail_hook.py\"",
-            "timeout": 8
+            "command": "python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook.py\"",
+            "timeout": 20
           }
         ]
       }
@@ -28,8 +28,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/agent_mail_hook.py\"",
-            "timeout": 8
+            "command": "python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook.py\"",
+            "timeout": 20
           }
         ]
       }
