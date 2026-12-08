@@ -4,6 +4,10 @@ on:
     paths:
       - .github/workflows/benchmark-hydrated-grype.yml
 
+concurrency:
+  group: benchmark-hydrated-grype-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
