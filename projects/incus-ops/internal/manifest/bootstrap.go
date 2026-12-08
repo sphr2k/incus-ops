@@ -174,11 +174,14 @@ func (set Set) ValidateStatusConsumer(name string) error {
 func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 	var pending []Identity
 	pools := make(map[string]bool)
-	addVolumeRefs := func(project string, refs []Reference) error {
+	addVolumeRefs := func(project, member string, refs []Reference) error {
 		for _, ref := range refs {
 			id, err := ref.identity(project)
 			if err != nil || id.Kind != StorageVolumeKind || id.Project != project {
 				return errors.New("bootstrap dependencies must be declared same-project StorageVolumes")
+			}
+			if id.Member == "" {
+				id.Member = member
 			}
 			pending = append(pending, id)
 		}
@@ -193,20 +196,20 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 				if device["path"] == "/" {
 					roots++
 				} else {
-					pending = append(pending, Identity{Kind: StorageVolumeKind, Project: role.Metadata.Project, Pool: pool, Name: device["source"]})
+					pending = append(pending, Identity{Kind: StorageVolumeKind, Project: role.Metadata.Project, Pool: pool, Name: device["source"], Member: placementMember(role.Spec.Placement)})
 				}
 			}
 		}
 		if roots != 1 {
 			return nil, errors.New("each management Instance requires one explicit root storage pool")
 		}
-		if err := addVolumeRefs(role.Metadata.Project, role.Spec.DependsOn); err != nil {
+		if err := addVolumeRefs(role.Metadata.Project, placementMember(role.Spec.Placement), role.Spec.DependsOn); err != nil {
 			return nil, err
 		}
 	}
 	volumes := make(map[Identity]StorageVolumeSpec, len(set.StorageVolumes))
 	for _, volume := range set.StorageVolumes {
-		volumes[Identity{Kind: StorageVolumeKind, Project: volume.Metadata.Project, Pool: volume.Spec.Pool, Name: volume.Metadata.Name}] = volume.Spec
+		volumes[Identity{Kind: StorageVolumeKind, Project: volume.Metadata.Project, Pool: volume.Spec.Pool, Name: volume.Metadata.Name, Member: placementMember(volume.Spec.Placement)}] = volume.Spec
 	}
 	seen := make(map[Identity]bool)
 	for len(pending) > 0 {
@@ -221,7 +224,7 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 			return nil, errors.New("management volume must be declared in the same snapshot")
 		}
 		pools[id.Pool] = true
-		if err := addVolumeRefs(id.Project, spec.DependsOn); err != nil {
+		if err := addVolumeRefs(id.Project, id.Member, spec.DependsOn); err != nil {
 			return nil, err
 		}
 	}
