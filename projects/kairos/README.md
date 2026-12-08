@@ -1,6 +1,6 @@
 # Kairos installation media
 
-**Kairos OCI release** builds the amd64 Bake target with Debian, Kairos Core and the pinned Incus packages. It smoke-tests the archive and publishes the same tested digest to `ghcr.io/sphr2k/incus-ops/kairos` with build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The separate in-toto approval is bound to the same image. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
+**Kairos OCI release** currently builds and smoke-tests amd64 via the pinned shared workflow. The local Incus Bake target declares both `linux/amd64` and `linux/arm64`; protected ARM64 CI and publication remain blocked on updating the shared workflow. This is not ARM64 build or boot evidence. The image is built with Debian, Kairos Core and the pinned Incus packages. It smoke-tests the archive and publishes the same tested digest to `ghcr.io/sphr2k/incus-ops/kairos` with build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The separate in-toto approval is bound to the same image. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
 
 From the repository root, use `mise`, `uv`, and the repository owner's `gh` login on GitHub.com to approve a candidate.
 
@@ -19,7 +19,7 @@ An HTTPS redirect can point to the raw YAML. Use a URL with a direct file respon
 
 ## Ingress host image
 
-The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The common base supplies nftables, jq, Cosign, and the complete OCI updater. The Ingress target uses that base directly. The XPS target adds Incus. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
+The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The common base supplies nftables, jq, Cosign, and the complete OCI updater. The Ingress target uses that base directly. The Incus target adds Incus, WireGuard tools, Open vSwitch, OVN Host and OVN Central packages. `ovn-central` and `ovn-northd` are disabled in the image; activating Central is explicit host configuration, not a default on every member. APT architecture, the QEMU executable check and checksum-pinned Cosign binary follow the target architecture. The Ingress target remains AMD64-only. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
 
 **Kairos Ingress OCI release** publishes to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. Use the same approval task and select the Ingress image explicitly.
 
@@ -32,7 +32,7 @@ Use the approved Ingress reference by digest for Kairos upgrades on the Oracle h
 
 ## Nightly host upgrades
 
-The [systemd units and installer](upgrade/) use the same release policy for the XPS and Ingress. On an already running AMD64 Kairos host, run the installer as root with the approved digest that is currently booted in `COS_ACTIVE`.
+The [systemd units and installer](upgrade/) use the same release policy for the XPS and Ingress. On an already running AMD64 or ARM64 Kairos Incus host (Ingress remains AMD64-only), run the installer as root with the approved digest that is currently booted in `COS_ACTIVE`.
 
 ```sh
 sudo ./projects/kairos/upgrade/install.sh xps "$(hostname)" "$installed_digest"
@@ -57,3 +57,39 @@ An operator may request a single approved digest outside the normal window
 using `kairos-upgrade --apply-until UNIX_DEADLINE DIGEST`. The deadline must
 fall within the next hour. Both attestations, the installed slot and the
 post-boot checks still apply. The nightly timer retains its usual schedule.
+
+### Cluster update boundary
+
+The `xps` profile names the existing Incus release/approval channel, not an
+architecture: it accepts AMD64 and ARM64 without changing signer identities.
+The updater checks that an approved digest contains the host's Linux platform
+before recording initial state or staging a newer image. Until the shared
+release workflow supports ARM64, existing AMD64-only candidates fail this gate
+on ARM64; enabling the timer does not confer ARM64 release qualification.
+
+This updater implements only the signed `standalone` approval channel. Before
+staging and again before write/reboot it queries the local Incus API and
+requires `environment.server_clustered` to be explicitly `false`. Clustered,
+unreachable, or malformed responses fail closed. `--plan` remains read-only;
+`--apply-until` is **not** a cluster bypass. Manual standalone updates retain
+the exact digest, bounded deadline, attestations, slot hash and pending/boot
+health evidence. Cluster updates require a separately reviewed coordinated
+maintenance policy (quorum, member serialization, workload evacuation and
+post-update readback); this change does not implement one. Existing pending
+boot checks remain available for evidence and recovery, not further staging.
+
+### Multiarch release trust transition
+
+The Incus release, approval and AMD64 USB-media callers use the same reviewed
+reusable CI revision. The image updater accepts that revision and the previous
+Incus signer during migration. An already installed older updater does not
+thereby acquire the new signer: operators must explicitly verify the new build
+and approval against the reviewed workflow revision before the first upgrade.
+Do not disable verification or claim that publishing a new image updates trust
+on existing hosts. The previous signer remains accepted only for the existing
+standalone release history; cluster maintenance remains blocked by this updater.
+
+The shared Incus version is 7.7. Debian package build revisions are pinned
+separately for AMD64 and ARM64 because the repository publishes architecture
+builds at different timestamps. Both platform builds must pass before publishing
+the common release index.

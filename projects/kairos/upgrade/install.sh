@@ -2,12 +2,18 @@
 set -euo pipefail
 umask 077
 
-[[ $EUID == 0 && $# == 3 && $(uname -m) == x86_64 ]] ||
-    { echo 'Usage on an AMD64 Kairos host: sudo install.sh xps|ingress HOST CURRENT_DIGEST' >&2; exit 2; }
+[[ $EUID == 0 && $# == 3 ]] ||
+    { echo 'Usage on an AMD64/ARM64 Kairos host: sudo install.sh xps|ingress HOST CURRENT_DIGEST' >&2; exit 2; }
+case "$(uname -m)" in
+    x86_64) arch=amd64; checksum=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 ;;
+    aarch64) arch=arm64; checksum=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 ;;
+    *) echo 'Unsupported host architecture.' >&2; exit 2 ;;
+esac
 profile=$1
 host=$2
 initial=$3
 [[ $profile == xps || $profile == ingress ]] || exit 2
+[[ $profile != ingress || $arch == amd64 ]] || { echo 'Ingress requires AMD64.' >&2; exit 2; }
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && $host == "$(hostname)" ]] || exit 2
 [[ $initial =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
 
@@ -47,8 +53,8 @@ if [[ -x $image_updater ]]; then
     updater=$image_updater
 else
     curl --fail --silent --show-error --location --connect-timeout 10 --max-time 180 \
-        https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o "$scratch/cosign"
-    printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 "$scratch/cosign" |
+        "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-$arch" -o "$scratch/cosign"
+    printf '%s  %s\n' "$checksum" "$scratch/cosign" |
         sha256sum --check --status
 
     updater=/usr/local/libexec/kairos-upgrade
