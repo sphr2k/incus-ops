@@ -1,10 +1,10 @@
 # ADR-029 — Standalone Envoy Gateway and native resource projection
 
-Status: Proposed alternative to ADR-028 (PR #225) and #219. Evaluation: #282. No supersession or production migration is authorized.
+Status: Selected ingress design direction, subject to evaluation #282 and ADR-030 / PR #311. Supersedes the retired custom ingress proposals PR #220 and PR #225 (ADR-028); #219 is closed as not planned. No production migration is authorized.
 
 ## Context
 
-The proposed Caddy compiler coordinates routing, TLS, Dex and separate OAuth2 Proxy instances. An alternative is to delegate routing and policy translation to an existing Gateway API implementation without introducing Kubernetes. Preserve the observable security contract in PR #225, not its implementation-specific resource kinds.
+The proposed Caddy compiler coordinates routing, TLS, Dex and separate OAuth2 Proxy instances. The selected direction is to delegate routing and policy translation to an existing Gateway API implementation without introducing Kubernetes. Preserve the observable security contract in PR #225, not its implementation-specific resource kinds.
 
 ## Proposed decision
 
@@ -80,14 +80,14 @@ The tree has one owner and one outer destination. Live is explicit opt-in; env a
 
 Keep Dex native configuration, retained SQLite/signing state, existing Incus public client and device flow. Declare confidential client registrations explicitly and project the same broker outputs to Dex and Envoy Gateway; no implicit trustedPeers or automatic registration. Separate console and preview clients/sessions. Native SecurityPolicy handles OIDC/JWT where equivalent. Do not assume OIDC plus JWT or mTLS policies compose as OR. Preserve route and effective backend bound access-token export, verified origin TLS and approval on grant expansion or retargeting. Prove that preview UI receives no ingress token, metrics bearer checks happen only after route selection, and HA accepts verified client certificate OR OIDC while preserving application credentials. Preserve raw-path safety, redirect/401 behavior, header/cookie isolation, refresh/logout, PKCE/nonce, public issuer and native Incus recovery. Compare all five synthetic hosts against PR #225 coverage; unsupported behavior is a blocker, not a silent relaxation. Prefer native policy constructs; any extension needs separate review.
 
-## Alternatives and consequences
+## Historical alternatives and consequences
 
-- ADR-028 Caddy/OAuth2 Proxy: mature components and explicit isolation, but requires a custom compiler and workload orchestration.
+- Retired ADR-028 Caddy/OAuth2 Proxy proposals (PR #220 and #225): mature components and explicit isolation, but requires a custom compiler and workload orchestration.
 - Standalone Envoy Gateway: native APIs and upstream translation, fewer auth workloads; adds certificate lifecycle and secure projection responsibilities, and experimental standalone support.
 - External ACME OCI workload: simpler controller trust boundary, but extra integration and lifecycle; reconsider if CertMagic integration conflicts with broker boundaries.
 - Kubernetes/cert-manager: out of scope.
 
-Upstream explicitly labels standalone experimental and not for production. Pin versions and prove OCI lifecycle, file resource support, DNS, HTTP/3, WebSockets, policy equivalence, secret rotation, ACME staging renewal, control-plane TLS and failure/recovery before selecting this design. No production changes. #282 owns acceptance; #219 and PR #225 remain alternatives pending selection.
+Upstream explicitly labels standalone experimental and not for production. Pin versions and prove OCI lifecycle, file resource support, DNS, HTTP/3, WebSockets, policy equivalence, secret rotation, ACME staging renewal, control-plane TLS and failure/recovery before implementation acceptance or production adoption. No production changes. #282 owns acceptance. The closed PR #220 and PR #225 are historical reference only; if the Envoy evaluation fails, record a new explicit decision rather than silently revive either retired proposal.
 
 ## References
 
