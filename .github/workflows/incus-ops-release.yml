@@ -100,7 +100,8 @@ jobs:
       source-revision: ${{ needs.finalize.outputs.source-revision }}
 
   notify:
-    needs: [finalize, installer-smoke]
+    # GitOps verifies the installer attestation before its protected merge.
+    needs: finalize
     if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
