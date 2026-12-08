@@ -1,5 +1,7 @@
 # Secret Broker, Workload Identity und Init
 
+**Agreed replacement API (not yet implemented):** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) supersedes the named Secret and authored binding model at cutover. Broker is the sole sensitive-material delivery authority, including explicitly exported certificate chain/key, with direct provider/key references and independently scoped grants. ConfigurationController coordinates delivery; ResourceReconciler owns native restart; init/materializer executes. No compatibility decoder or parallel legacy wire/API path. Existing sections document current implementation until #309/#310 are delivered.
+
 ## 1. Sicherheitsziele und Threat Model
 
 Nur Broker besitzt das Doppler-Credential. Workload erhält die explizit erlaubten Werte; sie erhält keine beliebige Provider-API, keine Incus-Management-API und keine Secrets anderer Instanzen. Keine Klartext-Secret-Werte in Git, nativer Incus-Konfiguration, Launch Contracts, Logs, COSI, Journal oder persistenter Workload-Datei durch incus-ops. Environment ist bewusst kein Schutz gegen andere Prozesse desselben Users, Core Dumps, Container-Admin oder Anwendung selbst. Anwendung kann Werte absichtlich speichern oder exfiltrieren; außerhalb der Kontrolle des Injectors. Verschlüsselung des Host-Storage schützt Offline-Disk, nicht einen laufenden kompromittierten Host.

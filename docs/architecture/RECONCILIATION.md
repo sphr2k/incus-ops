@@ -1,5 +1,7 @@
 # GitOps und COSI Reconciliation
 
+**Agreed replacement API (not yet implemented):** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) defines per-Instance ConfigurationController ownership, broker material generations and coalesced restart intents. Native ResourceReconciler owns mounts/power; COSI contains no sensitive material. Restart is default, Live is per-file/tree opt-in. Legacy configuration paths are removed at the coordinated cutover (#309), not retained as compatibility paths.
+
 The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.
 
 ## 1. Git-Source und Commit-Aktivierung

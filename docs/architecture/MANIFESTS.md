@@ -1,5 +1,7 @@
 # Native Manifest API v1alpha1
 
+**Agreed replacement API (not yet implemented):** [ADR-030](../adr/030-modular-control-plane.md) and [Configuration and material delivery](CONFIGURATION-DELIVERY.md) define the clean-break target. Instance.configurationRefs and Configuration replace File, Secret, SecretBinding, Instance.files, secretEnv and secretRefresh; SecretProvider and purpose-bound direct material references replace named Secret indirection in management/DNS/registry. The sections below document current implementation only, not a second supported target API. #309 owns removal of the legacy schema and examples at cutover.
+
 Der lokale v1alpha1-Decoder prüft die Ressourcen der veröffentlichten Version. Die als Zielvertrag oder Entwurf gekennzeichneten Abschnitte beschreiben die Erweiterungen aus [#75](https://github.com/sphr2k/incus-ops/issues/75) und [#77](https://github.com/sphr2k/incus-ops/issues/77).
 
 ## 1. Designprinzipien
