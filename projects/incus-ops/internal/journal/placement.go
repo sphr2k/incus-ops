@@ -2,7 +2,12 @@ package journal
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+
 	"errors"
+	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
@@ -33,4 +38,49 @@ func checkClusterPlacement(revision, expected Revision, data []byte, next manife
 		return errors.Join(ErrWrongJournal, err)
 	}
 	return manifest.CheckInstancePlacementTransition(previous, next)
+}
+
+// InitializeCluster creates an empty journal bound to an exact enrollment.
+// This does not migrate a standalone journal or attest live membership.
+func InitializeCluster(ctx context.Context, path string, binding Binding, members []manifest.MemberEnrollment) (*Journal, error) {
+	return openCluster(ctx, path, binding, members, true)
+}
+
+// OpenCluster requires the same member incarnations that initialized the journal.
+func OpenCluster(ctx context.Context, path string, binding Binding, members []manifest.MemberEnrollment) (*Journal, error) {
+	return openCluster(ctx, path, binding, members, false)
+}
+
+func openCluster(ctx context.Context, path string, binding Binding, members []manifest.MemberEnrollment, create bool) (*Journal, error) {
+	if _, err := manifest.NewEnrollmentIndex(members); err != nil {
+		return nil, errors.Join(ErrUnsafe, err)
+	}
+	enrollment := make(map[string]uuid.UUID, len(members))
+	for _, member := range members {
+		enrollment[member.Name] = member.ID
+	}
+	return openJournal(ctx, path, binding, create, enrollment)
+}
+
+func (j *Journal) memberNames() []string { return slices.Sorted(maps.Keys(j.enrollment)) }
+
+func (j *Journal) decodeSnapshot(data []byte) (manifest.Set, error) {
+	if j.enrollment == nil {
+		return manifest.DecodeSnapshot(data)
+	}
+	return manifest.DecodeClusterSnapshot(data, j.memberNames())
+}
+
+func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, data json.RawMessage) error {
+	if err := checkActivation(h, previous, commit, count, bindings, data); err != nil {
+		return err
+	}
+	if j.enrollment == nil {
+		return nil
+	}
+	next, err := j.decodeSnapshot(data)
+	if err != nil || next.PruneEnabled() {
+		return ErrUnsafe
+	}
+	return checkClusterPlacement(h.Active, previous, h.Snapshot, next, j.memberNames())
 }
