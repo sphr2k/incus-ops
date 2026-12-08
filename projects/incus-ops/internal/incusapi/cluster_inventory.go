@@ -44,3 +44,19 @@ func (c *Client) GetMemberCustomVolume(ctx context.Context, member, pool, name s
 	}
 	return volume, etag, nil
 }
+
+// GetInstanceOnMember looks up the project-wide name, then verifies its actual
+// placement. A moved instance is a conflict, not a missing instance.
+func (c *Client) GetInstanceOnMember(ctx context.Context, member, name string) (*api.Instance, string, error) {
+	if !c.clustered || c.member != "" || !validMember.MatchString(member) || name == "" {
+		return nil, "", ErrClusterMember
+	}
+	instance, etag, err := c.GetInstance(ctx, name)
+	if err != nil {
+		return nil, "", err
+	}
+	if instance == nil || instance.Name != name || instance.Location != member {
+		return nil, "", ErrClusterMember
+	}
+	return instance, etag, nil
+}

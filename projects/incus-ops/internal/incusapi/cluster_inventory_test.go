@@ -70,3 +70,30 @@ func TestGetMemberCustomVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestGetInstanceOnMember(t *testing.T) {
+	for _, location := range []string{"node-a", "node-b", ""} {
+		t.Run("location="+location, func(t *testing.T) {
+			c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/1.0" {
+					reply(w, map[string]any{"auth": "trusted", "environment": map[string]bool{"server_clustered": true}})
+					return
+				}
+				if r.URL.Path != "/1.0/instances/app" || r.URL.Query().Has("target") {
+					t.Errorf("expected project-wide name lookup, got %s", r.URL)
+					replyError(w, http.StatusBadRequest)
+					return
+				}
+				reply(w, map[string]string{"name": "app", "location": location})
+			})
+			instance, etag, err := c.GetInstanceOnMember(t.Context(), "node-a", "app")
+			if location == "node-a" {
+				if err != nil || instance == nil || etag != `"rev1"` {
+					t.Fatalf("unexpected result: %v, %q, %v", instance, etag, err)
+				}
+			} else if err != ErrClusterMember || instance != nil || etag != "" {
+				t.Fatalf("foreign or unknown instance returned: %v, %q, %v", instance, etag, err)
+			}
+		})
+	}
+}
