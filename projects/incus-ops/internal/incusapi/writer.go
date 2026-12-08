@@ -27,7 +27,7 @@ type Writer struct {
 }
 
 func NewWriter(client *Client) (*Writer, error) {
-	if client == nil || client.Clustered() {
+	if client == nil || (client.Clustered() && client.member == "") {
 		return nil, ErrUnsafeMutation
 	}
 	return &Writer{Client: client}, nil
@@ -53,12 +53,20 @@ func (w *Writer) CreateInstance(ctx context.Context, payload api.InstancesPost) 
 	if payload.Start || payload.Ephemeral || payload.Stateful || payload.Restore != "" || payload.Source.Type != "image" {
 		return uuid.Nil, ErrUnsafeMutation
 	}
+	if w.member != "" {
+		if _, err := w.ListInstances(ctx); err != nil {
+			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		}
+	}
 	return operationID(w.server.WithContext(ctx).CreateInstance(payload))
 }
 
 func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload api.InstancePut) (uuid.UUID, error) {
 	if !ExactETag(etag) || payload.Stateful || payload.Restore != "" {
 		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return uuid.Nil, err
 	}
 	return operationID(w.server.WithContext(ctx).UpdateInstance(name, payload, etag))
 }
@@ -68,6 +76,9 @@ func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload 
 func (w *Writer) ChangePower(ctx context.Context, name, action string) (uuid.UUID, error) {
 	if action != "start" && action != "stop" {
 		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return uuid.Nil, err
 	}
 	return operationID(w.server.WithContext(ctx).UpdateInstanceState(name, api.InstanceStatePut{
 		Action: action, Timeout: 30,
@@ -81,6 +92,11 @@ func (w *Writer) CreateVolume(ctx context.Context, pool string, payload api.Stor
 	if err := w.CheckVolumeProject(ctx); err != nil {
 		return uuid.Nil, errors.Join(ErrNotDispatched, err)
 	}
+	if w.member != "" {
+		if _, err := w.ListCustomVolumes(ctx, pool); err != nil {
+			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		}
+	}
 	return uuid.Nil, w.server.WithContext(ctx).CreateStoragePoolVolume(pool, payload)
 }
 
@@ -90,6 +106,11 @@ func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payl
 	}
 	if err := w.CheckVolumeProject(ctx); err != nil {
 		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	if w.member != "" {
+		if _, _, err := w.GetCustomVolume(ctx, pool, name); err != nil {
+			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		}
 	}
 	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
 }
@@ -140,6 +161,9 @@ func operationID(op incus.Operation, err error) (uuid.UUID, error) {
 func (w *Writer) EnsureGuestDirectory(ctx context.Context, instance, target string) error {
 	if !strings.HasPrefix(target, "/ops-") || strings.ContainsAny(target[1:], "/\\\x00\r\n") {
 		return ErrUnsafeMutation
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return err
 	}
 	client := w.server.WithContext(ctx)
 	content, details, err := client.GetInstanceFile(instance, target)

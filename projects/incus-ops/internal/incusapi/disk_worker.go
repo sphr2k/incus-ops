@@ -59,6 +59,9 @@ func (cfg DiskWorkerConfig) Valid() bool {
 func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, owner uuid.UUID, image manifest.ImageSpec,
 	authorize func(context.Context) error,
 ) (string, func(), error) {
+	if w.member != "" {
+		return "", nil, ErrClusterMember
+	}
 	if !cfg.Valid() || owner == uuid.Nil || authorize == nil || image.Source.Disk == nil {
 		return "", nil, ErrDiskImage
 	}
@@ -139,6 +142,9 @@ func (w *Writer) prepareImageWorker(ctx context.Context, fingerprint, name strin
 // RemovePreparedDiskWorker retires a completed worker after the journal
 // confirmed an existing native import, including after a lost response.
 func (w *Writer) RemovePreparedDiskWorker(ctx context.Context, cfg DiskWorkerConfig, owner uuid.UUID, image manifest.ImageSpec) {
+	if w.member != "" {
+		return
+	}
 	if name, put, err := w.diskWorkerPlan(cfg, owner, image); err == nil {
 		w.removeDiskWorker(ctx, name, cfg.Fingerprint, put)
 	}

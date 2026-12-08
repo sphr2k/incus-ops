@@ -28,6 +28,7 @@ const requestTimeout = 30 * time.Second
 type Config struct {
 	Endpoint      string
 	Project       string
+	ClusterMember string
 	ServerCertPEM string
 	ClientCertPEM string
 	ClientKeyPEM  string
@@ -40,6 +41,8 @@ type Client struct {
 	dial          func(context.Context) (*incus.ProtocolIncus, error)
 	project       string
 	clustered     bool
+	member        string
+	inventory     *incus.ProtocolIncus
 	architectures []string
 }
 
@@ -59,6 +62,15 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		return nil, errors.New("client identity was not authenticated by Incus")
 	}
 	client.clustered, client.architectures = info.Environment.ServerClustered, info.Environment.Architectures
+	if config.ClusterMember != "" {
+		if !validMember.MatchString(config.ClusterMember) || !client.clustered || info.Environment.ServerName != config.ClusterMember {
+			client.Close()
+			return nil, ErrClusterMember
+		}
+		client.member = config.ClusterMember
+		client.inventory = client.server
+		client.server, _ = client.inventory.UseTarget(client.member).(*incus.ProtocolIncus)
+	}
 	return client, nil
 }
 
@@ -166,7 +178,15 @@ func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
 }
 
 func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
-	return listInventory[api.Instance](ctx, c, "/1.0/instances", true)
+	items, err := listInventory[api.Instance](ctx, c, "/1.0/instances", true)
+	if err == nil && c.member != "" {
+		for _, item := range items {
+			if item.Location != c.member {
+				return nil, ErrClusterMember
+			}
+		}
+	}
+	return items, err
 }
 
 func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, string, error) {
@@ -174,6 +194,9 @@ func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, s
 	// Incus can return EOF if the response ends as the caller cancels.
 	if cause := ctx.Err(); err != nil && cause != nil {
 		return nil, "", cause
+	}
+	if err == nil && c.member != "" && (instance == nil || instance.Location != c.member) {
+		return nil, "", ErrClusterMember
 	}
 	return instance, etag, err
 }
@@ -190,11 +213,23 @@ func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.Stor
 	if !c.server.HasExtension("storage") {
 		return nil, errors.New("server is missing the Incus storage API extension")
 	}
-	return listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
+	items, err := listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
+	if err == nil && c.member != "" {
+		for _, item := range items {
+			if item.Location != c.member {
+				return nil, ErrClusterMember
+			}
+		}
+	}
+	return items, err
 }
 
 func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.StorageVolume, string, error) {
-	return c.server.WithContext(ctx).GetStoragePoolVolume(pool, "custom", name)
+	volume, etag, err := c.server.WithContext(ctx).GetStoragePoolVolume(pool, "custom", name)
+	if err == nil && c.member != "" && (volume == nil || volume.Location != c.member) {
+		return nil, "", ErrClusterMember
+	}
+	return volume, etag, err
 }
 
 func (c *Client) ListProfiles(ctx context.Context) ([]api.Profile, error) {
@@ -238,7 +273,13 @@ func listInventory[T any](ctx context.Context, c *Client, path string, recursive
 	if recursive {
 		query.Set("recursion", "1")
 	}
-	response, _, err := c.server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
+	server := c.server
+	// For a member-scoped project, a foreign entry is a scope violation,
+	// not an absence that permits a duplicate create.
+	if c.inventory != nil {
+		server = c.inventory
+	}
+	response, _, err := server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
 	if err != nil {
 		return nil, err
 	}

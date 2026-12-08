@@ -45,6 +45,9 @@ func (w *Writer) EnsureManagedProject(ctx context.Context, name string, owner uu
 	client := w.server.WithContext(ctx)
 	live, etag, err := client.GetProject(name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		if w.member != "" {
+			return ErrClusterMember
+		}
 		if err := guard(); err != nil {
 			return err
 		}
@@ -62,6 +65,9 @@ func (w *Writer) EnsureManagedProject(ctx context.Context, name string, owner uu
 		}
 		if projectMatches(live, name, owner, desired) {
 			return nil
+		}
+		if w.member != "" {
+			return ErrClusterMember
 		}
 		if err := guard(); err != nil {
 			return err

@@ -125,6 +125,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
+	if err := w.CheckMemberInventory(ctx, cfg.Observer.Pools); err != nil {
+		return err
+	}
 	cfg.Observer.Metrics = cfg.Metrics
 	o, err := observer.New(r.client, cfg.Observer)
 	if err != nil {

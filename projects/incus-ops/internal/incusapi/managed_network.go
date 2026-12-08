@@ -74,6 +74,9 @@ func (w *Writer) EnsureNetwork(ctx context.Context, declared manifest.Network, o
 	if err == nil && networkMatches(live, declared, owner) {
 		return nil
 	}
+	if w.member != "" {
+		return ErrClusterMember
+	}
 	if !api.StatusErrorCheck(err, http.StatusNotFound) || declared.Spec.Existing || owner == uuid.Nil || guard == nil {
 		return ErrManagedNetwork
 	}
