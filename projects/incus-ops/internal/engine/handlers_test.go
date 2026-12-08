@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -154,7 +155,9 @@ func TestStalledSlowImportAllowsBoundedIndependentProgress(t *testing.T) {
 	go func() { done <- loop.Run(ctx) }()
 	defer func() {
 		cancel()
-		_ = <-done
+		if runErr := <-done; runErr != nil && !errors.Is(runErr, context.Canceled) {
+			t.Errorf("runtime error: %v", runErr)
+		}
 	}()
 
 	select {

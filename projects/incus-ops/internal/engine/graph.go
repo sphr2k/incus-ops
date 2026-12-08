@@ -38,6 +38,7 @@ type graph struct {
 	scrapeTargets []manifest.ScrapeTarget
 	dns           map[string]policy.DNSGrant
 	dnsPlans      map[string]dnsPlan
+	certificates  map[string]manifest.Certificate
 	registries    []policy.RegistryGrant
 	nodes         map[resource.ID]node
 	routes        map[eventKey][]resource.ID
@@ -83,6 +84,10 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	g.dns, err = set.DNSGrants(project)
 	if err != nil {
 		return nil, err
+	}
+	g.certificates = make(map[string]manifest.Certificate, len(set.Certificates))
+	for _, cert := range set.Certificates {
+		g.certificates[cert.Metadata.Name] = cert
 	}
 	g.dnsPlans = make(map[string]dnsPlan, len(set.DNSProviders))
 	for _, provider := range set.DNSProviders {

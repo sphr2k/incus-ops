@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/certs"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -40,6 +41,7 @@ type Config struct {
 	Git                gitsource.Config
 	Observer           observer.Options
 	BrokerPolicy       BrokerPolicyConfig
+	Certificates       CertificateConfig
 	Launch             reconcile.LaunchConfig
 	JournalPath        string
 	ControllerID       uuid.UUID
@@ -227,6 +229,28 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		}
 		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, rpc: r.broker, epoch: cfg.BrokerPolicy.Epoch, controlDir: cfg.BrokerPolicy.ControlDir,
 			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
+		}); err != nil {
+			return err
+		}
+	}
+	if cfg.Certificates.Enabled() && cfg.Apply {
+		certMgr, err := certs.NewManager(certs.Config{
+			StorageDir: cfg.Certificates.StorageDir,
+			ExportDir:  cfg.Certificates.ExportDir,
+			ACMECA:     cfg.Certificates.ACMECA,
+			ACMEEmail:  cfg.Certificates.ACMEEmail,
+		})
+		if err != nil {
+			return err
+		}
+		if err := r.engine.RegisterController(&certificateController{
+			store:      r.store,
+			st:         r.st,
+			rpc:        r.broker,
+			epoch:      cfg.BrokerPolicy.Epoch,
+			controlDir: cfg.BrokerPolicy.ControlDir,
+			manager:    certMgr,
+			metrics:    cfg.Metrics,
 		}); err != nil {
 			return err
 		}
