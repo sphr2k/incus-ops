@@ -242,5 +242,15 @@ func keyID(key manifest.Identity) (string, error) {
 	if !key.IsNativeResource() {
 		return "", ErrUnsafe
 	}
-	return string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name, nil
+	base := string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name
+	if key.Member == "" {
+		return base, nil
+	}
+	// The durable key uses the enrollment incarnation, not the mutable
+	// member name from the manifest. Instance names remain project-wide.
+	member, err := uuid.Parse(key.Member)
+	if key.Kind != manifest.StorageVolumeKind || err != nil || member == uuid.Nil || member.String() != key.Member {
+		return "", ErrUnsafe
+	}
+	return base + "/" + key.Member, nil
 }
