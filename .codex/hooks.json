@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]
