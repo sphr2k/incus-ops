@@ -471,3 +471,23 @@ func TestPollUsesAcceptedHistoryAfterRejectedCandidate(t *testing.T) {
 		t.Fatalf("rewind of active history accepted: %+v, %v", rewound, err)
 	}
 }
+
+func TestSnapshotRequiresExplicitClusterEnrollment(t *testing.T) {
+	snapshot := SnapshotFromFiles("", "lab", [][]byte{[]byte(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: node-a}}}`)})
+	if _, err := snapshot.Manifests(); err == nil {
+		t.Fatal("standalone snapshot accepted placement")
+	}
+	snapshot.clusterMembers = []string{}
+	if _, err := snapshot.Manifests(); err == nil {
+		t.Fatal("empty cluster enrollment accepted placement")
+	}
+	snapshot.clusterMembers = []string{"node-b"}
+	if _, err := snapshot.Manifests(); err == nil {
+		t.Fatal("unenrolled member accepted")
+	}
+	snapshot.clusterMembers = []string{"node-a"}
+	set, err := snapshot.Manifests()
+	if err != nil || len(set.StorageVolumes) != 1 || set.StorageVolumes[0].Spec.Placement.Member != "node-a" {
+		t.Fatalf("placement lost: %v", err)
+	}
+}
