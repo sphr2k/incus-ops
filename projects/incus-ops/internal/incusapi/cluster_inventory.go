@@ -1,0 +1,30 @@
+package incusapi
+
+import (
+	"context"
+	"net/url"
+
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+// ListMemberCustomVolumes reads only one explicitly addressed member. A
+// response containing an unknown or foreign location is not coverage evidence.
+// Callers must separately verify member enrollment and reachability.
+func (c *Client) ListMemberCustomVolumes(ctx context.Context, member, pool string) ([]api.StorageVolume, error) {
+	if !c.clustered || c.member != "" || !validMember.MatchString(member) || pool == "" || !c.server.HasExtension("storage") {
+		return nil, ErrClusterMember
+	}
+	query := url.Values{"project": {c.project}, "recursion": {"1"}, "target": {member}}
+	items, err := queryInventory[api.StorageVolume](ctx, c.server, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", query)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.Location != member || item.Name == "" || item.Type != "custom" || seen[item.Name] {
+			return nil, ErrClusterMember
+		}
+		seen[item.Name] = true
+	}
+	return items, nil
+}

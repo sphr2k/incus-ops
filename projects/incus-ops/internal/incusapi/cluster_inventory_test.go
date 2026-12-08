@@ -1,0 +1,45 @@
+package incusapi
+
+import (
+	"net/http"
+	"testing"
+)
+
+func TestMemberCustomVolumeInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		data   any
+		status int
+		want   bool
+	}{
+		{"local", []map[string]string{{"location": "node-a", "name": "data", "type": "custom"}}, 0, true},
+		{"empty", []any{}, 0, true},
+		{"null", nil, 0, false},
+		{"offline", nil, http.StatusServiceUnavailable, false},
+		{"foreign", []map[string]string{{"location": "node-b", "name": "data", "type": "custom"}}, 0, false},
+		{"unknown", []map[string]string{{"name": "data", "type": "custom"}}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/1.0" {
+					reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage"}, "environment": map[string]bool{"server_clustered": true}})
+					return
+				}
+				if r.URL.Path != "/1.0/storage-pools/local/volumes/custom" || r.URL.Query().Get("target") != "node-a" || r.URL.Query().Get("recursion") != "1" {
+					t.Errorf("unexpected request: %s", r.URL)
+					replyError(w, 400)
+					return
+				}
+				if tc.status != 0 {
+					replyError(w, tc.status)
+					return
+				}
+				reply(w, tc.data)
+			})
+			got, err := c.ListMemberCustomVolumes(t.Context(), "node-a", "local")
+			if (err == nil) != tc.want || (got != nil) != tc.want {
+				t.Fatalf("unexpected inventory result: %v", err)
+			}
+		})
+	}
+}

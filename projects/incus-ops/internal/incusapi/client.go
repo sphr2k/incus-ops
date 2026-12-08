@@ -279,6 +279,10 @@ func listInventory[T any](ctx context.Context, c *Client, path string, recursive
 	if c.inventory != nil {
 		server = c.inventory
 	}
+	return queryInventory[T](ctx, server, path, query)
+}
+
+func queryInventory[T any](ctx context.Context, server *incus.ProtocolIncus, path string, query url.Values) ([]T, error) {
 	response, _, err := server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
 	if err != nil {
 		return nil, err
