@@ -20,7 +20,7 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
     xps)
         package=kairos
         workflow=kairos-release.yml
-        signers=(fdebcaf46a1e344862964fcb07a2204496b4878c 90176e11e5f24363e8b154e1a6c94d014710719e)
+        signers=(24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0 fdebcaf46a1e344862964fcb07a2204496b4878c 90176e11e5f24363e8b154e1a6c94d014710719e)
         ;;
     ingress)
         package=kairos-ingress
