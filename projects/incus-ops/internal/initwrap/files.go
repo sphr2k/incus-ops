@@ -1,61 +1,175 @@
 package initwrap
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 var ErrSecretFiles = errors.New("private secret file mount is unavailable")
 
-// writeSecretFiles requires a pre-mounted application-owned tmpfs. The
-// returned cleanup runs on exec failure; successful exec retains the files
-// until the instance's temporary mount disappears.
+// writeSecretFiles requires pre-mounted application-owned tmpfs mount roots.
+// When replace is false (startup), files are created exclusively and cleanup
+// removes them on exec failure. When replace is true (Live materialize), files
+// are written to temp files and atomically renamed into place.
 func writeSecretFiles(values map[string]string) (func(), error) {
-	for target := range values {
-		if !policy.ValidSecretFile(target) {
-			return nil, ErrSecretFiles
-		}
+	return writeMaterializedFiles(nil, nil, values, false)
+}
+
+func writeMaterializedFiles(mountRoots []string, staticFiles, secretFiles map[string]string, replace bool) (func(), error) {
+	all := make(map[string]string, len(staticFiles)+len(secretFiles))
+	for k, v := range staticFiles {
+		all[k] = v
 	}
-	info, err := os.Lstat(policy.SecretDirectory)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return nil, ErrSecretFiles
+	for k, v := range secretFiles {
+		all[k] = v
 	}
-	root, err := os.OpenRoot(policy.SecretDirectory)
-	if err != nil {
-		return nil, ErrSecretFiles
-	}
-	if !privateTmpfs(root, info) {
-		_ = root.Close()
-		return nil, ErrSecretFiles
+	if len(all) == 0 {
+		return func() {}, nil
 	}
 
-	var created []string
-	cleanup := func() {
-		for _, name := range created {
-			_ = root.Remove(name)
-		}
-		_ = root.Close()
+	roots := slices.Clone(mountRoots)
+	if len(roots) == 0 {
+		roots = []string{policy.SecretDirectory}
 	}
-	for _, target := range slices.Sorted(maps.Keys(values)) {
-		name := filepath.Base(target)
-		file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
+	// Sort longest prefix first so nested mount roots match accurately.
+	slices.SortFunc(roots, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+
+	opened := make(map[string]*os.Root, len(roots))
+	closeRoots := func() {
+		for _, r := range opened {
+			_ = r.Close()
+		}
+	}
+	for _, dir := range roots {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			closeRoots()
+			return nil, ErrSecretFiles
+		}
+		r, err := os.OpenRoot(dir)
 		if err != nil {
+			closeRoots()
+			return nil, ErrSecretFiles
+		}
+		if !privateTmpfs(r, info) {
+			_ = r.Close()
+			closeRoots()
+			return nil, ErrSecretFiles
+		}
+		opened[dir] = r
+	}
+
+	matchRoot := func(target string) (string, string, bool) {
+		for _, dir := range roots {
+			if rel, ok := strings.CutPrefix(target, dir+"/"); ok && rel != "" {
+				return dir, rel, true
+			}
+		}
+		return "", "", false
+	}
+
+	type writtenEntry struct {
+		rootDir string
+		rel     string
+	}
+	var created []writtenEntry
+	cleanup := func() {
+		if !replace {
+			for _, item := range created {
+				_ = opened[item.rootDir].Remove(item.rel)
+			}
+		}
+		closeRoots()
+	}
+
+	for _, target := range slices.Sorted(maps.Keys(all)) {
+		if !policy.ValidSecretFile(target) {
 			cleanup()
 			return nil, ErrSecretFiles
 		}
-		created = append(created, name)
-		value := values[target]
-		written, err := io.WriteString(file, value)
-		if closeErr := file.Close(); err != nil || closeErr != nil || written != len(value) {
+		rootDir, rel, ok := matchRoot(target)
+		if !ok {
 			cleanup()
 			return nil, ErrSecretFiles
+		}
+		r := opened[rootDir]
+		if parent := filepath.Dir(rel); parent != "." {
+			if err := mkdirAllRoot(r, parent, 0o700); err != nil {
+				cleanup()
+				return nil, ErrSecretFiles
+			}
+		}
+		value := all[target]
+		if replace {
+			if err := writeAtomicRoot(r, rel, value, 0o400); err != nil {
+				cleanup()
+				return nil, ErrSecretFiles
+			}
+		} else {
+			file, err := r.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+			if err != nil {
+				cleanup()
+				return nil, ErrSecretFiles
+			}
+			created = append(created, writtenEntry{rootDir: rootDir, rel: rel})
+			written, err := io.WriteString(file, value)
+			if closeErr := file.Close(); err != nil || closeErr != nil || written != len(value) {
+				cleanup()
+				return nil, ErrSecretFiles
+			}
 		}
 	}
 	return cleanup, nil
+}
+
+func mkdirAllRoot(root *os.Root, rel string, perm os.FileMode) error {
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return ErrSecretFiles
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		if err := root.Mkdir(cur, perm); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeAtomicRoot(root *os.Root, rel, value string, perm os.FileMode) error {
+	dir := filepath.Dir(rel)
+	base := filepath.Base(rel)
+	tmpName := "." + base + "." + rand.Text()
+	tmpRel := tmpName
+	if dir != "." {
+		tmpRel = dir + "/" + tmpName
+	}
+	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Remove(tmpRel) }()
+	n, err := io.WriteString(f, value)
+	if closeErr := f.Close(); err != nil || closeErr != nil || n != len(value) {
+		return ErrSecretFiles
+	}
+	return root.Rename(tmpRel, rel)
 }

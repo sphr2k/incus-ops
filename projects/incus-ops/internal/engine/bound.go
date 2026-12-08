@@ -82,7 +82,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if grant.RefreshInterval > 0 {
 		manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
 		refresh = &reconcile.BoundRefresh{BeforeStart: manager.prepare}
-		if n.instance.Spec.SecretRefresh != nil && n.instance.Spec.SecretRefresh.RestartOnChange {
+		if n.binding != nil && n.binding.HasRestart {
 			refresh.ConsumeRestart = manager.consume
 		}
 	}
@@ -102,17 +102,11 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	if err != nil {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
-	mapping := make(map[string]string, len(n.binding.Spec.Env))
-	for _, key := range n.binding.Spec.Env {
-		mapping[key.Name] = key.Key
-	}
-	files := make(map[string]string, len(n.binding.Spec.Files))
-	for _, ref := range n.binding.Spec.Files {
-		files[ref.Path] = ref.Key
-	}
 	for _, binding := range snapshot.Bundle.Bindings {
-		if binding.Project == n.key.Project && binding.Instance == n.key.Name && binding.Provider == n.binding.Spec.Provider &&
-			maps.Equal(mapping, binding.Env) && maps.Equal(files, binding.Files) && sameOutputSelectors(binding.Outputs, n.binding.Spec.Outputs) &&
+		if binding.Project == n.key.Project && binding.Instance == n.key.Name && binding.Provider == n.binding.Provider &&
+			maps.Equal(n.binding.Env, binding.Env) && maps.Equal(n.binding.Files, binding.Files) &&
+			maps.Equal(n.binding.FileActivations, binding.FileActivations) &&
+			sameOutputSelectors(binding.Outputs, n.binding.Outputs) &&
 			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
 			return binding, prepared.Revision, nil
 		}

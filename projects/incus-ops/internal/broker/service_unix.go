@@ -127,6 +127,12 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.resolver.credentialsDir = cfg.CredentialsDir
 	}
+	if cfg.CertExportDir != "" {
+		if !filepath.IsAbs(cfg.CertExportDir) {
+			return nil, errVolumes
+		}
+		s.resolver.certExportDir = cfg.CertExportDir
+	}
 	defer func() {
 		if openErr != nil {
 			s.closeFiles()

@@ -4,6 +4,7 @@ import "unicode/utf8"
 
 const (
 	ResolvePath       = "/v1/resolve"
+	MaterializePath   = "/v1/materialize"
 	MaxResolutionBody = 256 << 10
 	MaxExecString     = 128 << 10
 

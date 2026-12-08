@@ -49,9 +49,9 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	writeAck := func(ack policy.Ack) {
 		hub.Publish(session, ack.Revision, ack, policy.RefreshReport{}, nil, ack.RefreshedAt)
 	}
-	bound := node{key: key, binding: &manifest.SecretBinding{Spec: manifest.SecretBindingSpec{
-		Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}},
-	}}}
+	bound := node{key: key, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}}
 	if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
 		t.Fatal("launch allowed without an acknowledgment")
 	}
@@ -73,7 +73,7 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	if err != nil || grant.ID != bindingID || gotRevision != prepared.Revision {
 		t.Fatal("launch refused despite exact broker acknowledgment")
 	}
-	bound.binding.Spec.Env[0].Key = "REPLACED_KEY"
+	bound.binding.Env["APP_KEY"] = "REPLACED_KEY"
 	if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
 		t.Fatal("launch allowed with an acknowledged obsolete mapping")
 	}
@@ -142,9 +142,9 @@ func TestBoundLaunchRecoversOldOperationBeforeChangedGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := node{key: key, instance: &manifest.Instance{}, binding: &manifest.SecretBinding{Spec: manifest.SecretBindingSpec{
-		Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "CHANGED_KEY"}},
-	}}}
+	n := node{key: key, instance: &manifest.Instance{}, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "CHANGED_KEY"},
+	}}
 	current := state.WrapCore(inmem.NewState())
 	snapshot := sourceSpec{Revision: second, Fresh: true, graph: &graph{nodes: map[resource.ID]node{nativeID(key): n}}}
 	if err := current.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), snapshot)); err != nil {

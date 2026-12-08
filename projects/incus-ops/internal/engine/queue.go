@@ -365,7 +365,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		return nil
 	}
 	if intended == stageInstance {
-		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
+		if n.binding == nil || n.binding.Provider != policy.Doppler {
 			return errBinding
 		}
 	} else if key.Kind == manifest.InstanceKind {

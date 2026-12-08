@@ -66,7 +66,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	for i, instance := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		image, _ := instance.Spec.ImportImage()
 		oci := image.Source.OCI
-		if oci == nil || oci.PullSecretRef != nil || oci.Digest == "sha256:"+strings.Repeat("0", 64) {
+		if oci == nil || oci.PullAuth != nil || oci.Digest == "sha256:"+strings.Repeat("0", 64) {
 			return l, errors.New("bootstrap requires a published, digest-pinned public management image")
 		}
 		if i == 0 {
@@ -75,7 +75,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 			return l, errors.New("both bootstrap roles must use the same release image and architecture")
 		}
 		fields := instance.Spec.Incus
-		if len(instance.Spec.DependsOn) != 0 || len(instance.Spec.Files) != 0 || len(instance.Spec.Mounts) != 0 {
+		if len(instance.Spec.DependsOn) != 0 || len(instance.Spec.ConfigurationRefs) != 0 || len(instance.Spec.Mounts) != 0 {
 			return l, errors.New("management bootstrap does not support additional instance dependencies or file mounts")
 		}
 		fields.Source = oci.NativePublicSource()
@@ -118,7 +118,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 
 	spec := set.IncusOps.Spec
 	for _, input := range []struct {
-		ref      manifest.SecretReference
+		ref      manifest.DirectSecretRef
 		filename string
 		private  bool
 	}{
@@ -167,14 +167,14 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	return l, nil
 }
 
-func (l *layout) addCredential(role int, set manifest.Set, ref manifest.SecretReference, filename string, private bool) error {
+func (l *layout) addCredential(role int, set manifest.Set, ref manifest.DirectSecretRef, filename string, private bool) error {
 	destination, err := findCredential(set, ref)
 	if err != nil {
 		return err
 	}
 	data, err := readInput(filename, private)
 	if err != nil {
-		return fmt.Errorf("input for %s/%s: %w", ref.Name, ref.Key, err)
+		return fmt.Errorf("input for %s/%s: %w", ref.Provider, ref.Key, err)
 	}
 	for _, existing := range l.files[1-role] {
 		if existing.local.Volume == destination.local.Volume {
@@ -197,21 +197,15 @@ func (l *layout) addCredential(role int, set manifest.Set, ref manifest.SecretRe
 	return nil
 }
 
-func findCredential(set manifest.Set, ref manifest.SecretReference) (credential, error) {
-	for _, secret := range set.Secrets {
-		if secret.Metadata.Name != ref.Name {
-			continue
-		}
-		output := secret.Spec.Keys[ref.Key]
-		for _, provider := range set.Providers {
-			local := provider.Spec.LocalFile
-			if provider.Metadata.Name == secret.Spec.Provider && local != nil && output.Key != "" &&
-				output.Template == "" && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
-				return credential{local: *local, key: output.Key}, nil
-			}
+func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential, error) {
+	for _, provider := range set.Providers {
+		local := provider.Spec.LocalFile
+		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
+			!slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
+			return credential{local: *local, key: ref.Key}, nil
 		}
 	}
-	return credential{}, errors.New("bootstrap inputs require a direct localFile output in a dedicated credential volume")
+	return credential{}, errors.New("bootstrap inputs require a direct localFile key in a dedicated credential volume")
 }
 
 func readInput(filename string, private bool) ([]byte, error) {

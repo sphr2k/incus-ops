@@ -189,7 +189,7 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 	var grants []policy.Binding
 	var blockedReason string
 	for _, n := range desired.nodes {
-		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
+		if n.binding == nil || n.binding.Provider != policy.Doppler {
 			continue
 		}
 		entry, err := c.store.Get(ctx, n.key)
@@ -199,20 +199,18 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		if entry.Applied == nil || entry.Applied.Retained {
 			continue
 		}
-		env := make(map[string]string, len(n.binding.Spec.Env))
-		for _, ref := range n.binding.Spec.Env {
-			env[ref.Name] = ref.Key
-		}
-		files := make(map[string]string, len(n.binding.Spec.Files))
-		for _, ref := range n.binding.Spec.Files {
-			files[ref.Path] = ref.Key
-		}
 		grant := policy.Binding{
-			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env, Files: files,
-			Outputs: n.binding.Spec.Outputs,
+			ResourceID:      entry.Applied.Marker.Resource,
+			Project:         n.key.Project,
+			Instance:        n.key.Name,
+			Provider:        policy.Doppler,
+			Env:             maps.Clone(n.binding.Env),
+			Files:           maps.Clone(n.binding.Files),
+			FileActivations: maps.Clone(n.binding.FileActivations),
+			Outputs:         maps.Clone(n.binding.Outputs),
 		}
-		if n.instance != nil && n.instance.Spec.SecretRefresh != nil && n.instance.Spec.PowerState == "Running" {
-			grant.RefreshInterval, _ = time.ParseDuration(n.instance.Spec.SecretRefresh.Interval)
+		if n.instance != nil && n.instance.Spec.PowerState == "Running" && n.binding.RefreshInterval > 0 {
+			grant.RefreshInterval = n.binding.RefreshInterval
 		}
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&

@@ -14,6 +14,7 @@ type ServiceConfig struct {
 	ControlDir        string
 	ImportPolicyDir   string
 	CredentialsDir    string
+	CertExportDir     string
 	StateDir          string
 	SocketDir         string
 	RegistrySocketDir string

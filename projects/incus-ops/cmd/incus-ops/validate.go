@@ -18,6 +18,7 @@ func localManifests(args []string, stdout, stderr io.Writer, preview bool) int {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	project := flags.String("project", "", "default project for manifests that omit metadata.project")
+	assetRoot := flags.String("asset-root", manifest.DefaultAssetRoot, "admitted repo-relative root for Configuration gitPath assets")
 	var identity bool
 	if !preview {
 		flags.BoolVar(&identity, "management-identity", false, "Print the validated management configuration digest")
@@ -52,6 +53,17 @@ func localManifests(args []string, stdout, stderr io.Writer, preview bool) int {
 		}
 	} else {
 		set, err = decodeLocalFiles(*project, flags.Args())
+	}
+	if err == nil && len(set.ReferencedGitPaths()) > 0 {
+		repoRoot := "."
+		if flags.NArg() == 1 && statErr == nil && info.IsDir() {
+			repoRoot = flags.Arg(0)
+		}
+		var assets map[string]manifest.AssetEntry
+		assets, err = manifest.LoadLocalAssets(repoRoot, *assetRoot, set.ReferencedGitPaths())
+		if err == nil {
+			err = set.BindAssets(*assetRoot, assets)
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)

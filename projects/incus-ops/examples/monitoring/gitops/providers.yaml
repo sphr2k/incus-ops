@@ -23,26 +23,6 @@ spec:
     gid: 65532
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata:
-  name: reconcile-inputs
-spec:
-  provider: reconcile-files
-  keys:
-    client-cert: incus-client.crt
-    client-key: incus-client.key
-    git-token: git-token
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata:
-  name: broker-inputs
-spec:
-  provider: broker-files
-  keys:
-    service-token: doppler-token
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
   name: doppler
@@ -51,4 +31,4 @@ spec:
   doppler:
     project: monitoring
     config: example
-    tokenRef: {name: broker-inputs, key: service-token}
+    tokenRef: {provider: broker-files, key: doppler-token}

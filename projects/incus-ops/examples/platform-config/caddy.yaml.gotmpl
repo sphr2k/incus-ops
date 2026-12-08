@@ -1,10 +1,12 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: File
+kind: Configuration
 metadata:
-  name: caddyfile
+  name: caddy-config
 spec:
-  content: |
-{{ include "includes/Caddyfile.gotmpl" | indent 4 }}
+  files:
+    /etc/caddy/Caddyfile:
+      value: |
+{{ include "includes/Caddyfile.gotmpl" | indent 8 }}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance
@@ -21,9 +23,8 @@ spec:
       repository: example/caddy-cloudflare
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   storagePool: {{ .Platform.storage.defaultPool | quote }}
-  files:
-    /etc/caddy/Caddyfile:
-      fileRef: caddyfile
+  configurationRefs:
+    - name: caddy-config
   incus:
     type: container
     architecture: x86_64

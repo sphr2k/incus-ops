@@ -25,6 +25,7 @@ type Config struct {
 	URL                 string
 	Ref                 string
 	Path                string
+	AssetRoot           string
 	Project             string
 	TokenFile           string
 	CAFile              string
@@ -37,9 +38,11 @@ type Config struct {
 // Snapshot holds an immutable, statically validated tree. The zero snapshot
 // represents the absence of an accepted revision.
 type Snapshot struct {
-	Revision string
-	project  string
-	files    [][]byte
+	Revision  string
+	project   string
+	assetRoot string
+	files     [][]byte
+	assets    map[string]manifest.AssetEntry
 }
 
 // SnapshotFromFiles constructs a Snapshot from raw manifest files for testing.
@@ -47,9 +50,18 @@ func SnapshotFromFiles(revision, project string, files [][]byte) Snapshot {
 	return Snapshot{Revision: revision, project: project, files: files}
 }
 
-// Manifests returns an independent copy of the validated manifests.
+// Manifests returns an independent copy of the validated manifests with bound assets.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
-	return manifest.DecodeFiles(snapshot.project, snapshot.files)
+	set, err := manifest.DecodeFiles(snapshot.project, snapshot.files)
+	if err != nil {
+		return manifest.Set{}, err
+	}
+	if len(snapshot.assets) > 0 || len(set.ReferencedGitPaths()) > 0 {
+		if err := set.BindAssets(snapshot.assetRoot, snapshot.assets); err != nil {
+			return manifest.Set{}, err
+		}
+	}
+	return set, nil
 }
 
 type Result struct {
@@ -105,6 +117,9 @@ func (config Config) validate() error {
 	if !fs.ValidPath(config.Path) || strings.ContainsAny(config.Path, "\\:\x00\r\n") {
 		return errors.New("source path must be a clean relative path or the repository root")
 	}
+	if !manifest.ValidAssetRoot(config.AssetRoot) {
+		return errors.New("asset root must be a clean repo-relative prefix")
+	}
 	if config.Timeout < 0 {
 		return errors.New("source timeout cannot be negative")
 	}
@@ -154,7 +169,7 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 		previous = ""
 	}
 
-	revision, files, err := source.candidate(ctx, previous)
+	revision, files, assets, err := source.candidate(ctx, previous)
 	result.CheckedAt = time.Now().UTC()
 	result.FetchedRevision = revision
 	if err != nil {
@@ -164,7 +179,13 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 		return result, err
 	}
 	if revision != source.snapshot.Revision {
-		source.snapshot = Snapshot{Revision: revision, project: source.config.Project, files: files}
+		source.snapshot = Snapshot{
+			Revision:  revision,
+			project:   source.config.Project,
+			assetRoot: source.config.AssetRoot,
+			files:     files,
+			assets:    assets,
+		}
 		result.Changed = true
 	}
 
@@ -176,9 +197,9 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 	return result, nil
 }
 
-func (source *Source) candidate(ctx context.Context, previous string) (string, [][]byte, error) {
+func (source *Source) candidate(ctx context.Context, previous string) (string, [][]byte, map[string]manifest.AssetEntry, error) {
 	if source.closed {
-		return "", nil, errors.New("source is closed")
+		return "", nil, nil, errors.New("source is closed")
 	}
 	var verifiedRevision string
 	if source.snapshot.Revision == previous || source.verifiedFrom == previous {
@@ -186,32 +207,44 @@ func (source *Source) candidate(ctx context.Context, previous string) (string, [
 	}
 	fetched, err := source.fetch(ctx, verifiedRevision)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	revision := fetched.revision
 	if revision == verifiedRevision {
-		return revision, nil, nil
+		return revision, nil, nil, nil
 	}
 	ancestor, err := fetched.verifyHistory(ctx, previous)
 	if err != nil {
-		return revision, nil, err
+		return revision, nil, nil, err
 	}
 	if !ancestor {
-		return revision, nil, errors.New("fetched revision does not descend from its history anchor")
+		return revision, nil, nil, errors.New("fetched revision does not descend from its history anchor")
 	}
 
 	inputs, err := fetched.readTree(ctx, source.config.Path)
 	if err != nil {
-		return revision, nil, err
+		return revision, nil, nil, err
 	}
 	files, err := manifest.RenderSource(ctx, inputs)
 	if err != nil {
-		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+		return revision, nil, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
-	if _, err := manifest.DecodeFiles(source.config.Project, files); err != nil {
-		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+	set, err := manifest.DecodeFiles(source.config.Project, files)
+	if err != nil {
+		return revision, nil, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
-	return revision, files, nil
+	paths := set.ReferencedGitPaths()
+	var assets map[string]manifest.AssetEntry
+	if len(paths) > 0 {
+		assets, err = fetched.readAssets(ctx, source.config.AssetRoot, paths)
+		if err != nil {
+			return revision, nil, nil, fmt.Errorf("invalid Git configuration assets: %w", err)
+		}
+		if err := set.BindAssets(source.config.AssetRoot, assets); err != nil {
+			return revision, nil, nil, fmt.Errorf("invalid Git configuration assets: %w", err)
+		}
+	}
+	return revision, files, assets, nil
 }
 
 func (source *Source) Close() error {

@@ -242,6 +242,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
 		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
 	}
+	if err := r.engine.RegisterController(&configurationController{st: r.st}); err != nil {
+		return err
+	}
 	return r.engine.RegisterQController(q)
 }
 

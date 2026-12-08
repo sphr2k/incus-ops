@@ -93,8 +93,7 @@ type BoundRefresh struct {
 
 func (refresh *BoundRefresh) restartAllowed(spec manifest.InstanceSpec, running, allowPower bool) bool {
 	return refresh != nil && refresh.ConsumeRestart != nil && running && allowPower &&
-		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart &&
-		spec.SecretRefresh != nil && spec.SecretRefresh.RestartOnChange
+		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart
 }
 
 // BoundInstance applies the rendered OCI configuration after broker ACK. Its

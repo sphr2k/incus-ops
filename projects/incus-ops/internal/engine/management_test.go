@@ -152,18 +152,6 @@ spec:
     directory: secrets
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata:
-  name: reconcile-inputs
-  project: test
-spec:
-  provider: local-files
-  keys:
-    client-cert: client.crt
-    client-key: client.key
-    git-token: git-token
----
-apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
 metadata:
   name: incus-ops
@@ -175,9 +163,9 @@ spec:
     name: broker
   brokerProviders: [broker-files]
   credentials:
-    incusClientCertificate: {name: reconcile-inputs, key: client-cert}
-    incusClientKey: {name: reconcile-inputs, key: client-key}
-    gitToken: {name: reconcile-inputs, key: git-token}
+    incusClientCertificate: {provider: local-files, key: client.crt}
+    incusClientKey: {provider: local-files, key: client.key}
+    gitToken: {provider: local-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

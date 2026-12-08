@@ -46,37 +46,47 @@ func startGitRecoveryFixture(addr, pool string, localFile bool, recovery string)
 		entrypoint = shellquote.Join("/bin/sh", "-ec", `printf ready > /tmp/fixture-ready; exec sleep 600`)
 	}
 	repository, digest, _ := strings.Cut(image, "@")
+	providerName := "doppler"
+	providerDocs := `---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-tokens"},spec: {
+type: "localFile",localFile: {volume: "ops-broker-tokens",directory: "private"}}}
+---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "doppler"},spec: {
+type: "doppler",doppler: {project: "fixture",config: "dev",tokenRef: {provider: "fixture-tokens",key: "doppler-token"}}}}
+`
+	if localFile {
+		providerName = "fixture-local"
+		providerDocs = `---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-local"},spec: {
+type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
+`
+	}
+	configSpec := fmt.Sprintf(`env: {APP_KEY: {valueFrom: {secretRef: {provider: "%s",key: "%s"}}}},
+files: {"/fixture-config.txt": {value: "git-projected-config"}, "/run/incus-ops/secrets/proof": {valueFrom: {secretRef: {provider: "%s",key: "%s"}}}}`, providerName, fixtureKey, providerName, fixtureKey)
+	if recovery == "opt-out" {
+		configSpec = `files: {"/fixture-config.txt": {value: "git-projected-config"}}`
+	}
 	manifest := fmt.Sprintf(`---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "StorageVolume",metadata: {name: "app-data"},spec: {pool: "%s"}}
+---
+{apiVersion: "incus-ops.io/v1alpha1",kind: "Configuration",metadata: {name: "fixture-config"},spec: {
+%s
+}}
 ---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "Instance",metadata: {name: "%s"},spec: {
 powerState: "Running",rootLifecycle: "Disposable",allowRestart: true,
 storagePool: "%s",mounts: {data: {volume: "app-data",path: "/keep"}},
 source: {oci: {registry: "https://registry-1.docker.io",repository: "%s",digest: "%s"}},
-secretEnv: {APP_KEY: {name: "fixture-secret",key: "proof"}},
-files: {"/fixture-config.txt": {fileRef: "fixture-config"}, "/run/incus-ops/secrets/proof": {secretRef: {name: "fixture-secret",key: "proof"}}},
+configurationRefs: [{name: "fixture-config"}],
 incus: {
  type: "container",architecture: "x86_64",profiles: [],config: {limits.cpu: "1",oci.entrypoint: %q},
 }}}
----
-{apiVersion: "incus-ops.io/v1alpha1",kind: "Secret",metadata: {name: "fixture-secret"},spec: {provider: "doppler",keys: {proof: "%s"}}}
----
-{apiVersion: "incus-ops.io/v1alpha1",kind: "File",metadata: {name: "fixture-config"},spec: {content: "git-projected-config"}}
-`, pool, workload, pool, repository, digest, entrypoint, fixtureKey)
-	if localFile {
-		manifest = strings.Replace(manifest, `provider: "doppler"`, `provider: "fixture-local"`, 1)
-		manifest += `---
-{apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-local"},spec: {
-type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
-`
-	}
+`, pool, configSpec, workload, pool, repository, digest, entrypoint) + providerDocs
 	if recovery != "" {
 		manifest = strings.Replace(manifest, `apiVersion: "incus-ops.io/v1alpha1",kind: "Instance"`, `apiVersion: "incus-ops.io/v1alpha2",kind: "Instance"`, 1)
 		policy := ""
 		if recovery == "opt-out" {
 			policy = "restartOnCrash: false,"
-			manifest = strings.Replace(manifest, `secretEnv: {APP_KEY: {name: "fixture-secret",key: "proof"}},`+"\n", "", 1)
-			manifest = strings.Replace(manifest, `, "/run/incus-ops/secrets/proof": {secretRef: {name: "fixture-secret",key: "proof"}}`, "", 1)
 		}
 		manifest = strings.Replace(manifest, `powerState: "Running",`, policy, 1)
 	}

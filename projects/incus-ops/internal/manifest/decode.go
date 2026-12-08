@@ -31,9 +31,8 @@ type envelope struct {
 type Set struct {
 	Instances      []Instance
 	StorageVolumes []StorageVolume
-	SecretBindings []SecretBinding
-	Secrets        []Secret
-	Files          []File
+	Configurations []Configuration
+	Certificates   []Certificate
 	StoragePools   []StoragePool
 	Project        *Project
 	IncusOps       *IncusOps
@@ -41,11 +40,12 @@ type Set struct {
 	Networks       []Network
 	DNSProviders   []DNSProvider
 	ScrapeTargets  []ScrapeTarget
+	Assets         map[string]AssetEntry
 }
 
 func (set Set) Count() int {
-	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders) + len(set.ScrapeTargets)
+	count := len(set.Instances) + len(set.StorageVolumes) + len(set.Configurations) +
+		len(set.Certificates) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders) + len(set.ScrapeTargets)
 	if set.Project != nil {
 		count++
 	}
@@ -218,30 +218,24 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		set.StorageVolumes = append(set.StorageVolumes, StorageVolume{env.APIVersion, env.Kind, env.Metadata, spec})
-	case SecretBindingKind:
-		if mode != decodeJournal {
-			return errors.New("SecretBinding manifests must migrate to Secret and Instance references")
-		}
-		var spec SecretBindingSpec
+	case ConfigurationKind:
+		var spec ConfigurationSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid SecretBinding spec: %w", err)
+			return fmt.Errorf("invalid Configuration spec: %w", err)
 		}
 		if err := spec.normalize(); err != nil {
 			return err
 		}
-		set.SecretBindings = append(set.SecretBindings, SecretBinding{env.APIVersion, env.Kind, env.Metadata, spec})
-	case FileKind:
-		var spec FileSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.Content == nil || !validFileContent(*spec.Content) {
-			return errors.New("File requires bounded UTF-8 content")
+		set.Configurations = append(set.Configurations, Configuration{env.APIVersion, env.Kind, env.Metadata, spec})
+	case CertificateKind:
+		var spec CertificateSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Certificate spec: %w", err)
 		}
-		set.Files = append(set.Files, File{env.APIVersion, env.Kind, env.Metadata, spec})
-	case SecretKind:
-		var spec SecretSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("Secret requires a provider alias and valid logical key mappings")
+		if err := spec.normalize(); err != nil {
+			return err
 		}
-		set.Secrets = append(set.Secrets, Secret{env.APIVersion, env.Kind, env.Metadata, spec})
+		set.Certificates = append(set.Certificates, Certificate{env.APIVersion, env.Kind, env.Metadata, spec})
 	case StoragePoolKind:
 		var spec StoragePoolSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {

@@ -7,9 +7,9 @@ spec:
   brokerRef: {name: incus-ops-broker}
   brokerProviders: [doppler]
   credentials:
-    incusClientCertificate: {name: reconcile-inputs, key: client-cert}
-    incusClientKey: {name: reconcile-inputs, key: client-key}
-    gitToken: {name: reconcile-inputs, key: git-token}
+    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
+    incusClientKey: {provider: reconcile-files, key: incus-client.key}
+    gitToken: {provider: reconcile-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

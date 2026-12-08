@@ -47,7 +47,7 @@ func TestDocumentedExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.SecretBindings) != 0 {
+	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.Configurations) != 1 {
 		t.Fatal("expected runnable documented container, VM and custom volume")
 	}
 	container := set.Instances[0]
@@ -227,19 +227,19 @@ func TestOCIGroupOverride(t *testing.T) {
 	}
 }
 
-func TestRejectSecretReferenceOnVM(t *testing.T) {
-	vm := strings.Replace(instanceFixture("", `secretEnv: {API_KEY: {name: "demo-secret", key: "key"}}`), `type: "container"`, `type: "virtual-machine"`, 1)
-	secret := `{apiVersion: "incus-ops.io/v1alpha1", kind: "Secret", metadata: {name: "demo-secret"}, spec: {provider: "doppler", keys: {key: "DEMO_KEY"}}}`
-	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(secret))
+func TestRejectConfigurationReferenceOnVM(t *testing.T) {
+	vm := strings.Replace(instanceFixture("", `configurationRefs: [{name: "demo-cfg"}]`), `type: "container"`, `type: "virtual-machine"`, 1)
+	cfg := `{apiVersion: "incus-ops.io/v1alpha1", kind: "Configuration", metadata: {name: "demo-cfg"}, spec: {env: {API_KEY: {value: "ok"}}}}`
+	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(cfg))
 	if err == nil || !strings.Contains(err.Error(), "OCI container") {
-		t.Fatalf("unexpected secret reference error: %v", err)
+		t.Fatalf("unexpected configuration reference error: %v", err)
 	}
 }
 
 func TestRejectLegacySecretBindingSource(t *testing.T) {
 	binding := `{apiVersion: "incus-ops.io/v1alpha1", kind: "SecretBinding", metadata: {name: "demo-binding"}, spec: {}}`
 	_, err := Decode("project", strings.NewReader(binding))
-	if err == nil || !strings.Contains(err.Error(), "must migrate") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported manifest kind") {
 		t.Fatalf("unexpected legacy binding error: %v", err)
 	}
 }

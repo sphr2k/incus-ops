@@ -20,11 +20,16 @@ type ImageSourceSpec struct {
 	Disk *DiskImageSource `json:"disk,omitempty"`
 }
 
+type RegistryPullAuth struct {
+	Username DirectSecretRef `json:"username"`
+	Password DirectSecretRef `json:"password"`
+}
+
 type OCIImageSource struct {
-	Registry      string          `json:"registry"`
-	Repository    string          `json:"repository"`
-	Digest        string          `json:"digest"`
-	PullSecretRef *NamedReference `json:"pullSecretRef,omitempty"`
+	Registry   string            `json:"registry"`
+	Repository string            `json:"repository"`
+	Digest     string            `json:"digest"`
+	PullAuth   *RegistryPullAuth `json:"pullAuth,omitempty"`
 }
 
 type DiskImageSource struct {
@@ -84,16 +89,20 @@ func registryOrigin(raw string) (string, bool) {
 func (source *OCIImageSource) normalize() error {
 	origin, ok := registryOrigin(source.Registry)
 	digest, pinned := strings.CutPrefix(source.Digest, "sha256:")
-	if !ok || !pinned || !fingerprint.MatchString(digest) || !validRepository(source.Repository) ||
-		(source.PullSecretRef != nil && !validName(source.PullSecretRef.Name)) {
+	if !ok || !pinned || !fingerprint.MatchString(digest) || !validRepository(source.Repository) {
 		return errors.New("invalid pinned OCI source")
+	}
+	if source.PullAuth != nil {
+		if !source.PullAuth.Username.valid() || !source.PullAuth.Password.valid() {
+			return errors.New("OCI pullAuth requires valid username and password secret references")
+		}
 	}
 	source.Registry = origin
 	return nil
 }
 
 func (source OCIImageSource) NativePublicSource() *ImageSource {
-	if source.PullSecretRef != nil {
+	if source.PullAuth != nil {
 		return nil
 	}
 	return &ImageSource{Type: "image", Protocol: "oci", Server: source.Registry, Alias: source.Repository + "@" + source.Digest}
@@ -125,25 +134,25 @@ func (spec InstanceSpec) ImportImage() (ImageSpec, bool) {
 }
 
 func (set Set) validateSourceSecrets() error {
-	secrets := make(map[MetadataKey]SecretSpec, len(set.Secrets))
-	for _, item := range set.Secrets {
-		secrets[MetadataKey{item.Metadata.Project, item.Metadata.Name}] = item.Spec
+	providers, _, err := set.providerReferences()
+	if err != nil {
+		return err
 	}
 	for _, item := range set.Instances {
 		if item.Spec.Source == nil {
 			continue
 		}
 		source := item.Spec.Source.OCI
-		if source == nil || source.PullSecretRef == nil {
+		if source == nil || source.PullAuth == nil {
 			continue
 		}
-		secret := secrets[MetadataKey{item.Metadata.Project, source.PullSecretRef.Name}]
-		if secret.Type != "RegistryAuth" || secret.Scope == nil || secret.Scope.Registry != source.Registry ||
-			!slices.Contains(secret.Scope.Repositories, source.Repository) {
-			return errors.New("OCI pull must reference a RegistryAuth Secret in scope")
-		}
-		if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, secret.Provider) {
-			return errors.New("RegistryAuth Secret provider must be listed by the IncusOps")
+		for _, ref := range []DirectSecretRef{source.PullAuth.Username, source.PullAuth.Password} {
+			if _, ok := providers[MetadataKey{item.Metadata.Project, ref.Provider}]; !ok {
+				return errors.New("OCI pullAuth must reference a declared same-project SecretProvider")
+			}
+			if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, ref.Provider) {
+				return errors.New("OCI pullAuth provider must be listed by the IncusOps")
+			}
 		}
 	}
 	return nil

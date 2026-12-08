@@ -32,6 +32,14 @@ func ValidDNSName(name string) bool {
 	return true
 }
 
+// ValidCertificateDNSName accepts canonical ASCII DNS names or explicit single-label wildcards (*.example.test).
+func ValidCertificateDNSName(name string) bool {
+	if base, ok := strings.CutPrefix(name, "*."); ok {
+		return ValidDNSName(base)
+	}
+	return ValidDNSName(name)
+}
+
 // DNSNameWithin matches a domain and its subdomains on a DNS label boundary.
 func DNSNameWithin(name, domain string) bool {
 	return name == domain || strings.HasSuffix(name, "."+domain)
@@ -48,9 +56,9 @@ type DNSProviderSpec struct {
 type CloudflareDNSSpec struct {
 	ZoneID   string          `json:"zoneID"`
 	Zone     string          `json:"zone"`
-	Target   string          `json:"target"`
-	Owner    string          `json:"owner"`
-	TokenRef SecretReference `json:"tokenRef"`
+	Target   string          `json:"target,omitempty"`
+	Owner    string          `json:"owner,omitempty"`
+	TokenRef DirectSecretRef `json:"tokenRef"`
 }
 
 var cloudflareZoneID = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -58,8 +66,11 @@ var cloudflareZoneID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 func (spec DNSProviderSpec) normalize() error {
 	cf := spec.Cloudflare
 	if spec.Type != "cloudflare" || cf == nil || !cloudflareZoneID.MatchString(cf.ZoneID) ||
-		!ValidDNSName(cf.Zone) || !validName(cf.Owner) || !cf.TokenRef.valid() {
+		!ValidDNSName(cf.Zone) || !cf.TokenRef.valid() {
 		return errors.New("invalid Cloudflare DNS provider scope or token reference")
+	}
+	if cf.Owner != "" && !validName(cf.Owner) {
+		return errors.New("invalid Cloudflare DNS provider owner")
 	}
 	if len(spec.AllowedDomains) == 0 {
 		return errors.New("DNSProvider requires at least one allowed domain")
@@ -71,48 +82,84 @@ func (spec DNSProviderSpec) normalize() error {
 			return errors.New("DNSProvider allowed domains must be unique canonical names in its zone")
 		}
 	}
-	if ip, err := netip.ParseAddr(cf.Target); err == nil {
-		if ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
-			return errors.New("DNS target must be an unscoped public ingress IP or hostname")
+	if cf.Target != "" {
+		if ip, err := netip.ParseAddr(cf.Target); err == nil {
+			if ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+				return errors.New("DNS target must be an unscoped public ingress IP or hostname")
+			}
+		} else if !ValidDNSName(cf.Target) {
+			return errors.New("invalid DNS ingress target")
 		}
-	} else if !ValidDNSName(cf.Target) {
-		return errors.New("invalid DNS ingress target")
+	}
+	return nil
+}
+
+func (spec *CertificateSpec) normalize() error {
+	if !validName(spec.DNSProviderRef.Name) || len(spec.DNSNames) == 0 || len(spec.DNSNames) > 32 {
+		return errors.New("Certificate requires dnsProviderRef and 1..32 dnsNames")
+	}
+	slices.Sort(spec.DNSNames)
+	for i, name := range spec.DNSNames {
+		if !ValidCertificateDNSName(name) || (i > 0 && spec.DNSNames[i-1] == name) {
+			return errors.New("Certificate dnsNames must be unique canonical names or explicit wildcards")
+		}
 	}
 	return nil
 }
 
 func (set Set) validateDNS() error {
-	providers := make(map[MetadataKey]DNSProviderSpec, len(set.DNSProviders))
+	providers, _, err := set.providerReferences()
+	if err != nil {
+		return err
+	}
+	dnsProviders := make(map[MetadataKey]DNSProviderSpec, len(set.DNSProviders))
 	for _, item := range set.DNSProviders {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
-		if _, exists := providers[key]; exists || ManagementName(key.Name) {
+		if _, exists := dnsProviders[key]; exists || ManagementName(key.Name) {
 			return errors.New("duplicate or reserved DNSProvider identity")
 		}
 		cf := item.Spec.Cloudflare
-		found := false
-		for _, secret := range set.Secrets {
-			if secret.Metadata.Project == key.Project && secret.Metadata.Name == cf.TokenRef.Name &&
-				secret.Spec.Type == "DNSAuth" && secret.Spec.Keys[cf.TokenRef.Key] != (SecretOutput{}) &&
-				set.IncusOps != nil {
-				for _, alias := range set.IncusOps.Spec.BrokerProviders {
-					found = found || alias == secret.Spec.Provider
-				}
+		if _, exists := providers[MetadataKey{key.Project, cf.TokenRef.Provider}]; !exists {
+			return errors.New("DNSProvider tokenRef must select a declared same-project SecretProvider")
+		}
+		if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, cf.TokenRef.Provider) {
+			return errors.New("DNSProvider tokenRef provider must be listed by the IncusOps")
+		}
+		dnsProviders[key] = item.Spec
+	}
+	certs := make(map[MetadataKey]bool, len(set.Certificates))
+	for _, cert := range set.Certificates {
+		key := MetadataKey{cert.Metadata.Project, cert.Metadata.Name}
+		if certs[key] || ManagementName(key.Name) {
+			return errors.New("duplicate or reserved Certificate identity")
+		}
+		provider, exists := dnsProviders[MetadataKey{key.Project, cert.Spec.DNSProviderRef.Name}]
+		if !exists {
+			return errors.New("Certificate dnsProviderRef must select a same-project DNSProvider")
+		}
+		for _, dnsName := range cert.Spec.DNSNames {
+			check := strings.TrimPrefix(dnsName, "*.")
+			if !DNSNameWithin(check, provider.Cloudflare.Zone) ||
+				!slices.ContainsFunc(provider.AllowedDomains, func(domain string) bool {
+					return DNSNameWithin(check, domain)
+				}) {
+				return errors.New("Certificate dnsName is outside DNSProvider allowedDomains")
 			}
 		}
-		if !found {
-			return errors.New("DNSProvider token must select a same-project DNSAuth output from a broker provider")
-		}
-		providers[key] = item.Spec
+		certs[key] = true
 	}
 	type recordName struct{ zone, host string }
 	seen := make(map[recordName]map[string]bool)
 	for _, item := range set.Instances {
 		for _, request := range item.Spec.DNS {
-			provider, exists := providers[MetadataKey{item.Metadata.Project, request.ProviderRef.Name}]
+			provider, exists := dnsProviders[MetadataKey{item.Metadata.Project, request.ProviderRef.Name}]
 			if !exists || ManagementName(item.Metadata.Name) {
 				return errors.New("DNS publication requires a same-project DNSProvider and a workload instance")
 			}
 			cf := provider.Cloudflare
+			if cf.Target == "" || cf.Owner == "" {
+				return errors.New("DNSProvider referenced by Instance.spec.dns requires target and owner")
+			}
 			if request.Hostname == cf.Target || !DNSNameWithin(request.Hostname, cf.Zone) ||
 				!slices.ContainsFunc(provider.AllowedDomains, func(domain string) bool {
 					return DNSNameWithin(request.Hostname, domain)
@@ -153,75 +200,21 @@ func (set Set) DNSGrants(project string) (map[string]policy.DNSGrant, error) {
 	if err := set.validateDNS(); err != nil {
 		return nil, err
 	}
-	providers, protected, err := set.providerReferences()
+	providers, _, err := set.providerReferences()
 	if err != nil {
 		return nil, err
 	}
-	secrets := make(map[MetadataKey]SecretSpec, len(set.Secrets))
-	for _, secret := range set.Secrets {
-		secrets[MetadataKey{secret.Metadata.Project, secret.Metadata.Name}] = secret.Spec
-	}
-	// The credential's source keys are reserved even when a workload creates
-	// another Secret alias for the same provider output.
-	dnsKeys := make(map[string]map[string]bool)
 	result := make(map[string]policy.DNSGrant, len(set.DNSProviders))
 	for _, item := range set.DNSProviders {
 		if item.Metadata.Project != project {
 			return nil, errors.New("DNSProvider is outside the configured project")
 		}
 		cf := item.Spec.Cloudflare
-		secret := secrets[MetadataKey{project, cf.TokenRef.Name}]
-		source := providers[MetadataKey{project, secret.Provider}]
-		output := secret.Keys[cf.TokenRef.Key]
-		projection := compileProjection(project, source, secret, output, providers, secrets)
-		plan, err := projection.Plan()
+		projection, err := compileDirectProjection(project, cf.TokenRef, "", providers)
 		if err != nil {
 			return nil, err
 		}
-		sourceID := projectionSourceIdentity(projection.Source)
-		if dnsKeys[sourceID] == nil {
-			dnsKeys[sourceID] = make(map[string]bool)
-		}
-		for _, key := range plan.Keys {
-			if source.LocalFile != nil && (protected[providerKey{provider: MetadataKey{project, secret.Provider}}] ||
-				protected[providerKey{MetadataKey{project, secret.Provider}, key}]) {
-				return nil, errors.New("DNS credential cannot reuse protected management inputs")
-			}
-			dnsKeys[sourceID][key] = true
-		}
 		result[item.Metadata.Name] = policy.DNSGrant{ZoneID: cf.ZoneID, Token: projection}
 	}
-	for key, secret := range secrets {
-		if secret.Type == "DNSAuth" {
-			continue
-		}
-		provider := providers[MetadataKey{key.Project, secret.Provider}]
-		for _, output := range secret.Keys {
-			projection := compileProjection(key.Project, provider, secret, output, providers, secrets)
-			reserved := dnsKeys[projectionSourceIdentity(projection.Source)]
-			if len(reserved) == 0 {
-				continue
-			}
-			plan, err := projection.Plan()
-			if err != nil {
-				return nil, err
-			}
-			for _, input := range plan.Keys {
-				if reserved[input] {
-					return nil, errors.New("DNS credentials cannot be exposed through another Secret type")
-				}
-			}
-		}
-	}
 	return result, nil
-}
-
-func projectionSourceIdentity(source policy.ProviderSource) string {
-	if source.Doppler != nil {
-		return "doppler/" + source.Doppler.Project + "/" + source.Doppler.Config
-	}
-	if source.LocalFile != nil {
-		return "file/" + source.LocalFile.Volume + "/" + source.LocalFile.Directory
-	}
-	return ""
 }

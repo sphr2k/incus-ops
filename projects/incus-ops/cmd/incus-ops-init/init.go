@@ -26,9 +26,15 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	// Existing launch contracts invoke the wrapper with an init subcommand.
-	if len(args) != 0 && args[0] == "init" {
-		args = args[1:]
+	materialize := false
+	if len(args) != 0 {
+		switch args[0] {
+		case "init":
+			args = args[1:]
+		case "materialize":
+			materialize = true
+			args = args[1:]
+		}
 	}
 	if len(args) == 1 {
 		if buildinfo.Write(args[0], stdout, "incus-ops-init", version, sourceRevision) {
@@ -55,7 +61,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err := initwrap.Run(ctx, *contract)
+	var err error
+	if materialize {
+		err = initwrap.Materialize(ctx, *contract)
+		if err == nil {
+			return 0
+		}
+	} else {
+		err = initwrap.Run(ctx, *contract)
+	}
 	_, _ = fmt.Fprintln(stderr, err)
 	switch {
 	case errors.Is(err, initwrap.ErrUnavailable):

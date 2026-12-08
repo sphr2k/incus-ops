@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -19,9 +20,8 @@ type Kind string
 const (
 	InstanceKind       Kind = "Instance"
 	StorageVolumeKind  Kind = "StorageVolume"
-	SecretBindingKind  Kind = "SecretBinding"
-	SecretKind         Kind = "Secret"
-	FileKind           Kind = "File"
+	ConfigurationKind  Kind = "Configuration"
+	CertificateKind    Kind = "Certificate"
 	StoragePoolKind    Kind = "StoragePool"
 	ProjectKind        Kind = "Project"
 	SecretProviderKind Kind = "SecretProvider"
@@ -78,36 +78,65 @@ type Object[S any] struct {
 
 type Instance = Object[InstanceSpec]
 type StorageVolume = Object[StorageVolumeSpec]
-type SecretBinding = Object[SecretBindingSpec]
-type Secret = Object[SecretSpec]
-type File = Object[FileSpec]
+type Configuration = Object[ConfigurationSpec]
+type Certificate = Object[CertificateSpec]
 type StoragePool = Object[StoragePoolSpec]
 
-type SecretSpec struct {
-	Type         string                   `json:"type,omitempty"`
-	Provider     string                   `json:"provider"`
-	Keys         map[string]SecretOutput  `json:"keys"`
-	Extract      map[string]SecretExtract `json:"extract,omitempty"`
-	Scope        *RegistrySecretScope     `json:"scope,omitempty"`
-	InstanceRefs []NamedReference         `json:"instanceRefs,omitempty"`
+// DirectSecretRef selects one key from a declared same-project SecretProvider
+// with an optional RFC 6901 JSON Pointer into a JSON object/array value.
+type DirectSecretRef struct {
+	Provider string `json:"provider"`
+	Key      string `json:"key"`
+	Pointer  string `json:"pointer,omitempty"`
 }
 
-type SecretOutput struct {
-	Key      string `json:"key,omitempty"`
-	Template string `json:"template,omitempty"`
+// CertificateRef selects Chain or PrivateKey from a declared same-project Certificate.
+type CertificateRef struct {
+	Name string `json:"name"`
+	Part string `json:"part"`
 }
 
-type SecretExtract struct {
-	Key string `json:"key"`
+// ValueFrom selects exactly one external source for an env or file projection.
+type ValueFrom struct {
+	GitPath        string           `json:"gitPath,omitempty"`
+	SecretRef      *DirectSecretRef `json:"secretRef,omitempty"`
+	CertificateRef *CertificateRef  `json:"certificateRef,omitempty"`
+	Encoding       string           `json:"encoding,omitempty"`
 }
 
-type RegistrySecretScope struct {
-	Registry     string   `json:"registry"`
-	Repositories []string `json:"repositories"`
+// EnvProjection projects one environment variable (always Restart activation).
+type EnvProjection struct {
+	Value     *string    `json:"value,omitempty"`
+	ValueFrom *ValueFrom `json:"valueFrom,omitempty"`
 }
 
-type FileSpec struct {
-	Content *string `json:"content"`
+// FileProjection projects one outer absolute file or directory tree.
+type FileProjection struct {
+	Value      *string              `json:"value,omitempty"`
+	ValueFrom  *ValueFrom           `json:"valueFrom,omitempty"`
+	YAML       json.RawMessage      `json:"yaml,omitempty"`
+	JSON       json.RawMessage      `json:"json,omitempty"`
+	Tree       map[string]TreeEntry `json:"tree,omitempty"`
+	Activation string               `json:"activation,omitempty"`
+}
+
+// TreeEntry projects one relative child inside a directory tree (no child activation).
+type TreeEntry struct {
+	Value     *string              `json:"value,omitempty"`
+	ValueFrom *ValueFrom           `json:"valueFrom,omitempty"`
+	YAML      json.RawMessage      `json:"yaml,omitempty"`
+	JSON      json.RawMessage      `json:"json,omitempty"`
+	Tree      map[string]TreeEntry `json:"tree,omitempty"`
+}
+
+type ConfigurationSpec struct {
+	Env   map[string]EnvProjection  `json:"env,omitempty"`
+	Files map[string]FileProjection `json:"files,omitempty"`
+}
+
+type CertificateSpec struct {
+	DNSNames       []string       `json:"dnsNames"`
+	DNSProviderRef NamedReference `json:"dnsProviderRef"`
 }
 
 type StoragePoolSpec struct {
@@ -119,21 +148,6 @@ type StoragePoolFields struct {
 	Driver string `json:"driver"`
 }
 
-type SecretReference struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
-}
-
-type FileMount struct {
-	FileRef   string           `json:"fileRef,omitempty"`
-	SecretRef *SecretReference `json:"secretRef,omitempty"`
-}
-
-type SecretFileRef struct {
-	Path string `json:"path"`
-	Key  string `json:"key"`
-}
-
 // InstanceHealth describes which observations count as application health.
 type InstanceHealth struct {
 	Mode string `json:"mode"`
@@ -141,26 +155,24 @@ type InstanceHealth struct {
 }
 
 type InstanceSpec struct {
-	Health         *InstanceHealth            `json:"health,omitempty"`
-	RestartOnCrash *bool                      `json:"restartOnCrash,omitempty"`
-	DNS            []DNSPublication           `json:"dns,omitempty"`
-	PowerState     string                     `json:"powerState"`
-	RootLifecycle  string                     `json:"rootLifecycle"`
-	UpdatePolicy   string                     `json:"updatePolicy"`
-	DeletionPolicy string                     `json:"deletionPolicy"`
-	AllowRestart   *bool                      `json:"allowRestart,omitempty"`
-	DependsOn      []Reference                `json:"dependsOn,omitempty"`
-	StoragePool    string                     `json:"storagePool,omitempty"`
-	Mounts         map[string]VolumeMount     `json:"mounts,omitempty"`
-	Files          map[string]FileMount       `json:"files,omitempty"`
-	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
-	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
-	RegistryTarget *policy.RegistryTarget     `json:"-"` // Resolved only from an accepted graph.
-	Source         *ImageSourceSpec           `json:"source,omitempty"`
-	NetworkRef     *NetworkReference          `json:"networkRef,omitempty"`
-	IPv4Address    string                     `json:"ipv4Address,omitempty"`
-	IPv6Address    string                     `json:"ipv6Address,omitempty"`
-	Incus          InstanceFields             `json:"incus"`
+	Health            *InstanceHealth        `json:"health,omitempty"`
+	RestartOnCrash    *bool                  `json:"restartOnCrash,omitempty"`
+	DNS               []DNSPublication       `json:"dns,omitempty"`
+	PowerState        string                 `json:"powerState"`
+	RootLifecycle     string                 `json:"rootLifecycle"`
+	UpdatePolicy      string                 `json:"updatePolicy"`
+	DeletionPolicy    string                 `json:"deletionPolicy"`
+	AllowRestart      *bool                  `json:"allowRestart,omitempty"`
+	DependsOn         []Reference            `json:"dependsOn,omitempty"`
+	StoragePool       string                 `json:"storagePool,omitempty"`
+	Mounts            map[string]VolumeMount `json:"mounts,omitempty"`
+	ConfigurationRefs []NamedReference       `json:"configurationRefs,omitempty"`
+	RegistryTarget    *policy.RegistryTarget `json:"-"` // Resolved only from an accepted graph.
+	Source            *ImageSourceSpec       `json:"source,omitempty"`
+	NetworkRef        *NetworkReference      `json:"networkRef,omitempty"`
+	IPv4Address       string                 `json:"ipv4Address,omitempty"`
+	IPv6Address       string                 `json:"ipv6Address,omitempty"`
+	Incus             InstanceFields         `json:"incus"`
 }
 
 type VolumeMount struct {
@@ -199,21 +211,6 @@ type StorageVolumeFields struct {
 	ContentType string             `json:"content_type"`
 	Description *string            `json:"description,omitempty"`
 	Config      *map[string]string `json:"config,omitempty"`
-}
-
-type SecretBindingSpec struct {
-	InstanceRef    Reference                    `json:"instanceRef"`
-	Provider       string                       `json:"provider"`
-	Env            []SecretRef                  `json:"env"`
-	Files          []SecretFileRef              `json:"-"`
-	Outputs        map[string]policy.Projection `json:"-"`
-	DependsOn      []Reference                  `json:"dependsOn,omitempty"`
-	DeletionPolicy string                       `json:"deletionPolicy"`
-}
-
-type SecretRef struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
 }
 
 // CreatePayload maps validated fields to create intent. Update intent must
