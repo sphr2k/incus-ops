@@ -1,7 +1,6 @@
 import runpy
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 
 gate = runpy.run_path(Path(__file__).with_name("protected-integration.py"))
@@ -72,11 +71,8 @@ class WorkflowRunSelectionTest(unittest.TestCase):
         }
         older = dict(common, run_number=207, conclusion="cancelled")
         newer = dict(common, run_number=208, conclusion="success")
-        wait_for_workflows = gate["wait_for_workflows"]
-        with patch.dict(wait_for_workflows.__globals__, {
-            "api": lambda _endpoint: {"workflow_runs": [newer, older]},
-        }):
-            wait_for_workflows("example/repo", head, 123, {gate["INCUS"]})
+        newer["run_attempt"] = older["run_attempt"] = 1
+        self.assertEqual(event_gate["verdict"]({gate["INCUS"]}, [newer, older], head, 123), "success")
 
 
 class IncusProductRoutingTest(unittest.TestCase):
