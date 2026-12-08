@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 
 gate = runpy.run_path(Path(__file__).with_name("protected-integration.py"))
+event_gate = runpy.run_path(Path(__file__).with_name("protected-integration-status.py"))
 
 
 class KairosRoutingTest(unittest.TestCase):
@@ -44,6 +45,22 @@ class RetiredWorkflowRoutingTest(unittest.TestCase):
 
 
 class WorkflowRunSelectionTest(unittest.TestCase):
+    def test_event_verdict_requires_all_workflows_for_the_exact_pr_head(self):
+        head = "a" * 40
+        required = {gate["INCUS"], gate["RENOVATE"]}
+        common = dict(head_sha=head, pull_requests=[{"number": 123}], run_number=1,
+                      run_attempt=1, created_at="2026-12-08T00:00:00Z",
+                      status="completed", conclusion="success")
+        product = dict(common, path=gate["INCUS"])
+        renovate = dict(common, path=gate["RENOVATE"])
+        verdict = event_gate["verdict"]
+        self.assertEqual(verdict(required, [product, renovate], head, 123), "success")
+        self.assertEqual(verdict(required, [product, dict(renovate, head_sha="b" * 40)], head, 123), "pending")
+        self.assertEqual(verdict(required, [product, dict(renovate, pull_requests=[{"number": 124}])], head, 123), "pending")
+        self.assertEqual(verdict(required, [product, renovate, dict(renovate, run_attempt=2,
+                                                                  status="in_progress", conclusion=None)], head, 123), "pending")
+        self.assertEqual(verdict(required, [product, dict(renovate, conclusion="failure")], head, 123), "failure")
+
     def test_newer_run_wins_when_creation_timestamps_match(self):
         head = "0" * 40
         common = {
