@@ -1,6 +1,6 @@
 # GitOps und COSI Reconciliation
 
-**Target architecture:** [ADR-030](../adr/030-modular-control-plane.md) defines logical controller ownership, shared COSI-independent domain semantics, management handoff separation and configuration delivery. The current paths below remain authoritative until their respective implementation issues are verified. See [Configuration delivery](CONFIGURATION-DELIVERY.md) for the planned independently updated bundle contract.
+**Agreed replacement API (not yet implemented):** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) defines per-Instance ConfigurationController ownership, broker material generations and coalesced restart intents. Native ResourceReconciler owns mounts/power; COSI contains no sensitive material. Restart is default, Live is per-file/tree opt-in. Legacy configuration paths are removed at the coordinated cutover (#309), not retained as compatibility paths.
 
 The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.
 
