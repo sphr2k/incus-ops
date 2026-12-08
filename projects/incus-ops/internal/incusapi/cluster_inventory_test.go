@@ -1,6 +1,8 @@
 package incusapi
 
 import (
+	"errors"
+	"github.com/lxc/incus/v7/shared/api"
 	"net/http"
 	"testing"
 )
@@ -95,5 +97,25 @@ func TestGetInstanceOnMember(t *testing.T) {
 				t.Fatalf("foreign or unknown instance returned: %v, %q, %v", instance, etag, err)
 			}
 		})
+	}
+}
+
+func TestVerifyVolumeUpdateRequiresFreshRevision(t *testing.T) {
+	for _, tc := range []struct {
+		tag   string
+		err   error
+		allow bool
+	}{
+		{`"original"`, nil, true},
+		{`"changed"`, nil, false},
+		{"", nil, false},
+		{`"original"`, ErrClusterMember, false},
+	} {
+		err := verifyVolumeUpdate(`"original"`, func() (*api.StorageVolume, string, error) {
+			return &api.StorageVolume{}, tc.tag, tc.err
+		})
+		if tc.allow && err != nil || !tc.allow && !errors.Is(err, ErrNotDispatched) {
+			t.Fatalf("unexpected result for %q: %v", tc.tag, err)
+		}
 	}
 }

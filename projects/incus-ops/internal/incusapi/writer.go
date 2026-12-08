@@ -108,11 +108,27 @@ func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payl
 		return uuid.Nil, errors.Join(ErrNotDispatched, err)
 	}
 	if w.member != "" {
-		if _, _, err := w.GetCustomVolume(ctx, pool, name); err != nil {
-			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		if err := verifyVolumeUpdate(etag, func() (*api.StorageVolume, string, error) {
+			return w.GetCustomVolume(ctx, pool, name)
+		}); err != nil {
+			return uuid.Nil, err
 		}
 	}
 	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
+}
+
+// verifyVolumeUpdate denies dispatch if fresh placement evidence does not
+// identify the same revision the caller planned to update. The native PUT
+// must still carry the original ETag to guard against a subsequent change.
+func verifyVolumeUpdate(expected string, read func() (*api.StorageVolume, string, error)) error {
+	volume, etag, err := read()
+	if err != nil {
+		return errors.Join(ErrNotDispatched, err)
+	}
+	if volume == nil || !ExactETag(expected) || etag != expected {
+		return errors.Join(ErrNotDispatched, ErrUnsafeMutation)
+	}
+	return nil
 }
 
 // WaitOperation polls the scoped API until a final result or cancellation.
