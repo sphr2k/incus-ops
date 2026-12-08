@@ -1,6 +1,6 @@
 # Secret Broker, Workload Identity und Init
 
-**Target architecture:** [ADR-030](../adr/030-modular-control-plane.md) preserves the broker trust boundary. [Configuration delivery](CONFIGURATION-DELIVERY.md) specifies how future bundles use the existing binding/authorization model, without a second secret authority or secret-bearing COSI state. New live materialization and certificate delivery remain subject to their implementation gates.
+**Agreed replacement API (not yet implemented):** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) supersedes the named Secret and authored binding model at cutover. Broker is the sole sensitive-material delivery authority, including explicitly exported certificate chain/key, with direct provider/key references and independently scoped grants. ConfigurationController coordinates delivery; ResourceReconciler owns native restart; init/materializer executes. No compatibility decoder or parallel legacy wire/API path. Existing sections document current implementation until #309/#310 are delivered.
 
 ## 1. Sicherheitsziele und Threat Model
 
