@@ -41,6 +41,26 @@ spec:
 			}
 		})
 	}
+	members := []string{"node-a", "node-b"}
+	set, err := DecodeClusterFiles("lab", members, [][]byte{[]byte(instance), []byte(a), []byte(b)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeClusterSnapshot(set, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeClusterSnapshot(snapshot, members)
+	if err != nil || len(restored.StorageVolumes) != 2 || restored.StorageVolumes[1].Spec.Placement.Member != "node-b" {
+		t.Fatalf("cluster snapshot restore lost placement: %v", err)
+	}
+	if _, err := DecodeClusterSnapshot(snapshot, members[:1]); err == nil {
+		t.Fatal("snapshot restored with missing enrollment")
+	}
+	if _, err := DecodeSnapshot(snapshot); err == nil {
+		t.Fatal("standalone restore accepted cluster snapshot")
+	}
+
 	if _, err := Decode("lab", strings.NewReader(a)); err == nil {
 		t.Fatal("standalone decoder accepted placement")
 	}
