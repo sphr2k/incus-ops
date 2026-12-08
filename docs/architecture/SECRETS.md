@@ -1,5 +1,7 @@
 # Secret Broker, Workload Identity und Init
 
+**Target architecture:** [ADR-030](../adr/030-modular-control-plane.md) preserves the broker trust boundary. [Configuration delivery](CONFIGURATION-DELIVERY.md) specifies how future bundles use the existing binding/authorization model, without a second secret authority or secret-bearing COSI state. New live materialization and certificate delivery remain subject to their implementation gates.
+
 ## 1. Sicherheitsziele und Threat Model
 
 Nur Broker besitzt das Doppler-Credential. Workload erhält die explizit erlaubten Werte; sie erhält keine beliebige Provider-API, keine Incus-Management-API und keine Secrets anderer Instanzen. Keine Klartext-Secret-Werte in Git, nativer Incus-Konfiguration, Launch Contracts, Logs, COSI, Journal oder persistenter Workload-Datei durch incus-ops. Environment ist bewusst kein Schutz gegen andere Prozesse desselben Users, Core Dumps, Container-Admin oder Anwendung selbst. Anwendung kann Werte absichtlich speichern oder exfiltrieren; außerhalb der Kontrolle des Injectors. Verschlüsselung des Host-Storage schützt Offline-Disk, nicht einen laufenden kompromittierten Host.
