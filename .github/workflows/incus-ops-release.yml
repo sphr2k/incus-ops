@@ -28,7 +28,8 @@ jobs:
     with:
       approve-v1: ${{ inputs.approve_v1 == true }}
       shipped-paths: >-
-        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml", "LICENSE",
+        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml",
+         ".github/workflows/release-installer-proof.yml", "LICENSE",
          ":(exclude,glob)projects/incus-ops/**/*_test.go",
          ":(exclude,glob)projects/incus-ops/**/testdata/**",
          ":(exclude,glob)projects/incus-ops/**/*.md",
@@ -36,7 +37,8 @@ jobs:
          ":(exclude)projects/incus-ops/experiments",
          ":(exclude)projects/incus-ops/mise.toml",
          ":(exclude)projects/incus-ops/mise.lock",
-         ":(exclude)projects/incus-ops/.ci"]
+         ":(exclude)projects/incus-ops/.ci/artifacts",
+         ":(exclude)projects/incus-ops/.ci/broker-control-rpc"]
 
   build:
     needs: plan
