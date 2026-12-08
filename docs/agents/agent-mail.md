@@ -16,3 +16,11 @@ Agent Mail carries session coordination, not tasks or acceptance. Own work in Gi
 - Use short, bounded leases and renew them during active work. Release your own reservations after finishing or handing off. Do not force-release another agent's lease without verified inactivity and the appropriate authority.
 - Send agents relevant issue links, scope, findings, and handoff information. Do not send secrets, private configuration, or unredacted runtime data. Record decisions and acceptance evidence in the owning GitHub issue.
 - On completion, check the inbox, release your reservations, and report any remaining work in the issue. Preserve messages and other agents' state.
+
+## Experimental Codex inbox reminder
+
+The repository hook can remind a Codex session to check unread mail at session start, on user prompts and after tool calls. It uses a stable identity derived from the session ID and limits checks to one every two minutes. It does not mark mail read or place message bodies in hook context. Read messages through Agent Mail and acknowledge them there.
+
+Set `agentMail.url` to the HTTPS MCP endpoint and `agentMail.tokenCommand` to an executable command that prints only the bearer token. Store both in local Git configuration, never in the repository. The command is parsed as arguments without a shell. The shared `agentMail.projectKey` must refer to the existing mailbox. Codex requires review and trust of the hook before it executes.
+
+This reminder runs only at matching Codex events. It does not wake idle chats, renew reservations, or prove that a recipient processed a message. Continue to renew and release reservations and coordinate urgent wake-ups through the existing chat mechanism until those paths are implemented and verified.
