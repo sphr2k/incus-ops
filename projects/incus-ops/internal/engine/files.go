@@ -65,11 +65,17 @@ func projectFileDevice(devices map[string]map[string]string, pool, target, sourc
 	}
 }
 
-func (n *node) selectFiles(contents map[manifestFileKey]string, pools []string) error {
-	for _, target := range slices.Sorted(maps.Keys(n.instance.Spec.Files)) {
-		ref := n.instance.Spec.Files[target].FileRef
-		if ref != "" {
-			n.files = append(n.files, desiredFile{target: target, content: contents[manifestFileKey{n.key.Project, ref}]})
+func (n *node) selectFiles(pools []string) error {
+	if n.config == nil || len(n.config.StaticFiles) == 0 {
+		return nil
+	}
+	for _, sf := range n.config.StaticFiles {
+		if !sf.IsTree {
+			n.files = append(n.files, desiredFile{target: sf.Target, content: sf.Content})
+			continue
+		}
+		for _, rel := range slices.Sorted(maps.Keys(sf.Files)) {
+			n.files = append(n.files, desiredFile{target: sf.Target + "/" + rel, content: sf.Files[rel]})
 		}
 	}
 	if len(n.files) == 0 {
@@ -86,8 +92,6 @@ func (n *node) selectFiles(contents map[manifestFileKey]string, pools []string) 
 	}
 	return errSnapshotScope
 }
-
-type manifestFileKey struct{ project, name string }
 
 const fileProjectionGC = "FileProjections///collect"
 

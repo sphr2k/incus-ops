@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -87,14 +88,15 @@ func (a *Applier) disableBindingBoot(ctx context.Context, key manifest.Identity,
 // BoundRefresh supplies broker-side startup authorization and a one-time
 // restart decision. Native writes still run through the journal and guard.
 type BoundRefresh struct {
-	BeforeStart    func(context.Context) error
-	ConsumeRestart func(context.Context) (bool, error)
+	BeforeStart     func(context.Context) error
+	ConsumeRestart  func(context.Context) (bool, error)
+	ConsumeLive     func(context.Context) (bool, error)
+	StaticTreeFiles map[string]string
 }
 
 func (refresh *BoundRefresh) restartAllowed(spec manifest.InstanceSpec, running, allowPower bool) bool {
 	return refresh != nil && refresh.ConsumeRestart != nil && running && allowPower &&
-		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart &&
-		spec.SecretRefresh != nil && spec.SecretRefresh.RestartOnChange
+		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart
 }
 
 // BoundInstance applies the rendered OCI configuration after broker ACK. Its
@@ -135,12 +137,16 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if !a.canReserveEntrypoint(ctx, live.instance, entry) || !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
 		return ErrLaunch
 	}
-	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication)
+	var staticTreeFiles map[string]string
+	if refresh != nil {
+		staticTreeFiles = refresh.StaticTreeFiles
+	}
+	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles)
 	if err != nil {
 		return err
 	}
 
-	devices, err := launchDevices(volumes, launch, live.instance, len(grant.Files) > 0)
+	devices, err := launchDevices(volumes, launch, live.instance, len(grant.Files) > 0, grant.MountRoots)
 	if err != nil {
 		return err
 	}
@@ -166,6 +172,22 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return err
 		}
 		isRunning = false
+	}
+	if isRunning && refresh != nil && refresh.ConsumeLive != nil {
+		changed, err := refresh.ConsumeLive(ctx)
+		if err != nil {
+			return err
+		}
+		if changed {
+			uid, uidErr := strconv.ParseUint(live.instance.ExpandedConfig["oci.uid"], 10, 32)
+			gid, gidErr := strconv.ParseUint(live.instance.ExpandedConfig["oci.gid"], 10, 32)
+			if uidErr != nil || gidErr != nil {
+				return ErrLaunchMount
+			}
+			if err := a.native.MaterializeInstance(ctx, key.Name, uint32(uid), uint32(gid), contractTarget+"/"+contractFile); err != nil {
+				return err
+			}
+		}
 	}
 	if refresh.restartAllowed(desired.Spec, isRunning, a.options.AllowPower) {
 		if err := a.authorize(ctx, key, rev); err != nil {
@@ -286,12 +308,12 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 // StatusLaunchInstance renders the same desired launch fields using the
 // existing journal binding. It never publishes or reads a launch contract.
 func StatusLaunchInstance(desired manifest.Instance, live *api.Instance, volumes *LaunchVolumes, entry journal.Entry,
-	hasSecretFiles bool,
+	hasSecretFiles bool, mountRoots ...string,
 ) (manifest.Instance, error) {
 	if volumes == nil || entry.Launch == nil || live == nil {
 		return manifest.Instance{}, ErrLaunch
 	}
-	devices, err := launchDevices(volumes, *entry.Launch, live, hasSecretFiles)
+	devices, err := launchDevices(volumes, *entry.Launch, live, hasSecretFiles, mountRoots)
 	if err != nil {
 		return manifest.Instance{}, err
 	}
@@ -321,6 +343,7 @@ func renderLaunch(instance manifest.Instance, reserved api.DevicesMap, command s
 
 func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFields, key manifest.Identity, rev journal.Revision,
 	volumes *LaunchVolumes, entry journal.Entry, live *api.Instance, grant policy.Binding, publication policy.Revision,
+	staticTreeFiles map[string]string,
 ) (journal.Launch, error) {
 	original, origin, err := a.originalLaunch(ctx, spec, live)
 	if err != nil {
@@ -336,10 +359,20 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 	if err != nil {
 		return journal.Launch{}, ErrLaunch
 	}
+	var liveFiles []string
+	for target, mode := range grant.FileActivations {
+		if mode == policy.ActivationLive {
+			liveFiles = append(liveFiles, target)
+		}
+	}
+	slices.Sort(liveFiles)
 	contract := initwrap.Contract{
 		Version: policy.Version, BindingID: grant.ID, MinGeneration: publication.Generation,
 		Socket: socketTarget + "/" + policy.SocketFile, Argv: argv, ExpectedEnv: slices.Sorted(maps.Keys(grant.Env)),
 		ExpectedFiles: slices.Sorted(maps.Keys(grant.Files)),
+		LiveFiles:     liveFiles,
+		MountRoots:    slices.Clone(grant.MountRoots),
+		StaticFiles:   maps.Clone(staticTreeFiles),
 	}
 	data, err := contract.Encode()
 	if err != nil {

@@ -57,6 +57,8 @@ type Binding struct {
 	Provider        string                `json:"provider"`
 	Env             map[string]string     `json:"env"`
 	Files           map[string]string     `json:"files,omitempty"`
+	FileActivations map[string]string     `json:"fileActivations,omitempty"`
+	MountRoots      []string              `json:"mountRoots,omitempty"`
 	Outputs         map[string]Projection `json:"outputs,omitempty"`
 	RefreshInterval time.Duration         `json:"refreshInterval,omitempty"`
 }
@@ -135,6 +137,16 @@ func (bundle Bundle) validate() error {
 		}
 		for target, key := range binding.Files {
 			if !ValidSecretFile(target) || !ValidSecretKey(key) {
+				return ErrMalformed
+			}
+		}
+		for target, mode := range binding.FileActivations {
+			if _, ok := binding.Files[target]; !ok || !ValidActivation(mode) {
+				return ErrMalformed
+			}
+		}
+		for _, rootDir := range binding.MountRoots {
+			if !ValidSecretFile(rootDir) {
 				return ErrMalformed
 			}
 		}

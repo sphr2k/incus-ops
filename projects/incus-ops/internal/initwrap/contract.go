@@ -26,13 +26,16 @@ var (
 )
 
 type Contract struct {
-	Version       int      `json:"version"`
-	BindingID     string   `json:"bindingId"`
-	MinGeneration uint64   `json:"minGeneration"`
-	Socket        string   `json:"socket"`
-	Argv          []string `json:"argv"`
-	ExpectedEnv   []string `json:"expectedEnv"`
-	ExpectedFiles []string `json:"expectedFiles,omitempty"`
+	Version       int               `json:"version"`
+	BindingID     string            `json:"bindingId"`
+	MinGeneration uint64            `json:"minGeneration"`
+	Socket        string            `json:"socket"`
+	Argv          []string          `json:"argv"`
+	ExpectedEnv   []string          `json:"expectedEnv"`
+	ExpectedFiles []string          `json:"expectedFiles,omitempty"`
+	LiveFiles     []string          `json:"liveFiles,omitempty"`
+	MountRoots    []string          `json:"mountRoots,omitempty"`
+	StaticFiles   map[string]string `json:"staticFiles,omitempty"`
 }
 
 func readContract(path string) (Contract, error) {
@@ -97,11 +100,30 @@ func (contract Contract) validate() error {
 		}
 		seen[name] = true
 	}
+	expectedFiles := make(map[string]bool, len(contract.ExpectedFiles))
 	for _, target := range contract.ExpectedFiles {
 		if !policy.ValidSecretFile(target) || seen[target] {
 			return ErrContract
 		}
 		seen[target] = true
+		expectedFiles[target] = true
+	}
+	seenLive := make(map[string]bool, len(contract.LiveFiles))
+	for _, target := range contract.LiveFiles {
+		if !expectedFiles[target] || seenLive[target] {
+			return ErrContract
+		}
+		seenLive[target] = true
+	}
+	for _, rootDir := range contract.MountRoots {
+		if !policy.ValidSecretFile(rootDir) {
+			return ErrContract
+		}
+	}
+	for target, content := range contract.StaticFiles {
+		if !policy.ValidSecretFile(target) || expectedFiles[target] || !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
+			return ErrContract
+		}
 	}
 	return nil
 }

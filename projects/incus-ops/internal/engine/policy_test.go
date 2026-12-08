@@ -77,9 +77,9 @@ func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := state.WrapCore(inmem.NewState())
-	targetNode := node{key: b, binding: &manifest.SecretBinding{Spec: manifest.SecretBindingSpec{
-		Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}},
-	}}}
+	targetNode := node{key: b, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}}
 	active := sourceSpec{Revision: next, Fresh: true, graph: &graph{nodes: map[resource.ID]node{nativeID(b): targetNode}}}
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
 		t.Fatal(err)
@@ -114,8 +114,8 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	config["boot.autostart"] = "false"
 	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
 		Name: key.Name, Project: key.Project, Type: "container", StatusCode: api.Stopped}
-	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.SecretBinding{
-		Spec: manifest.SecretBindingSpec{Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}}},
+	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
 	}}}}
 	c := policyController{store: store, native: policyReaderFixture{live: live, launchErr: incusapi.ErrOCINativeInit}}
 	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 0 || reason != "policy_launch_unavailable" {

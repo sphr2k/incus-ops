@@ -86,21 +86,14 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		p.infrastructure(&item, ctx, active.Revision, poolID(name), ok)
 		result = append(result, item)
 	}
-	for _, declaration := range set.Files {
-		result = append(result, configurationStatus(manifest.FileKind, declaration.Metadata))
+	for _, declaration := range set.Configurations {
+		result = append(result, configurationStatus(manifest.ConfigurationKind, declaration.Metadata))
 	}
-	for _, declaration := range set.Secrets {
-		result = append(result, configurationStatus(manifest.SecretKind, declaration.Metadata))
+	for _, declaration := range set.Certificates {
+		result = append(result, configurationStatus(manifest.CertificateKind, declaration.Metadata))
 	}
 	for _, declaration := range set.Providers {
 		result = append(result, configurationStatus(manifest.SecretProviderKind, declaration.Metadata))
-	}
-	for _, binding := range set.SecretBindings {
-		item := configurationStatus(manifest.SecretBindingKind, binding.Metadata)
-		key := manifest.Identity{Kind: manifest.InstanceKind, Project: p.project, Name: binding.Spec.InstanceRef.Name}
-		item.Reconciliation = byIdentity[key]
-		item.Desired.Dependencies = []string{string(key.Kind) + "/" + key.Name}
-		result = append(result, item)
 	}
 	for _, provider := range set.DNSProviders {
 		item := configurationStatus(manifest.DNSProviderKind, provider.Metadata)
@@ -352,7 +345,7 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 	target := p.readOnlyFileDevices(n)
 	desired := *target.instance
 	if n.bound {
-		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, len(n.binding.Spec.Files) > 0)
+		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, n.binding != nil && len(n.binding.Files) > 0, n.binding.MountRoots...)
 		if err != nil {
 			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
 		}

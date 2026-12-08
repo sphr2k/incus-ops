@@ -1,39 +1,39 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: File
+kind: Configuration
 metadata:
-  name: victoriametrics-scrape
+  name: victoriametrics-config
 spec:
-  content: |
-    global:
-      scrape_interval: 60s
+  files:
+    /vm-config/scrape.yaml:
+      value: |
+        global:
+          scrape_interval: 60s
 
-    scrape_configs:
-      - job_name: incus
-        scheme: https
-        metrics_path: /1.0/metrics
-        static_configs:
-          - targets: ["incus-api.monitoring.test:8444"]
-        tls_config:
-          ca_file: /run/incus-ops/secrets/incus-ca.crt
-          cert_file: /run/incus-ops/secrets/metrics.crt
-          key_file: /run/incus-ops/secrets/metrics.key
-      - job_name: incus-ops-reconcile
-        static_configs:
-          - targets: ["incus-ops-reconcile.monitoring.test:9090"]
-      - job_name: incus-ops-broker
-        static_configs:
-          - targets: ["incus-ops-broker.monitoring.test:9090"]
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata:
-  name: victoriametrics-tls
-spec:
-  provider: doppler
-  keys:
-    incus-ca.crt: INCUS_METRICS_CA
-    metrics.crt: INCUS_METRICS_CLIENT_CERT
-    metrics.key: INCUS_METRICS_CLIENT_KEY
+        scrape_configs:
+          - job_name: incus
+            scheme: https
+            metrics_path: /1.0/metrics
+            static_configs:
+              - targets: ["incus-api.monitoring.test:8444"]
+            tls_config:
+              ca_file: /run/incus-ops/secrets/incus-ca.crt
+              cert_file: /run/incus-ops/secrets/metrics.crt
+              key_file: /run/incus-ops/secrets/metrics.key
+          - job_name: incus-ops-reconcile
+            static_configs:
+              - targets: ["incus-ops-reconcile.monitoring.test:9090"]
+          - job_name: incus-ops-broker
+            static_configs:
+              - targets: ["incus-ops-broker.monitoring.test:9090"]
+    /run/incus-ops/secrets/incus-ca.crt:
+      valueFrom:
+        secretRef: {provider: doppler, key: INCUS_METRICS_CA}
+    /run/incus-ops/secrets/metrics.crt:
+      valueFrom:
+        secretRef: {provider: doppler, key: INCUS_METRICS_CLIENT_CERT}
+    /run/incus-ops/secrets/metrics.key:
+      valueFrom:
+        secretRef: {provider: doppler, key: INCUS_METRICS_CLIENT_KEY}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance
@@ -56,21 +56,8 @@ spec:
     data:
       volume: victoriametrics-data
       path: /vm-data
-  files:
-    /vm-config/scrape.yaml:
-      fileRef: victoriametrics-scrape
-    /run/incus-ops/secrets/incus-ca.crt:
-      secretRef:
-        name: victoriametrics-tls
-        key: incus-ca.crt
-    /run/incus-ops/secrets/metrics.crt:
-      secretRef:
-        name: victoriametrics-tls
-        key: metrics.crt
-    /run/incus-ops/secrets/metrics.key:
-      secretRef:
-        name: victoriametrics-tls
-        key: metrics.key
+  configurationRefs:
+    - name: victoriametrics-config
   incus:
     type: container
     architecture: x86_64

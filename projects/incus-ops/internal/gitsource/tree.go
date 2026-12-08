@@ -134,3 +134,152 @@ func (collect *treeCollector) walk(ctx context.Context, tree *object.Tree, direc
 	}
 	return nil
 }
+
+// readAssets loads the bounded set of referenced non-secret gitPath files and
+// directories from the exact accepted commit tree, rejecting symlinks,
+// submodules, traversal, and oversized content.
+func (revision fetchedRevision) readAssets(ctx context.Context, assetRoot string, paths []string) (map[string]manifest.AssetEntry, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	rootTree, err := revision.commit.Tree()
+	if err != nil {
+		return nil, errors.New("unable to read Git commit tree for assets")
+	}
+	assets := make(map[string]manifest.AssetEntry, len(paths))
+	remaining := maxTreeBytes
+	for _, rel := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !manifest.ValidGitAssetPath(assetRoot, rel) {
+			return nil, errors.New("gitPath is outside admitted asset root")
+		}
+		entry, err := revision.lookupAssetEntry(rootTree, rel)
+		if err != nil {
+			return nil, err
+		}
+		switch entry.Mode {
+		case filemode.Regular, filemode.Executable:
+			data, err := revision.readAssetBlob(entry.Hash, min(manifest.MaxFileBytes, remaining))
+			if err != nil {
+				return nil, err
+			}
+			remaining -= len(data)
+			assets[rel] = manifest.AssetEntry{Data: data}
+		case filemode.Dir:
+			subTree, err := object.GetTree(revision.store, entry.Hash)
+			if err != nil {
+				return nil, errors.New("unable to read Git asset directory")
+			}
+			files := make(map[string][]byte)
+			if err := revision.walkAssetDir(ctx, subTree, "", 0, files, &remaining); err != nil {
+				return nil, err
+			}
+			if len(files) == 0 {
+				return nil, errors.New("referenced gitPath directory is empty")
+			}
+			assets[rel] = manifest.AssetEntry{IsDir: true, Files: files}
+		default:
+			return nil, errors.New("gitPath may only reference regular files or directories")
+		}
+	}
+	return assets, nil
+}
+
+func (revision fetchedRevision) lookupAssetEntry(tree *object.Tree, rel string) (object.TreeEntry, error) {
+	parts := strings.Split(rel, "/")
+	current := tree
+	for i, part := range parts {
+		var matched *object.TreeEntry
+		for idx := range current.Entries {
+			if current.Entries[idx].Name != part {
+				continue
+			}
+			if matched != nil {
+				return object.TreeEntry{}, errors.New("duplicate Git asset tree entry")
+			}
+			e := current.Entries[idx]
+			matched = &e
+		}
+		if matched == nil {
+			return object.TreeEntry{}, errors.New("referenced gitPath not found in commit")
+		}
+		if i == len(parts)-1 {
+			return *matched, nil
+		}
+		if matched.Mode != filemode.Dir {
+			return object.TreeEntry{}, errors.New("gitPath parent must be a directory")
+		}
+		next, err := object.GetTree(revision.store, matched.Hash)
+		if err != nil {
+			return object.TreeEntry{}, err
+		}
+		current = next
+	}
+	return object.TreeEntry{}, errors.New("empty gitPath")
+}
+
+func (revision fetchedRevision) walkAssetDir(ctx context.Context, tree *object.Tree, prefix string, depth int, out map[string][]byte, remaining *int) error {
+	if depth > 16 {
+		return errors.New("gitPath directory exceeds maximum depth")
+	}
+	seen := make(map[string]bool, len(tree.Entries))
+	for _, entry := range tree.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !fs.ValidPath(entry.Name) || entry.Name == "." || strings.EqualFold(entry.Name, ".git") ||
+			strings.ContainsAny(entry.Name, "/\\\x00") || seen[entry.Name] {
+			return errors.New("invalid or duplicate Git asset entry")
+		}
+		seen[entry.Name] = true
+		name := entry.Name
+		if prefix != "" {
+			name = path.Join(prefix, entry.Name)
+		}
+		switch entry.Mode {
+		case filemode.Dir:
+			branch, err := object.GetTree(revision.store, entry.Hash)
+			if err != nil {
+				return errors.New("unable to read nested Git asset directory")
+			}
+			if err := revision.walkAssetDir(ctx, branch, name, depth+1, out, remaining); err != nil {
+				return err
+			}
+		case filemode.Regular, filemode.Executable:
+			if len(out) >= 256 {
+				return errors.New("gitPath directory exceeds file count limit")
+			}
+			data, err := revision.readAssetBlob(entry.Hash, min(manifest.MaxFileBytes, *remaining))
+			if err != nil {
+				return err
+			}
+			*remaining -= len(data)
+			out[name] = data
+		default:
+			return errors.New("gitPath directory may only contain regular files and directories")
+		}
+	}
+	return nil
+}
+
+func (revision fetchedRevision) readAssetBlob(hash plumbing.Hash, limit int) ([]byte, error) {
+	if limit < 0 {
+		return nil, errors.New("gitPath assets exceed total size limit")
+	}
+	blob, err := object.GetBlob(revision.store, hash)
+	if err != nil || blob.Size < 0 || blob.Size > int64(limit) {
+		return nil, errors.New("gitPath asset exceeds size limit")
+	}
+	reader, err := blob.Reader()
+	if err != nil {
+		return nil, errors.New("unable to read gitPath asset blob")
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
+	_ = reader.Close()
+	if err != nil || int64(len(data)) != blob.Size {
+		return nil, errors.New("unable to read gitPath asset within size limit")
+	}
+	return data, nil
+}

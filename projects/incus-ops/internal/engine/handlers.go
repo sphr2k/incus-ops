@@ -270,7 +270,7 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 		err = q.applier.Volume(ctx, *n.volume, active.Revision)
 	}
 	result.Ready = err == nil
-	if err == nil && n.instance != nil && n.instance.Spec.SecretRefresh != nil {
+	if err == nil && n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 {
 		result.Reason = q.refreshReason(ctx, n, active.Revision)
 	}
 	return handlerResult{status: result, attempted: true, err: err}

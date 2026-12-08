@@ -81,22 +81,11 @@ func (set Set) validateManagementRoles() error {
 			return errors.New("management roles must be OCI containers with an inline source")
 		}
 		image, _ := role.Spec.ImportImage()
-		if image.Source.OCI == nil || image.Source.OCI.PullSecretRef != nil {
+		if image.Source.OCI == nil || image.Source.OCI.PullAuth != nil {
 			return errors.New("management role image must be available as a public OCI Image during bootstrap")
 		}
-		if len(role.Spec.SecretEnv) != 0 {
-			return errors.New("management credentials must be referenced from IncusOps")
-		}
-		for _, mount := range role.Spec.Files {
-			if mount.SecretRef != nil {
-				return errors.New("management credentials must be referenced from IncusOps")
-			}
-		}
-		for _, binding := range set.SecretBindings {
-			ref := binding.Spec.InstanceRef
-			if defaultString(ref.Project, binding.Metadata.Project) == role.Metadata.Project && ref.Name == role.Metadata.Name {
-				return errors.New("management roles cannot use a workload broker grant")
-			}
+		if len(role.Spec.ConfigurationRefs) != 0 {
+			return errors.New("management roles cannot reference workload Configurations")
 		}
 	}
 	if ref := set.IncusOps.Spec.MetricsConsumer; ref != nil {
@@ -128,9 +117,15 @@ func (set Set) validateMetricsConsumer(name string) error {
 				}
 			}
 		}
-		for path := range instance.Spec.Files {
-			if path == IncusMetricsMount || strings.HasPrefix(path, IncusMetricsMount+"/") {
-				return errors.New("metrics mount conflicts with an Instance file")
+		for _, ref := range instance.Spec.ConfigurationRefs {
+			for _, cfg := range set.Configurations {
+				if cfg.Metadata.Project == instance.Metadata.Project && cfg.Metadata.Name == ref.Name {
+					for target := range cfg.Spec.Files {
+						if pathsOverlap(target, IncusMetricsMount) {
+							return errors.New("metrics mount conflicts with a Configuration file")
+						}
+					}
+				}
 			}
 		}
 		return nil
@@ -160,9 +155,15 @@ func (set Set) ValidateStatusConsumer(name string) error {
 				}
 			}
 		}
-		for path := range instance.Spec.Files {
-			if collides(path) {
-				return errors.New("deployment status mount conflicts with an Instance file")
+		for _, ref := range instance.Spec.ConfigurationRefs {
+			for _, cfg := range set.Configurations {
+				if cfg.Metadata.Project == instance.Metadata.Project && cfg.Metadata.Name == ref.Name {
+					for target := range cfg.Spec.Files {
+						if collides(target) {
+							return errors.New("deployment status mount conflicts with a Configuration file")
+						}
+					}
+				}
 			}
 		}
 		return nil

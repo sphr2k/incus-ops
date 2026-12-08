@@ -165,7 +165,7 @@ func (set Set) validateScrapeTargets() error {
 		for _, instance := range set.Instances {
 			if instance.Metadata.Project == set.IncusOps.Metadata.Project && instance.Metadata.Name == ref.Name &&
 				instance.Spec.Incus.Type == api.InstanceTypeContainer && !ManagementName(instance.Metadata.Name) {
-				if err := validateScrapeMount(instance); err != nil {
+				if err := set.validateScrapeMount(instance); err != nil {
 					return err
 				}
 				found = true
@@ -183,7 +183,7 @@ func (spec IncusOpsSpec) AuthorizesScrapeConsumer(name string) bool {
 	return slices.Contains(spec.ScrapeConsumers, NamedReference{Name: name})
 }
 
-func validateScrapeMount(instance Instance) error {
+func (set Set) validateScrapeMount(instance Instance) error {
 	collides := func(path string) bool {
 		return path != "" && path != "/" && (path == ScrapeDiscoveryMount ||
 			strings.HasPrefix(path, ScrapeDiscoveryMount+"/") || strings.HasPrefix(ScrapeDiscoveryMount, path+"/"))
@@ -195,9 +195,15 @@ func validateScrapeMount(instance Instance) error {
 			}
 		}
 	}
-	for path := range instance.Spec.Files {
-		if collides(path) {
-			return errors.New("scrape discovery mount conflicts with an Instance file")
+	for _, ref := range instance.Spec.ConfigurationRefs {
+		for _, cfg := range set.Configurations {
+			if cfg.Metadata.Project == instance.Metadata.Project && cfg.Metadata.Name == ref.Name {
+				for target := range cfg.Spec.Files {
+					if collides(target) {
+						return errors.New("scrape discovery mount conflicts with a Configuration file")
+					}
+				}
+			}
 		}
 	}
 	return nil

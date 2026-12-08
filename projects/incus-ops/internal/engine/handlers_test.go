@@ -154,7 +154,7 @@ func TestStalledSlowImportAllowsBoundedIndependentProgress(t *testing.T) {
 	go func() { done <- loop.Run(ctx) }()
 	defer func() {
 		cancel()
-		<-done
+		_ = <-done
 	}()
 
 	select {

@@ -26,8 +26,8 @@ func Run(ctx context.Context, path string) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
-	if len(values.Files) > 0 {
-		cleanup, err := writeSecretFiles(values.Files)
+	if len(values.Files) > 0 || len(contract.StaticFiles) > 0 {
+		cleanup, err := writeMaterializedFiles(contract.MountRoots, contract.StaticFiles, values.Files, false)
 		if err != nil {
 			return err
 		}
@@ -61,4 +61,29 @@ func inject(inherited, names []string, values map[string]string) []string {
 		}
 	}
 	return env
+}
+
+// Materialize performs a bounded Live update of authorized secret-bearing files
+// inside a running instance using its existing broker Unix socket, then exits.
+func Materialize(ctx context.Context, path string) error {
+	contract, err := readContract(path)
+	if err != nil {
+		return err
+	}
+	if len(contract.LiveFiles) == 0 {
+		return nil
+	}
+	values, err := resolveMaterialize(ctx, contract)
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	cleanup, err := writeMaterializedFiles(contract.MountRoots, nil, values.Files, true)
+	if err != nil {
+		return err
+	}
+	cleanup()
+	return nil
 }

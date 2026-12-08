@@ -1,310 +1,353 @@
 package manifest
 
 import (
-	"bytes"
-	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-func monitoringManifests(t *testing.T, includeWorkload bool, edit func(string, []byte) []byte) []io.Reader {
-	t.Helper()
-	files := []string{"storage.yaml", "providers.yaml", "management.yaml", "project.yaml", "network.yaml"}
-	if includeWorkload {
-		files = append(files, "victoriametrics.yaml")
-	}
-	var inputs []io.Reader
-	for _, file := range files {
-		data, err := os.ReadFile(filepath.Join("../../examples/monitoring/gitops", file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if edit != nil {
-			data = edit(file, data)
-		}
-		inputs = append(inputs, bytes.NewReader(data))
-	}
-	return inputs
-}
-
-func TestVictoriaMetricsReferencesRoundTrip(t *testing.T) {
-	set, err := Decode("", monitoringManifests(t, true, nil)...)
-	if err != nil || set.Count() != 15 {
-		t.Fatalf("VictoriaMetrics example does not validate: %v", err)
-	}
-	snapshot, err := EncodeSnapshot(set)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := DecodeSnapshot(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := EncodeSnapshot(restored)
-	if err != nil || !bytes.Equal(snapshot, again) {
-		t.Fatalf("managed storage and configuration did not round-trip: %v", err)
-	}
-	plan, err := restored.PlanBootstrap(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.Reconciler.Metadata.Name != "incus-ops-reconcile" || plan.Broker.Metadata.Name != "incus-ops-broker" ||
-		plan.Reconciler.Spec.Source.OCI == nil || plan.Broker.Spec.Source.OCI == nil ||
-		*plan.Reconciler.Spec.Source.OCI != *plan.Broker.Spec.Source.OCI || !slices.Equal(plan.Pools, []string{"metrics"}) {
-		t.Fatalf("incorrect management Instance references or required pools")
-	}
-	var devices map[string]map[string]string
-	for _, instance := range restored.Instances {
-		if instance.Metadata.Name == "victoriametrics" {
-			devices = *instance.Spec.Incus.Devices
-		}
-	}
-	if devices["root"]["pool"] != "metrics" || devices["data"]["source"] != "victoriametrics-data" {
-		t.Fatalf("unexpected normalized Victoriametrics devices: %v", devices)
-	}
-	grants, err := restored.InstanceGrants()
-	if err != nil || len(grants) != 1 {
-		t.Fatalf("cannot compile per-instance grant: %v", err)
-	}
-	id := Identity{Kind: InstanceKind, Project: "monitoring", Name: "victoriametrics"}
-	grant := grants[id].Spec
-	if len(grant.Env) != 0 || len(grant.Files) != 3 || len(grant.Outputs) != 3 ||
-		restored.Project == nil || restored.IncusOps == nil {
-		t.Fatalf("expected three file-only outputs, got %+v", grant)
-	}
-}
-
-func TestBootstrapRequiresManagedRootsAndGitCredential(t *testing.T) {
-	const unrelated = `---
+func TestConfigurationCanonicalGrammarAndLegacyRejection(t *testing.T) {
+	// Legacy kinds and fields must be strictly rejected (clean break).
+	for name, doc := range map[string]string{
+		"legacy File": `
 apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata: {name: unrelated}
-spec: {incus: {driver: dir}}
-`
-	set, err := Decode("", monitoringManifests(t, false, func(file string, data []byte) []byte {
-		switch file {
-		case "management.yaml":
-			return bytes.ReplaceAll(data, []byte("    gitToken: {name: reconcile-inputs, key: git-token}\n"), nil)
-		case "storage.yaml":
-			return append(data, unrelated...)
-		default:
-			return data
-		}
-	})...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := set.PlanBootstrap(false)
-	if err != nil || !slices.Equal(plan.Pools, []string{"metrics"}) {
-		t.Fatalf("bootstrap should require only the management dependencies for public Git: %v", err)
-	}
-	if _, err := set.PlanBootstrap(true); err == nil {
-		t.Fatal("authenticated source accepted without a runtime Git credential")
-	}
-	for i := range set.Instances {
-		if set.Instances[i].Metadata.Name == plan.Broker.Metadata.Name {
-			set.Instances[i].Spec.PowerState = "Stopped"
-		}
-	}
-	if _, err := set.PlanBootstrap(false); err == nil {
-		t.Fatal("bootstrap accepted a stopped broker")
-	}
-	set.IncusOps = nil
-	if _, err := set.PlanBootstrap(false); err == nil {
-		t.Fatal("bootstrap accepted a snapshot without IncusOps")
-	}
-}
-
-func TestIncusOpsRejectsInvalidRoleAndProviderReferences(t *testing.T) {
-	for _, test := range []struct{ name, field, invalid string }{
-		{"missing-provider", "brokerProviders: [doppler]", "brokerProviders: [unknown-provider]"},
-		{"reconciler-provider", "brokerProviders: [doppler]", "brokerProviders: [reconcile-files]"},
-		{"missing-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: missing}"},
-		{"same-role", "brokerRef: {name: incus-ops-broker}", "brokerRef: {name: incus-ops-reconcile}"},
-		{"foreign-role", "  name: incus-ops-broker\n", "  name: incus-ops-broker\n  project: foreign\n"},
-		{"missing-source-architecture", "architecture: x86_64", "architecture: unknown"},
-		{"missing-pool", "storagePool: metrics", "storagePool: missing"},
-		{"broker-dependent-credential", "storagePool: metrics", "storagePool: metrics\n  secretEnv: {TOKEN: {name: victoriametrics-tls, key: metrics.crt}}"},
-		{"old-envelope", "kind: IncusOps", "kind: ManagementDeployment"},
+kind: File
+metadata: { name: app-config, project: prod }
+spec: { content: "hello" }
+`,
+		"legacy Secret": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Secret
+metadata: { name: app-secret, project: prod }
+spec: { provider: doppler, keys: { DB: DB } }
+`,
+		"legacy SecretBinding": `
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretBinding
+metadata: { name: app-binding, project: prod }
+spec: { instanceRef: { kind: Instance, name: app }, provider: doppler, env: [{ name: DB, key: DB }] }
+`,
+		"legacy Instance.files": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: app, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  files: { /etc/app.conf: { fileRef: app } }
+  incus: { type: container }
+`,
+		"legacy Instance.secretEnv": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: app, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  secretEnv: { DB: { name: app, key: DB } }
+  incus: { type: container }
+`,
+		"legacy OCI pullSecretRef": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: app, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/app
+      digest: sha256:` + strings.Repeat("a", 64) + `
+      pullSecretRef: { name: reg }
+  incus: { type: container, architecture: x86_64 }
+`,
+		"env activation forbidden": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: app, project: prod }
+spec:
+  env:
+    LOG_LEVEL: { value: info, activation: Live }
+`,
+		"tree child activation forbidden": `
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: app, project: prod }
+spec:
+  files:
+    /etc/app:
+      tree:
+        a.yaml: { value: "x", activation: Live }
+`,
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			inputs := monitoringManifests(t, true, func(file string, data []byte) []byte {
-				if file == "management.yaml" {
-					if !bytes.Contains(data, []byte(test.field)) {
-						t.Fatalf("fixture is missing field %q", test.field)
-					}
-					return bytes.Replace(data, []byte(test.field), []byte(test.invalid), 1)
-				}
-				return data
-			})
-			if _, err := Decode("", inputs...); err == nil {
-				t.Fatal("bootstrap accepted an invalid declaration")
-			}
-		})
-	}
-}
-
-func TestFileBlockScalarPreservesBytes(t *testing.T) {
-	const file = "apiVersion: incus-ops.io/v1alpha1\nkind: File\nmetadata: {name: scrape}\nspec:\n  content: "
-	for _, mode := range []struct{ indicator, ending string }{{"|", "\n"}, {"|-", ""}} {
-		withBlock, err := Decode("home", strings.NewReader(file+mode.indicator+"\n    a: 1\n    b: 2\n"))
-		want := "a: 1\nb: 2" + mode.ending
-		if err != nil || *withBlock.Files[0].Spec.Content != want {
-			t.Fatalf("wrong decoded bytes for %s: %v", mode.indicator, err)
-		}
-		data, err := EncodeSnapshot(withBlock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reopened, err := DecodeSnapshot(data)
-		if err != nil || *reopened.Files[0].Spec.Content != want {
-			t.Fatalf("snapshot changed decoded bytes for %s: %v", mode.indicator, err)
+		if _, err := Decode("prod", strings.NewReader(doc)); err == nil {
+			t.Fatalf("%s was unexpectedly accepted", name)
 		}
 	}
 }
 
-func TestSecretConsumptionIsScopedToInstance(t *testing.T) {
-	secret := `{
-	  apiVersion: "incus-ops.io/v1alpha1", kind: "Secret",
-	  metadata: {name: "shared", project: "home"},
-	  spec: {provider: "doppler", keys: {public: {key: "PUBLIC_KEY"}, private: "PRIVATE_KEY"}}
-	}`
-	app := instanceFixture("", `secretEnv: {TICKET: {name: "shared", key: "public"}}`)
-	set, err := Decode("home", strings.NewReader(app), strings.NewReader(secret))
-	if err != nil {
-		t.Fatal(err)
-	}
-	grants, err := set.InstanceGrants()
-	outputs := grants[Identity{Kind: InstanceKind, Project: "home", Name: "demo"}].Spec.Env
-	if err != nil || len(outputs) != 1 || outputs[0].Key != "PUBLIC_KEY" {
-		t.Fatalf("unexpected grant: %v, %v", outputs, err)
-	}
-	for name, source := range map[string]string{
-		"cross-project": strings.Replace(secret, `project: "home"`, `project: "other"`, 1),
-		"registry-only": `{apiVersion: "incus-ops.io/v1alpha1",kind: "Secret",metadata: {name: "shared"},
-			spec: {provider: "doppler",type: "RegistryAuth",scope: {registry: "https://ghcr.io",repositories: ["example/app"]},
-			keys: {username: "USER",password: "PASSWORD"}}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			input := app
-			if name == "registry-only" {
-				input = strings.Replace(input, `key: "public"`, `key: "username"`, 1)
-			}
-			if _, err := Decode("home", strings.NewReader(input), strings.NewReader(source)); err == nil {
-				t.Fatal("workload could reference an unauthorized projection")
-			}
-		})
-	}
-}
-
-func TestLocalProviderTokenIsReservedAcrossSecretAliases(t *testing.T) {
-	const providers = `apiVersion: incus-ops.io/v1alpha1
+func TestConfigurationCompileGitAssetsStructuredTreeAndMultiConsumer(t *testing.T) {
+	manifestYAML := `
+apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: local}
+metadata: { name: bootstrap-tokens, project: prod }
 spec:
   type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  localFile: { volume: ops-broker-tokens, directory: tokens }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: doppler}
+metadata: { name: workload-secrets, project: prod }
 spec:
   type: doppler
-  doppler: {project: sample, config: dry, tokenRef: {name: token, key: credential}}
+  maxAge: 24h
+  refreshInterval: 5m
+  doppler:
+    project: homelab
+    config: prod
+    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata: {name: token}
-spec: {provider: local, keys: {credential: provider-token}}
+kind: DNSProvider
+metadata: { name: cloudflare, project: prod }
+spec:
+  type: cloudflare
+  allowedDomains: ["apps.example.test"]
+  cloudflare:
+    zoneID: ` + strings.Repeat("a", 32) + `
+    zone: example.test
+    tokenRef: { provider: workload-secrets, key: CF_TOKEN }
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata: {name: shared}
-spec: {provider: local, keys: {private: provider-token, public: note}}
+kind: Certificate
+metadata: { name: edge-wildcard, project: prod }
+spec:
+  dnsNames: ["*.apps.example.test"]
+  dnsProviderRef: { name: cloudflare }
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: gateway-resources, project: prod }
+spec:
+  env:
+    LOG_LEVEL: { value: info }
+    SETTINGS: { valueFrom: { gitPath: assets/app/settings.json } }
+    DB_PASSWORD: { valueFrom: { secretRef: { provider: workload-secrets, key: DB_PASSWORD } } }
+  files:
+    /etc/app/config.yaml:
+      valueFrom: { gitPath: assets/app/config.yaml }
+    /etc/envoy-gateway/resources:
+      activation: Live
+      tree:
+        gateway.yaml:
+          valueFrom: { gitPath: assets/gateway/gateway.yaml }
+        routes:
+          valueFrom: { gitPath: assets/gateway/routes }
+        oidc-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            metadata: { name: console-oidc, namespace: default }
+            data:
+              client-secret:
+                valueFrom:
+                  secretRef: { provider: workload-secrets, key: OIDC_JSON, pointer: /client/secret }
+                  encoding: Base64
+            escaped:
+              literal:
+                valueFrom: verbatim
+        tls-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            data:
+              tls.crt:
+                valueFrom:
+                  certificateRef: { name: edge-wildcard, part: Chain }
+                  encoding: Base64
+              tls.key:
+                valueFrom:
+                  certificateRef: { name: edge-wildcard, part: PrivateKey }
+                  encoding: Base64
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: gateway, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  configurationRefs: [{ name: gateway-resources }]
+  incus:
+    type: container
+    source: { type: image, protocol: oci, server: https://ghcr.io, alias: envoy/gateway@sha256:` + strings.Repeat("b", 64) + ` }
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: gateway-b, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  configurationRefs: [{ name: gateway-resources }]
+  incus:
+    type: container
+    source: { type: image, protocol: oci, server: https://ghcr.io, alias: envoy/gateway@sha256:` + strings.Repeat("b", 64) + ` }
 `
-	allowed := instanceFixture("", `secretEnv: {TICKET: {name: "shared", key: "public"}}`)
-	set, err := Decode("home", strings.NewReader(allowed), strings.NewReader(providers))
+	set, err := Decode("prod", strings.NewReader(manifestYAML))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Decode failed: %v", err)
 	}
-	grants, err := set.InstanceGrants()
-	outputs := grants[Identity{Kind: InstanceKind, Project: "home", Name: "demo"}].Spec.Outputs
-	if err != nil || len(outputs) != 1 {
-		t.Fatalf("expected one locally resolved grant: %v", err)
+
+	// Create local asset tree and load via LoadLocalAssets.
+	repoDir := t.TempDir()
+	writeAsset := func(rel, content string) {
+		full := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	denied := strings.Replace(allowed, `key: "public"`, `key: "private"`, 1)
-	if _, err := Decode("home", strings.NewReader(denied), strings.NewReader(providers)); err == nil {
-		t.Fatal("workload selected a protected provider token through an alias")
+	writeAsset("assets/app/settings.json", `{"mode":"fast"}`)
+	writeAsset("assets/app/config.yaml", "key: val\n")
+	writeAsset("assets/gateway/gateway.yaml", "kind: Gateway\n")
+	writeAsset("assets/gateway/routes/app.yaml", "kind: HTTPRoute\n")
+
+	assets, err := LoadLocalAssets(repoDir, "", set.ReferencedGitPaths())
+	if err != nil {
+		t.Fatalf("LoadLocalAssets failed: %v", err)
 	}
-	sharedToken := providers + `---
-apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: {name: second-doppler}
-spec:
-  type: doppler
-  doppler: {project: sample, config: second, tokenRef: {name: shared, key: private}}
-`
-	if _, err := Decode("home", strings.NewReader(allowed), strings.NewReader(sharedToken)); err == nil {
-		t.Fatal("multiple management consumers acquired the same protected credential")
+	if err := set.BindAssets("", assets); err != nil {
+		t.Fatalf("BindAssets failed: %v", err)
+	}
+
+	// Round-trip through EncodeSnapshot / DecodeSnapshot to verify journal asset persistence.
+	raw, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatalf("EncodeSnapshot failed: %v", err)
+	}
+	restored, err := DecodeSnapshot(raw)
+	if err != nil {
+		t.Fatalf("DecodeSnapshot failed: %v", err)
+	}
+	if len(restored.Assets) != len(set.Assets) {
+		t.Fatalf("snapshot lost assets: got %d want %d", len(restored.Assets), len(set.Assets))
+	}
+
+	compiled, err := restored.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatalf("CompileInstanceConfigurations failed: %v", err)
+	}
+	if len(compiled) != 2 {
+		t.Fatalf("expected 2 independent consumer compilations, got %d", len(compiled))
+	}
+	gw := compiled[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}]
+	if gw.StaticEnv["LOG_LEVEL"] != "info" || gw.StaticEnv["SETTINGS"] != `{"mode":"fast"}` {
+		t.Fatalf("unexpected static env: %+v", gw.StaticEnv)
+	}
+	if gw.Binding == nil || gw.Binding.RefreshInterval != 5*time.Minute || !gw.Binding.HasLive || !gw.Binding.HasRestart {
+		t.Fatalf("unexpected binding summary: %+v", gw.Binding)
+	}
+	if gw.Binding.FileActivations["/etc/envoy-gateway/resources/oidc-secret.yaml"] != policy.ActivationLive {
+		t.Fatalf("expected Live activation on sensitive tree file: %+v", gw.Binding.FileActivations)
+	}
+	if len(gw.SecretFiles) != 1 || gw.SecretFiles[0].StaticFiles["/etc/envoy-gateway/resources/routes/app.yaml"] != "kind: HTTPRoute\n" {
+		t.Fatalf("expected non-secret gitPath directory siblings inside sensitive tree: %+v", gw.SecretFiles)
 	}
 }
 
-func TestDopplerProviderMaxAgeCompilesIntoWorkloadGrant(t *testing.T) {
-	const input = `apiVersion: incus-ops.io/v1alpha1
+func TestPurposeBoundKeysAreStrictlyProtectedFromWorkloads(t *testing.T) {
+	base := `
+apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: local}
+metadata: { name: bootstrap-tokens, project: prod }
 spec:
   type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  localFile: { volume: ops-broker-tokens, directory: tokens }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: doppler}
+metadata: { name: workload-secrets, project: prod }
 spec:
   type: doppler
-  maxAge: 60s
-  doppler: {project: sample, config: dry, tokenRef: {name: token, key: credential}}
+  doppler:
+    project: homelab
+    config: prod
+    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata: {name: token}
-spec: {provider: local, keys: {credential: provider-token}}
+kind: DNSProvider
+metadata: { name: cloudflare, project: prod }
+spec:
+  type: cloudflare
+  allowedDomains: ["apps.example.test"]
+  cloudflare:
+    zoneID: ` + strings.Repeat("a", 32) + `
+    zone: example.test
+    tokenRef: { provider: workload-secrets, key: CF_TOKEN }
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: Secret
-metadata: {name: shared}
-spec: {provider: doppler, keys: {public: PUBLIC, private: PRIVATE}}
+kind: Instance
+metadata: { name: app, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  configurationRefs: [{ name: leak }]
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/app
+      digest: sha256:` + strings.Repeat("c", 64) + `
+      pullAuth:
+        username: { provider: workload-secrets, key: REG_USER }
+        password: { provider: workload-secrets, key: REG_PASS }
+  incus: { type: container, architecture: x86_64 }
 `
-	app := instanceFixture("", `secretEnv: {TICKET: {name: "shared", key: "public"}}`)
-	set, err := Decode("home", strings.NewReader(app), strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	grants, err := set.InstanceGrants()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outputs := grants[Identity{Kind: InstanceKind, Project: "home", Name: "demo"}].Spec.Outputs
-	if len(outputs) != 1 {
-		t.Fatal("cache opt-in expanded the workload grant")
-	}
-	for _, projection := range outputs {
-		if projection.Key != "PUBLIC" || projection.Source.Doppler.MaxAge != time.Minute {
-			t.Fatal("unexpected projection or missing provider freshness policy")
-		}
-	}
-	for _, invalid := range []string{
-		strings.Replace(input, "maxAge: 60s", "maxAge: 0s", 1),
-		strings.Replace(input, "maxAge: 60s", "maxAge: -1s", 1),
-		strings.Replace(input, "maxAge: 60s", "maxAge: forever", 1),
-		strings.Replace(input, "type: localFile", "type: localFile\n  maxAge: 60s", 1),
+	for name, leakCfg := range map[string]string{
+		"DNS token": `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: leak, project: prod }
+spec:
+  env: { LEAK: { valueFrom: { secretRef: { provider: workload-secrets, key: CF_TOKEN } } } }
+`,
+		"Registry password": `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: leak, project: prod }
+spec:
+  env: { LEAK: { valueFrom: { secretRef: { provider: workload-secrets, key: REG_PASS } } } }
+`,
+		"Doppler bootstrap token": `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: { name: leak, project: prod }
+spec:
+  env: { LEAK: { valueFrom: { secretRef: { provider: bootstrap-tokens, key: doppler.token } } } }
+`,
 	} {
-		if _, err := Decode("home", strings.NewReader(app), strings.NewReader(invalid)); err == nil {
-			t.Fatal("invalid provider maxAge accepted")
+		if _, err := Decode("prod", strings.NewReader(base+leakCfg)); err == nil {
+			t.Fatalf("workload was allowed to select protected %s", name)
 		}
 	}
 }

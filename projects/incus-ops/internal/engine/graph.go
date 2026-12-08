@@ -20,7 +20,8 @@ type node struct {
 	key       manifest.Identity
 	instance  *manifest.Instance
 	volume    *manifest.StorageVolume
-	binding   *manifest.SecretBinding
+	config    *manifest.CompiledInstanceConfig
+	binding   *manifest.InstanceBinding
 	requires  []observer.Key
 	bound     bool
 	files     []desiredFile
@@ -75,7 +76,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}
-	grants, err := set.InstanceGrants()
+	compiledConfigs, err := set.CompileInstanceConfigurations()
 	if err != nil {
 		return nil, err
 	}
@@ -107,13 +108,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		}
 		g.pools[pool.Metadata.Name] = pool
 	}
-	contents := make(map[manifestFileKey]string, len(set.Files))
-	for _, file := range set.Files {
-		if file.Metadata.Project != project || file.Spec.Content == nil {
-			return nil, errSnapshotScope
-		}
-		contents[manifestFileKey{file.Metadata.Project, file.Metadata.Name}] = *file.Spec.Content
-	}
+
 	for name, network := range g.networks {
 		if network.Spec.Project != "default" && network.Spec.Project != project {
 			return nil, errSnapshotScope
@@ -147,11 +142,11 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		if image, ok := instance.Spec.ImportImage(); ok {
 			if source := image.Source.OCI; source != nil {
 				native := *source
-				native.PullSecretRef = nil
+				native.PullAuth = nil
 				instance.Spec.Incus.Source = native.NativePublicSource()
-				if source.PullSecretRef != nil {
+				if source.PullAuth != nil {
 					instance.Spec.RegistryTarget = &policy.RegistryTarget{
-						Project: key.Project, Image: key.Name, Secret: source.PullSecretRef.Name,
+						Project: key.Project, Image: key.Name, Secret: source.PullAuth.Username.Provider,
 						Registry: source.Registry, Repository: source.Repository, Digest: source.Digest,
 					}
 				}
@@ -159,10 +154,24 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 				n.diskImage = &image
 			}
 		}
-		if grant, exists := grants[key]; exists {
-			n.binding, n.bound = &grant, true
+		if cfg, exists := compiledConfigs[key]; exists {
+			cfgCopy := cfg
+			n.config = &cfgCopy
+			if len(cfgCopy.StaticEnv) > 0 {
+				envCfg := make(map[string]string)
+				if instance.Spec.Incus.Config != nil {
+					maps.Copy(envCfg, *instance.Spec.Incus.Config)
+				}
+				for envName, envVal := range cfgCopy.StaticEnv {
+					envCfg["environment."+envName] = envVal
+				}
+				instance.Spec.Incus.Config = &envCfg
+			}
+			if cfgCopy.Binding != nil {
+				n.binding, n.bound = cfgCopy.Binding, true
+			}
 		}
-		if err := n.selectFiles(contents, pools); err != nil {
+		if err := n.selectFiles(pools); err != nil {
 			return nil, err
 		}
 		if err := n.references(instance.Spec.DependsOn, project, pools); err != nil {
@@ -281,25 +290,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			return nil, err
 		}
 	}
-	for _, binding := range set.SecretBindings {
-		if binding.Metadata.Project != project {
-			return nil, errSnapshotScope
-		}
-		ref := binding.Spec.InstanceRef
-		key := manifest.Identity{Kind: manifest.InstanceKind, Project: project, Name: ref.Name}
-		id := nativeID(key)
-		n, ok := g.nodes[id]
-		if !ok || (ref.Project != "" && ref.Project != project) {
-			return nil, errSnapshotScope
-		}
-		n.bound = true
-		n.binding = &binding
-		if err := n.references(binding.Spec.DependsOn, project, pools); err != nil {
-			return nil, err
-		}
-		g.nodes[id] = n
-		g.routeRequirements(n, id)
-	}
+
 	return g, nil
 }
 
@@ -308,10 +299,7 @@ func (n *node) references(refs []manifest.Reference, project string, pools []str
 		if ref.Project != "" && ref.Project != project {
 			return errSnapshotScope
 		}
-		if ref.Kind == manifest.SecretBindingKind {
-			n.bound = true
-			continue
-		}
+
 		key := manifest.Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name}
 		if !key.IsNativeResource() || (ref.Kind == manifest.StorageVolumeKind && !slices.Contains(pools, ref.Pool)) {
 			return errSnapshotScope

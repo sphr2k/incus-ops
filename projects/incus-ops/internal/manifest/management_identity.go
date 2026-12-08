@@ -20,12 +20,12 @@ func (set Set) ManagementIdentity() (string, error) {
 		Spec      IncusOpsSpec
 		Roles     map[string]InstanceSpec
 		Providers map[string]SecretProviderSpec
-		Secrets   map[string]SecretSpec
 		Networks  map[string]NetworkSpec `json:",omitempty"`
 	}{
-		Metadata: identityMetadata(set.IncusOps.Metadata), Spec: set.IncusOps.Spec,
+		Metadata:  identityMetadata(set.IncusOps.Metadata),
+		Spec:      set.IncusOps.Spec,
 		Roles:     make(map[string]InstanceSpec),
-		Providers: make(map[string]SecretProviderSpec), Secrets: make(map[string]SecretSpec),
+		Providers: make(map[string]SecretProviderSpec),
 	}
 	// The status reader is a workload-only attachment. It does not change
 	// either bootstrap management role's configuration or credentials.
@@ -41,32 +41,28 @@ func (set Set) ManagementIdentity() (string, error) {
 		}
 		config.Networks[network.Metadata.Name] = network.Spec
 	}
-	includeSecret := func(ref SecretReference) {
-		for _, secret := range set.Secrets {
-			if secret.Metadata.Project == config.Metadata.Project && secret.Metadata.Name == ref.Name {
-				config.Secrets[ref.Name] = secret.Spec
-				for _, provider := range set.Providers {
-					if provider.Metadata.Project == config.Metadata.Project && provider.Metadata.Name == secret.Spec.Provider {
-						config.Providers[provider.Metadata.Name] = provider.Spec
+	includeProvider := func(name string) {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Project == config.Metadata.Project && provider.Metadata.Name == name {
+				config.Providers[name] = provider.Spec
+				if provider.Spec.Doppler != nil {
+					tokenProv := provider.Spec.Doppler.TokenRef.Provider
+					for _, tp := range set.Providers {
+						if tp.Metadata.Project == config.Metadata.Project && tp.Metadata.Name == tokenProv {
+							config.Providers[tokenProv] = tp.Spec
+						}
 					}
 				}
 			}
 		}
 	}
 	for _, alias := range config.Spec.BrokerProviders {
-		for _, provider := range set.Providers {
-			if provider.Metadata.Project == config.Metadata.Project && provider.Metadata.Name == alias {
-				config.Providers[alias] = provider.Spec
-				if provider.Spec.Doppler != nil {
-					includeSecret(provider.Spec.Doppler.TokenRef)
-				}
-			}
-		}
+		includeProvider(alias)
 	}
-	includeSecret(config.Spec.Credentials.IncusClientCertificate)
-	includeSecret(config.Spec.Credentials.IncusClientKey)
+	includeProvider(config.Spec.Credentials.IncusClientCertificate.Provider)
+	includeProvider(config.Spec.Credentials.IncusClientKey.Provider)
 	if config.Spec.Credentials.GitToken != nil {
-		includeSecret(*config.Spec.Credentials.GitToken)
+		includeProvider(config.Spec.Credentials.GitToken.Provider)
 	}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -123,7 +119,7 @@ func (set Set) managementImage() (ImageSpec, error) {
 	reconciler, ok := roles.Reconciler.Spec.ImportImage()
 	broker, brokerOK := roles.Broker.Spec.ImportImage()
 	if ok && brokerOK && reconciler.Source.OCI != nil && broker.Source.OCI != nil &&
-		reconciler.Source.OCI.PullSecretRef == nil && broker.Source.OCI.PullSecretRef == nil &&
+		reconciler.Source.OCI.PullAuth == nil && broker.Source.OCI.PullAuth == nil &&
 		reconciler.Architecture == broker.Architecture && *reconciler.Source.OCI == *broker.Source.OCI &&
 		reconciler.Source.OCI.Digest != "sha256:"+strings.Repeat("0", 64) {
 		return reconciler, nil

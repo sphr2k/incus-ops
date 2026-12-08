@@ -34,6 +34,7 @@ const (
 type Resolver struct {
 	provider         Provider
 	credentialsDir   string
+	certExportDir    string
 	dopplerTransport http.RoundTripper
 	snapshots        dopplerSnapshots
 	slots            chan struct{}
@@ -53,16 +54,17 @@ func NewResolver(provider Provider) *Resolver {
 // Binding is associated with exactly one Unix listener by the policy manager.
 // The server must set a write deadline so revocation can drain active responses.
 type Binding struct {
-	resolver   *Resolver
-	id         string
-	generation uint64
-	env        map[string]string
-	files      map[string]string
-	keys       []string
-	outputs    map[string]policy.Projection
-	slots      chan struct{}
-	lifetime   context.Context
-	cancel     context.CancelFunc
+	resolver        *Resolver
+	id              string
+	generation      uint64
+	env             map[string]string
+	files           map[string]string
+	fileActivations map[string]string
+	keys            []string
+	outputs         map[string]policy.Projection
+	slots           chan struct{}
+	lifetime        context.Context
+	cancel          context.CancelFunc
 
 	mu      sync.Mutex
 	limiter *rate.Limiter
@@ -145,7 +147,8 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "close")
-	if r.Method != http.MethodPost || r.URL.Path != resolvePath || r.URL.RawQuery != "" {
+	isMaterialize := r.URL.Path == policy.MaterializePath
+	if r.Method != http.MethodPost || (!isMaterialize && r.URL.Path != resolvePath) || r.URL.RawQuery != "" {
 		fail(http.StatusBadRequest, policy.ProtocolError, telemetry.BrokerInvalidRequest)
 		return
 	}
@@ -186,10 +189,16 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	result, prepared := b.restartValues()
+	var result policy.Resolution
 	var err error
-	if !prepared {
-		result, err = b.resolve(ctx, time.Time{})
+	if isMaterialize {
+		result, err = b.resolveLive(ctx)
+	} else {
+		var prepared bool
+		result, prepared = b.restartValues()
+		if !prepared {
+			result, err = b.resolve(ctx, time.Time{})
+		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -210,9 +219,12 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
-		receipt := b.startupReceipt(result)
-		if receipt != nil {
-			w.Header().Set(policy.StartupHeader, receipt.receipt.String())
+		var receipt *startupReceipt
+		if !isMaterialize {
+			receipt = b.startupReceipt(result)
+			if receipt != nil {
+				w.Header().Set(policy.StartupHeader, receipt.receipt.String())
+			}
 		}
 		if _, err := w.Write(body); err == nil {
 			if receipt != nil {
@@ -300,4 +312,31 @@ func acquire(slots chan struct{}) bool {
 func writeFailure(w http.ResponseWriter, status int, code string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(policy.ResolveFailure{Code: code})
+}
+
+func (b *Binding) resolveLive(ctx context.Context) (policy.Resolution, error) {
+	var liveIDs []string
+	liveTargets := make(map[string]string)
+	for target, sel := range b.files {
+		if b.fileActivations[target] == policy.ActivationLive {
+			liveTargets[target] = sel
+			liveIDs = append(liveIDs, sel)
+		}
+	}
+	if len(liveTargets) == 0 {
+		return policy.Resolution{Env: map[string]string{}}, nil
+	}
+	values, err := b.resolveSelection(ctx, liveIDs, time.Time{})
+	if err != nil {
+		return policy.Resolution{}, err
+	}
+	files := make(map[string]string, len(liveTargets))
+	for target, sel := range liveTargets {
+		val, ok := values[sel]
+		if !ok || !utf8.ValidString(val) || strings.ContainsRune(val, 0) {
+			return policy.Resolution{}, ErrProviderResponse
+		}
+		files[target] = val
+	}
+	return policy.Resolution{Env: map[string]string{}, Files: files}, nil
 }

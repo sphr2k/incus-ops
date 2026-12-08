@@ -1,120 +1,82 @@
 package manifest
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestDNSReferenceScope(t *testing.T) {
-	meta := func(name string) Metadata { return Metadata{Name: name, Project: "apps"} }
-	set := Set{
-		IncusOps: &IncusOps{Metadata: meta("deployment"), Spec: IncusOpsSpec{BrokerProviders: []string{"doppler"}}},
-		DNSProviders: []DNSProvider{{Metadata: meta("public"), Spec: DNSProviderSpec{
-			Type: "cloudflare", AllowedDomains: []string{"apps.example.net"},
-			Cloudflare: &CloudflareDNSSpec{ZoneID: "00000000000000000000000000000000", Zone: "example.net", Target: "ingress.example.net", TokenRef: SecretReference{Name: "cf-token", Key: "token"}},
-		}}},
-		Secrets: []Secret{{Metadata: meta("cf-token"), Spec: SecretSpec{
-			Type: "DNSAuth", Provider: "doppler", Keys: map[string]SecretOutput{"token": {Key: "cf-token"}},
-		}}},
-		Instances: []Instance{{Metadata: meta("web"), Spec: InstanceSpec{
-			DNS: []DNSPublication{
-				{Hostname: "web.apps.example.net", ProviderRef: NamedReference{Name: "public"}},
-				{Hostname: "apps.example.net", ProviderRef: NamedReference{Name: "public"}},
-			},
-		}}},
+func TestDNSProviderDirectTokenAndACMEOnlyOptionalTarget(t *testing.T) {
+	// ACME-only DNSProvider may omit target and owner when only referenced by Certificate.
+	acmeOnly := `
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: { name: tokens, project: prod }
+spec:
+  type: localFile
+  localFile: { volume: ops-tokens, directory: tokens }
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: { name: dns-secrets, project: prod }
+spec:
+  type: doppler
+  doppler:
+    project: homelab
+    config: prod
+    tokenRef: { provider: tokens, key: doppler.token }
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: DNSProvider
+metadata: { name: cf, project: prod }
+spec:
+  type: cloudflare
+  allowedDomains: ["apps.example.test"]
+  cloudflare:
+    zoneID: ` + strings.Repeat("a", 32) + `
+    zone: example.test
+    tokenRef: { provider: dns-secrets, key: CF_TOKEN }
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Certificate
+metadata: { name: edge, project: prod }
+spec:
+  dnsNames: ["*.apps.example.test"]
+  dnsProviderRef: { name: cf }
+`
+	set, err := Decode("prod", strings.NewReader(acmeOnly))
+	if err != nil {
+		t.Fatalf("ACME-only DNSProvider should be valid without target/owner: %v", err)
 	}
-	if err := set.validateDNS(); err != nil {
-		t.Fatal(err)
+	grants, err := set.DNSGrants("prod")
+	if err != nil || len(grants) != 1 || grants["cf"].Token.Key != "CF_TOKEN" {
+		t.Fatalf("unexpected DNSGrants: %+v, err=%v", grants, err)
 	}
-	set.Secrets[0].Spec.Type = "Workload"
-	if err := set.validateDNS(); err == nil {
-		t.Fatal("accepted a workload secret as a DNS credential")
-	}
-	set.Secrets[0].Spec.Type = "DNSAuth"
-	request := &set.Instances[0].Spec.DNS[0]
-	for _, hostname := range []string{"web.other.example", "web.notapps.example.net", "web.example.net"} {
-		request.Hostname = hostname
-		if err := set.validateDNS(); err == nil {
-			t.Fatalf("accepted hostname outside the provider allowlist: %s", hostname)
-		}
-	}
-	request.Hostname = "web.apps.example.net"
-	request.ProviderRef.Name = "missing"
-	if err := set.validateDNS(); err == nil {
-		t.Fatal("accepted an unresolved provider")
-	}
-	request.ProviderRef.Name = "public"
-	set.Instances[0].Metadata.Project = "elsewhere"
-	if err := set.validateDNS(); err == nil {
-		t.Fatal("accepted a provider reference across projects")
-	}
-	set.Instances[0].Metadata.Project = "apps"
 
-	provider := set.DNSProviders[0]
-	v4 := *provider.Spec.Cloudflare
-	v4.Target = "203.0.113.8"
-	set.DNSProviders[0].Spec.Cloudflare = &v4
-	v6 := v4
-	v6.Target = "2001:db8::8"
-	provider.Metadata.Name, provider.Spec.Cloudflare = "second", &v6
-	set.DNSProviders = append(set.DNSProviders, provider)
-	set.Instances[0].Spec.DNS = append(set.Instances[0].Spec.DNS, DNSPublication{Hostname: request.Hostname, ProviderRef: NamedReference{Name: "second"}})
-	if err := set.validateDNS(); err != nil {
-		t.Fatalf("valid dual-stack claim: %v", err)
+	// Instance.spec.dns referencing a DNSProvider without target/owner must fail.
+	withInstanceDNS := acmeOnly + `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: { name: web, project: prod }
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  dns: [{ hostname: app.apps.example.test, providerRef: { name: cf } }]
+  incus: { type: container }
+`
+	if _, err := Decode("prod", strings.NewReader(withInstanceDNS)); err == nil {
+		t.Fatal("Instance.spec.dns accepted a DNSProvider missing target and owner")
 	}
-	for _, target := range []string{"203.0.113.9", "other.example.org"} {
-		v6.Target = target
-		if err := set.validateDNS(); err == nil {
-			t.Fatalf("accepted conflicting target %s", target)
-		}
-	}
-}
 
-func TestDNSProviderDomainAllowlist(t *testing.T) {
-	provider := DNSProviderSpec{Type: "cloudflare", Cloudflare: &CloudflareDNSSpec{
-		ZoneID: "00000000000000000000000000000000", Zone: "example.net", Target: "203.0.113.8",
-		Owner: "test", TokenRef: SecretReference{Name: "dns", Key: "token"},
-	}}
-	for _, domains := range [][]string{nil, {"*.example.net"}, {"notexample.net"}, {"example.net", "example.net"}} {
-		provider.AllowedDomains = domains
-		if err := provider.normalize(); err == nil {
-			t.Fatalf("accepted invalid allowlist %v", domains)
-		}
-	}
-	provider.AllowedDomains = []string{"apps.example.net", "example.net"}
-	if err := provider.normalize(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestDNSCredentialInstanceEnvironmentRequiresExplicitReference(t *testing.T) {
-	secret := SecretSpec{
-		Type: "DNSAuth", Provider: "doppler", Keys: map[string]SecretOutput{"token": {Key: "CF_TOKEN"}},
-	}
-	if err := secret.normalize(); err != nil {
-		t.Fatal(err)
-	}
-	project := "apps"
-	providers := map[MetadataKey]SecretProviderSpec{}
-	instance := Instance{Metadata: Metadata{Name: "edge", Project: project}, Spec: InstanceSpec{
-		Incus:     InstanceFields{Type: "container"},
-		SecretEnv: map[string]SecretReference{"CLOUDFLARE_DNS_TOKEN": {Name: "dns", Key: "token"}},
-	}}
-	resolve := func() (SecretBindingSpec, error) {
-		return resolveInstanceGrant(instance, nil, map[MetadataKey]SecretSpec{{project, "dns"}: secret}, providers, nil, nil)
-	}
-	if _, err := resolve(); err == nil {
-		t.Fatal("gave a DNS credential to an instance without an explicit grant")
-	}
-	secret.InstanceRefs = []NamedReference{{Name: "edge"}}
-	if grant, err := resolve(); err != nil || len(grant.Env) != 1 {
-		t.Fatalf("explicit DNS credential grant: %+v, %v", grant.Env, err)
-	}
-	instance.Metadata.Name = "unrelated"
-	if _, err := resolve(); err == nil {
-		t.Fatal("gave a DNS credential to an unrelated instance")
-	}
-	instance.Metadata.Name = "edge"
-	instance.Spec.SecretEnv = nil
-	instance.Spec.Files = map[string]FileMount{"/run/incus-ops/secrets/token": {SecretRef: &SecretReference{Name: "dns", Key: "token"}}}
-	if _, err := resolve(); err == nil {
-		t.Fatal("exposed a DNS credential as a file")
+	// Adding target and owner makes Instance.spec.dns valid.
+	withTarget := strings.Replace(withInstanceDNS,
+		"zone: example.test",
+		"zone: example.test\n    target: 203.0.113.10\n    owner: ops-prod",
+		1,
+	)
+	if _, err := Decode("prod", strings.NewReader(withTarget)); err != nil {
+		t.Fatalf("Instance.spec.dns with target/owner failed: %v", err)
 	}
 }

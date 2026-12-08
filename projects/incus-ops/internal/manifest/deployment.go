@@ -11,11 +11,15 @@ import (
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 type Project = Object[ProjectSpec]
 type IncusOps = Object[IncusOpsSpec]
 type SecretProvider = Object[SecretProviderSpec]
+
+const DefaultRefreshInterval = 15 * time.Minute
 
 type NamedReference struct {
 	Name string `json:"name"`
@@ -58,16 +62,17 @@ type IncusOpsSpec struct {
 }
 
 type ManagementCredentials struct {
-	IncusClientCertificate SecretReference  `json:"incusClientCertificate"`
-	IncusClientKey         SecretReference  `json:"incusClientKey"`
-	GitToken               *SecretReference `json:"gitToken,omitempty"`
+	IncusClientCertificate DirectSecretRef  `json:"incusClientCertificate"`
+	IncusClientKey         DirectSecretRef  `json:"incusClientKey"`
+	GitToken               *DirectSecretRef `json:"gitToken,omitempty"`
 }
 
 type SecretProviderSpec struct {
-	Type      string         `json:"type"`
-	MaxAge    string         `json:"maxAge,omitempty"`
-	LocalFile *LocalFileSpec `json:"localFile,omitempty"`
-	Doppler   *DopplerSpec   `json:"doppler,omitempty"`
+	Type            string         `json:"type"`
+	MaxAge          string         `json:"maxAge,omitempty"`
+	RefreshInterval string         `json:"refreshInterval,omitempty"`
+	LocalFile       *LocalFileSpec `json:"localFile,omitempty"`
+	Doppler         *DopplerSpec   `json:"doppler,omitempty"`
 }
 
 type LocalFileSpec struct {
@@ -80,21 +85,27 @@ type LocalFileSpec struct {
 type DopplerSpec struct {
 	Project  string          `json:"project"`
 	Config   string          `json:"config"`
-	TokenRef SecretReference `json:"tokenRef"`
+	TokenRef DirectSecretRef `json:"tokenRef"`
 }
 
-type SecretRefreshSpec struct {
-	Interval        string `json:"interval"`
-	RestartOnChange bool   `json:"restartOnChange,omitempty"`
+func (ref DirectSecretRef) valid() bool {
+	return validName(ref.Provider) && policy.ValidFileKey(ref.Key) && policy.ValidJSONPointer(ref.Pointer)
 }
 
-func (spec *SecretRefreshSpec) normalize() error {
-	delay, err := time.ParseDuration(spec.Interval)
-	if err != nil || delay <= 0 {
-		return errors.New("secret refresh requires a positive interval")
+func (ref DirectSecretRef) validDirect() bool {
+	return ref.valid() && ref.Pointer == ""
+}
+
+// RefreshDuration returns the effective refresh interval (default 15m).
+func (spec SecretProviderSpec) RefreshDuration() time.Duration {
+	if spec.RefreshInterval == "" {
+		return DefaultRefreshInterval
 	}
-	spec.Interval = delay.String()
-	return nil
+	d, err := time.ParseDuration(spec.RefreshInterval)
+	if err != nil || d <= 0 {
+		return DefaultRefreshInterval
+	}
+	return d
 }
 
 // Project config accepts the native features and a narrow, non-host-mount
@@ -172,9 +183,9 @@ func (spec *IncusOpsSpec) normalize() error {
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("deployment status consumer must select a workload Instance")
 	}
-	if !spec.Credentials.IncusClientCertificate.valid() || !spec.Credentials.IncusClientKey.valid() ||
-		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.valid()) {
-		return errors.New("management requires valid Incus client and optional Git credential references")
+	if !spec.Credentials.IncusClientCertificate.validDirect() || !spec.Credentials.IncusClientKey.validDirect() ||
+		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.validDirect()) {
+		return errors.New("management requires valid direct Incus client and optional Git credential references")
 	}
 	if len(spec.BrokerProviders) == 0 || len(spec.BrokerProviders) > 64 {
 		return errors.New("management must declare its broker providers")
@@ -196,6 +207,15 @@ func (spec *SecretProviderSpec) normalize() error {
 		}
 		spec.MaxAge = maxAge.String()
 	}
+	if spec.RefreshInterval != "" {
+		refresh, err := time.ParseDuration(spec.RefreshInterval)
+		if err != nil || refresh <= 0 {
+			return errors.New("secret provider refreshInterval requires a positive duration")
+		}
+		spec.RefreshInterval = refresh.String()
+	} else {
+		spec.RefreshInterval = DefaultRefreshInterval.String()
+	}
 	switch spec.Type {
 	case "localFile":
 		local := spec.LocalFile
@@ -211,15 +231,11 @@ func (spec *SecretProviderSpec) normalize() error {
 	case "doppler":
 		doppler := spec.Doppler
 		if spec.LocalFile == nil && doppler != nil && validName(doppler.Project) && validName(doppler.Config) &&
-			doppler.TokenRef.valid() {
+			doppler.TokenRef.validDirect() {
 			return nil
 		}
 	}
 	return errors.New("invalid secret provider configuration")
-}
-
-func (ref SecretReference) valid() bool {
-	return validName(ref.Name) && validName(ref.Key)
 }
 
 func (set *Set) bindProject(configured string) error {
@@ -233,9 +249,8 @@ func (set *Set) bindProject(configured string) error {
 	metadata := make([]*Metadata, 0, set.Count())
 	metadata = appendMetadata(metadata, set.Instances)
 	metadata = appendMetadata(metadata, set.StorageVolumes)
-	metadata = appendMetadata(metadata, set.Files)
-	metadata = appendMetadata(metadata, set.SecretBindings)
-	metadata = appendMetadata(metadata, set.Secrets)
+	metadata = appendMetadata(metadata, set.Configurations)
+	metadata = appendMetadata(metadata, set.Certificates)
 	metadata = appendMetadata(metadata, set.Providers)
 	metadata = appendMetadata(metadata, set.DNSProviders)
 	metadata = appendMetadata(metadata, set.ScrapeTargets)

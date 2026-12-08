@@ -103,10 +103,7 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
-    secretEnv: {
-      API_KEY: {name: "demo-secrets", key: "api-key"},
-      DATABASE_URL: {name: "demo-secrets", key: "database-url"},
-    },
+    configurationRefs: [{name: "demo-config"}],
     incus: {
       type: "container",
       source: {
@@ -309,16 +306,48 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
-  kind: "Secret",
+  kind: "SecretProvider",
   metadata: {
-    name: "demo-secrets",
+    name: "bootstrap-tokens",
     project: "home",
   },
   spec: {
-    provider: "doppler",
-    keys: {
-      "api-key": "DEMO_API_KEY",
-      "database-url": "DEMO_DATABASE_URL",
+    type: "localFile",
+    localFile: {
+      volume: "ops-broker-tokens",
+      directory: "tokens",
+    },
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "SecretProvider",
+  metadata: {
+    name: "doppler",
+    project: "home",
+  },
+  spec: {
+    type: "doppler",
+    doppler: {
+      project: "home",
+      config: "prod",
+      tokenRef: {provider: "bootstrap-tokens", key: "doppler.token"},
+    },
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Configuration",
+  metadata: {
+    name: "demo-config",
+    project: "home",
+  },
+  spec: {
+    env: {
+      API_KEY: {valueFrom: {secretRef: {provider: "doppler", key: "DEMO_API_KEY"}}},
+      DATABASE_URL: {valueFrom: {secretRef: {provider: "doppler", key: "DEMO_DATABASE_URL"}}},
     },
   },
 }

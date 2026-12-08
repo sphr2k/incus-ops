@@ -79,14 +79,25 @@ func TestSnapshotGraphMapsObservedVolumeAndStatusToDependentInstance(t *testing.
 
 func TestSnapshotBlocksUnwiredSecretBinding(t *testing.T) {
 	set := manifest.Set{
+		Providers: []manifest.SecretProvider{{
+			Metadata: manifest.Metadata{Project: "test", Name: "local"},
+			Spec: manifest.SecretProviderSpec{
+				Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-workload-secrets", Directory: "private"},
+			},
+		}},
+		Configurations: []manifest.Configuration{{
+			Metadata: manifest.Metadata{Project: "test", Name: "workload-cfg"},
+			Spec: manifest.ConfigurationSpec{
+				Env: map[string]manifest.EnvProjection{
+					"APP_KEY": {ValueFrom: &manifest.ValueFrom{SecretRef: &manifest.DirectSecretRef{Provider: "local", Key: "app.key"}}},
+				},
+			},
+		}},
 		Instances: []manifest.Instance{{
 			Metadata: manifest.Metadata{Project: "test", Name: "workload"},
-			Spec:     manifest.InstanceSpec{Incus: manifest.InstanceFields{Type: api.InstanceTypeContainer}},
-		}},
-		SecretBindings: []manifest.SecretBinding{{
-			Metadata: manifest.Metadata{Project: "test", Name: "binding"},
-			Spec: manifest.SecretBindingSpec{
-				InstanceRef: manifest.Reference{Kind: manifest.InstanceKind, Name: "workload"},
+			Spec: manifest.InstanceSpec{
+				ConfigurationRefs: []manifest.NamedReference{{Name: "workload-cfg"}},
+				Incus:             manifest.InstanceFields{Type: api.InstanceTypeContainer},
 			},
 		}},
 	}
@@ -138,8 +149,8 @@ func TestGraphMountsIncusMetricsOnlyOnSelectedContainer(t *testing.T) {
 		Spec: manifest.IncusOpsSpec{
 			MetricsConsumer: &manifest.NamedReference{Name: "workload"},
 			Credentials: manifest.ManagementCredentials{
-				IncusClientCertificate: manifest.SecretReference{Name: "client", Key: "certificate"},
-				IncusClientKey:         manifest.SecretReference{Name: "client", Key: "key"},
+				IncusClientCertificate: manifest.DirectSecretRef{Provider: "local", Key: "client.crt"},
+				IncusClientKey:         manifest.DirectSecretRef{Provider: "local", Key: "client.key"},
 			},
 		},
 	}
@@ -149,12 +160,7 @@ func TestGraphMountsIncusMetricsOnlyOnSelectedContainer(t *testing.T) {
 			Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-credentials", Directory: "private"},
 		},
 	}}
-	set.Secrets = []manifest.Secret{{
-		Metadata: manifest.Metadata{Project: "test", Name: "client"},
-		Spec: manifest.SecretSpec{Type: "Workload", Provider: "local", Keys: map[string]manifest.SecretOutput{
-			"certificate": {Key: "client.crt"}, "key": {Key: "client.key"},
-		}},
-	}}
+
 	other := set.Instances[0]
 	other.Metadata.Name = "other"
 	set.Instances = append(set.Instances, other)

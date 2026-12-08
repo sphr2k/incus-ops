@@ -32,7 +32,7 @@ func ResolvePublicIdentity(ctx context.Context, source manifest.OCIImageSource, 
 	platform, valid := platformFor(architecture)
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
 		origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" ||
-		!valid || source.PullSecretRef != nil {
+		!valid || source.PullAuth != nil {
 		return PublicIdentity{}, errPublicIdentity
 	}
 	reference, err := name.NewDigest(origin.Host+"/"+source.Repository+"@"+source.Digest, name.StrictValidation)

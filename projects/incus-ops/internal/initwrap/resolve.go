@@ -147,3 +147,43 @@ func classifyFailure(response *http.Response) error {
 		return ErrProtocol
 	}
 }
+
+func resolveMaterialize(ctx context.Context, contract Contract) (policy.Resolution, error) {
+	client := startupClient(contract)
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, requestBudget)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+policy.MaterializePath, strings.NewReader("{}"))
+	if err != nil {
+		return policy.Resolution{}, ErrProtocol
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return policy.Resolution{}, ErrContract
+		}
+		return policy.Resolution{}, ErrUnavailable
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return policy.Resolution{}, classifyFailure(response)
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, policy.MaxResolutionBody+1))
+	if err != nil {
+		return policy.Resolution{}, ErrUnavailable
+	}
+	defer clear(raw)
+	result, err := policy.DecodeResolution(raw)
+	if err != nil || result.Version != contract.Version || result.BindingID != contract.BindingID ||
+		result.Generation < contract.MinGeneration || len(result.Env) != 0 || len(result.Files) != len(contract.LiveFiles) {
+		return policy.Resolution{}, ErrProtocol
+	}
+	for _, target := range contract.LiveFiles {
+		value, found := result.Files[target]
+		if !found || len(value) >= maxExecString || strings.ContainsRune(value, 0) {
+			return policy.Resolution{}, ErrProtocol
+		}
+	}
+	return result, nil
+}
