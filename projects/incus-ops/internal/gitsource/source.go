@@ -238,6 +238,17 @@ func (source *Source) candidate(ctx context.Context, previous string) (string, [
 	if err != nil {
 		return revision, nil, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
+	// The cache can reject a move early only when it is the exact predecessor.
+	// A cold cache leaves authoritative transition checks to admission.
+	if source.config.ClusterMembers != nil && previous != "" && source.snapshot.Revision == previous {
+		prior, err := source.snapshot.Manifests()
+		if err != nil {
+			return revision, nil, nil, err
+		}
+		if err := manifest.CheckInstancePlacementTransition(prior, set); err != nil {
+			return revision, nil, nil, err
+		}
+	}
 	paths := set.ReferencedGitPaths()
 	var assets map[string]manifest.AssetEntry
 	if len(paths) > 0 {
