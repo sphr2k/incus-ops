@@ -1,0 +1,38 @@
+{
+  "description": "Remind Codex sessions about unread Agent Mail.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a066bccbf8404f8a75d2d4821a36bd12189dddbe3cd47a90101a9a13b6ef239e.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a066bccbf8404f8a75d2d4821a36bd12189dddbe3cd47a90101a9a13b6ef239e.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a066bccbf8404f8a75d2d4821a36bd12189dddbe3cd47a90101a9a13b6ef239e.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
