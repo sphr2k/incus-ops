@@ -37,13 +37,14 @@ digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$rep
   | .artifacts.cli | select(.repository == $repo and .signer.workflow == $signer and .signer.revision == $trusted)
   | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$work/release.json")
 
-# Use an isolated install state and the reviewed plugin revision checked out by CI.
+# Keep the plugin and installed CLI isolated. The workflow already puts its
+# lock-verified oras and cosign executables on PATH for the plugin to use.
+command -v oras >/dev/null
+command -v cosign >/dev/null
 export MISE_DATA_DIR="$work/mise-data" MISE_YES=1
 mise --cd "$work" plugins link oci "$plugin"
 cat > "$work/mise.toml" <<CONFIG
 [tools]
-oras = "1.4.0"
-cosign = "3.1.6"
 "oci:incus-ops" = { version = "${version#v}", repository = "$repo", tag_prefix = "v", digest = "$digest", issuer = "https://token.actions.githubusercontent.com", subject = "https://github.com/$signer@$trusted_revision" }
 CONFIG
 mise --cd "$work" trust

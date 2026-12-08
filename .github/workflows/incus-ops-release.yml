@@ -28,7 +28,8 @@ jobs:
     with:
       approve-v1: ${{ inputs.approve_v1 == true }}
       shipped-paths: >-
-        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml", "LICENSE",
+        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml",
+         ".github/workflows/release-installer-proof.yml", "LICENSE",
          ":(exclude,glob)projects/incus-ops/**/*_test.go",
          ":(exclude,glob)projects/incus-ops/**/testdata/**",
          ":(exclude,glob)projects/incus-ops/**/*.md",
@@ -36,7 +37,8 @@ jobs:
          ":(exclude)projects/incus-ops/experiments",
          ":(exclude)projects/incus-ops/mise.toml",
          ":(exclude)projects/incus-ops/mise.lock",
-         ":(exclude)projects/incus-ops/.ci"]
+         ":(exclude)projects/incus-ops/.ci/artifacts",
+         ":(exclude)projects/incus-ops/.ci/broker-control-rpc"]
 
   build:
     needs: plan
@@ -47,7 +49,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@6b6ac906ba4185bd99d6ed6fd1e0865325737b23
+    uses: sphr2k/ci/.github/workflows/go-product.yml@a7dd837086821351527c43d6453ee5c6d6b25b9c
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -71,7 +73,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@6b6ac906ba4185bd99d6ed6fd1e0865325737b23
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@a7dd837086821351527c43d6453ee5c6d6b25b9c
     with:
       native-cli-smoke: false
       binary: incus-ops
