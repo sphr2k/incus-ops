@@ -1,47 +1,186 @@
-# Configuration delivery
+# Configuration and material delivery
 
-Target design under [ADR-030](../adr/030-modular-control-plane.md), epic #306 and implementation #309. Certificate lifecycle is #310; Envoy-specific proof is #282. This contract does not introduce an implemented manifest kind or change production behavior.
+Agreed clean-break target under [ADR-030](../adr/030-modular-control-plane.md), epic #306. Implementation: #309 (configuration), #310 (certificates), #282 (Envoy integration). This specifies the new API and responsibilities, not implemented behavior.
 
-## Existing paths and intended ownership
+## 1. Canonical model
 
-| Existing or planned path | Material authority | Delivery and activation owner |
+There is exactly one authored application configuration API: Instance references reusable Configuration resources. Configuration has no consumer reference or independent delivery lifecycle. SecretProvider identifies external material; Certificate owns a certificate lifecycle. Remove File, Secret and SecretBinding as public kinds and Instance.spec.files, secretEnv and secretRefresh. No compatibility decoder, aliases, legacy fallback fields, dual writers or persistent translation layer. Native environment overrides must not create another authored application configuration path; OCI image defaults remain intact. Native storage mounts remain for storage, not alternative managed configuration delivery.
+
+| Boundary | Responsibility |
+| --- | --- |
+| Instance | Native compute, storage, network and lifecycle; configurationRefs |
+| Configuration | Reusable explicit env and filesystem projections |
+| SecretProvider | External material source, broker access and refresh policy |
+| Certificate | Explicit DNS-01 issuance and renewal |
+| Internal grant | Compiled consumer/purpose-bound capability, never authored |
+
+A source is not a projection and a projection is not a controller. No separate sources/aliases section, File reference resource, generic template language, ingress DSL or SecretProjectionController. Management credentials are typed purpose-specific material references, not application configuration.
+
+## 2. Manifest contract
+
+Use the normal envelope and effective project scope. Examples use v1alpha1 for new kinds; assign the incompatible versions of changed existing kinds together in the implementation. Only the new API is supported after cutover.
+
+```yaml
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata:
+  name: app
+spec:
+  env:
+    LOG_LEVEL:
+      value: info
+    SETTINGS:
+      valueFrom:
+        gitPath: assets/app/settings.json
+    DB_PASSWORD:
+      valueFrom:
+        secretRef: {provider: workload-secrets, key: DB_PASSWORD}
+  files:
+    /etc/app/config.yaml:
+      valueFrom:
+        gitPath: assets/app/config.yaml
+    /etc/app/ca.pem:
+      valueFrom:
+        gitPath: assets/app/ca.pem
+      activation: Live
+    /run/app/password:
+      valueFrom:
+        secretRef: {provider: workload-secrets, key: DB_PASSWORD}
+    /etc/app/tls:
+      activation: Live
+      tree:
+        tls.crt:
+          valueFrom:
+            certificateRef: {name: edge-wildcard, part: Chain}
+        tls.key:
+          valueFrom:
+            certificateRef: {name: edge-wildcard, part: PrivateKey}
+```
+
+Instance.spec.configurationRefs is a list of {name: app} in the same project. Omission means no managed configuration. References are unique, have no merge precedence, and cannot grant authority beyond the consumer's independently authorized scope. All referenced Configurations compose into effective per-instance intent. An unreferenced Configuration creates no grants, staging or mutations. Each consumer of a reused Configuration receives independent incarnation-bound grants and delivery state.
+
+### Projection grammar
+
+Exactly one of value or valueFrom for env. Files accept exactly one of value, valueFrom, yaml, json or tree, plus optional activation at the outer absolute path only. No alternative shorthand, explicit type discriminator or global targetPath. value is a literal UTF-8 string, including empty string; require quotes for non-string-looking YAML values. yaml and json serialize structured JSON-compatible data, including scalar, list and map nodes. Within such documents an object containing exactly valueFrom is a reserved expression leaf. Its payload is the typed source union. To emit a literal object of a reserved shape, use an object containing exactly literal, whose payload is serialized verbatim without expression traversal. No dynamic keys, interpolation into strings, arbitrary executable templates or patching foreign objects. Use safe deterministic serialization; resolved string material remains a string, never reinterpreted as YAML syntax.
+
+valueFrom selects exactly one source: gitPath (canonical repo-relative path), secretRef ({provider,key,pointer?}), certificateRef ({name,part}). Optional sibling encoding selects UTF8 (default, exact content without trimming) or Base64 (standard padded encoding); only scalar bytes, not trees. The optional pointer is RFC 6901 into a bounded JSON object/array returned by a provider; require a string leaf, no implicit conversion, malformed JSON or missing pointer fails closed. No general templating language. Existing compound credential uses must be explicitly remodeled as structured documents or provider-supplied values; inventory them before cutover.
+
+| Source | Shape | Authority |
 | --- | --- | --- |
-| Git File | Accepted snapshot | Native ResourceReconciler stages content-addressed read-only mounts; restart/rebuild policy unchanged |
-| secretEnv / secret file | Broker policy and authorized resolution | Native ResourceReconciler manages binding/start; init fetches and materializes in consumer context |
-| Secret refresh | Broker detects output changes and provides a scoped startup receipt | Native lifecycle consumes journaled refresh claim and restarts if authorized |
-| Scrape discovery | ScrapeDiscoveryController derives target list from accepted intent and fresh observations | Existing discovery publisher; may reuse common delivery primitives, never duplicate path ownership |
-| Certificate | CertificateController and protected storage | Authorized consumer materialization; configuration delivery owns activation |
-| Independently updated bundle | Accepted native objects, explicit material references, provider-specific metadata | ConfigurationDelivery owns the complete target scope and verifies activation |
+| value | UTF-8 bytes | accepted Git |
+| gitPath | file or directory | same accepted immutable Git commit |
+| secretRef | scalar material | broker, scoped provider/key/selector grant |
+| certificateRef | Chain or PrivateKey bytes | CertificateController, exported through broker |
+| yaml/json | file | deterministic structured serialization |
+| tree | directory | explicit relative child projections |
 
-These are separate axes: source, medium and activation strategy. Do not equate Secret output templates with workload-file layout or consumer-specific serialization. Existing broker projection transforms selected provider outputs and enforces grants; it is not a generic filesystem publisher. A Kubernetes-compatible Secret is one target format, not a second secret authority or a new controller.
+gitPath resolves a file or directory from the same commit, not a local mutable checkout or remote URL. Assets are outside the strict manifest discovery subtree, but inside the verified repository and admitted asset scope. Source reader must retrieve and validate them by commit before acceptance; do not treat arbitrary foreign YAML assets as Incus-Ops manifests. Reject absolute paths, traversal, symlinks, submodules, special files, oversized content and implicit glob expansion. Env accepts a Git file, never a directory; validate UTF-8, NUL and platform exec size limits without logging values. Disallow dangerous environment names and conflicts with managed native configuration. Image-defined defaults are not authored projections.
 
-## Declarative and internal contract
+tree composes relative named children with the same file projection grammar (no child activation); nested tree and gitPath directory are supported, with bounded depth/count/bytes. Reject duplicate and ancestor/descendant overlap, even when expansion reveals it only at candidate validation. No overlay precedence. Single-file projection owns only that path, leaves sibling files untouched. Directory/tree projection owns the entire mounted subtree; existing lower filesystem content is obscured, not merged or deleted. Removal detaches/removes only owned material, never application data. Reject root destination, reserved paths, incompatible mount/profile overlaps, duplicate env names, unsafe symlinks and path type changes without explicit reviewed transition. Multiple Configurations can target different directories; no shared filesystem root is required. File-to-directory inference follows source shape, not an extra type flag.
 
-Use existing Instance, File, Secret, SecretProvider, broker binding, and native desired graph conventions. A future bundle declaration must explicitly identify target workload and scope, ordered or keyed source references, format, destination, activation strategy and required dependency/grant. Exact public API shape is subject to #309 review; do not prematurely require new resource kinds. Native Gateway API documents remain authored in Git unchanged and explicitly selected from the verified snapshot; no ingress DSL. A typed adapter validates namespace/name/key mappings and constructs resource bytes only where necessary. Reject literal credentials in authored native Secret objects. No arbitrary path interpolation, implicit cross-project references, generic templating language or execution of authored code.
+## 3. Activation and ownership
 
-Internal desired delivery intent identifies project, target incarnation, destination ownership, accepted revision, explicit source references and activation semantics. Material readiness contains only opaque version identifiers, scope, validity and sanitized reason codes. An applied record identifies target incarnation, accepted revision, material generation(s), activation identity and fresh verification. Status separates pending dependency, staged, activation pending, applied, rejected, revoked, stale and unknown. Never infer successful activation from staged files, a successful reload call, container Running or a broker ACK alone.
+Env always requires Restart, with no activation field. Files default Restart; Live is explicit opt-in per outer file/tree. Restart means a real Incus Instance restart (or materialization at its initial/next authorized start), not a process-local signal or root rebuild. ResourceReconciler alone owns Instance power/rebuild/mount mutations and executes restart requests. ConfigurationController owns effective projection planning, material dependencies, desired/observed generations, publication/activation intent and status. Bounded init/materializer executes delivery; it is not a second controller or persistent sidecar.
 
-## Trust and data flow
+| Change | Action |
+| --- | --- |
+| Env or Restart file | stage complete effective configuration; one authorized restart |
+| Live-only file/tree | publish coherent target generation without restart if supported |
+| Both in one candidate | coalesce; stage together and activate at one restart |
+| Stopped instance | stage intent; deliver at next authorized start, never start solely for config |
+| Restart needed but not authorized | RestartPending; no silent Live fallback |
+| Revocation | fence affected consumer; no continued revoked access or rollback |
 
-1. Shared validation admits the candidate without fetching secret values. BrokerPolicyController publishes explicit scoped grants; broker ACK verifies exact policy revision and binding. A separate management grant is needed for certificate issuance; it does not authorize distribution of that certificate.
-2. Configuration delivery resolves dependencies using COSI metadata. It must not place material in COSI or the journal, nor publish a secret hash that can be used to guess a low-entropy value.
-3. At the authorized consumer boundary, materialize broker outputs via the existing per-binding capability. Extend the bounded init/consumer mechanism only as required for structured bundles. Reconcile does not become an alternative secret proxy. For certificates, use a separately authorized target-specific material delivery mechanism from private certificate storage; no consumer access to ACME account state, provider credentials or unrelated private keys. The exact secure transfer mechanism is an implementation gate, not an existing capability.
-4. Materialize secret-bearing files in private consumer storage (prefer tmpfs; verify mount order, UID/GID, access and crash behavior on pinned Incus). Non-secret files can use existing managed storage. Secret-bearing bundle bytes are never staged in public content-addressed File volumes, Git, native Instance.Config, command arguments, provider logs, status or operation journal. Base64 is not protection.
-5. The exclusive target-scope writer stages a complete candidate, validates it and activates using the selected strategy. Separate producer/controller intents do not imply separate writers to an active directory.
-6. Observe consumer-specific applied state. Report sanitized activation identity and freshness through existing deployment status/telemetry.
+All initial configuration is delivered at startup; Startup is not a third mode. Coalesce changes across referenced Configurations per Instance; bind operation identity to accepted revision, target incarnation, material generations and activation plan. No-op material does not restart. A Live update guarantees delivery visibility only after actual publication readback, not that the consumer reloads it. Application-applied/healthy status requires independent consumer evidence. No generic promise of atomic activation across unrelated filesystem paths: stage each owned tree; for related files use a single explicit tree and prove coherent consumer observation. When atomicity is not achievable or required consumer guarantees are absent, block Live rather than silently restarting. A consumer needing restart must declare Restart. Use an explicit restart-based fixture before enabling Live for a target. Changes arriving in flight are fenced/reobserved, not allowed to publish stale generation. Respect existing allowRestart and lifecycle policies.
 
-The broker remains responsible for authorization, resolution, refresh and revocation enforcement at its delivery boundary. The native ResourceReconciler remains the sole owner of Incus lifecycle, mount changes and power/rebuild operations. A ConfigurationDelivery restart request must go through that existing fenced lifecycle path, not independently stop/start the same instance. A target-scoped bounded worker may be justified for activation; no permanent helper service by default.
+## 4. Material authority and broker
 
-## Activation modes and recovery
+SecretProvider keeps typed existing localFile/doppler provider variants, protected bootstrap credential references and maxAge cache policy. Add refreshInterval for material observation (default 5m, positive duration; maxAge is not refresh cadence). The broker polls only active authorized selections, deduplicates reads, compares effective outputs privately, emits opaque version/change events and never secret-derived public digests. A fresh online read is required for periodic external refresh; an unavailable provider is not a change or an empty value. Use the existing freshness/receipt/claim concepts, adapting the wire contract without legacy support. CertMagic renewals publish an opaque generation; no redundant polling of the ACME provider by consumers. Apply refresh according to the projection destination's activation rule, not a separate restartOnChange field.
 
-Startup uses the existing launch contract and init. Restart uses a fenced, journaled operation with explicit restart authorization, current policy ACK and target incarnation. Stage and verify dependencies before disturbing a running workload. Live activation requires evidence from the consumer implementation: coherent publication, observation of applied generation, credential/path isolation, rotation, deletion and recovery. No assumption that per-file rename, directory rename, watch notification, xDS ACK or a successful parse implies atomic end-to-end activation. If the consumer cannot safely apply live bundles, use verified restart activation or block the feature.
+Direct references do not imply unrestricted provider access. Broker policy compiles exact project, consumer incarnation, source selector, purpose and destination grant. Private operator-controlled provider/key/consumer/purpose constraints remain independent of authored Git; validate and enforce both, including protected provider bootstrap keys. No wildcard grants, arbitrary client-supplied selector, or self-authorization by attaching a Configuration. Workload, registry, DNS, ACME and management scopes remain distinct. Registry grants bind canonical registry origin/repository; DNS/ACME grants bind authoritative zone, allowed names and purpose; management grants bind role and exact credential. Separate protected sources/keys from workload exports; reject reuse of a management-only key as workload material even under another alias. Broker revalidates current grant before response; revocation closes capabilities and fences in-flight work. Already delivered bytes cannot be recalled.
 
-Keep the accepted Git revision separate from the current material generation. Refresh and certificate renewal can produce a new candidate on an unchanged commit. Cancel stale work, check current source, grant, incarnation and coverage before each side effect, serialize per target scope and reobserve interrupted operations. Record only non-secret operation identity and phase in the journal. Recover from the last authorized state; if private material must be fetched again, do so via the current authorization, not by reading a secret-bearing operation log. Retain the last working bundle only when all its authorizations remain current. A failed candidate never broadens access. Explicit revocation fences affected requests/consumer before reporting completion; already delivered bytes cannot be recalled. No rollback to a revoked credential or policy. Stale source, unavailable broker, certificate expiry, partial watcher reads and missing consumer observation need explicit failure semantics.
+Replace every current Secret reference, including non-workload users: DNSProvider.cloudflare.tokenRef and management credentials use direct {provider,key,pointer?}; OCI pull uses a typed registry auth block containing username/password direct references, authorized against the existing canonical registry/repository. Provider bootstrap tokens use a protected localFile source only (no recursive broker self-dependency); preserve external bootstrap/handoff trust. The exact renamed registry auth block is specified in #309 before coding; no legacy pullSecretRef or weaker grant survives. Management credentials must never be treated as normal Configuration.env/files.
 
-## Envoy Gateway application (proposed)
+### Certificate
 
-Native GatewayClass, Gateway, HTTPRoute, Backend and supported policy resources are passed unchanged to the standalone File Provider. Secret/CA objects and TLS chain/key are materialized from explicit authorized references. One bundle scope owns related routes, policies, dependencies and removals. Separate xDS control-plane TLS from public wildcard certificates. Envoy Gateway owns translation and xDS; Incus-Ops observes applied configuration and actual request behavior. Gate adoption on #282's security parity, including route/backend-bound token export, mTLS-or-OIDC, browser/API distinctions, path handling and revocation. No production cutover implied.
+```yaml
+apiVersion: incus-ops.io/v1alpha1
+kind: Certificate
+metadata:
+  name: edge-wildcard
+spec:
+  dnsNames: ["*.apps.example.test"]
+  dnsProviderRef: {name: cloudflare}
+```
 
-## Verification and migration
+CertMagic within reconcile, DNS-01 only; use explicit wildcard SANs and explicitly authorized apex only. No inferred per-host issuance, HTTP-01, TLS-ALPN-01, listener or on-demand issuance. Initial issuer is ACME Let's Encrypt (test staging endpoint only under fixture/operator control); no public provider/client selector. DNSProvider supplies verified zone scope; a separate ACME-purpose broker grant authorizes only the credential and names needed for this Certificate. DNS record ownership and TXT challenge ownership are distinct. CertificateController owns protected retained storage, account key, renewal and status. Broker is the single sensitive-material delivery authority, including explicitly exported Chain/PrivateKey from a narrow read-only export boundary. Broker cannot read arbitrary CertMagic storage, ACME account key or unrelated private keys. Same certificate generation supplies matching chain/key throughout one materialization. Explicit consumer authorization is required independently of issuance permission. The secure bounded export, generation fencing, rotation and revocation path must be proven on pinned Incus; no direct alternative credential publisher. Until explicit maintenance authorization is specified, stale Git/coverage obey existing mutation fences. No per-host certificate transparency leakage by automatic route discovery.
 
-Acceptance belongs to #309/#310/#282, not this document. Test existing startup and non-secret File compatibility, scoped secret delivery, distinct non-root UIDs/GIDs, path collision/symlink/mount safety, no secret disclosure, coherent publication, independent progress, stale revision and incarnation fencing, refresh/renewal without Git change, crash recovery, revoked/retired bundle removal and actual consumer activation. Use disposable pinned Incus and protected CI; do not replace existing delivery paths until equivalence is proven. Coordinate #153, #260, #264 and #266.
+## 5. Runtime contract and COSI
+
+| State/operation | Exclusive owner |
+| --- | --- |
+| AcceptedSnapshot and freshness | GitSnapshotController |
+| Native observation and coverage | IncusObserverController |
+| Effective ConfigurationIntent, delivery/activation intent and ConfigurationStatus | ConfigurationController |
+| Policy publication and matching ACK status | BrokerPolicyController |
+| Secret resolution, refresh and export authorization | broker (separate service) |
+| Certificate material and metadata status | CertificateController |
+| Native mount and power/restart operations | ResourceReconciler |
+| Target-scoped publication | one authorized materializer per owned scope |
+| Consumer interpretation | consumer itself |
+
+No controller-to-controller imperative calls; typed COSI edges and mapped events. ConfigurationController is keyed by Instance incarnation, tracks per-projection/scope material generations and one coalesced restart intent. Broker emits metadata only, via typed local control protocol; no second secret API or secret bytes in COSI, Git, journal, status, native config, public content-addressed artifacts, args, or logs. Non-secret Git contents may use ordinary staging. Secret-bearing projection outputs inherit sensitivity transitively and use private consumer storage (prefer tmpfs); materializer uses authorized per-binding delivery, verifies UID/GID, mounts, safe file operations and bounded sizes. Do not fetch secret values in general reconcile planning. No permanent helper by default. Keep CLI/init independent of provider SDKs.
+
+Admission validates the entire desired graph and expanded target claims; resolve materials only after current policy ACK. Distinguish accepted, dependency pending, staged, published, restart pending, applied (when observed), stale, failed and revoked. Track revision and opaque material generations independently. Journal non-secret intent/operation identity, exact target and phase before side effects; per-key lock, stale revision/incarnation/authorization/coverage fence immediately before writes; reobserve interrupted work. Retain last working state only while authorized and usable. Reject incomplete candidate before publication; on revocation fence or stop target using existing lifecycle authorization; if unable, report blocked, not revoked/healthy. Never restore revoked access. Do not treat file write, ACK, container Running or parse as effective application convergence.
+
+## 6. Envoy Gateway example
+
+```yaml
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata:
+  name: gateway-resources
+spec:
+  files:
+    /etc/envoy-gateway/resources:
+      activation: Live
+      tree:
+        gateway.yaml:
+          valueFrom: {gitPath: assets/gateway/gateway.yaml}
+        routes:
+          valueFrom: {gitPath: assets/gateway/routes}
+        oidc-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            metadata: {name: console-oidc, namespace: default}
+            type: Opaque
+            data:
+              client-secret:
+                valueFrom:
+                  secretRef: {provider: workload-secrets, key: CONSOLE_CLIENT_SECRET}
+                  encoding: Base64
+        tls-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            metadata: {name: wildcard-tls, namespace: default}
+            type: kubernetes.io/tls
+            data:
+              tls.crt:
+                valueFrom:
+                  certificateRef: {name: edge-wildcard, part: Chain}
+                  encoding: Base64
+              tls.key:
+                valueFrom:
+                  certificateRef: {name: edge-wildcard, part: PrivateKey}
+                  encoding: Base64
+```
+
+Instance references gateway-resources and optionally another Configuration for bootstrap/env. Dex separately references the same authorized provider key in its own Configuration. Native Gateway API manifests are passed unchanged. Incus-Ops neither parses their resource reference graph nor validates foreign secretRef, namespace, route/policy attachment or backend semantics. Incorrect foreign references are Envoy Gateway errors, as in Kubernetes; report sanitized observed consumer status without pretending the delivery controller validated them. Still validate all Incus-Ops sources, destinations and authorizations. For #282 prove that missing/malformed foreign resources never silently expose protected routes, and distinguish delivery success from application rejection. Native Gateway reconciles and translates to xDS. Separate public wildcard and internal xDS TLS. No gateway-specific controller, projection type or schema dependency. Live is conditional on actual standalone watcher/activation proof including rotations/removals; if not proven, explicitly select Restart or reject candidate.
+
+## 7. Clean-break implementation and cutover
+
+No backwards compatibility. Inventory every old kind/field, bootstrap, provider-token, DNS, registry, management, templates, fixtures, CI and private deployment consumer; rewrite to the new API. Remove old decoders, field aliases, docs/examples and code paths as part of the coordinated cutover; old input fails strict validation. Reuse sound internal primitives, not legacy public paths. No automatic migration on startup; explicit coordinated offline state transition or new journal/policy bootstrap only after verified checkpoint, preserving native ownership, retained data, binding revocation/high-water safety, ACME state and exact management role identity. Document incompatible rollback/recovery and obtain explicit approval before actual production cutover. No deletion/recreation of retained workloads/data to simplify migration. Do not claim existing persisted state is compatible. Existing issues #153/#250/#260/#264/#266 retain their own scope; use shared primitives, no duplicate writers.
+
+Acceptance is in #309/#310/#282: strict grammar and unsupported old API, source snapshot/size/path security, multi-consumer scopes and protected key denial, env-from-file, structured literal and encoding, tree collision/ownership, restart coalescing/no-op/blocked/stopped cases, Live proof, freshness/rotation without Git change, crash/supersession/revocation, non-root materialization and no disclosure, exact native and consumer readback. Protected CI on disposable Incus; no actual production change implied.
