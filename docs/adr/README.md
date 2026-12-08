@@ -29,3 +29,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-025 — Volume retention, operation recovery and artifact collection](025-volume-lifecycle.md)
 - [ADR-026 — CI ownership](026-ci-ownership.md)
 - [ADR-027 — WireGuard ingress](027-wireguard-ingress.md)
+- [ADR-030 — Modular control plane and explicit reconciliation ownership](030-modular-control-plane.md)
