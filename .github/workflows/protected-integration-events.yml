@@ -1,0 +1,36 @@
+name: Protected integration events
+
+on:
+  # The trusted workflow writes only a commit status from GitHub API metadata.
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited, closed]
+  # No PR code, artifacts or caches are loaded into this job.
+  workflow_run:
+    workflows: [Incus Ops PR, Image import KVM, Renovate configuration, Kairos install media, Kairos Ingress OCI release, CI runner image, Dex OCI, Wireproxy ingress images]
+    types: [in_progress, completed]
+
+concurrency:
+  group: protected-integration-status-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  evaluate:
+    if: github.event_name == 'pull_request_target' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - run: python3 -B .github/scripts/protected-integration-status.py
+        env:
+          GH_TOKEN: ${{ github.token }}
