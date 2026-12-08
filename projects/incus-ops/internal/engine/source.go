@@ -10,11 +10,11 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/meta/spec"
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/owned"
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -25,6 +25,15 @@ const sourceType = "ActiveSnapshots.incus-ops.io"
 const sourceID = "active"
 
 var errSnapshotScope = errors.New("manifest snapshot exceeds the configured project or pool scope")
+
+type snapshotSource interface {
+	Poll(ctx context.Context) (gitsource.Result, error)
+	PollFromAccepted(ctx context.Context, acceptedCommit string) (gitsource.Result, error)
+}
+
+type sourceModifier interface {
+	Modify(ctx context.Context, r resource.Resource, fn func(resource.Resource) error, opts ...owned.ModifyOption) error
+}
 
 type sourceSpec struct {
 	Revision   journal.Revision
@@ -51,7 +60,7 @@ func metadata(kind resource.Type, id resource.ID) resource.Metadata {
 }
 
 type sourceController struct {
-	git                *gitsource.Source
+	git                snapshotSource
 	store              *journal.Journal
 	project            string
 	pools              []string
@@ -59,7 +68,7 @@ type sourceController struct {
 	metrics            *telemetry.Reconcile
 	launch             reconcile.LaunchConfig
 	managementIdentity string
-	upgrade            *management.Coordinator
+	handoff            managementHandoff
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -109,9 +118,9 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	}
 }
 
-func (s *sourceController) poll(ctx context.Context, r controller.Runtime, last sourceSpec, verifiedCommit string) sourceSpec {
-	if s.upgrade != nil {
-		pending, err := s.upgrade.Maintain(ctx)
+func (s *sourceController) poll(ctx context.Context, r sourceModifier, last sourceSpec, verifiedCommit string) sourceSpec {
+	if s.handoff != nil {
+		pending, err := s.handoff.Maintain(ctx)
 		if err != nil || pending {
 			last.Fresh, last.Reason = false, "management_upgrade_pending"
 			if err != nil {
@@ -128,41 +137,19 @@ func (s *sourceController) poll(ctx context.Context, r controller.Runtime, last 
 	case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
 		last.Fresh, last.Reason = true, ""
 	default:
-		last = s.accept(ctx, last, result.Snapshot)
-		if last.Reason == "management_upgrade_candidate" && s.upgrade != nil {
+		var candidate *handoffCandidate
+		last, candidate = s.accept(ctx, last, result.Snapshot)
+		if candidate != nil && s.handoff != nil {
 			if err := publishSource(ctx, r, last); err != nil {
 				return last
 			}
 			last.Reason = "management_upgrade_pending"
-			if err := s.scheduleUpgrade(ctx, last, result.Snapshot); err != nil {
+			if err := s.handoff.Schedule(ctx, *candidate); err != nil {
 				last.Reason = "management_upgrade_blocked"
 			}
 		}
 	}
 	return last
-}
-
-func (s *sourceController) scheduleUpgrade(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) error {
-	revision, data, err := s.store.ActiveSnapshot(ctx)
-	if err != nil || revision != active.Revision || active.graph == nil {
-		return errManagementUnavailable
-	}
-	before, err := manifest.DecodeSnapshot(data)
-	if err != nil {
-		return err
-	}
-	desired, err := candidate.Manifests()
-	if err != nil {
-		return err
-	}
-	graph, err := compileGraph(desired, s.project, s.pools, s.launch)
-	if err != nil {
-		return err
-	}
-	if err := s.store.CheckDesiredSnapshot(ctx, revision, candidate.Revision, desired, graph.bindingTargets()); err != nil {
-		return err
-	}
-	return s.upgrade.Schedule(ctx, revision.Commit, candidate.Revision, before, desired)
 }
 
 func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
@@ -185,27 +172,60 @@ func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
 	return active, nil
 }
 
-func (s *sourceController) accept(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) sourceSpec {
+func (s *sourceController) accept(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) (sourceSpec, *handoffCandidate) {
 	active.Fresh, active.Reason = false, "candidate_invalid"
 	set, err := candidate.Manifests()
 	if err != nil {
-		return active
+		return active, nil
 	}
-	g, err := s.compile(set)
+	g, err := compileGraph(set, s.project, s.pools, s.launch)
 	if err != nil {
-		if errors.Is(err, errManagementUnavailable) && s.upgrade != nil {
-			active.Reason = "management_upgrade_candidate"
+		return active, nil
+	}
+	if s.managementIdentity != "" {
+		identity, err := set.ManagementIdentity()
+		if err != nil {
+			return active, nil
 		}
-		return active
+		if identity != s.managementIdentity {
+			if s.handoff != nil {
+				active.Reason = "management_upgrade_candidate"
+				return active, &handoffCandidate{
+					Active:         active.Revision,
+					ActiveValid:    active.graph != nil,
+					Commit:         candidate.Revision,
+					Desired:        set,
+					BindingTargets: g.bindingTargets(),
+				}
+			}
+			return active, nil
+		}
+		g.handedOff = true
 	}
 	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
 		active.Reason = "candidate_rejected"
-		return active
+		return active, nil
 	}
 	active.Revision, active.graph = revision, g
 	active.Fresh, active.Reason = true, ""
-	return active
+	return active, nil
+}
+
+func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit, commit string, set manifest.Set) error {
+	g, err := s.compile(set)
+	if err != nil {
+		return err
+	}
+	rev, _, err := s.store.ActiveSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if rev.Commit != previousCommit && rev.Commit != commit {
+		return errManagementUnavailable
+	}
+	_, err = s.store.ActivateDesiredSnapshot(ctx, rev, commit, set, g.bindingTargets())
+	return err
 }
 
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {
@@ -221,7 +241,7 @@ func (s *sourceController) compile(set manifest.Set) (*graph, error) {
 	return g, nil
 }
 
-func publishSource(ctx context.Context, r controller.Runtime, current sourceSpec) error {
+func publishSource(ctx context.Context, r sourceModifier, current sourceSpec) error {
 	empty := typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), sourceSpec{})
 	return r.Modify(ctx, empty, func(value resource.Resource) error {
 		*value.(*sourceResource).TypedSpec() = current

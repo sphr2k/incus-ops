@@ -56,16 +56,17 @@ type Config struct {
 }
 
 type Runtime struct {
-	st      state.State
-	engine  *cosi.Runtime
-	client  *incusapi.Client
-	git     *gitsource.Source
-	source  *sourceController
-	store   *journal.Journal
-	broker  *brokercontrol.Client
-	launch  *reconcile.LaunchVolumes
-	metrics *telemetry.Reconcile
-	status  *statusPublisher
+	st         state.State
+	engine     *cosi.Runtime
+	client     *incusapi.Client
+	git        *gitsource.Source
+	source     *sourceController
+	management *managementLifecycle
+	store      *journal.Journal
+	broker     *brokercontrol.Client
+	launch     *reconcile.LaunchVolumes
+	metrics    *telemetry.Reconcile
+	status     *statusPublisher
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
@@ -180,8 +181,15 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
 		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
 	if cfg.ManagementDir != "" {
-		s.upgrade = &management.Coordinator{Writer: w, Dir: cfg.ManagementDir, Owner: cfg.ControllerID,
+		coordinator := &management.Coordinator{Writer: w, Dir: cfg.ManagementDir, Owner: cfg.ControllerID,
 			Bootstrap: cfg.BootstrapRevision, Identity: cfg.ManagementIdentity}
+		r.management = &managementLifecycle{
+			coordinator: coordinator,
+			store:       r.store,
+			dir:         cfg.ManagementDir,
+			identity:    cfg.ManagementIdentity,
+		}
+		s.handoff = r.management
 	}
 	r.source = s
 	if err := r.engine.RegisterController(o); err != nil {
@@ -230,7 +238,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 	}
-	if s.upgrade != nil && cfg.Apply {
+	if r.management != nil && cfg.Apply {
 		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
 		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
 	}
@@ -257,7 +265,7 @@ func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
 	if current.Revision.Commit != "" {
 		return errManagementUnavailable
 	}
-	accepted := r.source.accept(ctx, current, result.Snapshot)
+	accepted, _ := r.source.accept(ctx, current, result.Snapshot)
 	if !accepted.Fresh {
 		return errors.New("reconciler could not journal the authorized bootstrap revision")
 	}
