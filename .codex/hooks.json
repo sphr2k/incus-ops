@@ -32,6 +32,39 @@
             "timeout": 20
           }
         ]
+      },
+      {
+        "matcher": ".*__file_reservation_paths$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_lease-606ff51d5fda3c8402982a2af9d4fe257b9acec64c9effc24e404ef7638de2ed.py\"",
+            "async": true,
+            "timeout": 950
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_lease-606ff51d5fda3c8402982a2af9d4fe257b9acec64c9effc24e404ef7638de2ed.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --no-config --no-env-file --python /usr/bin/python3 --script \"$HOME/.local/lib/incus-ops/agent_mail_lease-606ff51d5fda3c8402982a2af9d4fe257b9acec64c9effc24e404ef7638de2ed.py\"",
+            "timeout": 3
+          }
+        ]
       }
     ]
   }
