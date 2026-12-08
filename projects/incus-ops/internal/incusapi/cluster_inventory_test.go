@@ -43,3 +43,30 @@ func TestMemberCustomVolumeInventory(t *testing.T) {
 		})
 	}
 }
+
+func TestGetMemberCustomVolume(t *testing.T) {
+	for _, location := range []string{"node-a", "node-b", ""} {
+		t.Run("location="+location, func(t *testing.T) {
+			c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/1.0" {
+					reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage"}, "environment": map[string]bool{"server_clustered": true}})
+					return
+				}
+				if r.URL.Path != "/1.0/storage-pools/local/volumes/custom/data" || r.URL.Query().Get("target") != "node-a" {
+					t.Errorf("unexpected request: %s", r.URL)
+					replyError(w, http.StatusBadRequest)
+					return
+				}
+				reply(w, map[string]string{"name": "data", "location": location, "type": "custom"})
+			})
+			volume, etag, err := c.GetMemberCustomVolume(t.Context(), "node-a", "local", "data")
+			if location == "node-a" {
+				if err != nil || volume == nil || etag != `"rev1"` {
+					t.Fatalf("unexpected result: %v, %q, %v", volume, etag, err)
+				}
+			} else if err != ErrClusterMember || volume != nil || etag != "" {
+				t.Fatalf("foreign or unknown volume returned: %v, %q, %v", volume, etag, err)
+			}
+		})
+	}
+}

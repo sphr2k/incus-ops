@@ -28,3 +28,19 @@ func (c *Client) ListMemberCustomVolumes(ctx context.Context, member, pool strin
 	}
 	return items, nil
 }
+
+// GetMemberCustomVolume reads the exact member-local volume and its ETag.
+// A not-found response does not by itself establish complete member coverage.
+func (c *Client) GetMemberCustomVolume(ctx context.Context, member, pool, name string) (*api.StorageVolume, string, error) {
+	if !c.clustered || c.member != "" || !validMember.MatchString(member) || pool == "" || name == "" {
+		return nil, "", ErrClusterMember
+	}
+	volume, etag, err := c.server.WithContext(ctx).UseTarget(member).GetStoragePoolVolume(pool, "custom", name)
+	if err != nil {
+		return nil, "", err
+	}
+	if volume == nil || volume.Location != member || volume.Name != name || volume.Type != "custom" {
+		return nil, "", ErrClusterMember
+	}
+	return volume, etag, nil
+}
