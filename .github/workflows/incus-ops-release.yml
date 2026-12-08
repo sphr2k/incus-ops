@@ -49,7 +49,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@a7dd837086821351527c43d6453ee5c6d6b25b9c
+    uses: sphr2k/ci/.github/workflows/go-product.yml@175d72689bdc73effcd871c0658f0f49fe70d292
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -73,7 +73,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@a7dd837086821351527c43d6453ee5c6d6b25b9c
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@175d72689bdc73effcd871c0658f0f49fe70d292
     with:
       native-cli-smoke: false
       binary: incus-ops
@@ -100,7 +100,8 @@ jobs:
       source-revision: ${{ needs.finalize.outputs.source-revision }}
 
   notify:
-    needs: [finalize, installer-smoke]
+    # GitOps verifies the installer attestation before its protected merge.
+    needs: finalize
     if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
