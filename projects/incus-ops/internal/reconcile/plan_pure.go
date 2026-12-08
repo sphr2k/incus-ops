@@ -83,7 +83,8 @@ func PlanVolume(live *api.StorageVolume, name string, spec manifest.StorageVolum
 	if err != nil {
 		return VolumePlan{}, err
 	}
-	if changed && !safeVolumeSize(live.Config["size"], payload.Config["size"]) {
+	if changed && (!safeVolumeSize(live.Config["size"], payload.Config["size"]) ||
+		!sameInitialOwnership(live.Config, payload.Config)) {
 		return VolumePlan{}, ErrUnsupported
 	}
 	action := PlanNoop
@@ -96,4 +97,9 @@ func PlanVolume(live *api.StorageVolume, name string, spec manifest.StorageVolum
 		Fields:  next,
 		Changed: changed,
 	}, nil
+}
+
+func sameInitialOwnership(before, after api.ConfigMap) bool {
+	return before["initial.uid"] == after["initial.uid"] &&
+		before["initial.gid"] == after["initial.gid"]
 }

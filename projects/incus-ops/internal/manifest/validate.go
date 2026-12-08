@@ -232,8 +232,15 @@ func (spec *StorageVolumeSpec) normalize() error {
 		return errors.New("storage volumes must be filesystem volumes with Retain policy")
 	}
 	if spec.Incus.Config != nil {
-		for key := range *spec.Incus.Config {
-			if key != "size" {
+		for key, value := range *spec.Incus.Config {
+			switch key {
+			case "size":
+			case "initial.uid", "initial.gid":
+				id, err := strconv.ParseUint(value, 10, 32)
+				if err != nil || id == 1<<32-1 || strconv.FormatUint(id, 10) != value {
+					return errors.New("storage volume initial.uid and initial.gid must be canonical numeric IDs")
+				}
+			default:
 				return errors.New("unsupported storage volume config key")
 			}
 		}
