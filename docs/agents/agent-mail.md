@@ -17,6 +17,14 @@ Agent Mail carries session coordination, not tasks or acceptance. Own work in Gi
 - Send agents relevant issue links, scope, findings, and handoff information. Do not send secrets, private configuration, or unredacted runtime data. Record decisions and acceptance evidence in the owning GitHub issue.
 - On completion, check the inbox, release your reservations, and report any remaining work in the issue. Preserve messages and other agents' state.
 
+## Deliver a message to another Codex chat
+
+When the user authorizes coordination with a specific Codex chat, first identify its host, thread ID and registered Agent Mail recipient. The session hook names its agent `codex-` followed by the first 24 hexadecimal characters of the SHA-256 of the UTF-8 session ID. An agent registered independently can have a different name; confirm the mapping before sending rather than relying on automatic recipient creation.
+
+Send the substantive message using Agent Mail, including an issue reference where relevant. After the server confirms the message was persisted, use the authorized Codex chat messaging tool to send only a short inbox notice with the message ID. The recipient reads and, when requested, acknowledges the message in Agent Mail. If the wake call fails, retain the message and report the failed wake separately; do not resend the mail blindly. Use an idempotency key for retries and a delivery receipt when confirmation matters.
+
+Codex chat status is a snapshot, not proof that its inbox helper is running or that the chat has processed a message. Until an inbox helper is proven healthy for that specific chat, send the notice for both active and idle recipients. If a future verified helper guarantees delivery during active work, the sender may omit the notice while it is healthy and active; still send it for idle or unknown status. Status can change between the read and the notice.
+
 ## Experimental Codex inbox reminder
 
 The repository hook can remind a Codex session to check unread mail at session start, on user prompts and after tool calls. It uses a stable identity derived from the session ID and limits checks to one every two minutes. It does not mark mail read or place message bodies in hook context. Read messages through Agent Mail and acknowledge them there.
