@@ -16,19 +16,65 @@ Authors write native GatewayClass, Gateway, HTTPRoute, Backend and Envoy policy 
 
 The agreed general architecture is ADR-030 (PR #311), epic #306. It supersedes the earlier proposed independent manifest and secret projection controllers in this ADR. Follow the generic controller and data-flow contract, not a separate ingress-specific control plane.
 
-The existing reconcile and broker OCI instances remain the only permanent management roles. CertMagic runs in the independent CertificateController inside reconcile. ConfigurationDelivery coordinates independently updated target resource bundles, using broker-authorized consumer materialization, format adapters and one exclusive publisher per target scope. Native ResourceReconciler owns Instance lifecycle, mount changes and restarts; any restart request follows its existing fenced lifecycle. Envoy Gateway owns Gateway API translation and xDS, as an ordinary managed OCI workload. There is no Incus-Ops GatewayController, separate SecretProjectionController, ManifestProjectionController, or additional permanent publisher service.
+The existing reconcile and broker OCI instances remain the only permanent management roles. CertMagic runs in the independent CertificateController inside reconcile. ConfigurationController coordinates the canonical per-Instance Configuration API using broker-authorized materialization and one exclusive publisher per target scope. Instance.configurationRefs selects reusable Configuration resources. No legacy File/Secret/SecretBinding or Instance.files/secretEnv/secretRefresh API. Native ResourceReconciler owns Instance lifecycle, mount changes and restarts; any restart request follows its existing fenced lifecycle. Envoy Gateway owns Gateway API translation and xDS, as an ordinary managed OCI workload. There is no Incus-Ops GatewayController, separate SecretProjectionController, ManifestProjectionController, or additional permanent publisher service.
 
 Keep metadata-only typed COSI state and existing journal semantics, per-key bounded scheduling, revision/incarnation/material-generation fencing, current broker policy authorization and single-writer activation. Provider-specific formats are adapters; secret resolution remains in the broker. Scope and verification for the generic delivery and certificate lifecycle are #309 and #310; #282 owns the Envoy-specific proof. ADR-030 and its Configuration Delivery contract are proposed in a separate PR #311 and must be integrated first or reconciled in the same reviewed design change.
 
 ### Certificate management
 
-Integrate CertMagic as a module of the existing reconciler, not a new permanent role. Explicit certificate declarations select allowed DNS names, issuer, DNS provider and scoped broker credential. Initially support ACME DNS-01 with Cloudflare and explicitly declared wildcard names only (apex only when explicitly authorized). Never issue per-route certificates automatically; this avoids exposing individual service names in certificate transparency logs. Persist protected ACME account and certificate state in retained storage with appropriate locking, backup and recovery. Use the library's issuance and renewal lifecycle; expose sanitized expiry and renewal status. Project the certificate chain and matching key as a native TLS Secret. Keep the last valid certificate on transient renewal failure; alert before expiry. Internal Envoy Gateway/xDS TLS is a separate lifecycle, bootstrapped and rotated with the pinned upstream mechanism.
+Integrate CertMagic as a module of the existing reconciler, not a new permanent role. Explicit Certificate declarations select allowed DNS names and DNSProvider; CertMagic, DNS-01 and the initial ACME issuer are fixed by ADR-030. Initially support ACME DNS-01 with Cloudflare and explicitly declared wildcard names only (apex only when explicitly authorized). Never issue per-route certificates automatically; this avoids exposing individual service names in certificate transparency logs. Persist protected ACME account and certificate state in retained storage with appropriate locking, backup and recovery. Use the library's issuance and renewal lifecycle; expose sanitized expiry and renewal status. Export only the authorized matching chain and private key via the broker; serialize them as a native TLS Secret using the generic Configuration grammar. Keep the last valid certificate on transient renewal failure; alert before expiry. Internal Envoy Gateway/xDS TLS is a separate lifecycle, bootstrapped and rotated with the pinned upstream mechanism.
 
 ### Configuration delivery and projection
 
-A typed, explicitly authorized mapping binds existing broker Secret outputs to destination workload, resource namespace/name/type and key. Native resource references are unchanged. Project only needed Kubernetes-compatible Secret objects, e.g. OIDC client-secret and TLS tls.crt/tls.key; CA ConfigMaps may use ordinary non-secret projection. No generic arbitrary secret interpolation or implicit privilege grant. Reuse ADR-008/009/010 authorization and acknowledgments; resolve at the authorized consumer boundary, not in Git, COSI, journal or logs. Use private runtime storage (tmpfs where supported), restrictive permissions and explicit ownership; base64 is not encryption. Certificate outputs follow equivalent target authorization. Do not grant the gateway the Cloudflare token or ACME account key.
+Use the canonical Configuration API in ADR-030 and its CONFIGURATION-DELIVERY contract (PR #311), not a Kubernetes-specific projection type. Example:
 
-One ConfigurationDelivery publisher owns the complete target resource set. Restart activation is the initial fallback if safe live activation cannot be proven; native lifecycle remains the sole owner of power and rebuild operations. Stage and validate candidate resources and references before publication. Prove coherent updates with the actual file watcher, including deletion, credential rotation and restart; a directory rename is not assumed to be transactional. Verify xDS acceptance and data-plane behavior, not just file write success. If safe activation cannot be proven, stop evaluation or use an explicitly reviewed fail-closed activation mechanism. Never activate a route without its required policy or restore revoked authorization during rollback. Preserve existing journal and active revision semantics; no secret-bearing status.
+```yaml
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata:
+  name: gateway-resources
+spec:
+  files:
+    /etc/envoy-gateway/resources:
+      activation: Live
+      tree:
+        gateway.yaml:
+          valueFrom: {gitPath: assets/gateway/gateway.yaml}
+        routes:
+          valueFrom: {gitPath: assets/gateway/routes}
+        oidc-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            metadata: {name: console-oidc, namespace: default}
+            type: Opaque
+            data:
+              client-secret:
+                valueFrom:
+                  secretRef: {provider: workload-secrets, key: CONSOLE_CLIENT_SECRET}
+                  encoding: Base64
+        tls-secret.yaml:
+          yaml:
+            apiVersion: v1
+            kind: Secret
+            metadata: {name: wildcard-tls, namespace: default}
+            type: kubernetes.io/tls
+            data:
+              tls.crt:
+                valueFrom:
+                  certificateRef: {name: edge-wildcard, part: Chain}
+                  encoding: Base64
+              tls.key:
+                valueFrom:
+                  certificateRef: {name: edge-wildcard, part: PrivateKey}
+                  encoding: Base64
+```
+
+Instance references gateway-resources and its separate bootstrap Configuration. Envoy Gateway and Dex use independently authorized direct provider/key references to the same material. Broker alone authorizes and delivers external secrets and exported certificate material. No Cloudflare token or ACME account key in gateway grants. All sensitive files remain private, never in Git, COSI, journal or shared non-secret storage.
+
+Incus-Ops validates its own references, projection grammar, destinations and grants. It does not interpret foreign Gateway API resources or resolve their internal Secret, Backend or policy references. Envoy Gateway owns that validation and reconciliation, including errors for unresolved references. Delivery success is not application convergence. Prove fail-closed behavior for missing policies/secrets and rejected consumer revisions; no security relaxation just because native reference validation is delegated.
+
+The tree has one owner and one outer destination. Live is explicit opt-in; env always requires Restart, files default Restart. Prove coherent watcher behavior, actual effective config/xDS and requests, deletion, rotation and recovery. No claim that renames are transactional. Block unsupported Live or explicitly change the declaration to Restart, not an automatic fallback. Native ResourceReconciler alone restarts the Instance. Never restore revoked access. Preserve journal, revision and incarnation fences.
 
 ### Identity and policy
 
