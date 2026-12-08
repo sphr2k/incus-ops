@@ -15,7 +15,7 @@ permissions: {}
 jobs:
   approve:
     if: inputs.image == 'xps'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@90176e11e5f24363e8b154e1a6c94d014710719e
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@fdebcaf46a1e344862964fcb07a2204496b4878c
     with:
       digest: ${{ inputs.digest }}
     permissions:

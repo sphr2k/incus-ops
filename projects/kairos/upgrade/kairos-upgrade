@@ -20,7 +20,7 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
     xps)
         package=kairos
         workflow=kairos-release.yml
-        signers=(90176e11e5f24363e8b154e1a6c94d014710719e)
+        signers=(fdebcaf46a1e344862964fcb07a2204496b4878c 90176e11e5f24363e8b154e1a6c94d014710719e)
         ;;
     ingress)
         package=kairos-ingress
@@ -31,6 +31,12 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
 esac
 [[ -n ${KAIROS_UPGRADE_HOST:-} && $(hostname) == "$KAIROS_UPGRADE_HOST" ]] ||
     fail 'The configured host does not match this host.'
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) fail 'Unsupported host architecture.' ;;
+esac
+[[ $KAIROS_UPGRADE_PROFILE != ingress || $arch == amd64 ]] || fail 'Ingress requires AMD64.'
 image=ghcr.io/$repo/$package
 state=$state_dir/state.json
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
@@ -65,6 +71,26 @@ verify() {
         --certificate-github-workflow-ref refs/heads/main "$image@$digest"
 }
 
+# Resolve platform support from the exact digest, never from a mutable tag.
+require_platform() {
+    local digest=$1 token manifest config_digest
+    token=$(curl "${curl_args[@]}" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo/$package:pull" | jq -er .token)
+    manifest=$(curl "${curl_args[@]}" -H "Authorization: Bearer $token" \
+        -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+        "https://ghcr.io/v2/$repo/$package/manifests/$digest")
+    if jq -e '.manifests | type == "array"' <<< "$manifest" >/dev/null; then
+        jq -e --arg arch "$arch" 'any(.manifests[]; .platform.os == "linux" and .platform.architecture == $arch)' <<< "$manifest" >/dev/null ||
+            fail 'The approved image does not include this Linux architecture.'
+    else
+        config_digest=$(jq -er '.config.digest' <<< "$manifest")
+        valid_digest "$config_digest" || fail 'Invalid OCI configuration digest.'
+        curl "${curl_args[@]}" --location -H "Authorization: Bearer $token" \
+            "https://ghcr.io/v2/$repo/$package/blobs/$config_digest" |
+            jq -e --arg arch "$arch" '.os == "linux" and .architecture == $arch' >/dev/null ||
+            fail 'The approved image does not match this Linux architecture.'
+    fi
+}
+
 approval_sequence() {
     local signer=$1 digest=$2
     verify "$signer" approve "$approval_type" "$digest" |
@@ -86,6 +112,15 @@ running_instances() {
     else
         printf '[]\n'
     fi
+}
+
+# This standalone updater has no cluster drain/quorum/serialization policy.
+# A missing or malformed API response must never be treated as standalone.
+require_standalone() {
+    [[ $KAIROS_UPGRADE_PROFILE == xps ]] || return 0
+    timeout 10 incus query /1.0 |
+        jq -e '.environment.server_clustered == false' >/dev/null ||
+        fail 'Clustered or unknown Incus state: standalone updates are blocked, including manual apply. Use a coordinated cluster maintenance policy.'
 }
 
 manual_deadline=0
@@ -110,6 +145,7 @@ if [[ ${1:-} == --initialize ]]; then
         fi
     done
     [[ -n $sequence ]] || fail 'The booted digest has no trusted approval.'
+    require_platform "$2"
     save_state -n --arg digest "$2" --argjson seq "$sequence" --arg hash "$(slot_hash)" \
         '{installed: {digest: $digest, sequence: $seq, slotHash: $hash}, pending: null}'
     printf 'Recorded current approval %s for %s.\n' "$sequence" "$2"
@@ -191,9 +227,11 @@ if [[ $best == "$installed" ]]; then
     fi
     exit 0
 fi
+require_platform "$best"
 printf 'Verified approval %s for %s@%s.\n' "$best_sequence" "$image" "$best"
 [[ ${1:-} != --plan ]] || exit 0
 
+require_standalone
 running=$(running_instances)
 if [[ $KAIROS_UPGRADE_PROFILE == xps ]]; then
     jq -e 'length > 0' <<< "$running" >/dev/null || fail 'No running Incus workloads to verify after boot.'
@@ -205,7 +243,9 @@ kairos-agent upgrade --dry-run --source "$source_image"
 in_window || fail 'Maintenance window ended before staging.'
 save_state --arg digest "$best" --argjson seq "$best_sequence" --arg boot "$boot_id" --argjson running "$running" \
     '.pending = {digest: $digest, sequence: $seq, bootId: $boot, running: $running}' "$state"
+require_standalone
 kairos-agent upgrade --source "$source_image"
 save_state --arg hash "$(slot_hash)" '.pending.slotHash = $hash' "$state"
 in_window || fail 'Image prepared after the maintenance window. Reboot requires operator review.'
+require_standalone
 systemctl reboot --no-block
