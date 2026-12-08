@@ -46,7 +46,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    uses: sphr2k/ci/.github/workflows/go-product.yml@1e6801c74fdf8b7ba843b3fab78eba6c25058d25
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -54,7 +54,10 @@ jobs:
       native-cli-smoke: false
       runtime-target: ./cmd/incus-ops-runtime
       dockerfile: Dockerfile.management
+      native-runtime-script: scripts/build-runtime-payload
       release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
+      reuse-source-checks: false
+      verify-in-finalizer: true
       version: ${{ needs.plan.outputs.version }}
 
   finalize:
@@ -67,7 +70,7 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@1e6801c74fdf8b7ba843b3fab78eba6c25058d25
     with:
       native-cli-smoke: false
       binary: incus-ops
@@ -76,10 +79,10 @@ jobs:
       previous-version: ${{ needs.plan.outputs.previous-version }}
       breaking: ${{ needs.plan.outputs.breaking }}
       notes: ${{ needs.plan.outputs.notes }}
-      cli-image: ${{ needs.build.outputs.cli-image }}
-      cli-digest: ${{ needs.build.outputs.cli-digest }}
-      runtime-image: ${{ needs.build.outputs.runtime-image }}
-      runtime-digest: ${{ needs.build.outputs.runtime-digest }}
+      cli-image: ${{ needs.build.outputs.cli-candidate-image }}
+      cli-digest: ${{ needs.build.outputs.cli-candidate-digest }}
+      runtime-image: ${{ needs.build.outputs.runtime-candidate-image }}
+      runtime-digest: ${{ needs.build.outputs.runtime-candidate-digest }}
 
   installer-smoke:
     needs: finalize
