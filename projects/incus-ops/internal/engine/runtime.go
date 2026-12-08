@@ -82,6 +82,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = time.Minute
+		if cfg.ManagementDir != "" {
+			cfg.PollInterval = 15 * time.Second
+		}
 	}
 	cfg.Git.Project = cfg.Incus.Project
 	binding, err := journalBinding(cfg)

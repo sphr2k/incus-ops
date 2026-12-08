@@ -168,6 +168,8 @@ Beide geprüften Incus-Server meldeten `container_disk_shift`, `disk_volume_subp
 
 ### Incus-ops metrics
 
+Reconcilers with a bootstrap-managed handoff directory check their Git source every 15 seconds by default. Other reconcilers default to one minute. Use `--poll-interval` to set the cadence explicitly.
+
 The designated metrics consumer can scrape `GET /readyz` on the existing project metrics Unix socket. It returns one bounded source readiness sample after the reconciler verifies its current Git revision, and HTTP 503 after verification fails or the last successful verification exceeds twice the polling interval. The probe does not affect reconciliation or broker authorization.
 
 Enable the HTTP listener with `--metrics-listen IP:PORT` on either `reconcile run` or `broker run`. The default leaves it disabled. Use an explicit loopback, RFC 1918 IPv4 or unique-local IPv6 address on the private monitoring network. Keep the listener off public ingress. The endpoint accepts `GET /metrics` and uses plain HTTP within that network. A listener bind failure reports a generic diagnostic and the role continues. Scrape failures and scraper downtime do not control readiness or writes.
