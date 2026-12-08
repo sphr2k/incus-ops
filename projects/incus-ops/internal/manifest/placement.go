@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+
+	"github.com/google/uuid"
 )
 
 // Placement selects an enrolled member, never an API endpoint or scheduler group.
@@ -54,4 +56,43 @@ func (set Set) validatePlacement(members []string) error {
 		}
 	}
 	return nil
+}
+
+// MemberEnrollment associates a manifest selector with the operator-verified
+// incarnation of a native member. This model does not attest live membership.
+type MemberEnrollment struct {
+	Name string
+	ID   uuid.UUID
+}
+
+// EnrollmentIndex resolves selectors without trusting IDs from manifests.
+type EnrollmentIndex struct {
+	byName map[string]uuid.UUID
+}
+
+func NewEnrollmentIndex(members []MemberEnrollment) (EnrollmentIndex, error) {
+	if len(members) == 0 {
+		return EnrollmentIndex{}, errors.New("no enrolled cluster members")
+	}
+	byName := make(map[string]uuid.UUID, len(members))
+	seen := make(map[uuid.UUID]bool, len(members))
+	for _, member := range members {
+		if !placementName.MatchString(member.Name) || member.ID == uuid.Nil || seen[member.ID] || byName[member.Name] != uuid.Nil {
+			return EnrollmentIndex{}, errors.New("invalid or duplicate cluster enrollment")
+		}
+		byName[member.Name] = member.ID
+		seen[member.ID] = true
+	}
+	return EnrollmentIndex{byName: byName}, nil
+}
+
+// LocalVolumeKey replaces a declared member name with its enrollment ID for
+// durable storage. Instance identity is project-wide and must not use this path.
+func (e EnrollmentIndex) LocalVolumeKey(declared Identity) (Identity, error) {
+	id := e.byName[declared.Member]
+	if declared.Kind != StorageVolumeKind || !declared.IsNativeResource() || id == uuid.Nil {
+		return Identity{}, errors.New("local volume requires an enrolled cluster member")
+	}
+	declared.Member = id.String()
+	return declared, nil
 }
