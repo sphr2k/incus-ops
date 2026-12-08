@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/google/uuid"
-	"github.com/lxc/incus/v7/shared/api"
 	"github.com/siderolabs/gen/optional"
 	"go.uber.org/zap"
 
@@ -22,7 +20,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
-	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -63,32 +60,47 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
-	fileOperations     sync.RWMutex
-	filePools          []string
-	native             *incusapi.Writer
-	poolApprovals      []string
-	controller         uuid.UUID
-	managementIdentity string
-	statusDirectory    string
-	st                 state.State
-	store              *journal.Journal
-	applier            *reconcile.Applier
-	stager             bindingStager
-	launch             *boundLauncher
-	retainer           *reconcile.Applier
-	pruner             *reconcile.Applier
-	adopter            *reconcile.Applier
-	adoptionApprovals  []journal.Digest
-	apply              bool
-	project            string
-	metrics            *telemetry.Reconcile
+	fileOperations      sync.RWMutex
+	keyLocks            keyLocker
+	slowOnce            sync.Once
+	slowSlots           *capacityGate
+	ordinaryConcurrency uint
+	slowConcurrency     uint
+	handlers            map[targetKind]nativeHandler
+	filePools           []string
+	native              *incusapi.Writer
+	poolApprovals       []string
+	controller          uuid.UUID
+	managementIdentity  string
+	statusDirectory     string
+	st                  state.State
+	store               *journal.Journal
+	applier             *reconcile.Applier
+	stager              bindingStager
+	launch              *boundLauncher
+	retainer            *reconcile.Applier
+	pruner              *reconcile.Applier
+	adopter             *reconcile.Applier
+	adoptionApprovals   []journal.Digest
+	apply               bool
+	project             string
+	metrics             *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
 
 func (q *workQueue) Settings() controller.QSettings {
+	ordinary := q.ordinaryConcurrency
+	if ordinary == 0 {
+		ordinary = defaultOrdinaryConcurrency
+	}
+	slow := q.slowConcurrency
+	if slow == 0 {
+		slow = defaultSlowConcurrency
+	}
+	_ = q.slowGate()
 	settings := controller.QSettings{
-		Concurrency: optional.Some(uint(2)),
+		Concurrency: optional.Some(ordinary + slow),
 		Inputs:      []controller.Input{{Namespace: observer.Namespace, Type: intentType, Kind: controller.InputQPrimary}},
 		Outputs:     []controller.Output{{Type: statusType, Kind: controller.OutputExclusive}},
 	}
@@ -169,7 +181,11 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		return err
 	}
 	id := input.ID()
-	if id == fileProjectionGC {
+	releaseKey := q.keyLocks.Lock(id)
+	defer releaseKey()
+
+	target := classifyTarget(id, active)
+	if target.kind == targetFileCollection {
 		q.fileOperations.Lock()
 		defer q.fileOperations.Unlock()
 		collection, err := q.collectFiles(ctx, active)
@@ -186,77 +202,26 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 		return nil
 	}
+
+	if q.needsSlowSlot(ctx, target) {
+		releaseSlow, ok := q.slowGate().TryAcquire()
+		if !ok {
+			return controller.NewRequeueInterval(2 * time.Second)
+		}
+		defer releaseSlow()
+	}
+
 	q.fileOperations.RLock()
 	defer q.fileOperations.RUnlock()
-	n, desired := active.graph.nodes[id]
-	result := actionStatus{Revision: active.Revision}
-	if id == managedProjectID {
-		attempted = true
-		err = q.reconcileProject(ctx, active)
-		result.Ready = err == nil
-	} else if strings.HasPrefix(id, poolPrefix) {
-		attempted = true
-		approval, poolErr := q.reconcilePool(ctx, id, active)
-		result.AdoptionApproval, err = journal.Digest(approval), poolErr
-		result.Ready = err == nil
-	} else if strings.HasPrefix(id, networkPrefix) {
-		attempted = true
-		err = q.reconcileNetwork(ctx, id, active)
-		result.Ready = err == nil
-	} else if !active.Fresh {
-		result.Reason = "source_unverified"
-	} else if !desired {
-		attempted = true
-		result.Retained, err = q.retain(ctx, id, active.Revision)
-	} else {
-		attempted = true
-		// Identify the COSI observation that triggered this attempt. If
-		// reconciliation races a later event, dependents wait for its pass.
-		if seen, readErr := q.st.Get(ctx, observation(n.key).Pointer()); readErr == nil {
-			result.Observed = seen.Metadata().Version().Value()
-		}
-		switch {
-		case q.checkProject(ctx, active) != nil:
-			err = incusapi.ErrManagedProject
-		case active.graph.managementPending():
-			err = errManagementUnavailable
-		case active.graph.managementRole(n.key):
-			err = q.reconcileManagementRole(ctx, n, active.Revision)
-		case q.adopter != nil:
-			target := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
-			result.AdoptionApproval, err = q.adopter.Adopt(ctx, target, active.Revision, q.adoptionApprovals)
-		case n.binding != nil:
-			if q.stager == nil {
-				err = errBinding
-			} else {
-				err = q.reconcileBound(ctx, n, active.Revision)
-			}
-		case n.instance != nil:
-			var revoked bool
-			stopped := n.instance.Spec.PowerState == "Stopped"
-			revoked, err = q.revokeBound(ctx, n.key, active.Revision, stopped)
-			if err == nil && revoked {
-				if stopped {
-					result.Reason = statusReason(errRevoked)
-				} else {
-					err = errRevoked
-				}
-			} else if err == nil {
-				n, err = q.withFiles(ctx, n, active.Revision, reconcileResource)
-				if err == nil && n.diskImage != nil {
-					err = q.applier.DiskInstance(ctx, *n.instance, active.Revision, *n.diskImage)
-				} else if err == nil {
-					err = q.applier.Instance(ctx, *n.instance, active.Revision)
-				}
-			}
-		case n.volume != nil:
-			err = q.applier.Volume(ctx, *n.volume, active.Revision)
-		}
-		result.Ready = err == nil
-		if err == nil && n.instance != nil && n.instance.Spec.SecretRefresh != nil {
-			result.Reason = q.refreshReason(ctx, n, active.Revision)
-		}
+
+	handler := q.handlerFor(target.kind)
+	if handler == nil {
+		return nil
 	}
+	outcome := handler(ctx, target, active)
+	attempted = outcome.attempted
+	result := outcome.status
+	err = outcome.err
 	if err != nil {
 		result.Reason = statusReason(err)
 		var recovery *reconcile.RecoveryError
@@ -284,46 +249,6 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
-}
-
-func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision) error {
-	live, tag, err := q.native.GetInstance(ctx, n.key.Name)
-	if err != nil || !q.managementRoleReady(live, n.key) {
-		return errManagementUnavailable
-	}
-	changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config)
-	if len(changes) == 0 || !q.apply {
-		return nil
-	}
-	if live.Type != string(api.InstanceTypeContainer) || live.Ephemeral {
-		return reconcile.ErrUnsupported
-	}
-	if err := q.authorize(ctx, n.key, rev, updateManagementLimits); err != nil {
-		return err
-	}
-	payload := live.Writable()
-	payload.Config = ownership.ApplyInstanceLimitChanges(live.Config, changes)
-	payload.Restore, payload.Stateful = "", false
-	id, err := q.native.UpdateInstance(ctx, n.key.Name, tag, payload)
-	if err != nil {
-		return err
-	}
-	op, err := q.native.WaitOperation(ctx, id)
-	if err != nil || op.StatusCode != api.Success {
-		return errManagementUnavailable
-	}
-	observed, _, err := q.native.GetInstance(ctx, n.key.Name)
-	if err != nil || !q.managementRoleReady(observed, n.key) ||
-		len(ownership.InstanceLimitChanges(observed.Config, n.instance.Spec.Incus.Config)) != 0 {
-		return errManagementUnavailable
-	}
-	return nil
-}
-
-func (q *workQueue) managementRoleReady(live *api.Instance, key manifest.Identity) bool {
-	return live != nil && live.Name == key.Name && (live.Project == "" || live.Project == key.Project) &&
-		live.Config[incusapi.BootstrapOwnerKey] == q.controller.String() &&
-		live.Config[incusapi.BootstrapIdentityKey] == q.managementIdentity && live.StatusCode == api.Running
 }
 
 func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revision) (bool, error) {
