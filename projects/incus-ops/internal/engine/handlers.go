@@ -151,15 +151,24 @@ func (q *workQueue) needsSlowSlot(ctx context.Context, target reconcileTarget) b
 	if target.kind != targetNode || target.node.instance == nil {
 		return false
 	}
-	if target.node.diskImage != nil || target.node.instance.Spec.RegistryTarget != nil {
-		return true
+	hasImageSource := target.node.diskImage != nil || target.node.instance.Spec.RegistryTarget != nil || target.node.instance.Spec.Source != nil
+	if !hasImageSource {
+		return false
 	}
-	if target.node.instance.Spec.Source != nil && q.st != nil {
-		if _, err := q.st.Get(ctx, observation(target.node.key).Pointer()); err != nil {
-			return true
+	// Existing observed instances only run ordinary updates/power changes unless
+	// they have not yet been applied or are undergoing a pending image rebuild.
+	if q.st != nil {
+		if _, err := q.st.Get(ctx, observation(target.node.key).Pointer()); err == nil {
+			if q.store == nil {
+				return false
+			}
+			entry, err := q.store.Get(ctx, target.node.key)
+			if err == nil && entry.Applied != nil && entry.Pending == nil {
+				return false
+			}
 		}
 	}
-	return false
+	return true
 }
 
 func (q *workQueue) handlerFor(kind targetKind) nativeHandler {

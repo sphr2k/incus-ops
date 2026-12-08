@@ -246,3 +246,34 @@ func (s sourceWatchState) WatchKindAggregated(ctx context.Context, kind resource
 	}
 	return err
 }
+
+func TestExistingObservedDiskInstanceBypassesSlowSlot(t *testing.T) {
+	ctx := t.Context()
+	st := state.WrapCore(inmem.NewState())
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "test", Name: "vm-existing"}
+	obs := resource.NewTombstone(observation(key).Pointer())
+	if err := st.Create(ctx, obs); err != nil {
+		t.Fatal(err)
+	}
+	target := reconcileTarget{
+		kind: targetNode,
+		id:   nativeID(key),
+		node: node{
+			key:       key,
+			instance:  &manifest.Instance{Metadata: manifest.Metadata{Name: key.Name, Project: "test"}},
+			diskImage: &manifest.ImageSpec{Architecture: "x86_64"},
+		},
+	}
+	// Observed existing disk VM with no pending import must not require a slow slot.
+	q := &workQueue{st: st}
+	if q.needsSlowSlot(ctx, target) {
+		t.Fatal("existing observed disk instance was forced onto a slow import slot")
+	}
+	// Unobserved (create) disk VM must require a slow slot.
+	unobserved := target
+	unobserved.node.key.Name = "vm-new"
+	unobserved.id = nativeID(unobserved.node.key)
+	if !q.needsSlowSlot(ctx, unobserved) {
+		t.Fatal("unobserved disk instance did not reserve a slow import slot")
+	}
+}
