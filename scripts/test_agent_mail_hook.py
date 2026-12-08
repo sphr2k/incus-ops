@@ -2,6 +2,7 @@
 """Focused transport and configuration checks for the inbox reminder."""
 
 import email.message
+import hashlib
 import io
 import json
 import tempfile
@@ -65,6 +66,22 @@ class HookTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         hook.main()
                     run.assert_not_called()
+
+    def test_state_file_symlink_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "incus-ops-agent-mail"
+            state.mkdir(mode=0o700)
+            target = Path(directory) / "target"
+            target.write_text("unchanged")
+            state_id = hashlib.sha256(b"/allowed\0test").hexdigest()
+            (state / (state_id + ".lock")).symlink_to(target)
+            event = io.StringIO(json.dumps({"hook_event_name": "SessionStart", "session_id": "test"}))
+            with patch.object(hook.sys, "stdin", event), patch.object(hook, "config", return_value="/allowed"):
+                with patch.object(hook, "operator_config", return_value=("https://example.invalid", ["/bin/echo"], "/allowed")):
+                    with patch.dict(hook.os.environ, {"XDG_STATE_HOME": directory}):
+                        with self.assertRaises(OSError):
+                            hook.main()
+            self.assertEqual(target.read_text(), "unchanged")
 
 
 if __name__ == "__main__":

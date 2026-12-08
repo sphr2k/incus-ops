@@ -119,8 +119,20 @@ def main():
     state_dir = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "incus-ops-agent-mail"
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     state_id = hashlib.sha256((key + "\0" + session).encode()).hexdigest()
-    with open(state_dir / (state_id + ".lock"), "a+") as lock:
-        os.chmod(lock.name, 0o600)
+    directory = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("Agent Mail state directory is not owner-only")
+        descriptor = os.open(state_id + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                             0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(descriptor, "r+") as lock:
+        info = os.fstat(lock.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ValueError("Agent Mail state file is not owner-only")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
