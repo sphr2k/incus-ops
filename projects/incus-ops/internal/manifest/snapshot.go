@@ -21,6 +21,18 @@ type snapshotEnvelope struct {
 // EncodeSnapshot serializes desired resources and any bounded referenced
 // gitPath assets for the private operation journal.
 func EncodeSnapshot(set Set) (json.RawMessage, error) {
+	return encodeSnapshot(set, nil)
+}
+
+// EncodeClusterSnapshot validates a snapshot against externally enrolled members.
+func EncodeClusterSnapshot(set Set, members []string) (json.RawMessage, error) {
+	if len(members) == 0 {
+		return nil, errInvalidSnapshot
+	}
+	return encodeSnapshot(set, members)
+}
+
+func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 	total := set.Count()
 	if total == 0 || total > maxDocuments {
 		return nil, errInvalidSnapshot
@@ -88,7 +100,7 @@ func EncodeSnapshot(set Set) (json.RawMessage, error) {
 	if err != nil || len(data) > maxSnapshotBytes {
 		return nil, errInvalidSnapshot
 	}
-	if _, err := DecodeSnapshot(data); err != nil {
+	if _, err := decodeSnapshot(data, members); err != nil {
 		return nil, err
 	}
 	return data, nil
@@ -101,6 +113,18 @@ func identityMetadata(meta Metadata) Metadata {
 // DecodeSnapshot checks the internal journal format using the same resource
 // schema and cross-resource validation as incoming manifests.
 func DecodeSnapshot(data []byte) (Set, error) {
+	return decodeSnapshot(data, nil)
+}
+
+// DecodeClusterSnapshot checks placement against the current enrollment, not the snapshot itself.
+func DecodeClusterSnapshot(data []byte, members []string) (Set, error) {
+	if len(members) == 0 {
+		return Set{}, errInvalidSnapshot
+	}
+	return decodeSnapshot(data, members)
+}
+
+func decodeSnapshot(data []byte, members []string) (Set, error) {
 	if len(data) > maxSnapshotBytes {
 		return Set{}, errInvalidSnapshot
 	}
@@ -116,7 +140,7 @@ func DecodeSnapshot(data []byte) (Set, error) {
 	for _, item := range resources {
 		inputs = append(inputs, bytes.NewReader(item))
 	}
-	set, err := decodeWithinLimit("", maxSnapshotBytes, decodeJournal, inputs...)
+	set, err := decodeWithPlacement("", maxSnapshotBytes, decodeJournal, members, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}
