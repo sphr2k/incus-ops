@@ -35,6 +35,7 @@ const (
 )
 
 type BrokerPolicyConfig struct {
+	TCPClient  *brokercontrol.Client
 	ControlDir string
 	Epoch      uuid.UUID
 }
