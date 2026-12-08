@@ -44,6 +44,7 @@ type Identity struct {
 	Project string
 	Pool    string
 	Name    string
+	Member  string
 }
 
 // IsNativeResource reports whether the key addresses an instance or a
@@ -67,6 +68,7 @@ type Reference struct {
 	Name    string `json:"name"`
 	Project string `json:"project,omitempty"`
 	Pool    string `json:"pool,omitempty"`
+	Member  string `json:"member,omitempty"`
 }
 
 type Object[S any] struct {
@@ -155,6 +157,7 @@ type InstanceHealth struct {
 }
 
 type InstanceSpec struct {
+	Placement         *Placement             `json:"placement,omitempty"`
 	Health            *InstanceHealth        `json:"health,omitempty"`
 	RestartOnCrash    *bool                  `json:"restartOnCrash,omitempty"`
 	DNS               []DNSPublication       `json:"dns,omitempty"`
@@ -201,6 +204,7 @@ type ImageSource struct {
 }
 
 type StorageVolumeSpec struct {
+	Placement      *Placement          `json:"placement,omitempty"`
 	Pool           string              `json:"pool"`
 	DeletionPolicy string              `json:"deletionPolicy"`
 	DependsOn      []Reference         `json:"dependsOn,omitempty"`
