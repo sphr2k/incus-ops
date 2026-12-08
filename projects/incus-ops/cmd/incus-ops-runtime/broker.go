@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"io"
 	"os"
 	"os/signal"
@@ -16,14 +15,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
 func runBroker(args []string, stdout, stderr io.Writer) int {
 	var config broker.ServiceConfig
 	var epoch, token string
+	var control tcpControlFlags
 	flags := flag.NewFlagSet("broker run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	control.register(flags)
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&config.ControlDir, "control-dir", "", "dedicated broker management socket volume")
 	flags.StringVar(&config.ImportPolicyDir, "import-policy-dir", "", "explicit read-only legacy policy import for RPC migration")
@@ -63,6 +65,11 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	config.Epoch, err = uuid.Parse(epoch)
 	if flags.NArg() != 0 || err != nil || config.Epoch == uuid.Nil {
 		_, _ = fmt.Fprintln(stderr, "broker requires a bootstrap epoch UUID and no positional arguments")
+		return 2
+	}
+	config.TCPControl, err = control.config()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	var provider broker.Provider
