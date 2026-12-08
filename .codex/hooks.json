@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook-035ed24c2ca30679507448558e63e8eedcb4ba3a2739a3cf5654cbb5376d363b.py\"",
+            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook-035ed24c2ca30679507448558e63e8eedcb4ba3a2739a3cf5654cbb5376d363b.py\"",
+            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 \"$HOME/.local/lib/incus-ops/agent_mail_hook-035ed24c2ca30679507448558e63e8eedcb4ba3a2739a3cf5654cbb5376d363b.py\"",
+            "command": "\"$HOME/.local/lib/incus-ops/uv-0.13.13\" run --offline --no-python-downloads --no-project --script \"$HOME/.local/lib/incus-ops/agent_mail_hook-a04717b2e3b92c2e3f0d80ef39a15b8076be940a853d7fd9059ff722f43887db.py\"",
             "timeout": 20
           }
         ]

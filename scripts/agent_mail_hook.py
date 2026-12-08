@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Codex hook: remind a session to read its Agent Mail inbox.
 
 The project key is in local Git config. Credentials and endpoint are read from

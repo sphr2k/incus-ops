@@ -57,6 +57,15 @@ class HookTests(unittest.TestCase):
     def test_redirect_is_never_followed(self):
         self.assertIsNone(hook.NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://example.invalid"))
 
+    def test_project_mismatch_rejected_before_credentials(self):
+        event = io.StringIO(json.dumps({"hook_event_name": "SessionStart", "session_id": "test"}))
+        with patch.object(hook.sys, "stdin", event), patch.object(hook, "config", return_value="/other"):
+            with patch.object(hook, "operator_config", return_value=("https://example.invalid", ["/bin/echo"], "/allowed")):
+                with patch.object(hook.subprocess, "run") as run:
+                    with self.assertRaises(ValueError):
+                        hook.main()
+                    run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
