@@ -354,25 +354,23 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 }
 
 func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier) (plan, bool, error) {
-	payload, next, changed, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry))
+	planned, err := PlanInstanceUpdate(*live.instance, spec, appliedFields(entry))
 	if err != nil {
 		return plan{}, false, err
 	}
-	if changed && (!safeInstanceUpdate(*live.instance, payload) || !sameRootPool(*live.instance, spec)) {
-		return plan{}, false, ErrUnsupported
-	}
 	request.Action = journal.Update
-	request.OwnedFields = next
-	fields := ownership.ProjectionFields(appliedFields(entry), next)
-	raw, err := ownership.InstanceProjection(payload, fields)
+	request.OwnedFields = planned.Fields
+	fields := ownership.ProjectionFields(appliedFields(entry), planned.Fields)
+	raw, err := ownership.InstanceProjection(planned.Payload, fields)
 	if err != nil {
 		return plan{}, false, err
 	}
 	request.Postcondition = journal.Hash(raw)
-	if !changed && live.marker.Desired == request.DesiredHash &&
-		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+	if !planned.Changed && live.marker.Desired == request.DesiredHash &&
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
 		return plan{}, false, nil
 	}
+	payload := planned.Payload
 	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, intent.Marker)
 		return a.native.UpdateInstance(ctx, request.Key.Name, live.etag, payload)
@@ -482,10 +480,14 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return err
 	}
 	req := journal.Request{Key: key, Revision: rev, Live: live.live(), DesiredHash: desired, Lifecycle: journal.Persistent}
-	if live.volume == nil {
-		payload := spec.CreatePayload(key.Name)
+	planned, err := PlanVolume(live.volume, key.Name, spec, appliedFields(entry))
+	if err != nil {
+		return err
+	}
+	if planned.Action == PlanCreate {
+		payload := planned.Create
 		req.Action = journal.Create
-		req.OwnedFields = createFields(payload.Config, nil, spec.Description != nil, false)
+		req.OwnedFields = planned.Fields
 		raw, err := ownership.VolumeProjection(payload.StorageVolumePut, req.OwnedFields)
 		if err != nil {
 			return err
@@ -496,19 +498,13 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 			return a.native.CreateVolume(ctx, key.Pool, payload)
 		}})
 	}
-	payload, next, changed, err := ownership.PlanVolume(*live.volume, spec, appliedFields(entry))
-	if err != nil {
-		return err
-	}
-	if changed && !safeVolumeSize(live.volume.Config["size"], payload.Config["size"]) {
-		return ErrUnsupported
-	}
-	if !changed && live.marker.Desired == req.DesiredHash &&
-		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+	if !planned.Changed && live.marker.Desired == req.DesiredHash &&
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
 		return nil
 	}
-	req.Action, req.OwnedFields = journal.Update, next
-	raw, err := ownership.VolumeProjection(payload, ownership.ProjectionFields(appliedFields(entry), next))
+	payload := planned.Update
+	req.Action, req.OwnedFields = journal.Update, planned.Fields
+	raw, err := ownership.VolumeProjection(payload, ownership.ProjectionFields(appliedFields(entry), planned.Fields))
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 const managedProjectID = "Project///managed"
@@ -17,7 +18,7 @@ const managedProjectID = "Project///managed"
 var errManagementUnavailable = errors.New("management deployment handoff unavailable")
 
 func desiredProject(project *manifest.Project) api.ProjectPut {
-	return api.ProjectPut{Description: project.Spec.Incus.Description, Config: project.Spec.Incus.Config}
+	return reconcile.PlanProject(*project)
 }
 
 func (q *workQueue) reconcileProject(ctx context.Context, active sourceSpec) error {
