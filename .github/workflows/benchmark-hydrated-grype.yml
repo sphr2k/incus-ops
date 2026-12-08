@@ -1,0 +1,74 @@
+name: Benchmark hydrated Grype database
+on:
+  pull_request:
+    paths:
+      - .github/workflows/benchmark-hydrated-grype.yml
+
+permissions:
+  contents: read
+
+env:
+  GRYPE_DB_CACHE_DIR: ${{ github.workspace }}/.grype-benchmark
+  GRYPE_CHECK_FOR_APP_UPDATE: "false"
+  SYFT_CHECK_FOR_APP_UPDATE: "false"
+  RUNTIME: ghcr.io/sphr2k/incus-ops@sha256:ea6cfec9e5b23dbc0ddacf040d68249aa98e4fc35d2bde1d5be6b3ab2ae30a2e
+
+jobs:
+  populate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      key: ${{ steps.cold.outputs.key }}
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - run: mise install grype@0.122.1
+      - id: cold
+        shell: bash
+        run: |
+          set -euo pipefail
+          db=$(mise x grype@0.122.1 -- grype db list -o json)
+          checksum=$(jq -er '[.[] | select(.status == "active") | .checksum] | select(length == 1) | .[0] | select(test("^sha256:[a-f0-9]{64}$"))' <<< "$db")
+          cache_key="benchmark-grype-hydrated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${checksum#sha256:}"
+          echo "key=$cache_key" >> "$GITHUB_OUTPUT"
+          start=$SECONDS
+          mise x grype@0.122.1 -- grype db update
+          printf 'Official update and activation took %ds\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd "$GRYPE_DB_CACHE_DIR" && find . -name vulnerability.db -type f -print0 | xargs -0 sha256sum > benchmark.sha256)
+          test -s "$GRYPE_DB_CACHE_DIR/benchmark.sha256"
+      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: ${{ env.GRYPE_DB_CACHE_DIR }}
+          key: ${{ steps.cold.outputs.key }}
+
+  restored:
+    runs-on: ubuntu-24.04
+    needs: populate
+    timeout-minutes: 10
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - run: mise install grype@0.122.1 syft@1.57.2
+      - name: Record restore start
+        run: date +%s > "$RUNNER_TEMP/grype-restore-start"
+      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: ${{ env.GRYPE_DB_CACHE_DIR }}
+          key: ${{ needs.populate.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Verify the restored database and scan the exact runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(cat "$RUNNER_TEMP/grype-restore-start")
+          (cd "$GRYPE_DB_CACHE_DIR" && sha256sum -c benchmark.sha256)
+          printf 'Restore and SHA-256 verification took %ds\n' "$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          start=$SECONDS
+          mise x syft@1.57.2 -- syft scan "registry:$RUNTIME" -o "spdx-json=$RUNNER_TEMP/sbom.json"
+          GRYPE_DB_AUTO_UPDATE=false mise x grype@0.122.1 -- grype "sbom:$RUNNER_TEMP/sbom.json" --fail-on high -o json > "$RUNNER_TEMP/grype.json"
+          jq -er '.descriptor.db.status.built' "$RUNNER_TEMP/grype.json"
+          printf 'SBOM and scan took %ds with the restored database\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
