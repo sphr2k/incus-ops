@@ -5,15 +5,80 @@ import (
 	"errors"
 	"os"
 
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/management"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
-// ResumeManagement proves that the successor reopened the original journal.
-// It installs the exact authorized revision before polling Git, which may
-// already contain a subsequent update.
-func (r *Runtime) ResumeManagement(ctx context.Context) error {
-	s := r.source
-	root, err := os.OpenRoot(s.upgrade.Dir)
+type managementCoordinator interface {
+	Maintain(ctx context.Context) (bool, error)
+	Schedule(ctx context.Context, previousCommit, commit string, previous, desired manifest.Set) error
+	HandoffSettled() bool
+}
+
+type handoffCandidate struct {
+	Active         journal.Revision
+	ActiveValid    bool
+	Commit         string
+	Desired        manifest.Set
+	BindingTargets []manifest.Identity
+}
+
+type managementHandoff interface {
+	Maintain(ctx context.Context) (bool, error)
+	Schedule(ctx context.Context, candidate handoffCandidate) error
+}
+
+type successorActivator interface {
+	activateSuccessor(ctx context.Context, previousCommit, commit string, set manifest.Set) error
+}
+
+// managementLifecycle owns the management-role handoff lifecycle behind an
+// explicit service boundary backed by the existing management package and its
+// persisted plan. GitSnapshotController remains the sole snapshot admission
+// and journal activation authority.
+type managementLifecycle struct {
+	coordinator managementCoordinator
+	store       *journal.Journal
+	dir         string
+	identity    string
+}
+
+func (m *managementLifecycle) Dir() string {
+	return m.dir
+}
+
+func (m *managementLifecycle) HandoffSettled() bool {
+	return m.coordinator.HandoffSettled()
+}
+
+func (m *managementLifecycle) Maintain(ctx context.Context) (bool, error) {
+	return m.coordinator.Maintain(ctx)
+}
+
+func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCandidate) error {
+	if !candidate.ActiveValid {
+		return errManagementUnavailable
+	}
+	revision, data, err := m.store.ActiveSnapshot(ctx)
+	if err != nil || revision != candidate.Active || len(data) == 0 {
+		return errManagementUnavailable
+	}
+	before, err := manifest.DecodeSnapshot(data)
+	if err != nil {
+		return err
+	}
+	if err := m.store.CheckDesiredSnapshot(ctx, revision, candidate.Commit, candidate.Desired, candidate.BindingTargets); err != nil {
+		return err
+	}
+	return m.coordinator.Schedule(ctx, revision.Commit, candidate.Commit, before, candidate.Desired)
+}
+
+// Resume proves that the exact authorized successor reopened the original
+// journal, delegates activation of the exact approved revision to the snapshot
+// controller, and marks the successor online before Git polling begins.
+func (m *managementLifecycle) Resume(ctx context.Context, activator successorActivator) error {
+	root, err := os.OpenRoot(m.dir)
 	if err != nil {
 		return err
 	}
@@ -25,26 +90,25 @@ func (r *Runtime) ResumeManagement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !p.AwaitingSuccessor(s.managementIdentity) {
+	if !p.AwaitingSuccessor(m.identity) {
 		return nil
 	}
 	set, err := p.Desired()
 	if err != nil {
 		return err
 	}
-	g, err := s.compile(set)
-	if err != nil {
-		return err
-	}
-	rev, _, err := r.store.ActiveSnapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if rev.Commit != p.PreviousCommit && rev.Commit != p.Commit {
-		return errManagementUnavailable
-	}
-	if _, err := r.store.ActivateDesiredSnapshot(ctx, rev, p.Commit, set, g.bindingTargets()); err != nil {
+	if err := activator.activateSuccessor(ctx, p.PreviousCommit, p.Commit, set); err != nil {
 		return err
 	}
 	return management.MarkOnline(root, p)
+}
+
+// ResumeManagement proves that the successor reopened the original journal.
+// It installs the exact authorized revision before polling Git, which may
+// already contain a subsequent update.
+func (r *Runtime) ResumeManagement(ctx context.Context) error {
+	if r.management == nil {
+		return nil
+	}
+	return r.management.Resume(ctx, r.source)
 }

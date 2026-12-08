@@ -35,7 +35,7 @@ type statusPublisher struct {
 }
 
 func (p *statusPublisher) run(ctx context.Context) {
-	root, err := openStatusDirectory(p.runtime.source.upgrade.Dir)
+	root, err := openStatusDirectory(p.runtime.management.Dir())
 	if err != nil {
 		return
 	}
@@ -150,7 +150,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 	if p.coverageComplete(ctx, active.graph) {
 		d.Observation = condition(deploymentstatus.Verified, "observation_complete")
 	}
-	if r.source.upgrade.HandoffSettled() && management.HandoffWorkerAbsent(ctx, r.client) {
+	if r.management.HandoffSettled() && management.HandoffWorkerAbsent(ctx, r.client) {
 		d.Handoff = condition(deploymentstatus.Verified, "handoff_settled")
 	}
 	d.Release = p.release(ctx, set)

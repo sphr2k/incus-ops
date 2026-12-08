@@ -42,6 +42,11 @@ type Snapshot struct {
 	files    [][]byte
 }
 
+// SnapshotFromFiles constructs a Snapshot from raw manifest files for testing.
+func SnapshotFromFiles(revision, project string, files [][]byte) Snapshot {
+	return Snapshot{Revision: revision, project: project, files: files}
+}
+
 // Manifests returns an independent copy of the validated manifests.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
 	return manifest.DecodeFiles(snapshot.project, snapshot.files)
