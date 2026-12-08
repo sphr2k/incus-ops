@@ -33,10 +33,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def operator_config():
     path = Path.home() / ".config/incus-ops/agent-mail-hook.json"
-    info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        raise ValueError("Agent Mail configuration is not owner-only")
-    with path.open() as stream:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor) as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ValueError("Agent Mail configuration is not owner-only")
         settings = json.load(stream)
     url = urllib.parse.urlsplit(settings["url"])
     if (url.scheme != "https" or not url.hostname or url.username or url.password
@@ -47,7 +49,7 @@ def operator_config():
         raise ValueError("Agent Mail token command must be an argument list")
     if not os.path.isabs(command[0]):
         raise ValueError("Agent Mail token command must use an absolute path")
-    return settings["url"], command
+    return settings["url"], command, settings["projectKey"]
 
 
 def call(url, token, method, parameters, session=None):
@@ -106,7 +108,9 @@ def main():
         if event_name == "SessionStart":
             print(json.dumps({"systemMessage": "Agent Mail inbox hook is not configured for this repository."}))
         return
-    url, token_command = operator_config()
+    url, token_command, allowed_project = operator_config()
+    if key != allowed_project:
+        raise ValueError("Agent Mail project is not authorized by operator configuration")
     identity = "codex-" + hashlib.sha256(session.encode()).hexdigest()[:24]
     state_dir = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "incus-ops-agent-mail"
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -126,7 +130,8 @@ def main():
         # A failed check is retried after ten seconds, not the normal two minutes.
         lock.write(str(time.time() - 110))
         lock.flush()
-        token = subprocess.run(token_command, capture_output=True, text=True,
+        token = subprocess.run(token_command, capture_output=True, text=True, cwd="/",
+                               env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"},
                                timeout=3, check=True).stdout.strip()
         if not token:
             raise ValueError("Agent Mail credential unavailable")

@@ -42,7 +42,7 @@ class HookTests(unittest.TestCase):
             root = Path(directory)
             config = root / ".config/incus-ops/agent-mail-hook.json"
             config.parent.mkdir(parents=True)
-            config.write_text(json.dumps({"url": "https://example.invalid/mcp", "tokenCommand": ["/bin/echo"]}))
+            config.write_text(json.dumps({"url": "https://example.invalid/mcp", "tokenCommand": ["/bin/echo"], "projectKey": "/project"}))
             config.chmod(0o600)
             with patch.object(Path, "home", return_value=root):
                 self.assertEqual(hook.operator_config()[0], "https://example.invalid/mcp")
