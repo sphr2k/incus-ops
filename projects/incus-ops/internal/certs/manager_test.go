@@ -396,13 +396,13 @@ func TestCertMagicDNS01IssuanceExportRestartAndRenewal(t *testing.T) {
 	// 1. Initial issuance of wildcard SAN via CertMagic DNS-01.
 	res1, err := mgr.Ensure(t.Context(), EnsureRequest{
 		Name:        "edge-wildcard",
-		DNSNames:    []string{"*.apps.example.test"},
+		DNSNames:    []string{"*.apps.example.test", "apps.example.test"},
 		DNSProvider: dnsProv,
 	})
 	if err != nil {
 		t.Fatalf("initial CertMagic Ensure failed: %v", err)
 	}
-	if !res1.Changed || res1.Generation == "" || !slices.Equal(res1.SANs, []string{"*.apps.example.test"}) {
+	if !res1.Changed || res1.Generation == "" || !slices.Equal(res1.SANs, []string{"*.apps.example.test", "apps.example.test"}) {
 		t.Fatalf("unexpected initial cert result: %+v", res1)
 	}
 	if issued.Load() != 1 {
@@ -430,7 +430,7 @@ func TestCertMagicDNS01IssuanceExportRestartAndRenewal(t *testing.T) {
 	}
 	res2, err := mgr2.Ensure(t.Context(), EnsureRequest{
 		Name:        "edge-wildcard",
-		DNSNames:    []string{"*.apps.example.test"},
+		DNSNames:    []string{"*.apps.example.test", "apps.example.test"},
 		DNSProvider: dnsProv,
 	})
 	if err != nil || res2.Changed || res2.Generation != res1.Generation || issued.Load() != 1 {
@@ -440,7 +440,7 @@ func TestCertMagicDNS01IssuanceExportRestartAndRenewal(t *testing.T) {
 	// 3. Renewal without Git change produces a new matching generation.
 	res3, err := mgr2.Ensure(t.Context(), EnsureRequest{
 		Name:        "edge-wildcard",
-		DNSNames:    []string{"*.apps.example.test"},
+		DNSNames:    []string{"*.apps.example.test", "apps.example.test"},
 		DNSProvider: dnsProv,
 		ForceRenew:  true,
 	})

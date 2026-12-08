@@ -256,6 +256,7 @@ func (c *certificateController) dnsProvider(providerName string, spec manifest.D
 			return instancedns.BrokerToken(ctx, c.controlDir, policy.DNSCredentialRequest{
 				Revision: rev,
 				Provider: providerName,
+				ZoneID:   cf.ZoneID,
 			})
 		},
 	}

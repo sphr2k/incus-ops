@@ -2,6 +2,10 @@ package certs
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -17,6 +21,8 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+const renewalWindow = 30 * 24 * time.Hour
 
 // Config configures the CertMagic DNS-01 manager inside reconcile.
 // StorageDir (private retained ACME account/cert storage) and ExportDir
@@ -107,8 +113,12 @@ func (m *Manager) lockFor(name string) func() {
 	return mu.Unlock
 }
 
-// Ensure issues or renews the certificate for the exact declared SANs using
-// CertMagic DNS-01 only, verifies SANs, and exports matching chain/key to ExportDir.
+func storageCertKey(name string) string { return "incus-ops-certs/" + name + "/chain.pem" }
+func storagePrivKey(name string) string { return "incus-ops-certs/" + name + "/key.pem" }
+
+// Ensure issues or renews one multi-SAN certificate containing the exact declared
+// DNSNames set using CertMagic DNS-01 only, persists it in private StorageDir,
+// and exports matching chain/key to ExportDir.
 func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, error) {
 	if !policy.ValidFileKey(req.Name) || len(req.DNSNames) == 0 || req.DNSProvider == nil {
 		return EnsureResult{}, errors.New("invalid certificate request")
@@ -119,42 +129,47 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 	names := slices.Clone(req.DNSNames)
 	slices.Sort(names)
 
-	cache := certmagic.NewCache(certmagic.CacheOptions{
-		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) {
-			return m.newCertMagicConfig(req.DNSProvider), nil
-		},
-		Logger: m.logger,
-	})
-	defer cache.Stop()
-
-	magic := certmagic.New(cache, *m.newCertMagicConfig(req.DNSProvider))
-	if req.ForceRenew {
-		if err := magic.RenewCertSync(ctx, names[0], true); err != nil {
-			// Fall through to ManageSync if not yet present in storage.
-			if err := magic.ManageSync(ctx, names); err != nil {
+	// Reuse persisted certificate from StorageDir if valid, matching exact SANs,
+	// and outside the renewal window (unless ForceRenew is requested).
+	if !req.ForceRenew {
+		if chainPEM, keyPEM, ok := m.loadReusable(ctx, req.Name, names); ok {
+			defer clear(keyPEM)
+			gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
+			if err != nil {
 				return EnsureResult{}, err
 			}
-		}
-	} else {
-		if err := magic.ManageSync(ctx, names); err != nil {
-			return EnsureResult{}, err
+			return EnsureResult{Generation: gen, NotAfter: notAfter, SANs: names, Changed: changed}, nil
 		}
 	}
 
-	// Read the issued certificate and private key from CertMagic's private storage
-	// for the primary SAN and verify exact SAN coverage.
-	issuerKey := magic.Issuers[0].IssuerKey()
-	certKey := certmagic.StorageKeys.SiteCert(issuerKey, names[0])
-	privKey := certmagic.StorageKeys.SitePrivateKey(issuerKey, names[0])
-	chainPEM, err := m.storage.Load(ctx, certKey)
+	// Generate a fresh private key and single multi-SAN CSR covering all declared DNSNames.
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return EnsureResult{}, err
 	}
-	keyPEM, err := m.storage.Load(ctx, privKey)
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		DNSNames: names,
+	}, priv)
 	if err != nil {
 		return EnsureResult{}, err
 	}
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	defer clear(keyPEM)
+
+	issuer := m.newACMEIssuer(req.DNSProvider)
+	issued, err := issuer.Issue(ctx, csr)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+	chainPEM := issued.Certificate
 
 	block, _ := pem.Decode(chainPEM)
 	if block == nil {
@@ -170,6 +185,14 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 		return EnsureResult{}, errors.New("issued certificate SANs do not match declared dnsNames")
 	}
 
+	// Persist in CertMagic's private retained storage for restart recovery.
+	if err := m.storage.Store(ctx, storageCertKey(req.Name), chainPEM); err != nil {
+		return EnsureResult{}, err
+	}
+	if err := m.storage.Store(ctx, storagePrivKey(req.Name), keyPEM); err != nil {
+		return EnsureResult{}, err
+	}
+
 	gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
 	if err != nil {
 		return EnsureResult{}, err
@@ -182,6 +205,34 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 	}, nil
 }
 
+func (m *Manager) loadReusable(ctx context.Context, name string, wantSANs []string) ([]byte, []byte, bool) {
+	chainPEM, err := m.storage.Load(ctx, storageCertKey(name))
+	if err != nil || len(chainPEM) == 0 {
+		return nil, nil, false
+	}
+	keyPEM, err := m.storage.Load(ctx, storagePrivKey(name))
+	if err != nil || len(keyPEM) == 0 {
+		return nil, nil, false
+	}
+	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
+	if err != nil || len(pair.Certificate) == 0 {
+		clear(keyPEM)
+		return nil, nil, false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		clear(keyPEM)
+		return nil, nil, false
+	}
+	gotSANs := slices.Clone(leaf.DNSNames)
+	slices.Sort(gotSANs)
+	if !slices.Equal(gotSANs, wantSANs) || time.Until(leaf.NotAfter) <= renewalWindow {
+		clear(keyPEM)
+		return nil, nil, false
+	}
+	return chainPEM, keyPEM, true
+}
+
 // Revoke removes exported material for a removed or revoked Certificate.
 func (m *Manager) Revoke(name string) error {
 	unlock := m.lockFor(name)
@@ -189,7 +240,7 @@ func (m *Manager) Revoke(name string) error {
 	return m.exporter.Revoke(name)
 }
 
-func (m *Manager) newCertMagicConfig(provider certmagic.DNSProvider) *certmagic.Config {
+func (m *Manager) newACMEIssuer(provider certmagic.DNSProvider) *certmagic.ACMEIssuer {
 	solver := &certmagic.DNS01Solver{
 		DNSManager: certmagic.DNSManager{
 			DNSProvider:        provider,
@@ -205,7 +256,7 @@ func (m *Manager) newCertMagicConfig(provider certmagic.DNSProvider) *certmagic.
 	cfg.Logger = m.logger
 	cfg.OnDemand = nil // Explicitly forbidden: no on-demand issuance.
 
-	issuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
+	return certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
 		CA:                      m.cfg.ACMECA,
 		Email:                   m.cfg.ACMEEmail,
 		Agreed:                  true,
@@ -215,6 +266,4 @@ func (m *Manager) newCertMagicConfig(provider certmagic.DNSProvider) *certmagic.
 		TrustedRoots:            m.cfg.TrustedRoots,
 		Logger:                  m.logger,
 	})
-	cfg.Issuers = []certmagic.Issuer{issuer}
-	return cfg
 }
