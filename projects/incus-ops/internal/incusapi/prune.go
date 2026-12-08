@@ -25,6 +25,9 @@ func (w *Writer) CheckPruneInventory(ctx context.Context, name string) error {
 // DeleteWorkload sends the name-based DELETE after the reconciler's final
 // same-project UUID check. Incus 7.7 requires a single-writer project.
 func (w *Writer) DeleteWorkload(ctx context.Context, name string) (uuid.UUID, error) {
+	if w.member != "" {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrClusterMember)
+	}
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
 

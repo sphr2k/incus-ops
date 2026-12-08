@@ -1,5 +1,23 @@
 # Betrieb, Bootstrap, Migration und Implementierungsplan
 
+
+### Single-member reconciliation on a cluster
+
+`incus-ops-runtime reconcile run -cluster-member <member>` opts an existing
+project into single-member reconciliation on a clustered Incus server. The
+pinned endpoint must be that member, and the project's instances and custom
+volumes in observed pools must already be on it. Observed pools must be existing
+`dir` pools. Instance and volume placement explicitly targets the member;
+there is no fallback placement. Keep broker and reconciler on the same member
+as the workloads that consume their local socket volumes.
+
+This mode does not support cluster-wide project, pool or network mutations,
+new image preparation workers, instance pruning or root rebuilds (including
+automatic management upgrades). Prepare infrastructure and roll management
+releases manually while using this mode. Do not migrate managed instances
+between members while reconciliation is running. Without the option, the
+runtime continues to reject cluster writes.
+
 ## 1. Hardware und Installationsentscheidung
 
 Debian mit Kairos und Incus direkt auf dem Host ist das Betriebsziel. Die ISO-Anleitung beschreibt den Build und die Anpassung mit privater Cloud-Config. Vor einer Installation vorhandene Daten sichern und den vorgesehenen Datenträger, den Netzwerkadapter und KVM für VM-Workloads prüfen. Auf dem installierten System mit einem Neustart prüfen, dass der persistente Mount für `/var/lib/incus` beim Start verfügbar ist. Erst danach produktive Instanzen anlegen. Storage Driver und Pool gehören zur privaten Host-Konfiguration. [Kairos-Installationsmedium](../../projects/kairos/README.md) · [ADR-001](../adr/001-incusos.md)

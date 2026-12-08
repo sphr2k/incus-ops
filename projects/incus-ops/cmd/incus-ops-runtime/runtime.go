@@ -31,6 +31,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
+	flags.StringVar(&cfg.Incus.ClusterMember, "cluster-member", "", "Opt in to single-member reconciliation on this cluster member")
 	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
 	clientCert := flags.String("client-cert", "", "Incus client certificate file")
 	clientKey := flags.String("client-key", "", "Incus client private key file")

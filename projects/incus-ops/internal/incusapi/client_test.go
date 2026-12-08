@@ -34,7 +34,9 @@ func newTestMethodServer(t *testing.T, extraMethod string, handler http.HandlerF
 		t.Fatal("could not load synthetic client certificate")
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method != http.MethodGet && r.Method != extraMethod) || r.URL.Query().Get("project") != testProject ||
+		project := r.URL.Query().Get("project")
+		poolRead := r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/1.0/storage-pools/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/1.0/storage-pools/"), "/") && (project == "default" || project == "")
+		if (r.Method != http.MethodGet && r.Method != extraMethod) || (project != testProject && !poolRead) ||
 			r.URL.Query().Has("all-projects") || r.Header.Get("X-Incus-authenticated") != "true" {
 			t.Errorf("unexpected request: %s %s (auth required: %q)", r.Method, r.URL, r.Header.Get("X-Incus-authenticated"))
 			w.WriteHeader(http.StatusBadRequest)

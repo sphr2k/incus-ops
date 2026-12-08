@@ -42,6 +42,9 @@ func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, own
 	client := w.server.WithContext(ctx).UseProject(api.ProjectDefaultName)
 	pool, etag, err := w.GetPool(ctx, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		if w.member != "" {
+			return "", ErrClusterMember
+		}
 		if err := guard(); err != nil {
 			return "", err
 		}
@@ -65,6 +68,10 @@ func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, own
 			return observed.Approval, ErrPoolApproval
 		}
 		return "", ErrManagedPool
+	}
+
+	if w.member != "" {
+		return "", ErrClusterMember
 	}
 
 	if err := guard(); err != nil {

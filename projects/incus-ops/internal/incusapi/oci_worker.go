@@ -24,6 +24,9 @@ const ociWorkerInput = "/ops-image-input"
 func (w *Writer) PrepareOCIWorker(ctx context.Context, fingerprint, pool string, owner uuid.UUID,
 	source, architecture, layout string, authorize func(context.Context) error,
 ) (string, func(), error) {
+	if w.member != "" {
+		return "", nil, ErrClusterMember
+	}
 	if authorize == nil || !filepath.IsAbs(layout) || w.LocalOCIImage(ctx, fingerprint, "", false) != nil {
 		return "", nil, ErrOCIImage
 	}
@@ -37,6 +40,9 @@ func (w *Writer) PrepareOCIWorker(ctx context.Context, fingerprint, pool string,
 }
 
 func (w *Writer) RemovePreparedOCIWorker(ctx context.Context, fingerprint, pool string, owner uuid.UUID, source, arch string) {
+	if w.member != "" {
+		return
+	}
 	if name, put, err := w.ociWorkerPlan(fingerprint, pool, owner, source, arch); err == nil {
 		w.removeDiskWorker(ctx, name, fingerprint, put)
 	}

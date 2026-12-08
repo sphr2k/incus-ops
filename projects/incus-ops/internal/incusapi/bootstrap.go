@@ -260,6 +260,9 @@ func (w *Writer) EnsureBootstrapGuestMount(ctx context.Context, name, target str
 	if !safeBootstrapPath(target) || !strings.HasPrefix(target, "/ops-") {
 		return ErrBootstrapResource
 	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return err
+	}
 	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, target)
 	if body != nil {
 		_ = body.Close()
@@ -298,6 +301,9 @@ func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, g
 	if instance == "" || uid == 0 || gid == 0 || epoch == uuid.Nil {
 		return false, ErrBootstrapResource
 	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return false, err
+	}
 	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
 		Command: []string{BootstrapBinary, "broker", "ready", "-control-dir", "/ops-broker-control", "-epoch", epoch.String()},
 		User:    uid, Group: gid,
@@ -319,6 +325,9 @@ func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, g
 func (w *Writer) MaterializeInstance(ctx context.Context, instance string, uid, gid uint32, contractPath string) error {
 	if instance == "" || contractPath == "" {
 		return ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return err
 	}
 	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
 		Command: []string{"/ops-init/incus-ops-init", "materialize", "-contract", contractPath},

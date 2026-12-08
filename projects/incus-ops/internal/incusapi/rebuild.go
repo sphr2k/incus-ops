@@ -21,6 +21,9 @@ var (
 // CheckRebuild confirms that this project can see the snapshot inventory and
 // that the pinned daemon implements the native root replacement endpoint.
 func (w *Writer) CheckRebuild(ctx context.Context, name string) error {
+	if w.member != "" {
+		return ErrClusterMember
+	}
 	client := w.server.WithContext(ctx)
 	if !client.HasExtension("instances_rebuild") {
 		return ErrUnsafeMutation
