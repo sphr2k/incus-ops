@@ -272,19 +272,24 @@ func (j *Journal) validate(ctx context.Context) error {
 		if entry.Launch != nil && !entry.Launch.valid(entry.Key, entry.Applied) {
 			return ErrWrongJournal
 		}
+		for _, retired := range entry.RetiredIntents {
+			if !j.validOperationMember(entry.Key, retired.Member) {
+				return ErrWrongJournal
+			}
+		}
 		if pending := entry.Pending; pending != nil {
 			switch pending.Phase {
 			case Prepared, Submitting, Submitted, Uncertain, Verified:
 			default:
 				return ErrWrongJournal
 			}
-			if pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
+			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
 				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}
 		}
-		if applied := entry.Applied; applied != nil && (applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
+		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
 			!j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
 				applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal

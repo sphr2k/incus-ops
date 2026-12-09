@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -61,5 +62,49 @@ func TestJournalRejectsVolumeKeysOutsideEnrollment(t *testing.T) {
 		if err := j.editEntry(ctx, key, func(*Entry) error { t.Error("edited foreign entry"); return nil }); !errors.Is(err, ErrUnsafe) {
 			t.Fatalf("edit outside enrollment: %v", err)
 		}
+	}
+}
+
+func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "cluster.db")
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}}
+	j, err := InitializeCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	req := request(Revision{}, Create)
+	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("missing member: %v", err)
+	}
+	req.Member = uuid.NewString()
+	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("foreign member: %v", err)
+	}
+	set, err := manifest.DecodeCluster("sandbox", []string{"node-a"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: demo-app}, spec: {incus: {type: container}, placement: {member: node-a}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Revision, err = j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Member = members[0].ID.String()
+	intent, err := j.Prepare(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	entry, err := reopened.Get(ctx, req.Key)
+	if err != nil || entry.Pending == nil || entry.Pending.ID != intent.ID || entry.Pending.Member != req.Member {
+		t.Fatalf("operation lost member on reopen: %+v, %v", entry.Pending, err)
 	}
 }
