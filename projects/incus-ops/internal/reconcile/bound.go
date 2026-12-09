@@ -117,7 +117,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if entry.Launch == nil && !HeldOCIInstance(live.instance) {
 		return ErrLaunch
 	}
-	if err := checkNetworkChange(live.instance, desired.Spec, appliedFields(entry)); err != nil {
+	if err := checkNetworkChange(live.instance, desired.Spec, appliedFields(entry), a.options.AllowPower); err != nil {
 		return err
 	}
 	if err := volumes.validateNative(ctx, a.native); err != nil {
@@ -159,11 +159,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	}
 	command := launchCommand(launch)
 	filesChanged := fileDevicesChanged(live.instance, desired.Spec.Incus, appliedFields(entry))
+	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
-	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged) {
+	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged || netChanged) {
 		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
 			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
+			if netChanged {
+				return ErrNetworkChange
+			}
 			if filesChanged {
 				return ErrFileUpdatePending
 			}
