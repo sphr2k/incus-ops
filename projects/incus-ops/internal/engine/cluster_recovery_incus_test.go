@@ -123,6 +123,16 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				if !lost || !errors.Is(err, journal.ErrUncertain) {
 					t.Fatalf("expected uncertain volume create: %v", err)
 				}
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				if err := reconcile.RecoverClusterVolumeCreate(canceled, c, store, key); !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled volume recovery: %v", err)
+				}
+				outstanding, err := store.Get(ctx, key)
+				if err != nil || outstanding.Pending == nil || outstanding.Pending.ID != intent.ID || outstanding.Pending.Phase != journal.Uncertain || outstanding.Applied != nil {
+					t.Fatalf("canceled recovery changed the pending intent: %v", err)
+				}
+
 				if err := store.Close(); err != nil {
 					t.Fatal(err)
 				}
