@@ -1,0 +1,107 @@
+package journal
+
+import (
+	"context"
+	"slices"
+
+	"github.com/google/uuid"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+// StageMemberPolicy records an exact publication before transport. Management
+// grants need a separate routing contract and are not accepted here.
+func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publication PolicyPublication) error {
+	if _, ok := j.EnrolledMember(member); !ok {
+		return ErrUnsafe
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.modify(ctx, newDocument(headerID, document{}), func(d *document) error {
+		h := d.Header
+		if h == nil {
+			return ErrWrongJournal
+		}
+		if publication.Source != h.Active {
+			return ErrStale
+		}
+		snapshot, err := policy.DecodeBundle(publication.Data)
+		if err != nil || snapshot.Revision != publication.Revision || len(snapshot.Bundle.DNS) != 0 || len(snapshot.Bundle.Registries) != 0 {
+			return ErrUnsafe
+		}
+		for _, grant := range snapshot.Bundle.Bindings {
+			key := policyTarget(grant)
+			entry, err := j.readEntry(ctx, key)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(h.Bound, key) || entry.Applied == nil || entry.Applied.Retained || entry.Applied.Member != member.String() || entry.Applied.Marker.Resource != grant.ResourceID {
+				return ErrUnsafe
+			}
+		}
+		if old, ok := h.MemberPolicies[member]; ok {
+			if old.Revision.Epoch != publication.Revision.Epoch {
+				return ErrPolicyEpoch
+			}
+			if old.Revision.Generation > publication.Revision.Generation || (old.Revision.Generation == publication.Revision.Generation && old.Revision != publication.Revision) {
+				return ErrRegression
+			}
+		}
+		if h.MemberPolicies == nil {
+			h.MemberPolicies = make(map[uuid.UUID]PolicyPublication)
+		}
+		publication.Data = slices.Clone(publication.Data)
+		h.MemberPolicies[member] = publication
+		return j.validateMemberPolicies(h)
+	})
+}
+
+func (j *Journal) MemberPolicy(ctx context.Context, member uuid.UUID) (PolicyPublication, error) {
+	if _, ok := j.EnrolledMember(member); !ok {
+		return PolicyPublication{}, ErrUnsafe
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return PolicyPublication{}, err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return PolicyPublication{}, err
+	}
+	p := h.MemberPolicies[member]
+	p.Data = slices.Clone(p.Data)
+	return p, nil
+}
+
+func (j *Journal) validateMemberPolicies(h *header) error {
+	epochs := make(map[uuid.UUID]bool)
+	bindings := make(map[string]bool)
+	targets := make(map[string]bool)
+	for member, p := range h.MemberPolicies {
+		if _, ok := j.EnrolledMember(member); !ok {
+			return ErrWrongJournal
+		}
+		source := p.Source
+		if source.Generation == 0 || source.Generation > h.Active.Generation {
+			return ErrWrongJournal
+		}
+		commit := h.Active.Commit
+		if source.Generation < h.Active.Generation {
+			commit = h.Retired[source.Generation-1]
+		}
+		s, err := policy.DecodeBundle(p.Data)
+		if source.Commit != commit || err != nil || s.Revision != p.Revision || epochs[p.Revision.Epoch] || len(s.Bundle.DNS) != 0 || len(s.Bundle.Registries) != 0 {
+			return ErrWrongJournal
+		}
+		epochs[p.Revision.Epoch] = true
+		for _, grant := range s.Bundle.Bindings {
+			key := policyTarget(grant)
+			target := key.Project + "/" + key.Name
+			if bindings[grant.ID] || targets[target] || !slices.Contains(h.Bound, key) {
+				return ErrWrongJournal
+			}
+			bindings[grant.ID], targets[target] = true, true
+		}
+	}
+	return nil
+}

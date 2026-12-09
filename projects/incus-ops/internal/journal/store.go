@@ -34,20 +34,21 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
-	Enrollment    map[string]uuid.UUID `json:",omitempty"`
-	PruneEnabled  bool                 `json:",omitempty"`
-	PruneTargets  []PruneTarget        `json:",omitempty"`
-	Schema        int
-	Binding       Binding
-	Active        Revision
-	Retired       []string
-	SnapshotSize  int                     `json:",omitempty"`
-	Snapshot      json.RawMessage         `json:",omitempty"`
-	RefreshClaims map[string]RefreshClaim `json:",omitempty"`
-	Policy        *PolicyPublication      `json:",omitempty"`
-	Bound         []manifest.Identity     `json:",omitempty"`
-	Images        map[Digest]Digest       `json:",omitempty"`
-	DiskImports   map[Digest]DiskImport   `json:",omitempty"`
+	MemberPolicies map[uuid.UUID]PolicyPublication `json:",omitempty"`
+	Enrollment     map[string]uuid.UUID            `json:",omitempty"`
+	PruneEnabled   bool                            `json:",omitempty"`
+	PruneTargets   []PruneTarget                   `json:",omitempty"`
+	Schema         int
+	Binding        Binding
+	Active         Revision
+	Retired        []string
+	SnapshotSize   int                     `json:",omitempty"`
+	Snapshot       json.RawMessage         `json:",omitempty"`
+	RefreshClaims  map[string]RefreshClaim `json:",omitempty"`
+	Policy         *PolicyPublication      `json:",omitempty"`
+	Bound          []manifest.Identity     `json:",omitempty"`
+	Images         map[Digest]Digest       `json:",omitempty"`
+	DiskImports    map[Digest]DiskImport   `json:",omitempty"`
 }
 
 type document struct {
@@ -79,6 +80,11 @@ func (d document) DeepCopy() document {
 	var copy document
 	if d.Header != nil {
 		c := *d.Header
+		c.MemberPolicies = maps.Clone(c.MemberPolicies)
+		for id, p := range c.MemberPolicies {
+			p.Data = slices.Clone(p.Data)
+			c.MemberPolicies[id] = p
+		}
 		c.Enrollment = maps.Clone(c.Enrollment)
 		c.Retired = slices.Clone(c.Retired)
 		c.Snapshot = slices.Clone(c.Snapshot)
@@ -253,6 +259,9 @@ func (j *Journal) validate(ctx context.Context) error {
 		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
 			return ErrWrongJournal
 		}
+	}
+	if err := j.validateMemberPolicies(meta); err != nil {
+		return err
 	}
 	if err := validatePolicyHeader(meta); err != nil {
 		return err

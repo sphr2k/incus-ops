@@ -1,0 +1,59 @@
+package journal
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+func TestMemberPolicyPersistsAndRejectsSharedEpoch(t *testing.T) {
+	ctx := t.Context()
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := InitializeCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	set, err := manifest.DecodeCluster("lab", []string{"node-a", "node-b"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: node-a}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 2, Bindings: []policy.Binding{}}
+	data, policyRev, err := bundle.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := PolicyPublication{Source: rev, Revision: policyRev, Data: data}
+	if err := j.StageMemberPolicy(ctx, members[0].ID, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.StageMemberPolicy(ctx, members[1].ID, pub); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("shared epoch: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	got, err := reopened.MemberPolicy(ctx, members[0].ID)
+	if err != nil || got.Revision != pub.Revision || string(got.Data) != string(pub.Data) {
+		t.Fatalf("publication lost: %v", err)
+	}
+	got, err = reopened.MemberPolicy(ctx, members[1].ID)
+	if err != nil || got.Revision.Valid() {
+		t.Fatalf("rejected publication persisted: %v", err)
+	}
+}
