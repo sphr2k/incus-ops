@@ -41,10 +41,6 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 	t.Cleanup(c.Close)
 	t.Run("plan local volumes", func(t *testing.T) {
 		ctx := t.Context()
-		pin, err := incusapi.ServerIdentity(read("server.crt"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		var members []manifest.MemberEnrollment
 		for _, name := range []string{"node-a", "node-b"} {
 			id, err := uuid.Parse(strings.TrimSpace(read(name + ".enrollment")))
@@ -54,7 +50,12 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			members = append(members, manifest.MemberEnrollment{Name: name, ID: id})
 		}
 		path := filepath.Join(t.TempDir(), "journal")
-		binding := journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}
+		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig, JournalPath: path}
+		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
+		binding, err := journalBinding(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		store, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
@@ -125,11 +126,11 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				if err := store.Close(); err != nil {
 					t.Fatal(err)
 				}
-				store, err = journal.OpenCluster(ctx, path, binding, members)
-				if err != nil {
+				if err := RecoverClusterJournal(ctx, cfg, members); err != nil {
 					t.Fatal(err)
 				}
-				if err := reconcile.RecoverClusterVolumeCreate(ctx, c, store, key); err != nil {
+				store, err = journal.OpenCluster(ctx, path, binding, members)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}

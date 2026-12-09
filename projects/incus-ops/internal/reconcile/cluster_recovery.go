@@ -32,10 +32,17 @@ func RecoverPendingClusterCreates(ctx context.Context, native *incusapi.Client, 
 			failures = append(failures, err)
 			break
 		}
-		if entry.Key.Project != native.Project() || entry.Key.Kind != manifest.InstanceKind || entry.Pending == nil || entry.Pending.Action != journal.Create || entry.Pending.Member == "" || entry.Pending.Phase == journal.Prepared {
+		if entry.Key.Project != native.Project() || entry.Pending == nil || entry.Pending.Action != journal.Create || entry.Pending.Phase == journal.Prepared {
 			continue
 		}
-		if err := RecoverRecordedClusterCreate(ctx, native, store, entry.Key); err != nil {
+		var err error
+		switch entry.Key.Kind {
+		case manifest.InstanceKind:
+			err = RecoverRecordedClusterCreate(ctx, native, store, entry.Key)
+		case manifest.StorageVolumeKind:
+			err = RecoverClusterVolumeCreate(ctx, native, store, entry.Key)
+		}
+		if err != nil {
 			failures = append(failures, err)
 		}
 	}
