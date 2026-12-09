@@ -580,3 +580,28 @@ func TestObserverRuntimeAddressRefreshAndFailureIsolation(t *testing.T) {
 	send(t, stream, api.EventLifecycleInstanceStopped, "service", nil)
 	await(t, func() bool { return current().Network.State == NetworkNotRunning })
 }
+
+func TestObserverRequiresExplicitClusterMember(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nativeReply(w, map[string]any{"auth": "trusted", "environment": map[string]any{"server_clustered": true, "server_name": "node-a"}}, http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	cert := server.TLS.Certificates[0]
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := incusapi.Config{Endpoint: server.URL, Project: projectName, ServerCertPEM: certPEM, ClientCertPEM: certPEM, ClientKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))}
+	for _, member := range []string{"", "node-a"} {
+		cfg.ClusterMember = member
+		client, err := incusapi.Connect(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if _, err := New(client, Options{}); (err == nil) != (member != "") {
+			t.Fatalf("member %q: %v", member, err)
+		}
+	}
+}
