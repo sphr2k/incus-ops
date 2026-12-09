@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -18,53 +19,79 @@ import (
 // A CA provides chain validation, not authorization for a deployment or member.
 type PeerPin [sha256.Size]byte
 
-func authorizePeers(pins []PeerPin) (func(tls.ConnectionState) error, error) {
-	allowed := make(map[PeerPin]bool, len(pins))
-	for _, pin := range pins {
-		if pin == (PeerPin{}) {
-			return nil, errors.New("empty broker control peer pin")
-		}
-		allowed[pin] = true
-	}
-	if len(allowed) == 0 {
-		return nil, errors.New("broker control requires enrolled peer pins")
-	}
-	return func(state tls.ConnectionState) error {
-		if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 || !allowed[sha256.Sum256(state.PeerCertificates[0].Raw)] {
-			return errors.New("broker control peer is not enrolled")
-		}
-		return nil
-	}, nil
+type wireVersionTransport struct {
+	base    http.RoundTripper
+	version string
 }
 
-// NewTCPClient connects only to the enrolled member at an HTTPS origin.
-func NewTCPClient(origin string, credentials tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*Client, error) {
+func (t wireVersionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set(WireVersionHeader, t.version)
+	return t.base.RoundTrip(clone)
+}
+
+func (t wireVersionTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+// NewTCPClient connects only to the enrolled member at an HTTPS origin,
+// verifying deployment/member URI SANs and leaf pins.
+func NewTCPClient(origin string, scope Scope, credentials tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*Client, error) {
+	if !scope.Valid() {
+		return nil, errors.New("broker control requires deployment and member enrollment")
+	}
+	trust, err := NewPeerTrust(ReconcilerIdentity(scope.Deployment), BrokerIdentity(scope.Deployment, scope.Member), credentials, roots, pins)
+	if err != nil {
+		return nil, err
+	}
+	return NewTCPClientWithTrust(origin, trust)
+}
+
+// NewTCPClientWithTrust connects to an enrolled member using rotatable mTLS
+// credentials and peer pins bound to one deployment and member enrollment.
+func NewTCPClientWithTrust(origin string, trust *PeerTrust) (*Client, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("broker control requires an HTTPS origin")
 	}
-	verify, err := authorizePeers(pins)
+	tlsCfg, err := trust.ClientTLSConfig()
 	if err != nil {
 		return nil, err
 	}
-	if roots == nil || len(credentials.Certificate) == 0 || credentials.PrivateKey == nil {
-		return nil, errors.New("broker control requires a client identity and dedicated roots")
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
+		TLSClientConfig:       tlsCfg,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots.Clone(), Certificates: []tls.Certificate{credentials}, VerifyConnection: verify}, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 10 * time.Second, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second}
-	h := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := &http.Client{
+		Transport:     wireVersionTransport{base: transport, version: WireVersion},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	trust.addOnUpdate(h.CloseIdleConnections)
 	wire := connect.NewClient(connecthttp.NewTransport(h, origin, connecthttp.WithReadMaxBytes(maxMessageBytes)))
-	return &Client{http: h, wire: controlpbconnect.NewBrokerControlClient(wire)}, nil
+	return &Client{http: h, wire: controlpbconnect.NewBrokerControlClient(wire), scope: trust.Scope(), trust: trust}, nil
 }
 
 // TCPTLSConfig authenticates the reconciler before any control RPC is served.
 // Use a dedicated listener; do not mount the control API on a workload server.
-func TCPTLSConfig(credentials tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*tls.Config, error) {
-	verify, err := authorizePeers(pins)
+func TCPTLSConfig(scope Scope, credentials tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*tls.Config, error) {
+	if !scope.Valid() {
+		return nil, errors.New("broker control requires deployment and member enrollment")
+	}
+	trust, err := NewPeerTrust(BrokerIdentity(scope.Deployment, scope.Member), ReconcilerIdentity(scope.Deployment), credentials, roots, pins)
 	if err != nil {
 		return nil, err
 	}
-	if roots == nil || len(credentials.Certificate) == 0 || credentials.PrivateKey == nil {
-		return nil, errors.New("broker control requires a server identity and dedicated roots")
-	}
-	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{credentials}, ClientCAs: roots.Clone(), ClientAuth: tls.RequireAndVerifyClientCert, VerifyConnection: verify}, nil
+	return TCPTLSConfigWithTrust(trust)
+}
+
+// TCPTLSConfigWithTrust builds a TLS 1.3 mTLS server config backed by rotatable
+// broker credentials and reconciler peer pins.
+func TCPTLSConfigWithTrust(trust *PeerTrust) (*tls.Config, error) {
+	return trust.ServerTLSConfig()
 }

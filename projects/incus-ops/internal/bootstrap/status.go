@@ -106,5 +106,11 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if !ok || !gitRevision.MatchString(recordedRevision) || identity != managementIdentity+"\n" {
 		return false, errors.New("the live handoff marker does not match the running management roles")
 	}
+	if cfg.BrokerControl != nil {
+		if err := cfg.BrokerControl.validate(state.Owner); err != nil {
+			return false, err
+		}
+		return writer.ProbeBrokerControlTCP(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch, cfg.BrokerControl.probe(state.Owner))
+	}
 	return writer.ProbeBrokerControl(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch)
 }

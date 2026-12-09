@@ -230,6 +230,19 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	for _, pool := range set.StoragePools {
 		args = append(args, "-pool", pool.Metadata.Name)
 	}
+	if cfg.BrokerControl != nil {
+		args = append(args,
+			"-control-url", cfg.BrokerControl.ConnectURL,
+			"-control-deployment", d.state.Owner.String(),
+			"-control-member", cfg.BrokerControl.Member.String(),
+			"-control-tls-cert", cfg.BrokerControl.ReconcilerCertPath,
+			"-control-tls-key", cfg.BrokerControl.ReconcilerKeyPath,
+			"-control-server-ca", cfg.BrokerControl.CAPath,
+		)
+		for _, pin := range cfg.BrokerControl.BrokerPins {
+			args = append(args, "-control-broker-pin", pin)
+		}
+	}
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
@@ -238,6 +251,19 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(broker, sockets, "/ops-socket", "false")
 	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
 	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	if cfg.BrokerControl != nil {
+		brokerArgs = append(brokerArgs,
+			"-control-listen", cfg.BrokerControl.ListenAddress,
+			"-control-deployment", d.state.Owner.String(),
+			"-control-member", cfg.BrokerControl.Member.String(),
+			"-control-tls-cert", cfg.BrokerControl.BrokerCertPath,
+			"-control-tls-key", cfg.BrokerControl.BrokerKeyPath,
+			"-control-client-ca", cfg.BrokerControl.CAPath,
+		)
+		for _, pin := range cfg.BrokerControl.ReconcilerPins {
+			brokerArgs = append(brokerArgs, "-control-reconciler-pin", pin)
+		}
+	}
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
 }
 

@@ -22,8 +22,10 @@ const SocketName = "control.sock"
 const maxMessageBytes = policy.MaxBundleSize + 4096
 
 type Client struct {
-	http *http.Client
-	wire controlpbconnect.BrokerControlClient
+	http  *http.Client
+	wire  controlpbconnect.BrokerControlClient
+	scope Scope
+	trust *PeerTrust
 }
 
 func NewClient(socketPath string) (*Client, error) {
@@ -36,23 +38,37 @@ func NewClient(socketPath string) (*Client, error) {
 		},
 		MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second,
 	}
-	h := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := &http.Client{
+		Transport:     wireVersionTransport{base: transport, version: WireVersion},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	wire := connect.NewClient(connecthttp.NewTransport(h, "http://broker.local", connecthttp.WithReadMaxBytes(maxMessageBytes)))
 	return &Client{http: h, wire: controlpbconnect.NewBrokerControlClient(wire)}, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+func (c *Client) Scope() Scope { return c.scope }
+
+func (c *Client) Trust() *PeerTrust { return c.trust }
+
 func (c *Client) GetStatus(ctx context.Context) (*pb.BrokerStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return c.wire.GetStatus(ctx, &pb.StatusRequest{})
+	status, err := c.wire.GetStatus(ctx, &pb.StatusRequest{Scope: c.scope.Proto()})
+	if err != nil {
+		return nil, err
+	}
+	if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
+		return nil, ErrInvalidStatus
+	}
+	return status, nil
 }
 
 // Watch delivers an initial full snapshot on every connection. It returns on
 // disconnect; the consumer owns retry and invalidation of observed readiness.
 func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) error {
-	stream, err := c.wire.WatchStatus(ctx, &pb.StatusRequest{})
+	stream, err := c.wire.WatchStatus(ctx, &pb.StatusRequest{Scope: c.scope.Proto()})
 	if err != nil {
 		return err
 	}
@@ -61,6 +77,9 @@ func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) erro
 		status, err := stream.Receive()
 		if err != nil {
 			return err
+		}
+		if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
+			return ErrInvalidStatus
 		}
 		receive(status)
 	}
@@ -71,7 +90,11 @@ func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) erro
 func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.Revision) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	receipt, err := c.wire.ApplyPolicy(ctx, &pb.PolicyRequest{Revision: Revision(expected), CanonicalBundle: data})
+	receipt, err := c.wire.ApplyPolicy(ctx, &pb.PolicyRequest{
+		Revision:        Revision(expected),
+		CanonicalBundle: data,
+		Scope:           c.scope.Proto(),
+	})
 	if err != nil {
 		return err
 	}
@@ -84,7 +107,15 @@ func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.R
 func (c *Client) ClaimRefresh(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), Event: event.String(), Claim: claim.String()})
+	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{
+		Revision: Revision(revision),
+		Session:  session.String(),
+		Binding:  binding,
+		Startup:  startup.String(),
+		Event:    event.String(),
+		Claim:    claim.String(),
+		Scope:    c.scope.Proto(),
+	})
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +132,14 @@ func (c *Client) PrepareStartup(ctx context.Context, revision policy.Revision, s
 	if _, err := Ack(status, revision, time.Now(), 20*time.Second); err != nil || status.Session != session.String() || status.Refresh[binding] == nil {
 		return ErrInvalidStatus
 	}
-	receipt, err := c.wire.PrepareStartup(ctx, &pb.StartupRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), PreviousStartup: status.Refresh[binding].ArmedStartup})
+	receipt, err := c.wire.PrepareStartup(ctx, &pb.StartupRequest{
+		Revision:        Revision(revision),
+		Session:         session.String(),
+		Binding:         binding,
+		Startup:         startup.String(),
+		PreviousStartup: status.Refresh[binding].ArmedStartup,
+		Scope:           c.scope.Proto(),
+	})
 	if err != nil {
 		return err
 	}
@@ -109,6 +147,20 @@ func (c *Client) PrepareStartup(ctx context.Context, revision policy.Revision, s
 		return ErrInvalidStatus
 	}
 	return nil
+}
+
+// PushMaterial calls the reserved material-push RPC on this same endpoint (#332).
+func (c *Client) PushMaterial(ctx context.Context, req *pb.PushMaterialRequest) (*pb.PushMaterialReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	call := proto.CloneOf(req)
+	if call == nil {
+		call = &pb.PushMaterialRequest{}
+	}
+	if c.scope.Valid() {
+		call.Scope = c.scope.Proto()
+	}
+	return c.wire.PushMaterial(ctx, call)
 }
 
 // RefreshReport is a typed translation of a current observation. Secret

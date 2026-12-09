@@ -63,15 +63,47 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	return root, nil
 }
 
+func (s *service) checkTCPCredentialIsolation(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	socketDir, err := filepath.EvalSymlinks(s.socketDir.Name())
+	if err != nil {
+		return errVolumes
+	}
+	for _, raw := range paths {
+		if raw == "" {
+			continue
+		}
+		if !filepath.IsAbs(raw) {
+			return errVolumes
+		}
+		resolved, err := filepath.EvalSymlinks(raw)
+		if err != nil {
+			return errVolumes
+		}
+		if pathsOverlap(socketDir, resolved) || pathsOverlap(socketDir, filepath.Dir(resolved)) {
+			return errors.New("broker TCP control credentials cannot overlap workload socket directory")
+		}
+	}
+	return nil
+}
+
 func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub, tcp *TCPControlConfig) (func(), error) {
 	if tcp != nil {
 		host, port, err := net.SplitHostPort(tcp.Address)
 		if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
 			return nil, errors.New("broker TCP control requires an explicit bind IP and port")
 		}
-		cfg, err := brokercontrol.TCPTLSConfig(tcp.Identity, tcp.ClientRoots, tcp.ReconcilerPins)
+		if err := s.checkTCPCredentialIsolation(tcp.CredentialPaths); err != nil {
+			return nil, err
+		}
+		cfg, trust, scope, err := tcp.tlsConfig()
 		if err != nil {
 			return nil, err
+		}
+		if !scope.Valid() || hub.Scope() != scope {
+			return nil, errors.New("broker TCP control requires a matching deployment and member scope")
 		}
 		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", tcp.Address)
 		if err != nil {
@@ -81,7 +113,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 			_ = listener.Close()
 			return nil, err
 		}
-		return s.serveControl(ctx, hub, tls.NewListener(listener, cfg), func() {}), nil
+		return s.serveControl(ctx, brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, trust), tls.NewListener(listener, cfg), func() {}), nil
 	}
 
 	root := s.controlRoot
@@ -125,13 +157,13 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		remove()
 		return nil, err
 	}
-	return s.serveControl(ctx, hub, l, remove), nil
+	return s.serveControl(ctx, brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), l, remove), nil
 }
 
-func (s *service) serveControl(ctx context.Context, hub *brokercontrol.StatusHub, l net.Listener, remove func()) func() {
+func (s *service) serveControl(ctx context.Context, handler http.Handler, l net.Listener, remove func()) func() {
 	var connections atomic.Int32
 	server := &http.Server{
-		Handler: brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
+		Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
 		// Finite stream lifetime also bounds blocked writes by slow clients.
 		WriteTimeout: 30 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog:    log.New(io.Discard, "", 0),

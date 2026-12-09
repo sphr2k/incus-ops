@@ -102,18 +102,37 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 func runBrokerReady(args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker ready", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	var control tcpControlFlags
+	control.registerClient(flags)
 	dir := flags.String("control-dir", "", "absolute broker control directory")
 	rawEpoch := flags.String("epoch", "", "expected policy epoch")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	epoch, err := uuid.Parse(*rawEpoch)
-	if err != nil || epoch == uuid.Nil || !filepath.IsAbs(*dir) || flags.NArg() != 0 {
+	if err != nil || epoch == uuid.Nil || flags.NArg() != 0 {
 		return 2
 	}
-	client, err := brokercontrol.NewClient(filepath.Join(*dir, brokercontrol.SocketName))
-	if err != nil {
-		return 1
+	useTCP := control.anySet()
+	if useTCP && *dir != "" {
+		_, _ = fmt.Fprintln(stderr, "broker ready cannot mix TCP mTLS and Unix control directory flags")
+		return 2
+	}
+	var client *brokercontrol.Client
+	if useTCP {
+		client, err = control.client()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+	} else {
+		if !filepath.IsAbs(*dir) {
+			return 2
+		}
+		client, err = brokercontrol.NewClient(filepath.Join(*dir, brokercontrol.SocketName))
+		if err != nil {
+			return 1
+		}
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -121,6 +140,12 @@ func runBrokerReady(args []string, stderr io.Writer) int {
 	status, err := client.GetStatus(ctx)
 	if err != nil {
 		return 1
+	}
+	if useTCP {
+		if _, _, err := brokercontrol.ScopedCurrent(status, client.Scope(), epoch, time.Now(), 20*time.Second); err != nil {
+			return 1
+		}
+		return 0
 	}
 	if _, _, err := brokercontrol.Current(status, epoch, time.Now(), 20*time.Second); err != nil {
 		return 1

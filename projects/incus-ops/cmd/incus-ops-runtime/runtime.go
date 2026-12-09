@@ -145,8 +145,8 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	if cfg.BrokerPolicy.TCPClient != nil {
 		defer cfg.BrokerPolicy.TCPClient.Close()
-		if !cfg.Apply || *upgradeWorker || cfg.BrokerPolicy.Epoch == uuid.Nil {
-			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode, a control directory and epoch, and no upgrade worker")
+		if !cfg.Apply || *upgradeWorker || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.TCPClient.Scope().Deployment != cfg.ControllerID {
+			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode, matching deployment/controller ID, a control directory and epoch, and no upgrade worker")
 			return 2
 		}
 	}

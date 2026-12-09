@@ -3,9 +3,11 @@ package incusapi
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -306,6 +308,90 @@ func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, g
 	}
 	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
 		Command: []string{BootstrapBinary, "broker", "ready", "-control-dir", "/ops-broker-control", "-epoch", epoch.String()},
+		User:    uid, Group: gid,
+	}, nil)
+	id, err := operationID(op, err)
+	if err != nil {
+		return false, err
+	}
+	result, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	code, ok := result.Metadata["return"].(float64)
+	return result.StatusCode == api.Success && ok && code == 0, nil
+}
+
+// BrokerControlTCPProbe configures the read-only TCP/mTLS broker readiness probe.
+type BrokerControlTCPProbe struct {
+	URL        string
+	Deployment uuid.UUID
+	Member     uuid.UUID
+	CertPath   string
+	KeyPath    string
+	CAPath     string
+	BrokerPins []string
+}
+
+func (p BrokerControlTCPProbe) Valid() bool {
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if p.Deployment == uuid.Nil || p.Member == uuid.Nil || len(p.BrokerPins) == 0 {
+		return false
+	}
+	for _, file := range []string{p.CertPath, p.KeyPath, p.CAPath} {
+		if !path.IsAbs(file) || path.Clean(file) != file {
+			return false
+		}
+	}
+	for _, pin := range p.BrokerPins {
+		if len(pin) != 64 {
+			return false
+		}
+		raw, err := hex.DecodeString(pin)
+		if err != nil || len(raw) != 32 {
+			return false
+		}
+		allZero := true
+		for _, b := range raw {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return false
+		}
+	}
+	return true
+}
+
+// ProbeBrokerControlTCP executes the pinned management binary's read-only
+// readiness probe against the enrolled broker's private ConnectRPC TCP/mTLS endpoint.
+func (w *Writer) ProbeBrokerControlTCP(ctx context.Context, instance string, uid, gid uint32, epoch uuid.UUID, probe BrokerControlTCPProbe) (bool, error) {
+	if instance == "" || uid == 0 || gid == 0 || epoch == uuid.Nil || !probe.Valid() {
+		return false, ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return false, err
+	}
+	cmd := []string{
+		BootstrapBinary, "broker", "ready",
+		"-control-url", probe.URL,
+		"-control-deployment", probe.Deployment.String(),
+		"-control-member", probe.Member.String(),
+		"-control-tls-cert", probe.CertPath,
+		"-control-tls-key", probe.KeyPath,
+		"-control-server-ca", probe.CAPath,
+	}
+	for _, pin := range probe.BrokerPins {
+		cmd = append(cmd, "-control-broker-pin", pin)
+	}
+	cmd = append(cmd, "-epoch", epoch.String())
+	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
+		Command: cmd,
 		User:    uid, Group: gid,
 	}, nil)
 	id, err := operationID(op, err)
