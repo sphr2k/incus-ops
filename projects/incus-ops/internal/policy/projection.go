@@ -446,6 +446,21 @@ func substituteStructured(node any, resolved map[string]string) (any, error) {
 	}
 }
 
+// MarshalDeterministicYAML emits a stable YAML document with sorted mapping keys.
+// Callers use it when formatting-only input differences must not change projection bytes.
+func MarshalDeterministicYAML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := writeDeterministicYAML(&buf, v, 0); err != nil {
+		return nil, err
+	}
+	buf.WriteByte('\n')
+	out := buf.Bytes()
+	if len(out) > MaxResolutionBody || !utf8.Valid(out) || bytes.ContainsRune(out, 0) {
+		return nil, ErrProjection
+	}
+	return out, nil
+}
+
 func writeDeterministicYAML(buf *bytes.Buffer, v any, indent int) error {
 	pad := strings.Repeat(" ", indent)
 	switch val := v.(type) {

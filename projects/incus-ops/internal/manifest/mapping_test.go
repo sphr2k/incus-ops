@@ -266,6 +266,58 @@ spec: {}
 	}
 }
 
+func TestManifestMappingCanonicalizesKeyOrder(t *testing.T) {
+	a := mappingFixture(`
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+  namespace: default
+  labels: {incus-ops.io/target: public}
+spec:
+  parentRefs: [{ name: eg }]
+  hostnames: [app.example.test]
+`)
+	b := mappingFixture(`
+---
+kind: HTTPRoute
+apiVersion: gateway.networking.k8s.io/v1
+metadata:
+  labels: {incus-ops.io/target: public}
+  namespace: default
+  name: app
+spec:
+  hostnames: [app.example.test]
+  parentRefs: [{ name: eg }]
+`)
+	setA, err := Decode("prod", strings.NewReader(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setB, err := Decode("prod", strings.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compile := func(set Set) string {
+		t.Helper()
+		out, err := set.CompileInstanceConfigurations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := out[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}].StaticFiles[0].Files
+		name := "native/gateway.networking.k8s.io__HTTPRoute__default__app.yaml"
+		content, ok := files[name]
+		if !ok || len(files) != 1 {
+			t.Fatalf("unexpected mapped files: %+v", files)
+		}
+		return content
+	}
+	if got, want := compile(setA), compile(setB); got != want {
+		t.Fatalf("key reorder changed projection\nA=%q\nB=%q", got, want)
+	}
+}
+
 func TestManifestMappingDeterministicFilenameIgnoresSourcePath(t *testing.T) {
 	doc := `
 apiVersion: gateway.networking.k8s.io/v1

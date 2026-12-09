@@ -117,7 +117,7 @@ func (rule *ManifestMatchRule) normalize() error {
 	return nil
 }
 
-func extractForeignDocument(content []byte, value any) (ForeignDocument, error) {
+func extractForeignDocument(value any) (ForeignDocument, error) {
 	root, ok := value.(map[string]any)
 	if !ok {
 		return ForeignDocument{}, errors.New("expected a manifest object")
@@ -163,13 +163,26 @@ func extractForeignDocument(content []byte, value any) (ForeignDocument, error) 
 	if kind == "" {
 		return ForeignDocument{}, errors.New("foreign document requires kind")
 	}
+	// Normalize through JSON so YAML scalar kinds match the deterministic encoder.
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return ForeignDocument{}, errors.New("foreign document must be JSON-representable")
+	}
+	var normalized any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return ForeignDocument{}, errors.New("foreign document must be JSON-representable")
+	}
+	content, err := policy.MarshalDeterministicYAML(normalized)
+	if err != nil {
+		return ForeignDocument{}, errors.New("unable to canonicalize foreign document")
+	}
 	return ForeignDocument{
 		APIVersion: apiVersion,
 		Kind:       kind,
 		Name:       name,
 		Namespace:  namespace,
 		Labels:     labels,
-		Content:    slices.Clone(content),
+		Content:    content,
 	}, nil
 }
 
@@ -419,7 +432,7 @@ func PeekAPIVersion(data []byte) (string, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := dec.Decode(&peek); err != nil || peek.APIVersion == "" {
+	if err := dec.Decode(&peek); err != nil {
 		return "", errors.New("invalid manifest envelope")
 	}
 	return peek.APIVersion, nil

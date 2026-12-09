@@ -168,7 +168,10 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		return err
 	}
 	if !isIncusOpsAPIVersion(apiVersion) {
-		doc, err := extractForeignDocument(normalized, value)
+		if apiVersion == "" {
+			return errors.New("unsupported apiVersion")
+		}
+		doc, err := extractForeignDocument(value)
 		if err != nil {
 			return err
 		}
