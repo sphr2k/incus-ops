@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 )
 
@@ -59,4 +60,20 @@ func (c *Client) GetInstanceOnMember(ctx context.Context, member, name string) (
 		return nil, "", ErrClusterMember
 	}
 	return instance, etag, nil
+}
+
+// VerifyMemberEnrollment checks the operator-provisioned incarnation marker
+// and availability before a caller trusts member-local observations.
+func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enrollment uuid.UUID) (*api.ClusterMember, error) {
+	if !c.clustered || c.member != "" || !validMember.MatchString(name) || enrollment == uuid.Nil {
+		return nil, ErrClusterMember
+	}
+	member, _, err := c.server.WithContext(ctx).GetClusterMember(name)
+	if err != nil {
+		return nil, err
+	}
+	if member == nil || member.ServerName != name || member.Status != "Online" || member.Config["user.incus-ops.enrollment"] != enrollment.String() {
+		return nil, ErrClusterMember
+	}
+	return member, nil
 }

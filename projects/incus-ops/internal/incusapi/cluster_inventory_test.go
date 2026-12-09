@@ -2,9 +2,11 @@ package incusapi
 
 import (
 	"errors"
-	"github.com/lxc/incus/v7/shared/api"
 	"net/http"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 )
 
 func TestMemberCustomVolumeInventory(t *testing.T) {
@@ -117,5 +119,36 @@ func TestVerifyVolumeUpdateRequiresFreshRevision(t *testing.T) {
 		if tc.allow && err != nil || !tc.allow && !errors.Is(err, ErrNotDispatched) {
 			t.Fatalf("unexpected result for %q: %v", tc.tag, err)
 		}
+	}
+}
+
+func TestVerifyMemberEnrollment(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		name, status, marker string
+		want                 bool
+	}{
+		{"matching", "Online", id.String(), true},
+		{"replaced", "Online", uuid.NewString(), false},
+		{"offline", "Offline", id.String(), false},
+		{"unmarked", "Online", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/1.0":
+					reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"clustering"}, "environment": map[string]bool{"server_clustered": true}})
+				case "/1.0/cluster/members/node-a":
+					reply(w, map[string]any{"server_name": "node-a", "status": tc.status, "config": map[string]string{"user.incus-ops.enrollment": tc.marker}})
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					replyError(w, http.StatusNotFound)
+				}
+			})
+			member, err := c.VerifyMemberEnrollment(t.Context(), "node-a", id)
+			if (err == nil) != tc.want || (member != nil) != tc.want {
+				t.Fatalf("unexpected result: %v", err)
+			}
+		})
 	}
 }
