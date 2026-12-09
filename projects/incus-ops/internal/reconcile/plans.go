@@ -214,7 +214,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
-		live, err = a.planOCIGroup(ctx, live, spec, entry)
+		live, err = a.planOCIIdentity(ctx, live, spec, entry)
 		if err != nil {
 			return err
 		}
@@ -238,7 +238,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 			request.Live = live.live()
-			live, err = a.planOCIGroup(ctx, live, spec, entry)
+			live, err = a.planOCIIdentity(ctx, live, spec, entry)
 			if err != nil {
 				return err
 			}
@@ -259,40 +259,50 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
 }
 
-// planOCIGroup may replace only an Incus-supplied image default, never a
-// foreign override. The journal's original live precondition remains intact.
-func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
+// planOCIIdentity may replace only Incus-supplied image defaults for oci.uid
+// and oci.gid, never foreign overrides. Existing root or custom identities stay
+// until Git declares a change; live identity changes require an explicit stop.
+func (a *Applier) planOCIIdentity(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
 	if spec.Config == nil || live.instance == nil || !OwnedOCIInstance(live.instance) {
 		return live, nil
 	}
-	wanted, requested := (*spec.Config)["oci.gid"]
-	current := live.instance.Config["oci.gid"]
-	if requested && live.instance.StatusCode == api.Running && live.instance.ExpandedConfig["oci.gid"] != wanted {
-		// OCI group changes are not live-updatable. Never imply that a running
-		// process has acquired the new identity before an explicit stop/start.
-		return live, ErrUnsupported
+	for _, key := range []string{"oci.uid", "oci.gid"} {
+		wanted, requested := (*spec.Config)[key]
+		current := live.instance.Config[key]
+		if requested && live.instance.StatusCode == api.Running && live.instance.ExpandedConfig[key] != wanted {
+			return live, ErrUnsupported
+		}
+		if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: key}) {
+			continue
+		}
+		process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
+		if err != nil {
+			return live, err
+		}
+		live.instance = planOCIIdentityDefault(live.instance, key, process.Defaults()[key])
 	}
-	if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: "oci.gid"}) {
-		return live, nil
-	}
-	process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
-	if err != nil {
-		return live, err
-	}
-	live.instance = planOCIGroupDefault(live.instance, process.Defaults()["oci.gid"])
 	return live, nil
 }
 
-func planOCIGroupDefault(instance *api.Instance, imageGroup string) *api.Instance {
-	if imageGroup != instance.Config["oci.gid"] {
+// planOCIGroup keeps the historical helper name used by unit tests.
+func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
+	return a.planOCIIdentity(ctx, live, spec, entry)
+}
+
+func planOCIIdentityDefault(instance *api.Instance, key, imageDefault string) *api.Instance {
+	if imageDefault != instance.Config[key] {
 		return instance // The ownership planner rejects the foreign value.
 	}
 	planning := *instance
 	planning.Config = maps.Clone(planning.Config)
 	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
-	delete(planning.Config, "oci.gid")
-	delete(planning.ExpandedConfig, "oci.gid")
+	delete(planning.Config, key)
+	delete(planning.ExpandedConfig, key)
 	return &planning
+}
+
+func planOCIGroupDefault(instance *api.Instance, imageGroup string) *api.Instance {
+	return planOCIIdentityDefault(instance, "oci.gid", imageGroup)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
