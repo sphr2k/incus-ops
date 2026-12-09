@@ -1,5 +1,7 @@
 # ADR-030 — Modular control plane and explicit reconciliation ownership
 
+> [ADR-032](032-central-material-delivery.md) updates provider and material ownership and the reconciler-to-broker transport. ADR-031 defines cluster role cardinality and placement.
+
 Status: Accepted design direction (2026-12-08); implementation staged under epic #306. This is a target architecture, not a claim of implemented behavior or approval to migrate production ingress. Extends ADR-002, ADR-004, ADR-005, ADR-006, ADR-008–011, ADR-020 and ADR-025. Supersedes the proposed separate manifest/secret projection controllers in ADR-029; ADR-029 is the selected ingress design direction, subject to #282 evaluation; the two custom Caddy ingress proposals (PR #220/#225, #219) are retired. This does not authorize production adoption.
 
 ## Context

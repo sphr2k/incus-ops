@@ -1,6 +1,6 @@
 # Secret Broker, Workload Identity und Init
 
-**Agreed replacement API (not yet implemented):** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) supersedes the named Secret and authored binding model at cutover. Broker is the sole sensitive-material delivery authority, including explicitly exported certificate chain/key, with direct provider/key references and independently scoped grants. ConfigurationController coordinates delivery; ResourceReconciler owns native restart; init/materializer executes. No compatibility decoder or parallel legacy wire/API path. Existing sections document current implementation until #309/#310 are delivered.
+**Target contract:** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) defines the authored API. [ADR-032](../adr/032-central-material-delivery.md) centralizes provider resolution and CertMagic in the reconciler. Each broker enforces local workload access to pre-resolved material delivered over the private ConnectRPC mTLS management endpoint. The following sections preserve historical implementation and qualification notes. See the target contract for responsibility, storage and transport.
 
 ## 1. Sicherheitsziele und Threat Model
 
