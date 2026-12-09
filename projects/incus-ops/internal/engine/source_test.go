@@ -114,6 +114,7 @@ func TestClusterPlacementResolvesSameNameMountsLocally(t *testing.T) {
 		set.Instances = append(set.Instances, manifest.Instance{Metadata: manifest.Metadata{Project: "lab", Name: member.Name}, Spec: manifest.InstanceSpec{Placement: placement, Incus: manifest.InstanceFields{Devices: &devices}}})
 		set.StorageVolumes = append(set.StorageVolumes, manifest.StorageVolume{Metadata: manifest.Metadata{Project: "lab", Name: "data"}, Spec: manifest.StorageVolumeSpec{Placement: placement, Pool: "local"}})
 	}
+	set.Instances[0].Spec.DependsOn = []manifest.Reference{{Kind: manifest.StorageVolumeKind, Pool: "local", Name: "data", Member: "node-b"}}
 	graph, err := resolveClusterPlacement(set, members)
 	if err != nil || len(graph.volumes) != 2 {
 		t.Fatalf("placement: %v", err)
@@ -124,6 +125,12 @@ func TestClusterPlacementResolvesSameNameMountsLocally(t *testing.T) {
 			t.Fatalf("wrong mount target for %s", member.Name)
 		}
 	}
+	first := manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "node-a"}
+	deps := graph.dependencies[first]
+	if len(deps) != 2 || deps[0].Member != members[1].ID.String() || deps[1].Member != members[0].ID.String() {
+		t.Fatalf("unexpected ordering and mount dependencies: %+v", deps)
+	}
+	set.Instances[0].Spec.DependsOn = nil
 	set.StorageVolumes = set.StorageVolumes[:1]
 	if _, err := resolveClusterPlacement(set, members); !errors.Is(err, errSnapshotScope) {
 		t.Fatalf("accepted mount on another member: %v", err)
