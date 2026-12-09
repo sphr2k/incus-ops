@@ -82,4 +82,15 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 	if sends != 2 || reads != 1 {
 		t.Fatalf("unexpected calls: %d / %d", sends, reads)
 	}
+	transport.read = func(_ uuid.UUID, r policy.Revision) (policy.Ack, error) {
+		_, err := store.ActivateDesiredSnapshot(ctx, rev, strings.Repeat("b", 40), set, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Ack{Revision: r}, nil
+	}
+	if ack, err := publishMemberPolicy(ctx, store, transport, member, pub); !errors.Is(err, journal.ErrStale) || ack.Revision.Valid() {
+		t.Fatalf("accepted ACK after source advanced: %v", err)
+	}
+
 }

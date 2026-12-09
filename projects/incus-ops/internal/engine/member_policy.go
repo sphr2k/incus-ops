@@ -26,5 +26,12 @@ func publishMemberPolicy(ctx context.Context, store *journal.Journal, transport 
 	}); err != nil {
 		return policy.Ack{}, err
 	}
-	return transport.ReadAck(ctx, member, expected.Revision, brokerAckMaxAge)
+	ack, err := transport.ReadAck(ctx, member, expected.Revision, brokerAckMaxAge)
+	if err != nil {
+		return policy.Ack{}, err
+	}
+	if err := store.CheckMemberPolicyCurrent(ctx, member, expected); err != nil {
+		return policy.Ack{}, err
+	}
+	return ack, nil
 }

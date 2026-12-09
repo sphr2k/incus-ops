@@ -123,10 +123,33 @@ func (j *Journal) PublishMemberPolicy(ctx context.Context, member uuid.UUID, exp
 	if err != nil {
 		return err
 	}
-	stored, ok := h.MemberPolicies[member]
-	if !ok || h.Active != expected.Source || stored.Source != expected.Source || stored.Revision != expected.Revision {
-		return ErrStale
+	stored, err := currentMemberPolicy(h, member, expected)
+	if err != nil {
+		return err
 	}
 	stored.Data = slices.Clone(stored.Data)
 	return publish(ctx, member, stored)
+}
+
+// CheckMemberPolicyCurrent checks publication identity and source atomically.
+func (j *Journal) CheckMemberPolicyCurrent(ctx context.Context, member uuid.UUID, expected PolicyPublication) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = currentMemberPolicy(h, member, expected)
+	return err
+}
+
+func currentMemberPolicy(h *header, member uuid.UUID, expected PolicyPublication) (PolicyPublication, error) {
+	stored, ok := h.MemberPolicies[member]
+	if !ok || h.Active != expected.Source || stored.Source != expected.Source || stored.Revision != expected.Revision {
+		return PolicyPublication{}, ErrStale
+	}
+	return stored, nil
 }
