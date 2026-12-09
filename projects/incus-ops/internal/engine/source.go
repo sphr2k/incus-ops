@@ -78,7 +78,7 @@ func (s *sourceController) Outputs() []controller.Output {
 	return []controller.Output{{Type: sourceType, Kind: controller.OutputExclusive}}
 }
 
-func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
+func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
 	last, err := s.restore(ctx)
 	if err != nil {
 		return err
@@ -92,7 +92,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
-		last = s.poll(ctx, r, last, verifiedCommit)
+		last = s.poll(ctx, r, logger, last, verifiedCommit)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -118,13 +118,16 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	}
 }
 
-func (s *sourceController) poll(ctx context.Context, r sourceModifier, last sourceSpec, verifiedCommit string) sourceSpec {
+func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *zap.Logger, last sourceSpec, verifiedCommit string) sourceSpec {
 	if s.handoff != nil {
 		pending, err := s.handoff.Maintain(ctx)
 		if err != nil || pending {
 			last.Fresh, last.Reason = false, "management_upgrade_pending"
 			if err != nil {
 				last.Reason = "management_upgrade_blocked"
+				if logger != nil {
+					logger.Warn("management handoff maintain blocked", zap.Error(err))
+				}
 			}
 			return last
 		}
@@ -146,6 +149,10 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, last sour
 			last.Reason = "management_upgrade_pending"
 			if err := s.handoff.Schedule(ctx, *candidate); err != nil {
 				last.Reason = "management_upgrade_blocked"
+				if logger != nil {
+					logger.Warn("management handoff schedule blocked", zap.Error(err),
+						zap.String("candidate", candidate.Commit))
+				}
 			}
 		}
 	}

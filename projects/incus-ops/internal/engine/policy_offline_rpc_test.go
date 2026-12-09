@@ -68,7 +68,7 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 	}
 	current := sourceSpec{Revision: rev, Fresh: true, graph: &graph{}}
 	source := sourceController{git: git, store: store}
-	offline := source.poll(ctx, nil, current, rev.Commit)
+	offline := source.poll(ctx, nil, nil, current, rev.Commit)
 	select {
 	case <-requested:
 	default:

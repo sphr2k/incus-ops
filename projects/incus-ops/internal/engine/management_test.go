@@ -371,7 +371,7 @@ func TestSourceRejectsInvalidAndUnauthorizedManagementCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			active.Fresh = true
-			next := sc.poll(ctx, mod, active, commit1)
+			next := sc.poll(ctx, mod, nil, active, commit1)
 			if next.Fresh || next.Reason != "candidate_invalid" || next.Revision != rev1 {
 				t.Fatalf("expected invalid candidate rejection, got %+v", next)
 			}
@@ -406,7 +406,7 @@ func TestSourceRejectsInvalidAndUnauthorizedManagementCandidates(t *testing.T) {
 		}
 		active.Fresh = true
 		mod.published = nil
-		next := sc.poll(ctx, mod, active, commit1)
+		next := sc.poll(ctx, mod, nil, active, commit1)
 		if next.Fresh || next.Reason != "management_upgrade_blocked" || next.Revision != rev1 {
 			t.Fatalf("expected management_upgrade_blocked, got %+v", next)
 		}
@@ -472,7 +472,7 @@ func TestManagementHandoffFencesWritesAndBlocksOverlappingRevisions(t *testing.T
 	active.Fresh = true
 
 	// Poll 1: detects management upgrade candidate, fences writes, delegates to managementLifecycle.Schedule.
-	pending := sc.poll(ctx, mod, active, commit1)
+	pending := sc.poll(ctx, mod, nil, active, commit1)
 	if pending.Fresh || pending.Reason != "management_upgrade_pending" || pending.Revision != rev1 {
 		t.Fatalf("expected management_upgrade_pending on active rev1, got %+v", pending)
 	}
@@ -488,7 +488,7 @@ func TestManagementHandoffFencesWritesAndBlocksOverlappingRevisions(t *testing.T
 		FetchedRevision: commit3,
 		Fresh:           true,
 	}
-	stillPending := sc.poll(ctx, mod, pending, commit1)
+	stillPending := sc.poll(ctx, mod, nil, pending, commit1)
 	if stillPending.Fresh || stillPending.Reason != "management_upgrade_pending" || stillPending.Revision != rev1 {
 		t.Fatalf("overlapping revision bypassed pending handoff fence: %+v", stillPending)
 	}
@@ -611,7 +611,7 @@ func TestManagementHandoffInterruptionAtEachPersistedPhaseAndResumedReconciliati
 			if tc.phase != "staged" {
 				// In staged, Maintain calls ensureWorker (needs native Writer); in fenced/broker/released/complete
 				// old role Maintain returns (true, nil) purely from the persisted plan.
-				oldRes := oldSC.poll(ctx, mod, sourceSpec{Revision: rev1, Fresh: true}, commit1)
+				oldRes := oldSC.poll(ctx, mod, nil, sourceSpec{Revision: rev1, Fresh: true}, commit1)
 				if oldRes.Fresh || oldRes.Reason != "management_upgrade_pending" || oldGit.polls != 0 {
 					t.Fatalf("phase %s: old role was not fenced: %+v (polls=%d)", tc.phase, oldRes, oldGit.polls)
 				}
@@ -672,7 +672,7 @@ func TestManagementHandoffInterruptionAtEachPersistedPhaseAndResumedReconciliati
 				if err != nil {
 					t.Fatal(err)
 				}
-				fenced := newSC.poll(ctx, mod, restored, "")
+				fenced := newSC.poll(ctx, mod, nil, restored, "")
 				if fenced.Fresh || fenced.Reason != "management_upgrade_pending" || newGit.polls != 0 {
 					t.Fatalf("successor polled Git before complete phase: %+v (polls=%d)", fenced, newGit.polls)
 				}
@@ -696,7 +696,7 @@ func TestManagementHandoffInterruptionAtEachPersistedPhaseAndResumedReconciliati
 				if err != nil || restored.Revision.Commit != commit2 || restored.Fresh {
 					t.Fatalf("restored successor state unexpected: %+v (%v)", restored, err)
 				}
-				resumed := newSC.poll(ctx, mod, restored, "")
+				resumed := newSC.poll(ctx, mod, nil, restored, "")
 				if !resumed.Fresh || resumed.Reason != "" || resumed.Revision.Commit != commit3 || len(resumed.graph.nodes) != len(restored.graph.nodes)+1 {
 					t.Fatalf("resumed reconciliation did not accept commit3: %+v", resumed)
 				}
