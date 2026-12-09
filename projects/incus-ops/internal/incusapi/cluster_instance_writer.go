@@ -55,3 +55,18 @@ func (w *ClusterInstanceWriter) Create(ctx context.Context, member string, enrol
 	post.Source = api.InstanceSource{Type: "image", Fingerprint: post.Source.Fingerprint}
 	return operationID(c.server.WithContext(ctx).UseTarget(member).CreateInstance(post))
 }
+
+// Update requires current location, enrollment and ETag evidence. The caller
+// must fence moves and verify ownership before planning the payload.
+func (w *ClusterInstanceWriter) Update(ctx context.Context, member string, enrollment uuid.UUID, name, etag string, put api.InstancePut) (uuid.UUID, error) {
+	if !ExactETag(etag) || put.Stateful || put.Restore != "" {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation)
+	}
+	c := w.client
+	if err := verifyMemberUpdate(etag, func() (*api.Instance, string, error) {
+		return c.GetEnrolledMemberInstance(ctx, member, enrollment, name)
+	}); err != nil {
+		return uuid.Nil, err
+	}
+	return operationID(c.server.WithContext(ctx).UseTarget(member).UpdateInstance(name, put, etag))
+}

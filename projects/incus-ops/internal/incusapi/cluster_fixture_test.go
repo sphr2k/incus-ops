@@ -151,10 +151,36 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil || result.StatusCode != api.Success {
 				t.Fatalf("create operation: %v, %v", result, err)
 			}
-			instance, _, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
+			instance, etag, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
 			if err != nil || instance.StatusCode != api.Stopped {
 				t.Fatalf("placement/readback: %v", err)
 			}
+			put := instance.Writable()
+			put.Description = "updated-on-" + member
+			wrong := "node-a"
+			if member == wrong {
+				wrong = "node-b"
+			}
+			wrongID, err := uuid.Parse(strings.TrimSpace(read(wrong + ".enrollment")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Update(ctx, wrong, wrongID, name, etag, put); !errors.Is(err, ErrNotDispatched) {
+				t.Fatalf("wrong-member update: %v", err)
+			}
+			op, err = writer.Update(ctx, member, id, name, etag, put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err = (&Writer{Client: c}).WaitOperation(ctx, op)
+			if err != nil || result.StatusCode != api.Success {
+				t.Fatalf("update operation: %v, %v", result, err)
+			}
+			updated, _, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
+			if err != nil || updated.Description != put.Description {
+				t.Fatalf("update readback: %v", err)
+			}
+
 		}
 	})
 
