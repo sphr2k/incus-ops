@@ -170,6 +170,9 @@ func (c *Client) Close() {
 // Project returns the project attached to every request made by this client.
 func (c *Client) Project() string { return c.project }
 
+// MemberScoped reports whether Connect verified an explicit cluster member.
+func (c *Client) MemberScoped() bool { return c.member != "" }
+
 func (c *Client) Clustered() bool { return c.clustered }
 
 func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
