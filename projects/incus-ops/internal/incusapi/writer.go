@@ -72,7 +72,20 @@ func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload 
 			return uuid.Nil, err
 		}
 	}
-	return operationID(w.server.WithContext(ctx).UpdateInstance(name, payload, etag))
+	op, err := w.server.WithContext(ctx).UpdateInstance(name, payload, etag)
+	if op == nil && instanceUpdateDenied(err) {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	return operationID(op, err)
+}
+
+// Incus reports project/device admission denials before creating the update
+// operation. A generic HTTP error does not prove that dispatch failed.
+func instanceUpdateDenied(err error) bool {
+	var status api.StatusError
+	return errors.As(err, &status) &&
+		(status.Status() == http.StatusBadRequest || status.Status() == http.StatusForbidden) &&
+		strings.HasPrefix(status.Error(), "Failed checking if instance update allowed: ")
 }
 
 // ChangePower takes a freshly checked instance identity at its caller. The
