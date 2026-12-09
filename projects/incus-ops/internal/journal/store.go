@@ -338,7 +338,7 @@ func (j *Journal) readEntries(ctx context.Context) ([]Entry, error) {
 		if entry == nil {
 			return nil, ErrWrongJournal
 		}
-		id, err := keyID(entry.Key)
+		id, err := j.entryKeyID(entry.Key)
 		if err != nil || id != item.Metadata().ID() {
 			return nil, ErrWrongJournal
 		}
@@ -568,7 +568,7 @@ func (j *Journal) Get(ctx context.Context, key manifest.Identity) (Entry, error)
 }
 
 func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, error) {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return Entry{}, err
 	}
