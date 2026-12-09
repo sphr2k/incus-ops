@@ -110,8 +110,11 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 	}
 	for _, name := range controlVolumes {
 		uid, gid, mode := d.uid, d.gid, 0700
-		if name == wrapper {
+		switch name {
+		case wrapper:
 			uid, gid, mode = 0, 0, 0755
+		case certExportVolume:
+			mode = 0750
 		}
 		if _, err := openVolume(name, uid, gid, mode); err != nil {
 			return err
@@ -198,6 +201,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	controlArgs := []string{"-control-dir", "/ops-broker-control"}
 	d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
+	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
+	d.mount(reconciler, certExportVolume, "/ops-cert-export", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, "/ops-handoff", "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
@@ -209,6 +214,14 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
 		"-journal", "/ops-journal/journal.db",
+		"-cert-storage-dir", "/ops-certs",
+		"-cert-export-dir", "/ops-cert-export",
+	}
+	if cfg.ACMECA != "" {
+		args = append(args, "-acme-ca", cfg.ACMECA)
+	}
+	if cfg.ACMEEmail != "" {
+		args = append(args, "-acme-email", cfg.ACMEEmail)
 	}
 	args = append(args, controlArgs...)
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
@@ -249,8 +262,9 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
+	d.mount(broker, certExportVolume, "/ops-cert-export", "true")
 	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
-	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-cert-export-dir", "/ops-cert-export", "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
 	if cfg.BrokerControl != nil {
 		brokerArgs = append(brokerArgs,
 			"-control-listen", cfg.BrokerControl.ListenAddress,

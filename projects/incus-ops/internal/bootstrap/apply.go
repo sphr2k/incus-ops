@@ -33,6 +33,7 @@ type Options struct {
 	OnReviewed                                  func(LivePlan)
 	Progress                                    func(string)
 	Endpoint, ServerCert, ClientCert, ClientKey string
+	ACMECA, ACMEEmail                           string
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
 	Checkpoints                                 CheckpointStore
