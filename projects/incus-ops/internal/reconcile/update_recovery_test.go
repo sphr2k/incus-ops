@@ -2,9 +2,11 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -196,10 +198,37 @@ func seedUncertainUpdate(t *testing.T, a *Applier, f *fixture, store *journal.Jo
 	return updated, entry.Applied.Marker
 }
 
+func serveAuthoritativeOperations(f *fixture, operationsJSON string) {
+	fingerprint := strings.Repeat("a", 64)
+	f.change(func(s *fixture) {
+		s.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			switch strings.TrimSuffix(r.URL.Path, "/") {
+			case "/1.0":
+				w.Header().Set("ETag", `"fixture-config"`)
+				reply(w, http.StatusOK, map[string]any{
+					"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fingerprint,
+					"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"},
+					"environment":    map[string]any{"architectures": []string{"x86_64"}},
+					"config":         map[string]string{"authorization.client.tls": "allow"},
+				})
+				return true
+			case "/1.0/certificates/" + fingerprint:
+				reply(w, http.StatusOK, map[string]any{"type": "client", "fingerprint": fingerprint, "restricted": false})
+				return true
+			case "/1.0/operations":
+				reply(w, http.StatusOK, json.RawMessage(operationsJSON))
+				return true
+			}
+			return false
+		}
+	})
+}
+
 func TestRecoverAbortsStaleUnappliedUpdate(t *testing.T) {
 	a, f, store, rev, _ := testApplier(t)
 	ctx := t.Context()
 	_, appliedMarker := seedUncertainUpdate(t, a, f, store, rev, uuid.Nil)
+	serveAuthoritativeOperations(f, "{}")
 
 	settled, err := a.Recover(ctx, instanceKey, rev)
 	if err != nil {
@@ -210,6 +239,46 @@ func TestRecoverAbortsStaleUnappliedUpdate(t *testing.T) {
 	}
 	if settled.Applied == nil || settled.Applied.Marker != appliedMarker {
 		t.Fatalf("expected previous applied marker %+v to remain intact, got %+v", appliedMarker, settled.Applied)
+	}
+}
+
+func TestRecoverPreservesUncertainUpdateWhileOperationActive(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(f *fixture)
+	}{
+		{
+			name: "running-project-operation",
+			setup: func(f *fixture) {
+				serveAuthoritativeOperations(f, `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`)
+			},
+		},
+		{
+			name: "non-authoritative-operation-inventory",
+			setup: func(f *fixture) {
+				// Default fixture lacks authoritative TLS cert / config ETag.
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f, store, rev, _ := testApplier(t)
+			ctx := t.Context()
+			seedUncertainUpdate(t, a, f, store, rev, uuid.Nil)
+			tc.setup(f)
+
+			_, err := a.Recover(ctx, instanceKey, rev)
+			var recErr *RecoveryError
+			if !errors.As(err, &recErr) || recErr.Status().Reason != "native_operation_unavailable" {
+				t.Fatalf("got err %v, want RecoveryError(native_operation_unavailable)", err)
+			}
+			entry, err := store.Get(ctx, instanceKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry.Pending == nil {
+				t.Fatalf("expected pending intent to remain intact while operation may still be active")
+			}
+		})
 	}
 }
 

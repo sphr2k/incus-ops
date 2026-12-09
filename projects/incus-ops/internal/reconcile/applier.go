@@ -314,9 +314,32 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 			entry.Applied.Marker.Controller == pending.Marker.Controller &&
 			entry.Applied.Marker.Source == pending.Marker.Source &&
 			entry.Applied.Marker.Resource == pending.Marker.Resource {
-			return a.journal.AbortUnappliedUpdate(ctx, entry.Key, pending.ID, live.marker, live.nativeUUID())
+			if !a.native.NoActiveProjectOperations(ctx) {
+				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
+			}
+			// Re-read after proving no project operations are active so an
+			// operation that completed concurrently cannot be misclassified.
+			recheck, err := a.read(ctx, entry.Key)
+			if err != nil {
+				return pendingRecovery(pending, "native_read_failed", errors.Join(ErrRecovery, err))
+			}
+			if !recheck.present() {
+				return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
+			}
+			if (pending.NativeUUID != "" && pending.NativeUUID != recheck.nativeUUID()) ||
+				(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != recheck.nativeUUID()) {
+				return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+			}
+			if recheck.marker == entry.Applied.Marker {
+				return a.journal.AbortUnappliedUpdate(ctx, entry.Key, pending.ID, recheck.marker, recheck.nativeUUID())
+			}
+			if recheck.marker != pending.Marker {
+				return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+			}
+			live = recheck
+		} else {
+			return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 		}
-		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
 	if pending.BaseImage != "" && (live.instance == nil ||
 		live.instance.Config["volatile.base_image"] != string(pending.BaseImage)) {
