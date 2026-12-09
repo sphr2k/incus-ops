@@ -4,6 +4,8 @@
 
 Der Zielhost betreibt Incus direkt auf Debian mit Kairos. `incus-ops` verwaltet native OCI-Instanzen, Systemcontainer und VMs ausschließlich über die Incus-API. Es unterstützt kontinuierlichen Pull, Drift-Korrektur bei unveränderter Git-Revision und Startzeitauflösung expliziter Secret-Referenzen bei unveränderten OCI-Images. Workloads benötigen dafür keine statischen Zugangstokens. Persistente Daten bleiben erhalten und der verwaltete Zustand muss nach einem Neustart rekonstruierbar sein. Klare Fehler, sichere Wiederherstellung und native API-Optionen halten den Betrieb überschaubar. Scheduling, HA, ReplicaSets, Services, allgemeine Admission, externe Control-Plane-Dienste, eigener API-Server, CRDs, Helm/Compose als Laufzeit, Kubernetes-Kompatibilität, automatische Live-Rotation und Multi-Host liegen außerhalb des Umfangs. Der Betreiber entscheidet, welche lokalen Dienste GitOps verwaltet. [Plattformentscheidung in ADR-001](../adr/001-incusos.md)
 
+> Hinweis: [ADR-033](../adr/033-operator-control-api.md) und der [Operator-Control-API-Vertrag](CONTROL-API.md) ergänzen die Zielarchitektur um eine schmale, authentifizierte ConnectRPC-Steuerungsschnittstelle direkt im Reconciler (OIDC Device Auth oder mTLS-Fallback) für Live-Status, Journal, Event-Stream und explizite Reconcile-Trigger; generische CRUD- oder Out-of-Band-Apply-APIs bleiben ausgeschlossen.
+
 ## 2. Systemkontext
 
 ```mermaid

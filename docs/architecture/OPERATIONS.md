@@ -245,6 +245,8 @@ Exit codes are 0 for a successful display or verified exact rollout, 1 for an un
 
 Retired Instance entries remain visible while the instance still exists, absence is unverified, or recovery has not settled. Once the reconcile queue confirms project-wide native absence and verifies that no unresolved operation or broker binding remains, it removes the operational journal entry; subsequent snapshots no longer list the instance. See [ADR-033](../adr/033-retired-instance-finalization.md).
 
+Target design for live operator introspection, sanitized activity streaming, explicit reconcile triggers (`incus-ops sync`) and Incus-like CLI remotes (ConnectRPC with OIDC Device Authorization Grant and direct mTLS fallback) is specified in [ADR-033](../adr/033-operator-control-api.md) and the [operator control API contract](CONTROL-API.md) (tracked in [#350](https://github.com/sphr2k/incus-ops/issues/350)). Once implemented and migrated in CI (via GitHub Actions OIDC Workload Identity Federation with a `readonly` role) and deployments, that ConnectRPC interface deprecates and replaces the file-based `status.json` / `statusConsumerRef` / Incus File API readback path and removes the need for a self-hosted status runner.
+
 ## Product releases
 
 The protected-main workflow publishes one immutable GitHub release for each
