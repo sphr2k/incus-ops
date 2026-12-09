@@ -3,10 +3,18 @@ package journal
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+func (j *Journal) lockMemberPolicy(member uuid.UUID) func() {
+	value, _ := j.memberPolicyLocks.LoadOrStore(member, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
 
 // StageMemberPolicy records an exact publication before transport. Management
 // grants need a separate routing contract and are not accepted here.
@@ -14,6 +22,8 @@ func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publi
 	if _, ok := j.EnrolledMember(member); !ok {
 		return ErrUnsafe
 	}
+	unlock := j.lockMemberPolicy(member)
+	defer unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.modify(ctx, newDocument(headerID, document{}), func(d *document) error {
@@ -112,18 +122,11 @@ func (j *Journal) PublishMemberPolicy(ctx context.Context, member uuid.UUID, exp
 	if _, ok := j.EnrolledMember(member); !ok || publish == nil {
 		return ErrUnsafe
 	}
+	unlock := j.lockMemberPolicy(member)
+	defer unlock()
 	j.fence.RLock()
 	defer j.fence.RUnlock()
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.ready(ctx); err != nil {
-		return err
-	}
-	h, err := j.readHeader(ctx)
-	if err != nil {
-		return err
-	}
-	stored, err := currentMemberPolicy(h, member, expected)
+	stored, err := j.memberPolicyForPublication(ctx, member, expected)
 	if err != nil {
 		return err
 	}
@@ -133,17 +136,21 @@ func (j *Journal) PublishMemberPolicy(ctx context.Context, member uuid.UUID, exp
 
 // CheckMemberPolicyCurrent checks publication identity and source atomically.
 func (j *Journal) CheckMemberPolicyCurrent(ctx context.Context, member uuid.UUID, expected PolicyPublication) error {
+	_, err := j.memberPolicyForPublication(ctx, member, expected)
+	return err
+}
+
+func (j *Journal) memberPolicyForPublication(ctx context.Context, member uuid.UUID, expected PolicyPublication) (PolicyPublication, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ready(ctx); err != nil {
-		return err
+		return PolicyPublication{}, err
 	}
 	h, err := j.readHeader(ctx)
 	if err != nil {
-		return err
+		return PolicyPublication{}, err
 	}
-	_, err = currentMemberPolicy(h, member, expected)
-	return err
+	return currentMemberPolicy(h, member, expected)
 }
 
 func currentMemberPolicy(h *header, member uuid.UUID, expected PolicyPublication) (PolicyPublication, error) {

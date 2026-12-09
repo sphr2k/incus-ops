@@ -152,15 +152,16 @@ func (d *document) UnmarshalProto(data []byte) error {
 // Journal uses a private COSI state so observed runtime objects stay ephemeral.
 // The revision fence spans durable intent admission and the API submission.
 type Journal struct {
-	enrollment map[string]uuid.UUID
-	state      state.State
-	store      *bolt.BackingStore
-	binding    Binding
-	fence      sync.RWMutex
-	mu         sync.Mutex
-	closed     bool
-	faulted    bool
-	inFlight   map[uuid.UUID]bool
+	memberPolicyLocks sync.Map // uuid.UUID -> *sync.Mutex, only enrolled members
+	enrollment        map[string]uuid.UUID
+	state             state.State
+	store             *bolt.BackingStore
+	binding           Binding
+	fence             sync.RWMutex
+	mu                sync.Mutex
+	closed            bool
+	faulted           bool
+	inFlight          map[uuid.UUID]bool
 }
 
 // Initialize explicitly creates a new journal. A missing file on normal open

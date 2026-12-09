@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -73,6 +74,44 @@ func TestMemberPolicyPersistsAndRejectsSharedEpoch(t *testing.T) {
 	}
 	if err := reopened.PublishMemberPolicy(ctx, members[1].ID, pub, publish); !errors.Is(err, ErrStale) {
 		t.Fatalf("foreign publication: %v", err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	done := make(chan error, 1)
+	go func() {
+		done <- reopened.PublishMemberPolicy(ctx, members[0].ID, pub, func(context.Context, uuid.UUID, PolicyPublication) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("publish did not start: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("publish did not start")
+	}
+	sibling := make(chan error, 1)
+	go func() {
+		bundle.Epoch = uuid.New()
+		data, revision, err := bundle.Encode()
+		if err == nil {
+			err = reopened.StageMemberPolicy(ctx, members[1].ID, PolicyPublication{Source: rev, Revision: revision, Data: data})
+		}
+		sibling <- err
+	}()
+	select {
+	case err := <-sibling:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked broker held the global journal lock")
+	}
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	if _, err := reopened.ActivateDesiredSnapshot(ctx, rev, revisionTwo, set, nil); err != nil {
 		t.Fatal(err)
