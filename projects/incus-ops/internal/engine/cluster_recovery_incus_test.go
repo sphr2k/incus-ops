@@ -89,7 +89,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				t.Fatalf("missing volume on %s: %v", member.Name, err)
 			}
 			if member.Name == "node-a" {
-				if err := reconcile.CreateClusterVolume(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, manifest.StorageVolumeFields{}); err != nil {
+				if err := dispatchClusterVolumeCreate(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, members); err != nil {
 					t.Fatal(err)
 				}
 			} else {
