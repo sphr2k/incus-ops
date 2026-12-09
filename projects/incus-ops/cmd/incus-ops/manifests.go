@@ -61,10 +61,10 @@ func newValidateCommand(state *cliState) *cobra.Command {
 			gitMode := gitURL != "" || gitRef != "" || gitTokenFile != "" || gitCAFile != "" || acceptedRevision != "" || cmd.Flags().Changed("path")
 			if gitMode {
 				if len(args) != 0 {
-					return charmcli.Usage(errors.New("Git validation mode does not accept positional file arguments"))
+					return charmcli.Usage(errors.New("git validation mode does not accept positional file arguments"))
 				}
 				if gitURL == "" || gitRef == "" {
-					return charmcli.Usage(errors.New("Git validation requires both --git-url and --ref"))
+					return charmcli.Usage(errors.New("git validation requires both --git-url and --ref"))
 				}
 				if managementIdentity {
 					return charmcli.Usage(errors.New("--management-identity is only supported for local manifest validation"))
