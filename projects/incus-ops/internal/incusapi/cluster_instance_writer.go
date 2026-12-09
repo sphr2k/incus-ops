@@ -70,3 +70,22 @@ func (w *ClusterInstanceWriter) Update(ctx context.Context, member string, enrol
 	}
 	return operationID(c.server.WithContext(ctx).UseTarget(member).UpdateInstance(name, put, etag))
 }
+
+// ChangePower rechecks the native incarnation immediately before dispatch.
+// Incus 7.7 does not enforce If-Match here; the caller must fence moves,
+// serialize operations, and verify ownership and any broker readiness.
+func (w *ClusterInstanceWriter) ChangePower(ctx context.Context, member string, enrollment uuid.UUID, name string, incarnation uuid.UUID, action string) (uuid.UUID, error) {
+	if incarnation == uuid.Nil || (action != "start" && action != "stop") {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation)
+	}
+	c := w.client
+	instance, _, err := c.GetEnrolledMemberInstance(ctx, member, enrollment, name)
+	if err != nil {
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	actual, err := uuid.Parse(instance.Config["volatile.uuid"])
+	if err != nil || actual != incarnation {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation)
+	}
+	return operationID(c.server.WithContext(ctx).UseTarget(member).UpdateInstanceState(name, api.InstanceStatePut{Action: action, Timeout: 30}, ""))
+}
