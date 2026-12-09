@@ -26,6 +26,8 @@ const (
 	brokerState         = "ops-broker-state"
 	sockets             = "ops-sockets"
 	journalVolume       = "ops-journal"
+	certStorageVolume   = "ops-certs"
+	certExportVolume    = "ops-cert-export"
 	contracts           = "ops-launch-contracts"
 	wrapper             = "ops-launch-wrapper"
 	handoff             = manifest.HandoffVolume
@@ -33,7 +35,7 @@ const (
 	credentialTarget    = "/ops-credentials"
 )
 
-var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
+var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec

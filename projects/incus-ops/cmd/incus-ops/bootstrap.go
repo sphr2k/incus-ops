@@ -51,6 +51,8 @@ func runBootstrapOperation(verb string, args []string, stdout, stderr io.Writer)
 	flags.StringVar(&cfg.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
 	flags.StringVar(&cfg.ClientKey, "client-key", "", "Private Incus operator key file")
 	flags.StringVar(&cfg.Network, "network", "", "Existing network fallback for roles without networkRef")
+	flags.StringVar(&cfg.ACMECA, "acme-ca", "", "Optional ACME directory URL override for CertMagic (defaults to Let's Encrypt)")
+	flags.StringVar(&cfg.ACMEEmail, "acme-email", "", "Optional ACME account contact email for CertMagic")
 	flags.Func("broker-token-file", "Doppler provider name and private token file as provider=/path (repeatable)", func(value string) error {
 		provider, file, ok := strings.Cut(value, "=")
 		if !ok || provider == "" || file == "" || cfg.BrokerTokens[provider] != "" {

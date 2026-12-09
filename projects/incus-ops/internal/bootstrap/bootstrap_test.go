@@ -294,3 +294,86 @@ func TestTCPControlOptionsValidationAndWorkloadIsolation(t *testing.T) {
 		t.Fatal("accepted unspecified listen IP in bootstrap TCPControlOptions")
 	}
 }
+
+func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
+	set := monitoringSnapshot(t)
+	plan, err := set.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+	}
+	cfg := Options{
+		ClientCert:   testInput(t, "synthetic-pem-data"),
+		ClientKey:    testInput(t, "synthetic-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")},
+	}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
+	l, err := makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+
+	reconciler := d.layout.roles[0]
+	broker := d.layout.roles[1]
+
+	certStorage := reconciler.Devices[certStorageVolume]
+	if certStorage["path"] != "/ops-certs" || certStorage["readonly"] != "false" {
+		t.Fatalf("reconciler must mount ops-certs read-write, got %v", certStorage)
+	}
+	recExport := reconciler.Devices[certExportVolume]
+	if recExport["path"] != "/ops-cert-export" || recExport["readonly"] != "false" {
+		t.Fatalf("reconciler must mount ops-cert-export read-write, got %v", recExport)
+	}
+	if !strings.Contains(reconciler.Config["oci.entrypoint"], "-cert-storage-dir /ops-certs -cert-export-dir /ops-cert-export") {
+		t.Fatalf("reconciler missing cert flags: %s", reconciler.Config["oci.entrypoint"])
+	}
+	if strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-ca") || strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-email") {
+		t.Fatalf("unexpected ACME override flags when unset: %s", reconciler.Config["oci.entrypoint"])
+	}
+
+	if _, leaked := broker.Devices[certStorageVolume]; leaked {
+		t.Fatal("broker must never mount reconciler-private ops-certs volume")
+	}
+	brokerExport := broker.Devices[certExportVolume]
+	if brokerExport["path"] != "/ops-cert-export" || brokerExport["readonly"] != "true" {
+		t.Fatalf("broker must mount ops-cert-export read-only, got %v", brokerExport)
+	}
+	if !strings.Contains(broker.Config["oci.entrypoint"], "-cert-export-dir /ops-cert-export") {
+		t.Fatalf("broker missing cert export flag: %s", broker.Config["oci.entrypoint"])
+	}
+
+	// Verify optional ACME overrides are forwarded when set.
+	cfg.ACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
+	cfg.ACMEEmail = "ops@example.test"
+	d2 := deployment{layout: l}
+	d2.commands(cfg, set, strings.Repeat("b", 64))
+	entry := d2.layout.roles[0].Config["oci.entrypoint"]
+	if !strings.Contains(entry, "-acme-ca "+cfg.ACMECA) || !strings.Contains(entry, "-acme-email "+cfg.ACMEEmail) {
+		t.Fatalf("expected optional ACME flags in reconciler entrypoint: %s", entry)
+	}
+
+	// Verify credential providers cannot collide with ops-certs or ops-cert-export.
+	for _, reserved := range []string{certStorageVolume, certExportVolume} {
+		colliding := monitoringSnapshot(t)
+		for i := range colliding.Providers {
+			if colliding.Providers[i].Spec.LocalFile != nil {
+				colliding.Providers[i].Spec.LocalFile.Volume = reserved
+				break
+			}
+		}
+		plan2, err := colliding.PlanBootstrap(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []manifest.Instance{plan2.Reconciler, plan2.Broker} {
+			role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+		if _, err := makeLayout(colliding, plan2, cfg); err == nil {
+			t.Fatalf("expected collision with reserved volume %s to fail", reserved)
+		}
+	}
+}
