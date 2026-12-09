@@ -127,13 +127,14 @@ func (j *Journal) checkOperationPlacement(h *header, req Request) error {
 	if err != nil {
 		return errors.Join(ErrWrongJournal, err)
 	}
-	if req.Key.Kind == manifest.InstanceKind {
+	switch req.Key.Kind {
+	case manifest.InstanceKind:
 		for _, instance := range set.Instances {
 			if instance.Metadata.Project == req.Key.Project && instance.Metadata.Name == req.Key.Name && j.enrollment[instance.Spec.Placement.Member].String() == req.Member {
 				return nil
 			}
 		}
-	} else if req.Key.Kind == manifest.StorageVolumeKind {
+	case manifest.StorageVolumeKind:
 		for _, volume := range set.StorageVolumes {
 			if volume.Metadata.Project == req.Key.Project && volume.Metadata.Name == req.Key.Name && volume.Spec.Pool == req.Key.Pool && j.enrollment[volume.Spec.Placement.Member].String() == req.Key.Member {
 				return nil
