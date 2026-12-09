@@ -35,6 +35,9 @@ cleanup() {
     incus storage volume delete "$remote:local" data --project "$project" --target "$member" || rc=1
   done
   for member in node-a node-b; do
+    if incus storage volume show "$remote:local" missing-fixture-volume --project "$project" --target "$member" >/dev/null 2>&1; then
+      incus storage volume delete "$remote:local" missing-fixture-volume --project "$project" --target "$member" || rc=1
+    fi
     if incus info "$remote:placed-$member" --project "$project" >/dev/null 2>&1; then
       incus delete --force "$remote:placed-$member" --project "$project" || rc=1
     fi

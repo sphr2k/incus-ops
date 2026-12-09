@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -10,6 +11,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +57,19 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
+		var docs []io.Reader
+		for _, member := range members {
+			docs = append(docs, strings.NewReader(fmt.Sprintf(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: missing-fixture-volume}, spec: {pool: local, placement: {member: %s}}}`, member.Name)))
+		}
+		set, err := manifest.DecodeCluster(c.Project(), []string{"node-a", "node-b"}, docs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		for _, member := range members {
 			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "data", Member: member.ID.String()}
 			if _, err := reconcile.PlanClusterVolume(ctx, c, store, key, manifest.StorageVolumeFields{}); !errors.Is(err, journal.ErrOwnership) {
@@ -65,6 +80,14 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			if err != nil || plan.Action != reconcile.PlanCreate {
 				t.Fatalf("missing volume on %s: %v", member.Name, err)
 			}
+			if err := reconcile.CreateClusterVolume(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, manifest.StorageVolumeFields{}); err != nil {
+				t.Fatal(err)
+			}
+			entry, err := store.Get(ctx, key)
+			if err != nil || entry.Applied == nil || entry.Pending != nil {
+				t.Fatalf("create did not settle on %s: %v", member.Name, err)
+			}
+
 		}
 	})
 
