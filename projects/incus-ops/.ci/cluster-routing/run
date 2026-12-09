@@ -17,6 +17,10 @@ incus cluster list "$remote:" --format=json | jq -e '
   length == 2 and ([.[].server_name] | sort) == ["node-a", "node-b"] and all(.[]; .status == "Online")
 ' >/dev/null
 for member in node-a node-b; do
+  enrollment=$(cat "$INCUS_CLUSTER_FIXTURE_TLS/$member.enrollment")
+  incus query "$remote:/1.0/cluster/members/$member" | jq -e --arg enrollment "$enrollment" '
+    $enrollment != "" and .config["user.incus-ops.enrollment"] == $enrollment
+  ' >/dev/null
   incus query "$remote:/1.0/storage-pools/local?target=$member" | jq -e '.driver == "dir" and .status == "Created"' >/dev/null
 done
 
