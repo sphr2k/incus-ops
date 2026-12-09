@@ -39,6 +39,9 @@ cleanup() {
       incus delete --force "$remote:placed-$member" --project "$project" || rc=1
     fi
   done
+  if incus info "$remote:recover-node-b" --project "$project" >/dev/null 2>&1; then
+    incus delete "$remote:recover-node-b" --project "$project" || rc=1
+  fi
   if incus image info "$remote:cluster-routing-fixture" --project "$project" >/dev/null 2>&1; then
     incus image delete "$remote:cluster-routing-fixture" --project "$project" || rc=1
   fi
