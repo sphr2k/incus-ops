@@ -64,7 +64,8 @@ func openCluster(ctx context.Context, path string, binding Binding, members []ma
 
 func (j *Journal) memberNames() []string { return slices.Sorted(maps.Keys(j.enrollment)) }
 
-func (j *Journal) decodeSnapshot(data []byte) (manifest.Set, error) {
+// DecodeSnapshot validates stored bytes under this journal’s enrollment.
+func (j *Journal) DecodeSnapshot(data []byte) (manifest.Set, error) {
 	if j.enrollment == nil {
 		return manifest.DecodeSnapshot(data)
 	}
@@ -78,7 +79,7 @@ func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit s
 	if j.enrollment == nil {
 		return nil
 	}
-	next, err := j.decodeSnapshot(data)
+	next, err := j.DecodeSnapshot(data)
 	if err != nil || next.PruneEnabled() {
 		return ErrUnsafe
 	}
@@ -122,7 +123,7 @@ func (j *Journal) validOperationMember(key manifest.Identity, member string) boo
 // checkOperationPlacement runs under the journal lock after the revision
 // fence. Enrollment alone does not authorize operations on a member.
 func (j *Journal) checkOperationPlacement(h *header, req Request) error {
-	set, err := j.decodeSnapshot(h.Snapshot)
+	set, err := j.DecodeSnapshot(h.Snapshot)
 	if err != nil {
 		return errors.Join(ErrWrongJournal, err)
 	}

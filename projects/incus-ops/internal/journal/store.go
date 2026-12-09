@@ -249,7 +249,7 @@ func (j *Journal) validate(ctx context.Context) error {
 		}
 	}
 	if len(meta.Snapshot) != 0 {
-		set, err := j.decodeSnapshot(meta.Snapshot)
+		set, err := j.DecodeSnapshot(meta.Snapshot)
 		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
 			return ErrWrongJournal
 		}

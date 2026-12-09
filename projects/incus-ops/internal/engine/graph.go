@@ -72,6 +72,17 @@ func observation(key manifest.Identity) observer.Key {
 }
 
 func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
+	// This graph still keys native resources without an enrolled member.
+	for _, instance := range set.Instances {
+		if instance.Spec.Placement != nil {
+			return nil, errSnapshotScope
+		}
+	}
+	for _, volume := range set.StorageVolumes {
+		if volume.Spec.Placement != nil {
+			return nil, errSnapshotScope
+		}
+	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
 		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps}
 	if g.project != nil && g.project.Metadata.Name != project {
