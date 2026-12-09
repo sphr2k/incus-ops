@@ -68,6 +68,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		var docs []io.Reader
 		for _, member := range members {
 			docs = append(docs, strings.NewReader(fmt.Sprintf(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: missing-fixture-volume}, spec: {pool: local, placement: {member: %s}}}`, member.Name)))
+			docs = append(docs, strings.NewReader(fmt.Sprintf(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: sweep-fixture-volume}, spec: {pool: local, placement: {member: %s}}}`, member.Name)))
 		}
 		set, err := manifest.DecodeCluster(c.Project(), []string{"node-a", "node-b"}, docs...)
 		if err != nil {
@@ -152,7 +153,18 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 
 		}
 		if err := reconcileClusterVolumeCreates(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, members); err != nil {
-			t.Fatalf("repeat volume reconciliation: %v", err)
+			t.Fatalf("initial volume sweep: %v", err)
+		}
+
+		for _, member := range members {
+			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "sweep-fixture-volume", Member: member.ID.String()}
+			entry, err := store.Get(ctx, key)
+			if err != nil || entry.Applied == nil || entry.Pending != nil {
+				t.Fatalf("volume sweep did not settle on %s: %v", member.Name, err)
+			}
+		}
+		if err := reconcileClusterVolumeCreates(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, members); err != nil {
+			t.Fatalf("idempotent volume sweep: %v", err)
 		}
 
 	})
