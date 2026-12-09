@@ -1,6 +1,7 @@
 package incusapi
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -103,6 +104,26 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 				t.Fatalf("unexpected volume after targeted update on %s: %v", member, err)
 			}
 		}
+		post := api.StorageVolumesPost{Name: "data", Type: "custom"}
+		if err := writer.Create(ctx, "node-a", id, "local", post); !errors.Is(err, ErrNotDispatched) {
+			t.Fatalf("duplicate create: %v", err)
+		}
+		post.Name = "created-by-writer"
+		if err := writer.Create(ctx, "node-a", id, "local", post); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := c.server.WithContext(context.WithoutCancel(ctx)).UseTarget("node-a").DeleteStoragePoolVolume("local", "custom", post.Name); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, _, err := c.GetMemberCustomVolume(ctx, "node-a", "local", post.Name); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.GetMemberCustomVolume(ctx, "node-b", "local", post.Name); !api.StatusErrorCheck(err, http.StatusNotFound) {
+			t.Fatalf("unexpected sibling result: %v", err)
+		}
+
 	})
 
 }
