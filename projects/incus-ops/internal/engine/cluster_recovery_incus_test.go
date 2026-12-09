@@ -36,6 +36,38 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
+	t.Run("plan local volumes", func(t *testing.T) {
+		ctx := t.Context()
+		pin, err := incusapi.ServerIdentity(read("server.crt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members []manifest.MemberEnrollment
+		for _, name := range []string{"node-a", "node-b"} {
+			id, err := uuid.Parse(strings.TrimSpace(read(name + ".enrollment")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			members = append(members, manifest.MemberEnrollment{Name: name, ID: id})
+		}
+		store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		for _, member := range members {
+			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "data", Member: member.ID.String()}
+			if _, err := reconcile.PlanClusterVolume(ctx, c, store, key, manifest.StorageVolumeFields{}); !errors.Is(err, journal.ErrOwnership) {
+				t.Fatalf("unowned volume on %s: %v", member.Name, err)
+			}
+			key.Name = "missing-fixture-volume"
+			plan, err := reconcile.PlanClusterVolume(ctx, c, store, key, manifest.StorageVolumeFields{})
+			if err != nil || plan.Action != reconcile.PlanCreate {
+				t.Fatalf("missing volume on %s: %v", member.Name, err)
+			}
+		}
+	})
+
 	t.Run("recover create after lost reply", func(t *testing.T) {
 		ctx := t.Context()
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig}
