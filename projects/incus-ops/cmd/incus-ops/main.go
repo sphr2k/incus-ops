@@ -1,12 +1,22 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"charm.land/fang/v2"
+	"github.com/spf13/cobra"
+	"github.com/sphr2k/charmcli"
 
 	"github.com/sphr2k/incus-ops/internal/buildinfo"
-	"github.com/sphr2k/incus-ops/internal/diskimage"
 )
 
 var (
@@ -14,114 +24,154 @@ var (
 	sourceRevision = ""
 )
 
-const usage = `Usage: incus-ops <command>
+type cliState struct {
+	runtime        *charmcli.Runtime
+	nonInteractive bool
+	timeout        time.Duration
+}
 
-Commands:
-  reconcile          Validate, render or observe Incus resources
-  plan bootstrap     Compare a verified snapshot with the live Incus server
-  plan lifecycle     Preview lifecycle defaults for a proposed revision
-  apply bootstrap    Apply a reviewed bootstrap plan
-  bootstrap          Validate or resume bootstrap through the legacy command
-  bootstrap enroll   Establish first Incus HTTPS access on Kairos
-  prepare-disk       Stage a pinned QCOW2 as a split Incus image
-
-Read-only:
-  status             Report or verify deployment convergence
-  get                List accepted resources and their sync state
-  describe           Show effective desired and observed resource state
-  diff               Show managed-field drift
-
-Options:
-  -h, --help    Show help
-  --version     Show the version
-  --build-info  Show JSON build identity
-`
-
-const reconcileUsage = `Usage: incus-ops reconcile <command>
-
-Commands:
-  observe       Read Incus inventory and events
-  validate      Validate local resource manifests
-  render        Preview rendered local resource manifests
-  validate-git  Validate a Git snapshot
-`
+func (s *cliState) commandContext(parent context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	d := s.timeout
+	if d <= 0 {
+		d = fallback
+	}
+	if d <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, d)
+}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(runWithStreams(ctx, os.Args[1:], charmcli.DefaultStreams()))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		_, _ = fmt.Fprint(stderr, usage)
-		return 2
-	}
-	if len(args) == 1 && buildinfo.Write(args[0], stdout, "incus-ops", version, sourceRevision) {
-		return 0
-	}
-
-	switch args[0] {
-	case "-h", "--help":
-		if len(args) == 1 {
-			_, _ = fmt.Fprint(stdout, usage)
-			return 0
-		}
-	case "--version", "--build-info":
-	case "status", "get", "describe", "diff":
-		return runStatusCommand(args[0], args[1:], stdout, stderr)
-	case "prepare-disk":
-		return diskimage.Command(args[1:], stdout, stderr)
-	case "plan", "apply":
-		if args[0] == "plan" && len(args) > 1 && args[1] == "lifecycle" {
-			return planLifecycle(args[2:], stdout, stderr)
-		}
-		if len(args) > 1 && args[1] == "bootstrap" {
-			return runBootstrapOperation(args[0], args[2:], stdout, stderr)
-		}
-	case "bootstrap":
-		if len(args) > 1 && args[1] == "enroll" {
-			return runEnroll(args[2:], stdout, stderr)
-		}
-		return runBootstrap(args[1:], stdout, stderr)
-	case "reconcile":
-		return reconcileCommand(args[1:], stdout, stderr)
-	default:
-		_, _ = fmt.Fprintf(stderr, "incus-ops: unknown command or option %q\n", args[0])
-		_, _ = fmt.Fprint(stderr, usage)
-		return 2
-	}
-
-	if len(args) == 1 {
-		_, _ = fmt.Fprintf(stderr, "incus-ops: %s requires a subcommand\n", args[0])
-		return 2
-	}
-	_, _ = fmt.Fprintf(stderr, "incus-ops: unexpected argument %q\n", args[1])
-	return 2
+	streams := charmcli.Streams{In: strings.NewReader(""), Out: stdout, Err: stderr}
+	return runWithStreams(context.Background(), args, streams, charmcli.WithCapabilities(charmcli.Capabilities{}))
 }
 
-func reconcileCommand(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		_, _ = fmt.Fprint(stderr, reconcileUsage)
-		return 2
+func runWithStreams(ctx context.Context, args []string, streams charmcli.Streams, rtOpts ...charmcli.RuntimeOption) int {
+	if args == nil {
+		args = []string{}
 	}
-	switch args[0] {
-	case "validate":
-		return localManifests(args[1:], stdout, stderr, false)
-	case "render":
-		return localManifests(args[1:], stdout, stderr, true)
-	case "validate-git":
-		return validateGit(args[1:], stdout, stderr)
-	case "observe":
-		return observeIncus(args[1:], stdout, stderr)
-	}
-	if len(args) == 1 {
-		if buildinfo.Write(args[0], stdout, "incus-ops", version, sourceRevision) {
-			return 0
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "--build-info") {
+		flag := args[0]
+		if flag == "-v" {
+			flag = "--version"
 		}
-		if args[0] == "-h" || args[0] == "--help" {
-			_, _ = fmt.Fprint(stdout, reconcileUsage)
+		if buildinfo.Write(flag, streams.Out, "incus-ops", version, sourceRevision) {
 			return 0
 		}
 	}
-	_, _ = fmt.Fprintf(stderr, "incus-ops reconcile: unexpected argument %q\n", args[0])
-	return 2
+
+	app := charmcli.New(
+		charmcli.WithBuildInfo(charmcli.BuildInfo{Version: version, Commit: sourceRevision}),
+		charmcli.WithRuntimeOptions(rtOpts...),
+		charmcli.WithFangOptions(
+			fang.WithErrorHandler(func(w io.Writer, _ fang.Styles, err error) {
+				if err != nil {
+					_, _ = fmt.Fprintln(w, err.Error())
+				}
+			}),
+		),
+		charmcli.WithErrorTransform(redactError),
+	)
+
+	return app.Run(ctx, args, streams, func(rt *charmcli.Runtime) *cobra.Command {
+		state := &cliState{runtime: rt}
+		return newRootCommand(state)
+	})
+}
+
+func newRootCommand(state *cliState) *cobra.Command {
+	var showBuildInfo bool
+	root := &cobra.Command{
+		Use:   "incus-ops",
+		Short: "Validate, inspect, and bootstrap declarative Incus GitOps deployments.",
+		Example: strings.TrimSpace(`
+incus-ops validate ./resources
+incus-ops status --expect-revision <sha> --expect-digest <sha256>
+incus-ops get instances
+incus-ops describe instance caddy
+incus-ops diff
+incus-ops plan bootstrap --url <repo> --ref refs/heads/main
+incus-ops plan api-access --ssh-host <host> --known-hosts <file> --endpoint <url> --listen <addr>
+`),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+			if state.nonInteractive {
+				state.runtime.Capabilities.Interactive = false
+			}
+			if state.timeout < 0 {
+				return charmcli.Usage(errors.New("--timeout must not be negative"))
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if showBuildInfo {
+				buildinfo.Write("--build-info", cmd.OutOrStdout(), "incus-ops", version, sourceRevision)
+				return nil
+			}
+			return cmd.Help()
+		},
+	}
+
+	root.Flags().BoolVar(&showBuildInfo, "build-info", false, "Show JSON build identity")
+	root.PersistentFlags().BoolVar(&state.nonInteractive, "non-interactive", false, "Disable interactive prompts and terminal UI")
+	root.PersistentFlags().DurationVar(&state.timeout, "timeout", 0, "Overall command timeout (default varies by command)")
+
+	root.AddCommand(
+		newApplyCommand(state),
+		newDescribeCommand(state),
+		newDiffCommand(state),
+		newGetCommand(state),
+		newObserveCommand(state),
+		newPlanCommand(state),
+		newRenderCommand(state),
+		newStatusCommand(state),
+		newValidateCommand(state),
+	)
+	return root
+}
+
+func newPlanCommand(state *cliState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "plan",
+		Short: "Preview bootstrap, API access, or lifecycle changes without mutation",
+	}
+	cmd.AddCommand(
+		newPlanAPIAccessCommand(state),
+		newPlanBootstrapCommand(state),
+		newPlanLifecycleCommand(state),
+	)
+	return cmd
+}
+
+func newApplyCommand(state *cliState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "apply",
+		Short: "Converge reviewed bootstrap or initial API access state",
+	}
+	cmd.AddCommand(
+		newApplyAPIAccessCommand(state),
+		newApplyBootstrapCommand(state),
+	)
+	return cmd
+}
+
+var pemBlockPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----`)
+
+func redactError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if pemBlockPattern.MatchString(msg) {
+		msg = pemBlockPattern.ReplaceAllString(msg, "[REDACTED PEM]")
+		return errors.New(msg)
+	}
+	return err
 }

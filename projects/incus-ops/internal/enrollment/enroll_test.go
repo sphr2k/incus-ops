@@ -106,3 +106,62 @@ func TestLocalSocketResponsePreservesChunkedMetadataAndETag(t *testing.T) {
 		t.Fatalf("could not read the conditional socket response: %q, %v", etag, err)
 	}
 }
+
+func TestInspectPlanReadOnlyAndBlockers(t *testing.T) {
+	operator, _ := fixtureCertificate(t, 1)
+	_, pin := fixtureCertificate(t, 2)
+	_, other := fixtureCertificate(t, 3)
+
+	cfg := Options{
+		SSHHost:   "10.3.2.1",
+		Endpoint:  "https://10.3.2.1:8443",
+		Listener:  "10.3.2.1:8443",
+		Name:      "incus-ops-operator",
+		ServerPin: "/tmp/server.crt",
+	}
+
+	// Fresh host: create pin, create trust, update listener, zero writes
+	socket := &socketFixture{pin: string(pin), entries: []api.Certificate{}}
+	review, err := inspect(t.Context(), socket, cfg, operator, nil)
+	if err != nil {
+		t.Fatalf("inspect failed: %v", err)
+	}
+	if socket.writes != 0 {
+		t.Fatalf("inspect mutated socket: %d writes", socket.writes)
+	}
+	if review.Blocked || len(review.Changes) != 3 {
+		t.Fatalf("unexpected fresh review: %+v", review)
+	}
+	if review.Changes[0].Action != "create" || review.Changes[1].Action != "create" || review.Changes[2].Action != "update" {
+		t.Fatalf("unexpected fresh actions: %+v", review.Changes)
+	}
+
+	// Already converged host: all unchanged
+	if _, err := prepare(t.Context(), socket, cfg.Listener, cfg.Name, operator, pin); err != nil {
+		t.Fatalf("prepare failed: %v", err)
+	}
+	writesAfterPrepare := socket.writes
+	review, err = inspect(t.Context(), socket, cfg, operator, pin)
+	if err != nil {
+		t.Fatalf("inspect converged failed: %v", err)
+	}
+	if socket.writes != writesAfterPrepare || review.Blocked {
+		t.Fatalf("unexpected converged review: writes=%d review=%+v", socket.writes, review)
+	}
+	for _, ch := range review.Changes {
+		if ch.Action != "unchanged" {
+			t.Fatalf("expected unchanged, got %+v", ch)
+		}
+	}
+
+	// Mismatched pin + different listener: blocked without writes
+	badCfg := cfg
+	badCfg.Listener = "10.3.2.2:8443"
+	review, err = inspect(t.Context(), socket, badCfg, operator, other)
+	if err != nil {
+		t.Fatalf("inspect blocker failed: %v", err)
+	}
+	if !review.Blocked || review.Changes[0].Action != "blocked" || review.Changes[2].Action != "blocked" {
+		t.Fatalf("expected blockers for pin and listener: %+v", review)
+	}
+}

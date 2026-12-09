@@ -37,7 +37,7 @@ func TestPlanLifecycleManagementAndPrune(t *testing.T) {
 		}
 
 		var stdout, stderr bytes.Buffer
-		if code := run([]string{"plan", "lifecycle", example, proposed}, &stdout, &stderr); code != 0 {
+		if code := run([]string{"plan", "lifecycle", "-o", "json", example, proposed}, &stdout, &stderr); code != 0 {
 			t.Fatalf("plan exited with %d: %s", code, &stderr)
 		}
 		var plan manifest.LifecycleMigration
@@ -61,7 +61,11 @@ func TestPlanLifecycleManagementAndPrune(t *testing.T) {
 		if roles != 2 {
 			t.Fatalf("expected two management roles, found %d", roles)
 		}
-		if run([]string{"reconcile", "validate", proposed}, io.Discard, io.Discard) != 0 {
+		var humanOut, humanErr bytes.Buffer
+		if code := run([]string{"plan", "lifecycle", example, proposed}, &humanOut, &humanErr); code != 0 || !strings.Contains(humanOut.String(), "Lifecycle migration plan") {
+			t.Fatalf("human plan failed: code=%d out=%q err=%q", code, humanOut.String(), humanErr.String())
+		}
+		if run([]string{"validate", proposed}, io.Discard, io.Discard) != 0 {
 			t.Fatal("live validator rejected the versioned revision")
 		}
 	}

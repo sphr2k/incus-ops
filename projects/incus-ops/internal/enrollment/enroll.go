@@ -64,6 +64,160 @@ func (cfg Options) Validate() error {
 	return nil
 }
 
+
+// Change describes one read-only or planned mutation for initial Incus API access.
+type Change struct {
+	Resource string   `json:"resource" yaml:"resource"`
+	Action   string   `json:"action" yaml:"action"`
+	Details  []string `json:"details,omitempty" yaml:"details,omitempty"`
+	Blocker  string   `json:"blocker,omitempty" yaml:"blocker,omitempty"`
+}
+
+// Review captures the read-only plan for establishing pinned Incus HTTPS API access.
+type Review struct {
+	SSHHost           string   `json:"sshHost" yaml:"sshHost"`
+	Endpoint          string   `json:"endpoint" yaml:"endpoint"`
+	Listener          string   `json:"listener" yaml:"listener"`
+	Name              string   `json:"name" yaml:"name"`
+	ServerPin         string   `json:"serverPin" yaml:"serverPin"`
+	ServerFingerprint string   `json:"serverFingerprint" yaml:"serverFingerprint"`
+	Changes           []Change `json:"changes" yaml:"changes"`
+	Blocked           bool     `json:"blocked" yaml:"blocked"`
+}
+
+// Plan validates local TLS inputs, verifies Rig SSH and local Incus socket
+// access, and computes the exact changes without mutating the host or pin file.
+func Plan(ctx context.Context, cfg Options) (Review, error) {
+	if err := cfg.Validate(); err != nil {
+		return Review{}, err
+	}
+	certPEM, err := readInput(cfg.ClientCert, false)
+	if err != nil {
+		return Review{}, errors.New("cannot read the public Incus operator certificate")
+	}
+	keyPEM, err := readInput(cfg.ClientKey, true)
+	if err != nil {
+		return Review{}, errors.New("cannot read the private Incus operator key")
+	}
+	defer clear(keyPEM)
+	operator, err := parseCertificate(certPEM)
+	if err != nil {
+		return Review{}, errors.New("invalid or expired Incus operator certificate")
+	}
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return Review{}, errors.New("the Incus operator certificate and key do not match")
+	}
+	knownPin, err := readInput(cfg.ServerPin, false)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Review{}, errors.New("cannot read the existing Incus server pin")
+	}
+	if len(knownPin) == 0 {
+		if info, statErr := os.Stat(filepath.Dir(cfg.ServerPin)); statErr != nil || !info.IsDir() {
+			return Review{}, errors.New("server pin parent directory does not exist")
+		}
+	}
+	remote, closeRemote, err := connectRig(ctx, cfg)
+	if err != nil {
+		return Review{}, err
+	}
+	defer closeRemote()
+	return inspect(ctx, remote, cfg, operator, knownPin)
+}
+
+func inspect(ctx context.Context, local localAPI, cfg Options, operator *x509.Certificate, knownPin []byte) (Review, error) {
+	var server api.Server
+	_, err := local.request(ctx, http.MethodGet, "/1.0", "", nil, &server)
+	if err != nil || server.Auth != "trusted" || server.Environment.ServerClustered {
+		return Review{}, errors.New("enrollment requires a trusted local socket on a standalone Incus server")
+	}
+	pin := []byte(server.Environment.Certificate)
+	remoteCert, err := parseCertificate(pin)
+	if err != nil {
+		return Review{}, errors.New("the Incus local API did not return a valid server certificate")
+	}
+	pinSum := sha256.Sum256(remoteCert.Raw)
+	review := Review{
+		SSHHost:           cfg.SSHHost,
+		Endpoint:          cfg.Endpoint,
+		Listener:          cfg.Listener,
+		Name:              cfg.Name,
+		ServerPin:         cfg.ServerPin,
+		ServerFingerprint: "sha256:" + hex.EncodeToString(pinSum[:]),
+	}
+
+	// 1. Server pin state
+	pinChange := Change{Resource: "ServerPin " + cfg.ServerPin}
+	if len(knownPin) == 0 {
+		pinChange.Action = "create"
+		pinChange.Details = []string{"write server certificate pin (" + review.ServerFingerprint + ")"}
+	} else {
+		known, err := parseCertificate(knownPin)
+		if err != nil || !known.Equal(remoteCert) {
+			pinChange.Action = "blocked"
+			pinChange.Blocker = "the authenticated host returned a different Incus server certificate"
+			review.Blocked = true
+		} else {
+			pinChange.Action = "unchanged"
+			pinChange.Details = []string{"existing pin matches " + review.ServerFingerprint}
+		}
+	}
+	review.Changes = append(review.Changes, pinChange)
+
+	// 2. Trust store state
+	var entries []api.Certificate
+	_, err = local.request(ctx, http.MethodGet, "/1.0/certificates?recursion=1", "", nil, &entries)
+	if err != nil || entries == nil {
+		return Review{}, errors.New("cannot read the local Incus trust store")
+	}
+	opSum := sha256.Sum256(operator.Raw)
+	expectedFP := hex.EncodeToString(opSum[:])
+	trustChange := Change{Resource: "TrustCertificate " + cfg.Name}
+	var matched bool
+	for _, entry := range entries {
+		if entry.Fingerprint == expectedFP {
+			if entry.Restricted || entry.Type != "client" {
+				trustChange.Action = "blocked"
+				trustChange.Blocker = "operator certificate already has a different Incus authorization"
+				review.Blocked = true
+			} else {
+				matched = true
+			}
+		} else if entry.Name == cfg.Name {
+			trustChange.Action = "blocked"
+			trustChange.Blocker = "operator certificate name is already in use"
+			review.Blocked = true
+		}
+	}
+	if trustChange.Action == "" {
+		if matched {
+			trustChange.Action = "unchanged"
+			trustChange.Details = []string{"fingerprint " + expectedFP[:16] + "... already trusted"}
+		} else {
+			trustChange.Action = "create"
+			trustChange.Details = []string{"add unrestricted client certificate " + expectedFP[:16] + "..."}
+		}
+	}
+	review.Changes = append(review.Changes, trustChange)
+
+	// 3. HTTPS listener state
+	listenerChange := Change{Resource: "HTTPSListener core.https_address"}
+	switch existing := server.Config["core.https_address"]; existing {
+	case cfg.Listener:
+		listenerChange.Action = "unchanged"
+		listenerChange.Details = []string{"core.https_address=" + cfg.Listener}
+	case "":
+		listenerChange.Action = "update"
+		listenerChange.Details = []string{fmt.Sprintf("core.https_address: %q -> %q", "", cfg.Listener)}
+	default:
+		listenerChange.Action = "blocked"
+		listenerChange.Blocker = fmt.Sprintf("the existing Incus HTTPS listener (%s) differs from the requested listener (%s)", existing, cfg.Listener)
+		review.Blocked = true
+	}
+	review.Changes = append(review.Changes, listenerChange)
+
+	return review, nil
+}
+
 // Run verifies existing local TLS inputs and uses Rig only for the initial
 // server setup. First remote API verification uses the native client.
 func Run(ctx context.Context, cfg Options) error {
