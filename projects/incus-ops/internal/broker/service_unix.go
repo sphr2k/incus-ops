@@ -116,7 +116,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	if (cfg.RegistrySocketDir == "") != (cfg.RegistryAllowlist == "") {
 		return nil, errVolumes
 	}
-	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
+	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "" && cfg.TCPControl == nil) {
 		return nil, errHighWater
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}

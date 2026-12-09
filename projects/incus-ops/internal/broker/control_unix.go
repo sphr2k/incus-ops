@@ -194,8 +194,9 @@ func (s *service) publishControl(hub *brokercontrol.StatusHub, reloadErr error) 
 	var ack policy.Ack
 	var report policy.RefreshReport
 	var armed map[string]uuid.UUID
+	var material map[string]brokercontrol.MaterialReadiness
 	if reloadErr == nil {
-		ack, report, armed = s.rpcStatus()
+		ack, report, armed, material = s.rpcStatus()
 	}
-	hub.Publish(s.session, s.current.Revision, ack, report, armed, time.Now())
+	hub.PublishWithMaterial(s.session, s.current.Revision, ack, report, armed, material, time.Now())
 }

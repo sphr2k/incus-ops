@@ -47,7 +47,7 @@ func TestBrokerPolicyRevocationReplayAndRestart(t *testing.T) {
 
 	second := applyTestPolicy(t, s, cfg, 2, b)
 	checkAck(t, s, second, b.ID)
-	ack, _, _ := s.rpcStatus()
+	ack, _, _, _ := s.rpcStatus()
 	if ack.Confirm(second, a.ID, time.Now(), time.Minute) == nil {
 		t.Fatal("acknowledgment includes a revoked binding")
 	}
@@ -137,7 +137,7 @@ func TestBrokerCancelsFetchBeforeRevocationAck(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("revoked request did not end")
 	}
-	ack, _, _ := s.rpcStatus()
+	ack, _, _, _ := s.rpcStatus()
 	if ack.Revision != revision || len(ack.Ready) != 0 {
 		t.Fatal("empty policy was not acknowledged after revocation")
 	}
@@ -157,7 +157,7 @@ func TestBrokerRejectsAnotherEpochAndUnexpectedSocketPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := applyTestPolicy(t, s, cfg, 1, record)
-	if ack, _, _ := s.rpcStatus(); ack.Revision == revision {
+	if ack, _, _, _ := s.rpcStatus(); ack.Revision == revision {
 		t.Fatal("unexpected file was accepted as a ready socket")
 	}
 	if other, err := openService(cfg, provider); other != nil || !errors.Is(err, errVolumes) {
@@ -250,7 +250,7 @@ func openBroker(t *testing.T, cfg ServiceConfig, provider Provider) *service {
 
 func checkAck(t *testing.T, manager *service, revision policy.Revision, id string) {
 	t.Helper()
-	ack, _, _ := manager.rpcStatus()
+	ack, _, _, _ := manager.rpcStatus()
 	if ack.Confirm(revision, id, time.Now(), time.Minute) != nil {
 		t.Fatal("broker did not acknowledge the exact policy and binding")
 	}

@@ -147,7 +147,10 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 	defer func() { <-b.resolver.slots }()
 	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
-	values, err := b.resolve(ctx, round)
+	values, handled, err := b.resolvePushed(false)
+	if !handled {
+		values, err = b.resolve(ctx, round)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f.fetching = false

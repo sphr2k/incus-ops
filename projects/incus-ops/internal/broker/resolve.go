@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -56,6 +57,7 @@ func NewResolver(provider Provider) *Resolver {
 type Binding struct {
 	resolver        *Resolver
 	id              string
+	resourceID      uuid.UUID
 	generation      uint64
 	env             map[string]string
 	files           map[string]string
@@ -65,10 +67,12 @@ type Binding struct {
 	slots           chan struct{}
 	lifetime        context.Context
 	cancel          context.CancelFunc
+	now             func() time.Time
 
-	mu      sync.Mutex
-	limiter *rate.Limiter
-	refresh *bindingRefresh
+	mu       sync.Mutex
+	limiter  *rate.Limiter
+	refresh  *bindingRefresh
+	material *residentMaterial
 }
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
@@ -123,11 +127,13 @@ func (b *Binding) setGeneration(generation uint64) {
 	b.generation = generation
 }
 
-// Revoke cancels in-flight fetches and waits for any response already writing.
+// Revoke cancels in-flight fetches, waits for any response already writing,
+// and clears resident RAM material.
 func (b *Binding) Revoke() {
 	b.cancel()
 	b.mu.Lock()
-	b.mu.Unlock() //nolint:staticcheck // Wait for a response that has already started writing.
+	b.clearMaterialLocked()
+	b.mu.Unlock()
 }
 
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -192,12 +198,20 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var result policy.Resolution
 	var err error
 	if isMaterialize {
-		result, err = b.resolveLive(ctx)
+		var handled bool
+		result, handled, err = b.resolvePushed(true)
+		if !handled {
+			result, err = b.resolveLive(ctx)
+		}
 	} else {
 		var prepared bool
 		result, prepared = b.restartValues()
 		if !prepared {
-			result, err = b.resolve(ctx, time.Time{})
+			var handled bool
+			result, handled, err = b.resolvePushed(false)
+			if !handled {
+				result, err = b.resolve(ctx, time.Time{})
+			}
 		}
 	}
 	b.mu.Lock()

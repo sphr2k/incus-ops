@@ -72,8 +72,11 @@ func (s *service) listen(record policy.Binding, generation uint64) (_ *socketLis
 		return nil, err
 	}
 	binding, err := s.resolver.bindOutputs(record.ID, generation, record.Env, record.Files, record.Outputs)
-	if err == nil && len(record.FileActivations) > 0 {
-		binding.fileActivations = maps.Clone(record.FileActivations)
+	if err == nil {
+		binding.resourceID = record.ResourceID
+		if len(record.FileActivations) > 0 {
+			binding.fileActivations = maps.Clone(record.FileActivations)
+		}
 	}
 	if err != nil {
 		return nil, err

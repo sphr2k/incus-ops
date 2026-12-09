@@ -4,8 +4,9 @@ package incusops.brokercontrol.v1;
 
 option go_package = "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpb";
 
-// Management metadata only. Never include secret values or rendered digests.
-// PushMaterial is reserved on this same endpoint for #332.
+// Management metadata only on policy, status, and claim RPCs.
+// PushMaterial carries bounded, authorized workload material values to the
+// intended enrolled broker; receipts and status remain metadata-only.
 service BrokerControl {
   rpc ApplyPolicy(PolicyRequest) returns (PolicyReceipt);
   rpc ClaimRefresh(ClaimRequest) returns (ClaimReceipt);
@@ -46,6 +47,16 @@ message RefreshResult {
   string armed_startup = 5;
 }
 
+// Metadata-only material readiness per binding. Never carries secret bytes.
+message MaterialStatus {
+  string incarnation = 1;
+  uint64 material_revision = 2;
+  string material_generation = 3;
+  int64 issued_at_unix_nano = 4;
+  int64 fresh_until_unix_nano = 5;
+  bool ready = 6;
+}
+
 message BrokerStatus {
   string session = 1;
   Revision accepted = 2;
@@ -55,6 +66,7 @@ message BrokerStatus {
   int64 observed_at_unix_nano = 6;
   bool ready = 7;
   Scope scope = 8;
+  map<string, MaterialStatus> material = 9;
 }
 
 // The canonical policy bundle encoding is shared with the durable journal.
@@ -91,14 +103,20 @@ message StartupReceipt {
   string startup = 1;
 }
 
-// Reserved for #332: bounded typed workload material push on this same endpoint.
-// Receipts remain metadata-only.
+// Bounded typed workload material push bound to deployment, member, policy
+// revision, broker session, workload incarnation, destinations, and freshness.
 message PushMaterialRequest {
   Scope scope = 1;
   Revision revision = 2;
   string session = 3;
   string binding = 4;
   string material_generation = 5;
+  string incarnation = 6;
+  uint64 material_revision = 7;
+  int64 issued_at_unix_nano = 8;
+  int64 fresh_until_unix_nano = 9;
+  map<string, string> env = 10;
+  map<string, string> files = 11;
 }
 message PushMaterialReceipt {
   Scope scope = 1;
@@ -107,4 +125,6 @@ message PushMaterialReceipt {
   string binding = 4;
   string material_generation = 5;
   bool accepted = 6;
+  string incarnation = 7;
+  uint64 material_revision = 8;
 }

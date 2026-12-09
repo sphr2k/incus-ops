@@ -142,10 +142,10 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 		t.Fatal("management RPC was reachable from workload socket")
 	}
 
-	// Reserved PushMaterial RPC is mounted on the same endpoint and returns Unimplemented.
+	// PushMaterial RPC rejects incomplete/missing fields with CodeFailedPrecondition/CodeInvalidArgument.
 	_, err = client.PushMaterial(t.Context(), &pb.PushMaterialRequest{Session: s.session.String(), Binding: record.ID})
-	if connect.CodeOf(err) != connect.CodeUnimplemented {
-		t.Fatalf("expected CodeUnimplemented for PushMaterial, got %v", err)
+	if connect.CodeOf(err) != connect.CodeInvalidArgument && connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected rejection for incomplete PushMaterial, got %v", err)
 	}
 
 	data, next := rpcBundle(t, cfg, 2)

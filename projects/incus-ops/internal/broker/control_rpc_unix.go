@@ -54,26 +54,30 @@ func (s *service) activePolicy(revision policy.Revision) (policy.Snapshot, bool)
 	return snapshot, err == nil && snapshot.Revision == revision
 }
 
-func (s *service) rpcStatus() (policy.Ack, policy.RefreshReport, map[string]uuid.UUID) {
+func (s *service) rpcStatus() (policy.Ack, policy.RefreshReport, map[string]uuid.UUID, map[string]brokercontrol.MaterialReadiness) {
 	if s.fenced || s.fatal != nil || !s.current.Valid() || len(s.listeners) != len(s.current.Bindings) {
-		return policy.Ack{}, policy.RefreshReport{}, nil
+		return policy.Ack{}, policy.RefreshReport{}, nil, nil
 	}
 	now := time.Now().UTC()
 	ready := make([]string, 0, len(s.listeners))
 	armed := make(map[string]uuid.UUID)
+	material := make(map[string]brokercontrol.MaterialReadiness)
 	report := policy.RefreshReport{Revision: s.current.Revision, Session: s.session, RefreshedAt: now, Results: make(map[string]policy.RefreshResult)}
 	for id, listener := range s.listeners {
 		if !listener.running() || listener.generation != s.current.Generation {
-			return policy.Ack{}, policy.RefreshReport{}, nil
+			return policy.Ack{}, policy.RefreshReport{}, nil, nil
 		}
 		ready = append(ready, id)
+		if m, ok := listener.binding.materialReadiness(now); ok {
+			material[id] = m
+		}
 		if result, enabled := listener.binding.refreshRound(now); enabled {
 			report.Results[id] = result
 			armed[id] = listener.binding.armedStartup()
 		}
 	}
 	slices.Sort(ready)
-	return policy.Ack{Version: policy.Version, Revision: s.current.Revision, Ready: ready, RefreshedAt: now}, report, armed
+	return policy.Ack{Version: policy.Version, Revision: s.current.Revision, Ready: ready, RefreshedAt: now}, report, armed, material
 }
 
 func (h *rpcControl) checkScope(raw *pb.Scope) error {
@@ -191,10 +195,36 @@ func (h *rpcControl) PrepareStartup(ctx context.Context, req *pb.StartupRequest)
 	return &pb.StartupReceipt{Startup: req.Startup}, nil
 }
 
-// PushMaterial is reserved on this same ConnectRPC endpoint for #332.
-func (h *rpcControl) PushMaterial(_ context.Context, req *pb.PushMaterialRequest) (*pb.PushMaterialReceipt, error) {
+// PushMaterial atomically installs a bounded, authorized workload material
+// generation into RAM for the active binding on this broker.
+func (h *rpcControl) PushMaterial(ctx context.Context, req *pb.PushMaterialRequest) (*pb.PushMaterialReceipt, error) {
 	if err := h.checkScope(req.GetScope()); err != nil {
 		return nil, err
 	}
-	return nil, connect.NewError(connect.CodeUnimplemented, "broker material push is reserved for #332")
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	b := h.binding(req.GetRevision(), req.GetSession(), req.GetBinding())
+	if b == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "binding not ready for material push")
+	}
+	if err := b.installMaterial(req, b.nowTime()); err != nil {
+		if errors.Is(err, errMaterialInvalid) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid workload material")
+		}
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "workload material rejected")
+	}
+	h.s.publishControl(h.StatusHub, nil)
+	return &pb.PushMaterialReceipt{
+		Scope:              h.Scope().Proto(),
+		Revision:           brokercontrol.Revision(h.s.current.Revision),
+		Session:            h.s.session.String(),
+		Binding:            req.GetBinding(),
+		Incarnation:        req.GetIncarnation(),
+		MaterialRevision:   req.GetMaterialRevision(),
+		MaterialGeneration: req.GetMaterialGeneration(),
+		Accepted:           true,
+	}, nil
 }
