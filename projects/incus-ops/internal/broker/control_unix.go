@@ -98,7 +98,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		if err := s.checkTCPCredentialIsolation(tcp.CredentialPaths); err != nil {
 			return nil, err
 		}
-		cfg, scope, err := tcp.tlsConfig()
+		cfg, trust, scope, err := tcp.tlsConfig()
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +113,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 			_ = listener.Close()
 			return nil, err
 		}
-		return s.serveControl(ctx, brokercontrol.TCPHandler(&rpcControl{StatusHub: hub, s: s}), tls.NewListener(listener, cfg), func() {}), nil
+		return s.serveControl(ctx, brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, trust), tls.NewListener(listener, cfg), func() {}), nil
 	}
 
 	root := s.controlRoot

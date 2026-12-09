@@ -35,20 +35,32 @@ func (c *TCPControlConfig) resolvedScope() brokercontrol.Scope {
 	return c.Scope
 }
 
-func (c *TCPControlConfig) tlsConfig() (*tls.Config, brokercontrol.Scope, error) {
+func (c *TCPControlConfig) tlsConfig() (*tls.Config, *brokercontrol.PeerTrust, brokercontrol.Scope, error) {
 	if c == nil {
-		return nil, brokercontrol.Scope{}, nil
+		return nil, nil, brokercontrol.Scope{}, nil
 	}
-	if c.Trust != nil {
-		scope := c.Trust.Scope()
+	trust := c.Trust
+	if trust != nil {
+		scope := trust.Scope()
 		if c.Scope.Valid() && c.Scope != scope {
-			return nil, brokercontrol.Scope{}, errors.New("broker TCP control scope does not match trust identity")
+			return nil, nil, brokercontrol.Scope{}, errors.New("broker TCP control scope does not match trust identity")
 		}
-		cfg, err := brokercontrol.TCPTLSConfigWithTrust(c.Trust)
-		return cfg, scope, err
+		cfg, err := brokercontrol.TCPTLSConfigWithTrust(trust)
+		return cfg, trust, scope, err
 	}
-	cfg, err := brokercontrol.TCPTLSConfig(c.Scope, c.Identity, c.ClientRoots, c.ReconcilerPins)
-	return cfg, c.Scope, err
+	if !c.Scope.Valid() {
+		return nil, nil, brokercontrol.Scope{}, errors.New("broker control requires deployment and member enrollment")
+	}
+	trust, err := brokercontrol.NewPeerTrust(
+		brokercontrol.BrokerIdentity(c.Scope.Deployment, c.Scope.Member),
+		brokercontrol.ReconcilerIdentity(c.Scope.Deployment),
+		c.Identity, c.ClientRoots, c.ReconcilerPins,
+	)
+	if err != nil {
+		return nil, nil, brokercontrol.Scope{}, err
+	}
+	cfg, err := brokercontrol.TCPTLSConfigWithTrust(trust)
+	return cfg, trust, c.Scope, err
 }
 
 type ServiceConfig struct {

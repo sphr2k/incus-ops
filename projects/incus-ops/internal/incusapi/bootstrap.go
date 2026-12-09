@@ -354,7 +354,7 @@ func (p BrokerControlTCPProbe) Valid() bool {
 		if err != nil || len(raw) != 32 {
 			return false
 		}
-		var allZero bool = true
+		allZero := true
 		for _, b := range raw {
 			if b != 0 {
 				allZero = false

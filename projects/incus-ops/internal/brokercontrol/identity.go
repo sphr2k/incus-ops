@@ -285,12 +285,35 @@ func (t *PeerTrust) UpdateIdentity(identity tls.Certificate, roots *x509.CertPoo
 	return t.Update(identity, roots, pins)
 }
 
-func (t *PeerTrust) verifyPeer(state tls.ConnectionState) error {
+// VerifyConnectionState validates the peer leaf certificate chain, pin, and
+// enrolled identity against the current rotatable trust snapshot. It is used
+// during TLS handshakes and on every request over established connections.
+func (t *PeerTrust) VerifyConnectionState(state tls.ConnectionState) error {
+	if t == nil {
+		return errors.New("nil broker control trust")
+	}
 	snap := t.current.Load()
-	if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+	if len(state.PeerCertificates) == 0 || snap.roots == nil {
 		return errors.New("broker control peer is not verified")
 	}
 	leaf := state.PeerCertificates[0]
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	opts := x509.VerifyOptions{
+		Roots:         snap.roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if t.expectedPeer.Role == RoleReconciler {
+		opts.KeyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	} else {
+		opts.DNSName = state.ServerName
+	}
+	if _, err := leaf.Verify(opts); err != nil {
+		return errors.New("broker control peer certificate chain is not trusted")
+	}
 	if !snap.pins[sha256.Sum256(leaf.Raw)] {
 		return errors.New("broker control peer is not enrolled")
 	}
@@ -314,10 +337,10 @@ func (t *PeerTrust) ServerTLSConfig() (*tls.Config, error) {
 				Certificates:     []tls.Certificate{cur.identity},
 				ClientCAs:        cur.roots.Clone(),
 				ClientAuth:       tls.RequireAndVerifyClientCert,
-				VerifyConnection: t.verifyPeer,
+				VerifyConnection: t.VerifyConnectionState,
 			}, nil
 		},
-		VerifyConnection: t.verifyPeer,
+		VerifyConnection: t.VerifyConnectionState,
 	}, nil
 }
 
@@ -325,14 +348,15 @@ func (t *PeerTrust) ClientTLSConfig() (*tls.Config, error) {
 	if t == nil || t.local.Role != RoleReconciler {
 		return nil, errors.New("broker control client requires a reconciler identity")
 	}
-	snap := t.current.Load()
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		RootCAs:    snap.roots.Clone(),
+		// Chain, hostname/IP, pin, and deployment/member URI SAN verification
+		// run against the current rotatable root pool in VerifyConnectionState.
+		InsecureSkipVerify: true,
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			cur := t.current.Load()
 			return &cur.identity, nil
 		},
-		VerifyConnection: t.verifyPeer,
+		VerifyConnection: t.VerifyConnectionState,
 	}, nil
 }

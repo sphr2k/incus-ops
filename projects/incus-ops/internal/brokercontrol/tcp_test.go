@@ -271,7 +271,7 @@ func TestPeerRotationOverlapThenRejectOldPinWithoutChangingEpoch(t *testing.T) {
 	now := time.Now()
 	hub.Publish(session, rev, policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: now}, policy.RefreshReport{}, nil, now)
 
-	srv := httptest.NewUnstartedServer(TCPHandler(tcpTestHandler{hub: hub}))
+	srv := httptest.NewUnstartedServer(TCPHandlerWithTrust(tcpTestHandler{hub: hub}, serverTrust))
 	srv.TLS, err = TCPTLSConfigWithTrust(serverTrust)
 	if err != nil {
 		t.Fatal(err)
@@ -505,4 +505,114 @@ func (b *memberTestBroker) ApplyPolicy(_ context.Context, req *pb.PolicyRequest)
 	now := time.Now()
 	b.hub.Publish(b.session, snapshot.Revision, policy.Ack{Version: policy.Version, Revision: snapshot.Revision, Ready: []string{}, RefreshedAt: now}, policy.RefreshReport{}, nil, now)
 	return &pb.PolicyReceipt{Accepted: Revision(snapshot.Revision)}, nil
+}
+
+func TestEstablishedKeepAliveRejectedAfterPinRemoval(t *testing.T) {
+	issue := fixtureIssuer(t)
+	_, ca, key := issue(nil, nil, PeerIdentity{})
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+
+	deployment, member, session := uuid.New(), uuid.New(), uuid.New()
+	scope := Scope{Deployment: deployment, Member: member}
+	brokerCert, _, _ := issue(ca, key, BrokerIdentity(deployment, member))
+	recOld, _, _ := issue(ca, key, ReconcilerIdentity(deployment))
+	recNew, _, _ := issue(ca, key, ReconcilerIdentity(deployment))
+
+	serverTrust, err := NewPeerTrust(BrokerIdentity(deployment, member), ReconcilerIdentity(deployment), brokerCert, roots, []PeerPin{certPin(recOld)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(TCPHandlerWithTrust(tcpTestHandler{hub: NewScopedStatusHub(session, scope)}, serverTrust))
+	srv.TLS, err = TCPTLSConfigWithTrust(serverTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	client, err := NewTCPClient(srv.URL, scope, recOld, roots, []PeerPin{certPin(brokerCert)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+
+	// Establish a live keep-alive connection.
+	if _, err := client.GetStatus(t.Context()); err != nil {
+		t.Fatalf("initial request failed: %v", err)
+	}
+	// Remove old reconciler pin on the server WITHOUT closing the client's keep-alive pool.
+	if err := serverTrust.UpdatePins([]PeerPin{certPin(recNew)}); err != nil {
+		t.Fatal(err)
+	}
+	// Immediate next RPC over the established connection must be rejected.
+	if _, err := client.GetStatus(t.Context()); err == nil {
+		t.Fatal("removed reconciler pin continued to succeed over established keep-alive connection")
+	}
+}
+
+func TestClientRootCARotation(t *testing.T) {
+	issue := fixtureIssuer(t)
+	_, ca1, key1 := issue(nil, nil, PeerIdentity{})
+	roots1 := x509.NewCertPool()
+	roots1.AddCert(ca1)
+	_, ca2, key2 := issue(nil, nil, PeerIdentity{})
+	roots2 := x509.NewCertPool()
+	roots2.AddCert(ca2)
+
+	deployment, member, session := uuid.New(), uuid.New(), uuid.New()
+	scope := Scope{Deployment: deployment, Member: member}
+	broker1, _, _ := issue(ca1, key1, BrokerIdentity(deployment, member))
+	rec1, _, _ := issue(ca1, key1, ReconcilerIdentity(deployment))
+	broker2, _, _ := issue(ca2, key2, BrokerIdentity(deployment, member))
+	rec2, _, _ := issue(ca2, key2, ReconcilerIdentity(deployment))
+
+	serverTrust, err := NewPeerTrust(BrokerIdentity(deployment, member), ReconcilerIdentity(deployment), broker1, roots1, []PeerPin{certPin(rec1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(TCPHandlerWithTrust(tcpTestHandler{hub: NewScopedStatusHub(session, scope)}, serverTrust))
+	srv.TLS, err = TCPTLSConfigWithTrust(serverTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	clientTrust, err := NewPeerTrust(ReconcilerIdentity(deployment), BrokerIdentity(deployment, member), rec1, roots1, []PeerPin{certPin(broker1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewTCPClientWithTrust(srv.URL, clientTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+
+	if _, err := client.GetStatus(t.Context()); err != nil {
+		t.Fatalf("CA1 request failed: %v", err)
+	}
+
+	// Rotate both sides to a completely new CA root pool on the existing transport.
+	if err := serverTrust.Update(broker2, roots2, []PeerPin{certPin(rec2)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientTrust.Update(rec2, roots2, []PeerPin{certPin(broker2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetStatus(t.Context()); err != nil {
+		t.Fatalf("CA2 rotated request failed on existing client: %v", err)
+	}
+
+	// Re-presenting CA1 broker cert must fail even if its pin were added, because CA1 is no longer in roots2.
+	if err := clientTrust.UpdatePins([]PeerPin{certPin(broker1), certPin(broker2)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := serverTrust.UpdateIdentity(broker1, roots2); err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	if _, err := client.GetStatus(t.Context()); err == nil {
+		t.Fatal("broker signed by removed CA1 was accepted after root rotation")
+	}
 }
