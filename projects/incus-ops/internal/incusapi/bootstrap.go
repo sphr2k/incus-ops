@@ -23,6 +23,7 @@ const (
 	BootstrapOwnerKey    = "user.incus-ops.bootstrap-owner"
 	BootstrapIdentityKey = "user.incus-ops.bootstrap-identity"
 	BootstrapBinary      = "/ko-app/incus-ops"
+	RuntimeBinary        = "/ko-app/incus-ops-runtime"
 	MaxBootstrapBinary   = 128 << 20
 )
 

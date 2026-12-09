@@ -95,7 +95,12 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 
 func roleArgs(live *api.Instance, mode string) ([]string, error) {
 	argv, err := shellquote.Split(live.Config["oci.entrypoint"])
-	if err != nil || len(argv) < 3 || !slices.Equal(argv[:3], []string{incusapi.BootstrapBinary, mode, "run"}) {
+	if err != nil || len(argv) < 3 || argv[1] != mode || argv[2] != "run" {
+		return nil, errUpgrade
+	}
+	// Homelab and newer images may launch via the runtime path; the
+	// management image keeps /ko-app/incus-ops as a compatibility entry.
+	if argv[0] != incusapi.BootstrapBinary && argv[0] != incusapi.RuntimeBinary {
 		return nil, errUpgrade
 	}
 	return argv, nil
