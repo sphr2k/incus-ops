@@ -51,8 +51,8 @@ type Controller struct {
 var _ controller.Controller = (*Controller)(nil)
 
 func New(client *incusapi.Client, options Options) (*Controller, error) {
-	if client.Clustered() {
-		return nil, errors.New("observer requires a standalone Incus server")
+	if client.Clustered() && !client.MemberScoped() {
+		return nil, errors.New("observer requires a standalone Incus server or an explicit cluster member")
 	}
 	project := client.Project()
 	if !validSegment(project) || options.NetworkRefreshInterval < 0 || options.ResyncInterval < 0 || options.EventBuffer < 0 {
