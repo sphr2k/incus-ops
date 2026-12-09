@@ -1,6 +1,6 @@
-# ManifestMapping (proposed)
+# ManifestMapping
 
-[ADR-034](../adr/034-manifest-mapping.md) records the decision. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks implementation and rollout. This document proposes an additive source for the [existing Configuration tree](CONFIGURATION-DELIVERY.md), not a new delivery controller.
+[ADR-034](../adr/034-manifest-mapping.md) records the decision. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks rollout and deployment verification. This document is the accepted contract for an additive source for the [existing Configuration tree](CONFIGURATION-DELIVERY.md), not a new delivery controller.
 
 ## Authoring
 

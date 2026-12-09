@@ -243,8 +243,11 @@ func (e *TreeEntry) normalize(depth int) error {
 	if e.Tree != nil {
 		count++
 	}
+	if e.ManifestMappingRef != nil {
+		count++
+	}
 	if count != 1 {
-		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, or tree")
+		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, tree, or manifestMappingRef")
 	}
 	if e.Value != nil && !validFileContent(*e.Value) {
 		return errors.New("file literal value must be bounded valid UTF-8 without NUL")
@@ -253,6 +256,9 @@ func (e *TreeEntry) normalize(depth int) error {
 		if err := e.ValueFrom.normalize(true); err != nil {
 			return err
 		}
+	}
+	if e.ManifestMappingRef != nil && !validName(e.ManifestMappingRef.Name) {
+		return errors.New("manifestMappingRef requires a valid name")
 	}
 	if len(e.YAML) > 0 {
 		if err := validateStructuredDoc(e.YAML); err != nil {
@@ -682,6 +688,10 @@ type CompiledInstanceConfig struct {
 // CompileInstanceConfigurations validates all Configuration resources and compiles
 // effective per-instance configuration intent, static projections, and broker grants.
 func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceConfig, error) {
+	mapped, err := set.validateManifestMappings()
+	if err != nil {
+		return nil, err
+	}
 	providers, protected, err := set.providerReferences()
 	if err != nil {
 		return nil, err
@@ -734,7 +744,7 @@ func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceCon
 			seenRefs[ref.Name] = true
 		}
 
-		cfg, err := set.compileOneInstance(inst, configs, certs, providers, protected, brokerProviders)
+		cfg, err := set.compileOneInstance(inst, configs, certs, providers, protected, brokerProviders, mapped)
 		if err != nil {
 			return nil, err
 		}
@@ -754,6 +764,7 @@ func (set Set) compileOneInstance(
 	providers map[MetadataKey]SecretProviderSpec,
 	protected map[providerKey]bool,
 	brokerProviders []string,
+	mapped map[MetadataKey][]ForeignDocument,
 ) (CompiledInstanceConfig, error) {
 	project := inst.Metadata.Project
 	result := CompiledInstanceConfig{
@@ -925,7 +936,7 @@ func (set Set) compileOneInstance(
 			// Expand tree recursively, detecting collisions and transitive sensitivity.
 			staticMap := make(map[string]string)
 			secretMap := make(map[string]policy.Projection)
-			if err := set.expandTree(target, "", entry, 0, staticMap, secretMap, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
+			if err := set.expandTree(target, "", entry, 0, staticMap, secretMap, mapped, project, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
 				return CompiledInstanceConfig{}, err
 			}
 			if len(secretMap) > 0 {
@@ -995,6 +1006,8 @@ func (set Set) expandTree(
 	depth int,
 	staticOut map[string]string,
 	secretOut map[string]policy.Projection,
+	mapped map[MetadataKey][]ForeignDocument,
+	project string,
 	resolveGitScalar func(string, string) (string, error),
 	resolveSecretRef func(DirectSecretRef, string) (policy.Projection, error),
 	resolveCertRef func(CertificateRef, string) (policy.Projection, error),
@@ -1025,9 +1038,35 @@ func (set Set) expandTree(
 			if relPrefix != "" {
 				childRel = path.Join(relPrefix, childName)
 			}
-			if err := set.expandTree(outerTarget, childRel, entry.Tree[childName], depth+1, staticOut, secretOut, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
+			if err := set.expandTree(outerTarget, childRel, entry.Tree[childName], depth+1, staticOut, secretOut, mapped, project, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
 				return err
 			}
+		}
+		return nil
+	}
+
+	if entry.ManifestMappingRef != nil {
+		docs := mapped[MetadataKey{project, entry.ManifestMappingRef.Name}]
+		for _, doc := range docs {
+			id, err := doc.Identity()
+			if err != nil {
+				return err
+			}
+			name, err := mappingFilename(id)
+			if err != nil {
+				return err
+			}
+			rel := name
+			if relPrefix != "" {
+				rel = path.Join(relPrefix, name)
+			}
+			if err := checkCollision(rel); err != nil {
+				return err
+			}
+			if !validFileContent(string(doc.Content)) {
+				return errors.New("mapped document exceeds size or encoding limits")
+			}
+			staticOut[rel] = string(doc.Content)
 		}
 		return nil
 	}

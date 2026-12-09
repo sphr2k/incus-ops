@@ -1,6 +1,6 @@
 # ADR-034 — Map co-located workload manifests into Configuration
 
-**Status:** Proposed. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks implementation and acceptance. The [proposed contract](../architecture/MANIFEST-MAPPING.md) is not part of the released API.
+**Status:** Accepted. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks rollout and deployment verification. The [contract](../architecture/MANIFEST-MAPPING.md) is implemented in source admission and Configuration delivery.
 
 ## Context
 
