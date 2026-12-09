@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -141,7 +142,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if refresh != nil {
 		staticTreeFiles = refresh.StaticTreeFiles
 	}
-	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles)
+	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles, desired.Spec.PreStart)
 	if err != nil {
 		return err
 	}
@@ -341,19 +342,45 @@ func renderLaunch(instance manifest.Instance, reserved api.DevicesMap, command s
 	return instance
 }
 
+func compilePreStart(steps []manifest.PreStartStep) ([]initwrap.PreStartStep, error) {
+	if len(steps) == 0 {
+		return nil, nil
+	}
+	out := make([]initwrap.PreStartStep, 0, len(steps))
+	for _, s := range steps {
+		d := manifest.DefaultPreStartTimeout
+		if s.Timeout != "" {
+			var err error
+			d, err = time.ParseDuration(s.Timeout)
+			if err != nil {
+				return nil, ErrLaunch
+			}
+		}
+		passEnv := true
+		if s.PassWorkloadEnv != nil {
+			passEnv = *s.PassWorkloadEnv
+		}
+		out = append(out, initwrap.PreStartStep{
+			Name:            s.Name,
+			Argv:            slices.Clone(s.Argv),
+			WorkingDir:      s.WorkingDir,
+			UnlessExists:    s.UnlessExists,
+			OnlyIfExists:    s.OnlyIfExists,
+			TimeoutSeconds:  int(d / time.Second),
+			Env:             maps.Clone(s.Env),
+			PassWorkloadEnv: passEnv,
+		})
+	}
+	return out, nil
+}
+
 func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFields, key manifest.Identity, rev journal.Revision,
 	volumes *LaunchVolumes, entry journal.Entry, live *api.Instance, grant policy.Binding, publication policy.Revision,
-	staticTreeFiles map[string]string,
+	staticTreeFiles map[string]string, preStartSteps []manifest.PreStartStep,
 ) (journal.Launch, error) {
 	original, origin, err := a.originalLaunch(ctx, spec, live)
 	if err != nil {
 		return journal.Launch{}, err
-	}
-	if previous := entry.Launch; previous != nil && previous.BindingID == grant.ID && previous.Origin == origin {
-		if _, err := volumes.read(ctx, a.native, *previous); err != nil {
-			return journal.Launch{}, ErrLaunchFile
-		}
-		return *previous, nil
 	}
 	argv, err := a.native.OCIArgv(ctx, &original)
 	if err != nil {
@@ -366,6 +393,10 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 		}
 	}
 	slices.Sort(liveFiles)
+	preStart, err := compilePreStart(preStartSteps)
+	if err != nil {
+		return journal.Launch{}, err
+	}
 	contract := initwrap.Contract{
 		Version: policy.Version, BindingID: grant.ID, MinGeneration: publication.Generation,
 		Socket: socketTarget + "/" + policy.SocketFile, Argv: argv, ExpectedEnv: slices.Sorted(maps.Keys(grant.Env)),
@@ -373,13 +404,25 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 		LiveFiles:     liveFiles,
 		MountRoots:    slices.Clone(grant.MountRoots),
 		StaticFiles:   maps.Clone(staticTreeFiles),
+		PreStart:      preStart,
 	}
 	data, err := contract.Encode()
 	if err != nil {
 		return journal.Launch{}, ErrLaunch
 	}
+	contractHash := journal.Hash(data)
+	if previous := entry.Launch; previous != nil && previous.BindingID == grant.ID && previous.Origin == origin {
+		reuse := contract
+		reuse.MinGeneration = previous.Generation
+		if reuseData, err := reuse.Encode(); err == nil && previous.Contract == journal.Hash(reuseData) {
+			if _, err := volumes.read(ctx, a.native, *previous); err != nil {
+				return journal.Launch{}, ErrLaunchFile
+			}
+			return *previous, nil
+		}
+	}
 	launch := journal.Launch{ResourceID: grant.ResourceID, BindingID: grant.ID, Generation: publication.Generation,
-		Contract: journal.Hash(data), Origin: origin}
+		Contract: contractHash, Origin: origin}
 	if err := a.authorize(ctx, key, rev); err != nil {
 		return journal.Launch{}, err
 	}

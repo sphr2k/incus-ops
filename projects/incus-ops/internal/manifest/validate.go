@@ -98,6 +98,9 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 	if oci && spec.Incus.Type != api.InstanceTypeContainer {
 		return errors.New("OCI images require a container")
 	}
+	if err := spec.normalizePreStart(oci, management); err != nil {
+		return err
+	}
 	spec.applyLifecycleDefaults(lifecyclePreview, management, oci)
 	if lifecyclePreview && management && (spec.RootLifecycle != "Persistent" ||
 		spec.UpdatePolicy != "Manual" || spec.DeletionPolicy != "Retain") {

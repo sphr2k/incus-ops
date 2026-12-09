@@ -22,8 +22,30 @@ var (
 	ErrContract    = errors.New("invalid or unavailable init launch contract")
 	ErrProtocol    = errors.New("broker response does not authorize the launch")
 	ErrUnavailable = errors.New("broker resolution unavailable within the startup budget")
+	ErrPreStart    = errors.New("a configured preStart initialization step failed")
 	ErrExec        = errors.New("could not execute the configured application")
 )
+
+const (
+	maxPreStartSteps      = 8
+	maxPreStartArgs       = 64
+	maxPreStartEnv        = 32
+	maxPreStartPathBytes  = 512
+	minPreStartTimeoutSec = 1
+	maxPreStartTimeoutSec = 90
+	maxPreStartTotalSec   = 90
+)
+
+type PreStartStep struct {
+	Name            string            `json:"name"`
+	Argv            []string          `json:"argv"`
+	WorkingDir      string            `json:"workingDir,omitempty"`
+	UnlessExists    string            `json:"unlessExists,omitempty"`
+	OnlyIfExists    string            `json:"onlyIfExists,omitempty"`
+	TimeoutSeconds  int               `json:"timeoutSeconds"`
+	Env             map[string]string `json:"env,omitempty"`
+	PassWorkloadEnv bool              `json:"passWorkloadEnv"`
+}
 
 type Contract struct {
 	Version       int               `json:"version"`
@@ -36,6 +58,7 @@ type Contract struct {
 	LiveFiles     []string          `json:"liveFiles,omitempty"`
 	MountRoots    []string          `json:"mountRoots,omitempty"`
 	StaticFiles   map[string]string `json:"staticFiles,omitempty"`
+	PreStart      []PreStartStep    `json:"preStart,omitempty"`
 }
 
 func readContract(path string) (Contract, error) {
@@ -123,6 +146,49 @@ func (contract Contract) validate() error {
 	for target, content := range contract.StaticFiles {
 		if !policy.ValidSecretFile(target) || expectedFiles[target] || !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
 			return ErrContract
+		}
+	}
+	if len(contract.PreStart) > maxPreStartSteps {
+		return ErrContract
+	}
+	seenSteps := make(map[string]bool, len(contract.PreStart))
+	totalTimeoutSec := 0
+	for _, step := range contract.PreStart {
+		if step.Name == "" || len(step.Name) > 63 || seenSteps[step.Name] ||
+			!utf8.ValidString(step.Name) || strings.ContainsAny(step.Name, "/\\\x00\r\n") {
+			return ErrContract
+		}
+		seenSteps[step.Name] = true
+		if len(step.Argv) == 0 || len(step.Argv) > maxPreStartArgs || step.Argv[0] == "" {
+			return ErrContract
+		}
+		for _, arg := range step.Argv {
+			if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) || len(arg) >= maxExecString {
+				return ErrContract
+			}
+		}
+		for _, p := range []string{step.WorkingDir, step.UnlessExists, step.OnlyIfExists} {
+			if p != "" && (!absolutePath(p) || !utf8.ValidString(p) || len(p) > maxPreStartPathBytes || strings.ContainsAny(p, "\r\n")) {
+				return ErrContract
+			}
+		}
+		if step.UnlessExists != "" && step.OnlyIfExists == step.UnlessExists {
+			return ErrContract
+		}
+		if step.TimeoutSeconds < minPreStartTimeoutSec || step.TimeoutSeconds > maxPreStartTimeoutSec {
+			return ErrContract
+		}
+		totalTimeoutSec += step.TimeoutSeconds
+		if totalTimeoutSec > maxPreStartTotalSec {
+			return ErrContract
+		}
+		if len(step.Env) > maxPreStartEnv {
+			return ErrContract
+		}
+		for k, v := range step.Env {
+			if !policy.ValidEnvName(k) || !utf8.ValidString(v) || strings.ContainsRune(v, 0) || len(v) >= maxExecString {
+				return ErrContract
+			}
 		}
 	}
 	return nil
