@@ -14,11 +14,11 @@ there is no fallback placement. Keep broker and reconciler on the same member
 as the workloads that consume their local socket volumes.
 
 This mode does not support cluster-wide project, pool or network mutations,
-new image preparation workers, instance pruning or root rebuilds (including
-automatic management upgrades). Prepare infrastructure and roll management
-releases manually while using this mode. Do not migrate managed instances
-between members while reconciliation is running. Without the option, the
-runtime continues to reject cluster writes.
+new image preparation workers or instance pruning. Root rebuilds, including
+Git-driven management image handoff, are allowed for instances that already
+live on the pinned member. Do not migrate managed instances between members
+while reconciliation is running. Without the option, the runtime continues to
+reject cluster writes.
 
 ## 1. Hardware und Installationsentscheidung
 
