@@ -156,6 +156,19 @@ type InstanceHealth struct {
 	Port uint16 `json:"port,omitempty"`
 }
 
+// PreStartStep declares one bounded, shell-free initialization command run by
+// incus-ops-init before replacing the process with the workload entrypoint.
+type PreStartStep struct {
+	Name            string            `json:"name"`
+	Argv            []string          `json:"argv"`
+	WorkingDir      string            `json:"workingDir,omitempty"`
+	UnlessExists    string            `json:"unlessExists,omitempty"`
+	OnlyIfExists    string            `json:"onlyIfExists,omitempty"`
+	Timeout         string            `json:"timeout,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	PassWorkloadEnv *bool             `json:"passWorkloadEnv,omitempty"`
+}
+
 type InstanceSpec struct {
 	Placement         *Placement             `json:"placement,omitempty"`
 	Health            *InstanceHealth        `json:"health,omitempty"`
@@ -170,6 +183,7 @@ type InstanceSpec struct {
 	StoragePool       string                 `json:"storagePool,omitempty"`
 	Mounts            map[string]VolumeMount `json:"mounts,omitempty"`
 	ConfigurationRefs []NamedReference       `json:"configurationRefs,omitempty"`
+	PreStart          []PreStartStep         `json:"preStart,omitempty"`
 	RegistryTarget    *policy.RegistryTarget `json:"-"` // Resolved only from an accepted graph.
 	Source            *ImageSourceSpec       `json:"source,omitempty"`
 	NetworkRef        *NetworkReference      `json:"networkRef,omitempty"`

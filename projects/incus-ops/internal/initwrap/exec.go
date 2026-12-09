@@ -33,7 +33,13 @@ func Run(ctx context.Context, path string) error {
 		}
 		defer cleanup()
 	}
-	env := inject(os.Environ(), contract.ExpectedEnv, values.Env)
+	inherited := os.Environ()
+	env := inject(inherited, contract.ExpectedEnv, values.Env)
+	if len(contract.PreStart) > 0 {
+		if err := runPreStart(ctx, contract.PreStart, inherited, env); err != nil {
+			return err
+		}
+	}
 	confirmStartup(ctx, contract, values.StartupReceipt)
 	if ctx.Err() != nil {
 		return ErrUnavailable

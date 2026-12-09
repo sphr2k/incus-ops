@@ -714,6 +714,9 @@ func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceCon
 	compiled := make(map[Identity]CompiledInstanceConfig)
 	for _, inst := range set.Instances {
 		if len(inst.Spec.ConfigurationRefs) == 0 {
+			if len(inst.Spec.PreStart) > 0 {
+				return nil, errors.New("Instance preStart currently requires a broker-bound Configuration")
+			}
 			continue
 		}
 		if inst.Spec.Incus.Type != api.InstanceTypeContainer ||
@@ -734,6 +737,9 @@ func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceCon
 		cfg, err := set.compileOneInstance(inst, configs, certs, providers, protected, brokerProviders)
 		if err != nil {
 			return nil, err
+		}
+		if len(inst.Spec.PreStart) > 0 && cfg.Binding == nil {
+			return nil, errors.New("Instance preStart currently requires a broker-bound Configuration")
 		}
 		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
 		compiled[id] = cfg

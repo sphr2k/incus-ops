@@ -481,3 +481,29 @@ project. Application labels cannot override these or internal scrape labels.
 same-project scraper container. The reconciler creates and verifies a dedicated
 owned volume per consumer and mounts it read-only on that consumer. It writes
 the same discovery JSON to every authorized volume. See the [examples](../../projects/incus-ops/examples/monitoring/scrape-discovery/).
+
+### Pre-start initialization (`Instance.spec.preStart`)
+
+Broker-bound OCI containers may declare up to 8 shell-free `preStart` steps executed sequentially by `incus-ops-init` after materializing configuration files and environment variables, before replacing the process with the workload entrypoint:
+
+```text
+spec:
+  preStart:
+    - name: "certgen"
+      argv:
+        - "envoy-gateway"
+        - "certgen"
+        - "--local"
+        - "--config-home"
+        - "/var/lib/envoy-gateway"
+      unlessExists: "/var/lib/envoy-gateway/certs/envoy-gateway/tls.crt"
+      timeout: "30s"
+      passWorkloadEnv: false
+```
+
+- `name` (required, unique per Instance) identifies the step in launch contracts and failure errors.
+- `argv` (required, 1–64 entries) executes directly without a shell, supporting distroless OCI images.
+- `workingDir`, `unlessExists` (skip if path exists via `Lstat`), and `onlyIfExists` (run only if path exists via `Lstat`) require canonical absolute paths; `unlessExists` and `onlyIfExists` cannot be identical.
+- `timeout` accepts whole-second Go durations from `1s` to `5m` (default `30s`) and terminates the step's process group on expiry.
+- `env` adds step-scoped static overrides; `passWorkloadEnv` defaults to `true` and can be set to `false` to isolate the step from injected workload secret environment variables.
+- Any step failure fails closed, cleans up materialized startup files, and aborts container start. `preStart` never runs during `Live` file materialization, and changing `preStart` invalidates the launch contract so the container restarts cleanly.
