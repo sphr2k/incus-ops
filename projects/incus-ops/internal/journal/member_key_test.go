@@ -111,4 +111,19 @@ func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 	if err != nil || entry.Pending == nil || entry.Pending.ID != intent.ID || entry.Pending.Member != req.Member {
 		t.Fatalf("operation lost member on reopen: %+v, %v", entry.Pending, err)
 	}
+	// Simulate an inconsistent persisted intent that still names an enrolled member.
+	if err := reopened.editEntry(ctx, req.Key, func(entry *Entry) error {
+		entry.Pending.Member = members[1].ID.String()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Submit(ctx, req.Key, intent.ID, noCall(t)); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("wrong-member dispatch: %v", err)
+	}
+	entry, err = reopened.Get(ctx, req.Key)
+	if err != nil || entry.Pending == nil || entry.Pending.Phase != Prepared {
+		t.Fatalf("refusal changed operation state: %v", err)
+	}
+
 }
