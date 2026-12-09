@@ -398,6 +398,53 @@ func (j *Journal) SettleAbsent(ctx context.Context, expected Entry, rev Revision
 	})
 }
 
+// ResetMissingBoundInstance clears the applied and launch records of a
+// Doppler-bound instance that was deleted out-of-band in Incus (404 Not Found),
+// after verifying that its previous broker binding has been durably revoked.
+// This allows StageInstance to recreate the instance in the held state with a
+// fresh ResourceID and breaks the secret_binding_pending deadlock (#351).
+func (j *Journal) ResetMissingBoundInstance(
+	ctx context.Context,
+	key manifest.Identity,
+	rev Revision,
+	expectedApplied Applied,
+	expectedLaunch Launch,
+	ack policy.Ack,
+	maxAckAge time.Duration,
+) error {
+	if key.Kind != manifest.InstanceKind {
+		return ErrUnsafe
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	if err := j.checkActive(ctx, rev); err != nil {
+		return err
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		if entry.Pending != nil {
+			return ErrPending
+		}
+		if entry.Applied == nil || entry.Applied.Retained || entry.Applied.Lifecycle != Disposable || entry.Launch == nil {
+			return ErrOwnership
+		}
+		if entry.Applied.Marker != expectedApplied.Marker || *entry.Launch != expectedLaunch {
+			return ErrOwnership
+		}
+		if err := j.checkRetiredLaunch(ctx, entry, rev, ack, maxAckAge); err != nil {
+			return err
+		}
+		entry.Applied = nil
+		entry.Launch = nil
+		entry.Started = false
+		entry.StartAttempts = 0
+		entry.LastStart = time.Time{}
+		return nil
+	})
+}
+
 // checkRetiredLaunch runs under the journal mutex, fencing policy rotation
 // across settlement. The launch record and bound identity remain durable.
 func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
