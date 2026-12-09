@@ -18,4 +18,6 @@ Epics group independently deliverable outcomes using native subissues; represent
 ## PR, rollout and closure
 Use Refs OWNER/REPO#NUMBER when merge does not meet full acceptance; Closes OWNER/REPO#NUMBER only if merge satisfies all criteria. Verify final diff, tests and architectural changes; verify operational gates separately. Close completed with evidence, not planned only with reason/successor. Keep externally blocked acceptance open with its next concrete action. Epics close only when required children and parent acceptance are satisfied. Use gh issue view/list/search and gh api for native subissues/dependencies.
 
+Before opening each PR, compare every related issue’s acceptance criteria with the PR scope and put the appropriate closing keyword or `Refs` link in the PR body. For each `Refs` issue, record the remaining gates, evidence owner or next action in the issue; after merge, follow up on those gates and close the issue with evidence as soon as all criteria pass. Recheck parent epics after closing a child. Do not treat a merged PR alone as runtime acceptance.
+
 For documentation, verify the merged source against the issue criteria. Link the protected PR run and the issue-specific evidence before closing the issue.

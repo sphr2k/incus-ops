@@ -132,7 +132,7 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(results[member].Err, rejected) || results[member].Ack.Revision.Valid() || results[sibling].Err != nil || results[sibling].Ack.Revision != siblingRev {
+	if !errors.Is(results[member].Err, rejected) || results[member].Ack.Valid() || results[sibling].Err != nil || results[sibling].Ack.Revision != siblingRev {
 		t.Fatalf("member failure was not isolated: %+v", results)
 	}
 	transport.read = func(_ uuid.UUID, r policy.Revision) (policy.Ack, error) {
@@ -142,7 +142,7 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 		}
 		return policy.Ack{Version: policy.Version, Revision: r, Ready: []string{}, RefreshedAt: time.Now()}, nil
 	}
-	if ack, err := publishMemberPolicy(ctx, store, transport, member, pub); !errors.Is(err, journal.ErrStale) || ack.Revision.Valid() {
+	if ack, err := publishMemberPolicy(ctx, store, transport, member, pub); !errors.Is(err, journal.ErrStale) || ack.Valid() {
 		t.Fatalf("accepted ACK after source advanced: %v", err)
 	}
 	results, err = publishMemberPolicies(ctx, store, batch)
@@ -163,10 +163,10 @@ func TestDiscardStaleMemberResults(t *testing.T) {
 	changed := sent
 	changed.Revision.Generation++
 	discardStaleMemberResults(results, map[uuid.UUID]journal.PolicyPublication{first: sent, second: sent, expired: sent}, map[uuid.UUID]journal.PolicyPublication{first: sent, second: changed, expired: sent}, now)
-	if results[expired].Err == nil || results[expired].Ack.Revision.Valid() {
+	if results[expired].Err == nil || results[expired].Ack.Valid() {
 		t.Fatal("expired ACK was returned")
 	}
-	if results[first].Err != nil || results[first].Ack.Revision != rev || !errors.Is(results[second].Err, journal.ErrStale) || results[second].Ack.Revision.Valid() {
+	if results[first].Err != nil || results[first].Ack.Revision != rev || !errors.Is(results[second].Err, journal.ErrStale) || results[second].Ack.Valid() {
 		t.Fatalf("unexpected results: %+v", results)
 	}
 }
