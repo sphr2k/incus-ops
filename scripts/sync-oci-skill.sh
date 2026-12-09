@@ -6,6 +6,8 @@ mode=${1:-}
 dir=.agents/skills/incus-ops-autopilot
 pin="$dir/SOURCE.md"
 image=ghcr.io/sphr2k/skills/incus-ops-autopilot
+[[ -f "$pin" && ! -L "$pin" && -f "$dir/SKILL.md" && ! -L "$dir/SKILL.md" ]]
+[[ $(find "$dir" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort) == "$(printf '%s\n%s' "$dir/SKILL.md" "$pin")" ]]
 version=$(sed -n 's/^version=//p' "$pin")
 digest=$(sed -n 's/^digest=//p' "$pin")
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
