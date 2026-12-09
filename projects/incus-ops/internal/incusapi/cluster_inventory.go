@@ -129,3 +129,11 @@ func (c *Client) OperationOnMember(ctx context.Context, member string, enrollmen
 	}
 	return op, nil
 }
+
+// WaitOperationOnMember checks the originating enrollment on every read,
+// including the terminal result. An error leaves the outcome unconfirmed.
+func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrollment, id uuid.UUID) (*api.Operation, error) {
+	return waitOperation(ctx, id, func(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+		return c.OperationOnMember(ctx, member, enrollment, id)
+	})
+}

@@ -147,12 +147,9 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := (&Writer{Client: c}).WaitOperation(ctx, op)
+			result, err := c.WaitOperationOnMember(ctx, member, id, op)
 			if err != nil || result.StatusCode != api.Success {
 				t.Fatalf("create operation: %v, %v", result, err)
-			}
-			if got, err := c.OperationOnMember(ctx, member, id, op); err != nil || got.StatusCode != api.Success {
-				t.Fatalf("member operation readback: %v", err)
 			}
 
 			instance, etag, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
@@ -169,7 +166,7 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := c.OperationOnMember(ctx, wrong, wrongID, op); got != nil || !errors.Is(err, ErrClusterMember) {
+			if got, err := c.WaitOperationOnMember(ctx, wrong, wrongID, op); got != nil || !errors.Is(err, ErrClusterMember) {
 				t.Fatalf("operation from another member accepted: %v", err)
 			}
 
@@ -180,7 +177,7 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err = (&Writer{Client: c}).WaitOperation(ctx, op)
+			result, err = c.WaitOperationOnMember(ctx, member, id, op)
 			if err != nil || result.StatusCode != api.Success {
 				t.Fatalf("update operation: %v, %v", result, err)
 			}
@@ -200,7 +197,7 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := (&Writer{Client: c}).WaitOperation(ctx, op)
+				result, err := c.WaitOperationOnMember(ctx, member, id, op)
 				if err != nil || result.StatusCode != api.Success {
 					t.Fatalf("%s operation: %v, %v", step.action, result, err)
 				}

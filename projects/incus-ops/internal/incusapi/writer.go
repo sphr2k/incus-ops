@@ -137,10 +137,14 @@ func verifyMemberUpdate[T any](expected string, read func() (*T, string, error))
 
 // WaitOperation polls the scoped API until a final result or cancellation.
 func (w *Writer) WaitOperation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+	return waitOperation(ctx, id, w.Operation)
+}
+
+func waitOperation(ctx context.Context, id uuid.UUID, read func(context.Context, uuid.UUID) (*api.Operation, error)) (*api.Operation, error) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		op, err := w.Operation(ctx, id)
+		op, err := read(ctx, id)
 		if err != nil {
 			return nil, err
 		}
