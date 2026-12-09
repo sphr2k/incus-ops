@@ -2,7 +2,7 @@
 
 The configuration API and certificate lifecycle were delivered under [ADR-030](../adr/030-modular-control-plane.md) in #309 and #310. [ADR-032](../adr/032-central-material-delivery.md) defines the next material delivery contract under #327. Envoy integration remains tracked in #282.
 
-The proposed [ManifestMapping source](MANIFEST-MAPPING.md) extends Configuration trees without changing secret delivery or `gitPath` (ADR-034, #388).
+The [ManifestMapping source](MANIFEST-MAPPING.md) extends Configuration trees without changing secret delivery or `gitPath` (ADR-034, #388).
 
 ## 1. Canonical model
 

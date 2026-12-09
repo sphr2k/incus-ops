@@ -29,23 +29,26 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
-	Instances      []Instance
-	StorageVolumes []StorageVolume
-	Configurations []Configuration
-	Certificates   []Certificate
-	StoragePools   []StoragePool
-	Project        *Project
-	IncusOps       *IncusOps
-	Providers      []SecretProvider
-	Networks       []Network
-	DNSProviders   []DNSProvider
-	ScrapeTargets  []ScrapeTarget
-	Assets         map[string]AssetEntry
+	Instances         []Instance
+	StorageVolumes    []StorageVolume
+	Configurations    []Configuration
+	Certificates      []Certificate
+	StoragePools      []StoragePool
+	Project           *Project
+	IncusOps          *IncusOps
+	Providers         []SecretProvider
+	Networks          []Network
+	DNSProviders      []DNSProvider
+	ScrapeTargets     []ScrapeTarget
+	ManifestMappings  []ManifestMapping
+	ForeignDocuments  []ForeignDocument
+	Assets            map[string]AssetEntry
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.Configurations) +
-		len(set.Certificates) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders) + len(set.ScrapeTargets)
+		len(set.Certificates) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) +
+		len(set.DNSProviders) + len(set.ScrapeTargets) + len(set.ManifestMappings)
 	if set.Project != nil {
 		count++
 	}
@@ -160,6 +163,21 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if err != nil {
 		return errors.New("manifest values must be representable as JSON")
 	}
+	apiVersion, err := PeekAPIVersion(data)
+	if err != nil {
+		return err
+	}
+	if !isIncusOpsAPIVersion(apiVersion) {
+		if apiVersion == "" {
+			return errors.New("unsupported apiVersion")
+		}
+		doc, err := extractForeignDocument(value)
+		if err != nil {
+			return err
+		}
+		set.ForeignDocuments = append(set.ForeignDocuments, doc)
+		return nil
+	}
 	var env envelope
 	if err := decodeStrict(data, &env); err != nil {
 		return fmt.Errorf("invalid manifest envelope: %w", err)
@@ -196,6 +214,15 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		set.ScrapeTargets = append(set.ScrapeTargets, ScrapeTarget{env.APIVersion, env.Kind, env.Metadata, spec})
+	case ManifestMappingKind:
+		var spec ManifestMappingSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid ManifestMapping spec: %w", err)
+		}
+		if err := spec.normalize(); err != nil {
+			return err
+		}
+		set.ManifestMappings = append(set.ManifestMappings, ManifestMapping{env.APIVersion, env.Kind, env.Metadata, spec})
 	case InstanceKind:
 		var spec InstanceSpec
 		if lifecyclePreview {

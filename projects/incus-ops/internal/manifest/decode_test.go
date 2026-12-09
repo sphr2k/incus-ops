@@ -165,7 +165,7 @@ func TestRejectInvalidManifest(t *testing.T) {
 	tests := []struct {
 		name, input, want string
 	}{
-		{"unknown version", strings.Replace(base, Version, "demo/v9", 1), "unsupported apiVersion"},
+		{"unknown version", strings.Replace(base, Version, "incus-ops.io/v9", 1), "unsupported apiVersion"},
 		{"unknown kind", strings.Replace(base, `kind: "Instance"`, `kind: "Profile"`, 1), "unsupported manifest kind"},
 		{"unknown field and redaction", instanceFixture(sentinel+`: "sample"`, ""), "unknown or duplicate"},
 		{"case mismatch", strings.Replace(base, "apiVersion:", "APIVERSION:", 1), "unknown or duplicate"},
