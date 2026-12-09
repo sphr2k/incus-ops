@@ -130,6 +130,7 @@ type Live struct {
 }
 
 type Request struct {
+	Member          string `json:",omitempty"`
 	RestartOnCrash  *bool
 	StartAt         time.Time
 	PowerTarget     string
@@ -169,6 +170,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	Member        string `json:",omitempty"`
 	NativeUUID    string `json:",omitempty"`
 	PowerTarget   string `json:",omitempty"`
 	ID            uuid.UUID
@@ -186,6 +188,7 @@ type Intent struct {
 }
 
 type Applied struct {
+	Member        string `json:",omitempty"`
 	NativeUUID    string `json:",omitempty"`
 	ID            uuid.UUID
 	Revision      Revision
@@ -200,6 +203,7 @@ type Applied struct {
 // RetiredIntent records that the resource was absent after the operation
 // became inactive, without asserting whether the original mutation succeeded.
 type RetiredIntent struct {
+	Member    string `json:",omitempty"`
 	IntentID  uuid.UUID
 	Operation uuid.UUID
 	Revision  Revision
@@ -242,5 +246,15 @@ func keyID(key manifest.Identity) (string, error) {
 	if !key.IsNativeResource() {
 		return "", ErrUnsafe
 	}
-	return string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name, nil
+	base := string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name
+	if key.Member == "" {
+		return base, nil
+	}
+	// The durable key uses the enrollment incarnation, not the mutable
+	// member name from the manifest. Instance names remain project-wide.
+	member, err := uuid.Parse(key.Member)
+	if key.Kind != manifest.StorageVolumeKind || err != nil || member == uuid.Nil || member.String() != key.Member {
+		return "", ErrUnsafe
+	}
+	return base + "/" + key.Member, nil
 }

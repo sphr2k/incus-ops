@@ -16,7 +16,7 @@ import (
 // Prepare records an intent after planning from fresh native state. Prepare
 // and Submit both fence stale revisions, and only Submit may cross into Incus.
 func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
-	if !validNativeUUID(req.Key, req.Live.NativeUUID) || !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
+	if !j.validOperationMember(req.Key, req.Member) || !validNativeUUID(req.Key, req.Live.NativeUUID) || !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
 		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
@@ -40,6 +40,15 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return Intent{}, err
 	}
+	if j.enrollment != nil {
+		h, err := j.readHeader(ctx)
+		if err != nil {
+			return Intent{}, err
+		}
+		if err := j.checkOperationPlacement(h, req); err != nil {
+			return Intent{}, err
+		}
+	}
 	if req.Action == Delete {
 		h, err := j.readHeader(ctx)
 		if err != nil {
@@ -54,6 +63,9 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		if entry.Pending != nil {
 			return ErrPending
 		}
+		if entry.Applied != nil && entry.Applied.Member != req.Member {
+			return ErrOwnership
+		}
 		resourceID, err := j.canPrepare(req, entry.Applied)
 		if err != nil {
 			return err
@@ -64,6 +76,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 			}
 		}
 		intent = Intent{
+			Member:     req.Member,
 			NativeUUID: req.Live.NativeUUID, PowerTarget: req.PowerTarget,
 			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
@@ -219,6 +232,15 @@ func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id
 		if err := j.checkActive(ctx, pending.Revision); err != nil {
 			return err
 		}
+		if j.enrollment != nil {
+			h, err := j.readHeader(ctx)
+			if err != nil {
+				return err
+			}
+			if err := j.checkOperationPlacement(h, Request{Key: key, Member: pending.Member}); err != nil {
+				return err
+			}
+		}
 		pending.Phase = Submitting
 		intent = *pending
 		return nil
@@ -296,7 +318,8 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			recordPower(entry, pending.PowerTarget == "Running")
 		}
 		entry.Applied = &Applied{
-			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
+			Member: pending.Member,
+			ID:     pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
 			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
 			Lifecycle: pending.Lifecycle,
 		}
@@ -338,6 +361,7 @@ func (j *Journal) SettleAbsent(ctx context.Context, expected Entry, rev Revision
 			}
 		}
 		entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
+			Member:   pending.Member,
 			IntentID: pending.ID, Operation: pending.Operation, Revision: pending.Revision,
 			SettledAt: rev, Action: pending.Action, Phase: pending.Phase, Marker: pending.Marker,
 		})
@@ -456,7 +480,7 @@ func admitStart(entry *Entry, now time.Time, restart bool) error {
 }
 
 func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit func(*Entry) error) error {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return err
 	}

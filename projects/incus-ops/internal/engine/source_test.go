@@ -80,3 +80,59 @@ func TestRestoredSnapshotRemainsUnverified(t *testing.T) {
 		t.Fatalf("stored snapshot bypassed current pool scope: %+v, %v", outOfScope, err)
 	}
 }
+
+func TestClusterRestoreDoesNotPublishUnscopedGraph(t *testing.T) {
+	ctx := t.Context()
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}}
+	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
+	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), binding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	set, err := manifest.DecodeCluster("lab", []string{"node-a"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: node-a}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sourceController{store: store, project: "lab", pools: []string{"local"}}
+	restored, err := s.restore(ctx)
+	if err != nil || restored.Revision != rev || restored.Fresh || restored.graph != nil || restored.Reason != "stored_snapshot_out_of_scope" {
+		t.Fatalf("unexpected cluster restore: %+v, %v", restored, err)
+	}
+}
+
+func TestClusterPlacementResolvesSameNameMountsLocally(t *testing.T) {
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
+	var set manifest.Set
+	for _, member := range members {
+		placement := &manifest.Placement{Member: member.Name}
+		devices := map[string]map[string]string{"data": {"type": "disk", "pool": "local", "source": "data", "path": "/data"}}
+		set.Instances = append(set.Instances, manifest.Instance{Metadata: manifest.Metadata{Project: "lab", Name: member.Name}, Spec: manifest.InstanceSpec{Placement: placement, Incus: manifest.InstanceFields{Devices: &devices}}})
+		set.StorageVolumes = append(set.StorageVolumes, manifest.StorageVolume{Metadata: manifest.Metadata{Project: "lab", Name: "data"}, Spec: manifest.StorageVolumeSpec{Placement: placement, Pool: "local"}})
+	}
+	set.Instances[0].Spec.DependsOn = []manifest.Reference{{Kind: manifest.StorageVolumeKind, Pool: "local", Name: "data", Member: "node-b"}}
+	graph, err := resolveClusterPlacement(set, members)
+	if err != nil || len(graph.volumes) != 2 {
+		t.Fatalf("placement: %v", err)
+	}
+	for _, member := range members {
+		key := manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: member.Name}
+		if graph.instances[key] != member || graph.mounts[key]["data"].Member != member.ID.String() {
+			t.Fatalf("wrong mount target for %s", member.Name)
+		}
+	}
+	first := manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "node-a"}
+	deps := graph.dependencies[first]
+	if len(deps) != 2 || deps[0].Member != members[1].ID.String() || deps[1].Member != members[0].ID.String() {
+		t.Fatalf("unexpected ordering and mount dependencies: %+v", deps)
+	}
+	set.Instances[0].Spec.DependsOn = nil
+	set.StorageVolumes = set.StorageVolumes[:1]
+	if _, err := resolveClusterPlacement(set, members); !errors.Is(err, errSnapshotScope) {
+		t.Fatalf("accepted mount on another member: %v", err)
+	}
+}
