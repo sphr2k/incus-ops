@@ -2,7 +2,10 @@ package journal
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
@@ -31,5 +34,32 @@ func TestLocalVolumeKeysUseEnrollmentIncarnation(t *testing.T) {
 	instance.Member = "11111111-1111-4111-8111-111111111111"
 	if _, err := keyID(instance); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("instance identity became member-local: %v", err)
+	}
+}
+
+func TestJournalRejectsVolumeKeysOutsideEnrollment(t *testing.T) {
+	ctx := t.Context()
+	member := uuid.New()
+	j, err := InitializeCluster(ctx, filepath.Join(t.TempDir(), "cluster.db"), testBinding, []manifest.MemberEnrollment{{Name: "node-a", ID: member}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	standalone, _, _ := newJournal(t)
+	key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "lab", Pool: "local", Name: "data", Member: member.String()}
+	if _, err := j.Get(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standalone.Get(ctx, key); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("standalone member key: %v", err)
+	}
+	for _, selector := range []string{"", uuid.NewString()} {
+		key.Member = selector
+		if _, err := j.Get(ctx, key); !errors.Is(err, ErrUnsafe) {
+			t.Fatalf("get outside enrollment: %v", err)
+		}
+		if err := j.editEntry(ctx, key, func(*Entry) error { t.Error("edited foreign entry"); return nil }); !errors.Is(err, ErrUnsafe) {
+			t.Fatalf("edit outside enrollment: %v", err)
+		}
 	}
 }

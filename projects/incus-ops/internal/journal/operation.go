@@ -456,7 +456,7 @@ func admitStart(entry *Entry, now time.Time, restart bool) error {
 }
 
 func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit func(*Entry) error) error {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return err
 	}

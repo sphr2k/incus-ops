@@ -84,3 +84,23 @@ func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit s
 	}
 	return checkClusterPlacement(h.Active, previous, h.Snapshot, next, j.memberNames())
 }
+
+// entryKeyID also checks the journal's enrollment boundary. A syntactically
+// valid key alone is not permission to read or create a durable entry.
+func (j *Journal) entryKeyID(key manifest.Identity) (string, error) {
+	id, err := keyID(key)
+	if err != nil || key.Kind != manifest.StorageVolumeKind {
+		return id, err
+	}
+	if j.enrollment == nil && key.Member == "" {
+		return id, nil
+	}
+	if member, err := uuid.Parse(key.Member); err == nil {
+		for _, enrolled := range j.enrollment {
+			if enrolled == member {
+				return id, nil
+			}
+		}
+	}
+	return "", ErrUnsafe
+}

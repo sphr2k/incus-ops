@@ -154,7 +154,7 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 			if grant.ID != "" || !slices.Contains(h.Bound, key) {
 				return ErrUnsafe
 			}
-			id, err := keyID(key)
+			id, err := j.entryKeyID(key)
 			if err != nil {
 				return ErrUnsafe
 			}
