@@ -38,6 +38,12 @@ func main() {
 	if err := os.WriteFile("/fixture-ready/"+marker, []byte("ready"), 0644); err != nil {
 		os.Exit(1)
 	}
+	// Optional persistent volume for non-root write/restart acceptance.
+	if info, err := os.Stat("/data"); err == nil && info.IsDir() {
+		if err := os.WriteFile("/data/proof", []byte("nonroot-volume\n"), 0644); err != nil {
+			os.Exit(1)
+		}
+	}
 	<-stopped
 }
 

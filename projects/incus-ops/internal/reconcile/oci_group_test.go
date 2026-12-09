@@ -43,3 +43,33 @@ func TestOCIGroupChangeRefusesRunningWorkload(t *testing.T) {
 		t.Fatalf("running group change: got %v, want ErrUnsupported", err)
 	}
 }
+
+func TestOCIUserPlanningPreservesForeignOverrides(t *testing.T) {
+	live := &api.Instance{Type: string(api.InstanceTypeContainer),
+		InstancePut:    api.InstancePut{Config: api.ConfigMap{"oci.uid": "10001"}},
+		ExpandedConfig: api.ConfigMap{"oci.uid": "10001"}}
+	wanted := map[string]string{"oci.uid": "4242"}
+	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer, Config: &wanted}
+
+	imageDefault := planOCIIdentityDefault(live, "oci.uid", "10001")
+	put, fields, changed, err := ownership.PlanManagedInstance(*imageDefault, spec, nil)
+	if err != nil || !changed || put.Config["oci.uid"] != "4242" || len(fields) != 1 {
+		t.Fatalf("image default cannot be managed: fields=%v changed=%t err=%v", fields, changed, err)
+	}
+	foreign := planOCIIdentityDefault(live, "oci.uid", "1234")
+	if _, _, _, err := ownership.PlanManagedInstance(*foreign, spec, nil); err == nil {
+		t.Fatal("a foreign user override must remain protected")
+	}
+}
+
+func TestOCIUserChangeRefusesRunningWorkload(t *testing.T) {
+	live := &api.Instance{Type: string(api.InstanceTypeContainer), StatusCode: api.Running,
+		InstancePut:    api.InstancePut{Config: api.ConfigMap{"image.type": "oci", "oci.uid": "10001"}},
+		ExpandedConfig: api.ConfigMap{"oci.uid": "10001"}}
+	wanted := map[string]string{"oci.uid": "4242"}
+	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer, Config: &wanted}
+	_, err := (&Applier{}).planOCIIdentity(context.Background(), resourceState{instance: live}, spec, journal.Entry{})
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("running user change: got %v, want ErrUnsupported", err)
+	}
+}

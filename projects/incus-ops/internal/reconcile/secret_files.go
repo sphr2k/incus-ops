@@ -21,7 +21,7 @@ func secretMountDeviceName(mountRoot string) string {
 	return "ops-secret-" + hex.EncodeToString(sum[:6])
 }
 
-func launchDevices(volumes *LaunchVolumes, launch journal.Launch, instance *api.Instance, hasFiles bool, mountRoots []string) (api.DevicesMap, error) {
+func launchDevices(volumes *LaunchVolumes, launch journal.Launch, instance *api.Instance, desired *map[string]string, hasFiles bool, mountRoots []string) (api.DevicesMap, error) {
 	devices := volumes.devices(launch)
 	if !hasFiles && len(mountRoots) == 0 {
 		return devices, nil
@@ -30,19 +30,35 @@ func launchDevices(volumes *LaunchVolumes, launch journal.Launch, instance *api.
 	if len(roots) == 0 {
 		roots = []string{policy.SecretDirectory}
 	}
-	uid, err := strconv.ParseUint(instance.ExpandedConfig["oci.uid"], 10, 32)
+	uid, gid, err := processIdentity(instance, desired)
 	if err != nil {
-		return nil, ErrLaunchMount
-	}
-	gid, err := strconv.ParseUint(instance.ExpandedConfig["oci.gid"], 10, 32)
-	if err != nil {
-		return nil, ErrLaunchMount
+		return nil, err
 	}
 	for _, rootDir := range roots {
 		devices[secretMountDeviceName(rootDir)] = map[string]string{
 			"type": "disk", "source": "tmpfs:", "path": rootDir, "size": "1MiB",
-			"initial.uid": strconv.FormatUint(uid, 10), "initial.gid": strconv.FormatUint(gid, 10), "initial.mode": "0700",
+			"initial.uid": strconv.FormatUint(uint64(uid), 10), "initial.gid": strconv.FormatUint(uint64(gid), 10), "initial.mode": "0700",
 		}
 	}
 	return devices, nil
+}
+
+// processIdentity prefers Git-declared oci.uid/oci.gid so secret tmpfs ownership
+// matches the identity applied in the same BoundInstance update.
+func processIdentity(instance *api.Instance, desired *map[string]string) (uid, gid uint32, err error) {
+	uidText, gidText := instance.ExpandedConfig["oci.uid"], instance.ExpandedConfig["oci.gid"]
+	if desired != nil {
+		if value, ok := (*desired)["oci.uid"]; ok {
+			uidText = value
+		}
+		if value, ok := (*desired)["oci.gid"]; ok {
+			gidText = value
+		}
+	}
+	parsedUID, uidErr := strconv.ParseUint(uidText, 10, 32)
+	parsedGID, gidErr := strconv.ParseUint(gidText, 10, 32)
+	if uidErr != nil || gidErr != nil {
+		return 0, 0, ErrLaunchMount
+	}
+	return uint32(parsedUID), uint32(parsedGID), nil
 }

@@ -146,7 +146,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return err
 	}
 
-	devices, err := launchDevices(volumes, launch, live.instance, len(grant.Files) > 0, grant.MountRoots)
+	devices, err := launchDevices(volumes, launch, live.instance, desired.Spec.Incus.Config, len(grant.Files) > 0, grant.MountRoots)
 	if err != nil {
 		return err
 	}
@@ -313,7 +313,7 @@ func StatusLaunchInstance(desired manifest.Instance, live *api.Instance, volumes
 	if volumes == nil || entry.Launch == nil || live == nil {
 		return manifest.Instance{}, ErrLaunch
 	}
-	devices, err := launchDevices(volumes, *entry.Launch, live, hasSecretFiles, mountRoots)
+	devices, err := launchDevices(volumes, *entry.Launch, live, desired.Spec.Incus.Config, hasSecretFiles, mountRoots)
 	if err != nil {
 		return manifest.Instance{}, err
 	}

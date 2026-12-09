@@ -277,15 +277,28 @@ wait_binding_status() {
   done
   return 1
 }
-# Image GID 4242 differs from the broker. Declare oci.gid=65532 so the process
-# joins the broker group without widening socket modes. Sibling mounts stay exclusive.
+# Image identity 4242:4242 differs from the broker. Declare oci.uid/oci.gid so the
+# process keeps a non-root UID, joins the broker group for its socket, writes a
+# persistent volume, and restarts without losing data or broadening mounts.
 verify_nonroot_broker_socket() {
-  local primary=nonroot-a sibling=nonroot-b revision primary_binding sibling_binding
-  for app in "$primary" "$sibling"; do
-    cat > "$app.yaml" <<YAML
+  local primary=nonroot-a sibling=nonroot-b revision primary_binding sibling_binding primary_pid
+  cat > nonroot-data.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: StorageVolume
+metadata: {name: nonroot-data}
+spec:
+  pool: rpc-lifecycle-pool
+  deletionPolicy: Retain
+  incus:
+    content_type: filesystem
+    config:
+      initial.uid: "4242"
+      initial.gid: "4242"
+YAML
+  cat > "$sibling.yaml" <<YAML
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
-metadata: {name: $app}
+metadata: {name: $sibling}
 spec:
   source:
     oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
@@ -298,11 +311,33 @@ spec:
     type: container
     architecture: x86_64
     config:
+      oci.uid: "4242"
       oci.gid: "65532"
 YAML
-  done
-  git add "$primary.yaml" "$sibling.yaml"
-  git commit -qm "start non-root workloads with distinct image GIDs"
+  cat > "$primary.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: $primary}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  restartOnCrash: false
+  allowRestart: true
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  dependsOn: [{kind: StorageVolume, name: nonroot-data, pool: rpc-lifecycle-pool}]
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.uid: "4242"
+      oci.gid: "65532"
+    devices:
+      data: {type: disk, pool: rpc-lifecycle-pool, source: nonroot-data, path: /data}
+YAML
+  git add nonroot-data.yaml "$primary.yaml" "$sibling.yaml"
+  git commit -qm "start non-root workloads with volumes and explicit identities"
   revision=$(git rev-parse HEAD)
   git push -q "$fixture/repos/desired.git" main
   wait_app "$primary" >/dev/null
@@ -316,6 +351,7 @@ YAML
   test "$(incus_project config get "$sibling" oci.gid)" = 65532
   test "$(incus_project file pull "$primary/fixture-version" -)" = nonroot
   test "$(incus_project file pull "$sibling/fixture-version" -)" = nonroot
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
 
   primary_binding=$(incus_project config device get "$primary" ops-socket source)
   sibling_binding=$(incus_project config device get "$sibling" ops-socket source)
@@ -326,7 +362,6 @@ YAML
   case "$sibling_binding" in */*) ;; *) echo "sibling socket mount is not an exclusive binding path" >&2; return 1 ;; esac
 
   # Exclusive subpath mounts: each guest only has its binding directory at /ops-socket.
-  # wait_app already proved the init path resolved the authorized secret over that socket.
   primary_listing=$(incus_project file list "$primary/ops-socket/" --format=json)
   sibling_listing=$(incus_project file list "$sibling/ops-socket/" --format=json)
   jq -e --arg sock s.sock '[.[].name] == [$sock]' <<<"$primary_listing" >/dev/null
@@ -339,6 +374,38 @@ YAML
     echo "sibling workload reached the primary binding path" >&2
     return 1
   fi
+
+  primary_pid=$(app_pid "$primary")
+  # Live limit update must not rewrite identity or wipe the volume.
+  sed -i '/oci.gid: "65532"/a\      limits.cpu: "1"' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "reconcile a live limit on the non-root workload"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project config get "$primary" limits.cpu)" = 1
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
+  test "$(app_pid "$primary")" = "$primary_pid"
+
+  # Authorized stop/start keeps the volume contents and non-root identity.
+  sed -i 's/powerState: Running/powerState: Stopped/' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "stop the non-root workload through Git"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Stopped"'
+  sed -i 's/powerState: Stopped/powerState: Running/' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "restart the non-root workload through Git"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_app "$primary" >/dev/null
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
 }
 wait_app "$initial_app" >/dev/null
 if [[ "$scenario" == fresh ]]; then
@@ -349,7 +416,7 @@ if [[ "$scenario" == fresh ]]; then
   verify_split_init "$initial_app"
   verify_first_binding_rollout
   verify_nonroot_broker_socket
-  echo "Verified direct CLI bootstrap, dedicated init, and non-root broker socket isolation."
+  echo "Verified direct CLI bootstrap, dedicated init, and non-root identity, volume and socket isolation."
   exit 0
 fi
 old_app_pid=$(app_pid legacy-app)

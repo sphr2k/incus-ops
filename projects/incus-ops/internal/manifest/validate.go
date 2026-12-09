@@ -156,10 +156,14 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 				if strings.ContainsAny(value, "\r\n\x00") {
 					return errors.New("OCI launch fields must be single-line strings")
 				}
-			case "oci.gid":
-				gid, err := strconv.ParseUint(value, 10, 32)
-				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) || err != nil || gid == 0 || gid == 1<<32-1 || strconv.FormatUint(gid, 10) != value {
-					return errors.New("OCI process GID must be a nonzero numeric container group")
+			case "oci.uid", "oci.gid":
+				id, err := strconv.ParseUint(value, 10, 32)
+				kind := "UID"
+				if key == "oci.gid" {
+					kind = "GID"
+				}
+				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) || err != nil || id == 0 || id == 1<<32-1 || strconv.FormatUint(id, 10) != value {
+					return fmt.Errorf("OCI process %s must be a nonzero numeric container identity", kind)
 				}
 			default:
 				return errors.New("unsupported instance config key")

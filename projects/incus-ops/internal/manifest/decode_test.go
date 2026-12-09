@@ -187,6 +187,9 @@ func TestRejectInvalidManifest(t *testing.T) {
 		{"invalid OCI group", instanceFixture(`config: {oci.gid: "0"}`, ""), "OCI process GID"},
 		{"nonnumeric OCI group", instanceFixture(`config: {oci.gid: "invalid"}`, ""), "OCI process GID"},
 		{"out of range OCI group", instanceFixture(`config: {oci.gid: "4294967295"}`, ""), "OCI process GID"},
+		{"invalid OCI user", instanceFixture(`config: {oci.uid: "0"}`, ""), "OCI process UID"},
+		{"nonnumeric OCI user", instanceFixture(`config: {oci.uid: "invalid"}`, ""), "OCI process UID"},
+		{"out of range OCI user", instanceFixture(`config: {oci.uid: "4294967295"}`, ""), "OCI process UID"},
 		{"literal environment", instanceFixture(`config: {environment.API_KEY: "`+sentinel+`"}`, ""), "unsupported instance config"},
 		{"secret on source", instanceFixture(`source: {type: "image", secret: "`+sentinel+`"}`, ""), "unknown or duplicate"},
 		{"credential URL", instanceFixture(`source: {type: "image", protocol: "oci", alias: "demo", server: "https://test:`+sentinel+`@registry.example"}`, ""), "without credentials"},
@@ -214,16 +217,21 @@ func TestRejectInvalidManifest(t *testing.T) {
 }
 
 func TestOCIGroupOverride(t *testing.T) {
-	set, err := Decode("demo-project", strings.NewReader(instanceFixture(`config: {oci.gid: "65532"}`, "")))
+	set, err := Decode("demo-project", strings.NewReader(instanceFixture(`config: {oci.gid: "65532", oci.uid: "4242"}`, "")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := (*set.Instances[0].Spec.Incus.Config)["oci.gid"]; got != "65532" {
-		t.Fatalf("OCI group override lost: %q", got)
+	cfg := *set.Instances[0].Spec.Incus.Config
+	if cfg["oci.gid"] != "65532" || cfg["oci.uid"] != "4242" {
+		t.Fatalf("OCI identity overrides lost: %+v", cfg)
 	}
 	vm := strings.Replace(instanceFixture(`config: {oci.gid: "65532"}`, ""), `type: "container"`, `type: "virtual-machine"`, 1)
 	if _, err := Decode("demo-project", strings.NewReader(vm)); err == nil {
 		t.Fatal("OCI group override must not be accepted for VMs")
+	}
+	vmUID := strings.Replace(instanceFixture(`config: {oci.uid: "4242"}`, ""), `type: "container"`, `type: "virtual-machine"`, 1)
+	if _, err := Decode("demo-project", strings.NewReader(vmUID)); err == nil {
+		t.Fatal("OCI user override must not be accepted for VMs")
 	}
 }
 
