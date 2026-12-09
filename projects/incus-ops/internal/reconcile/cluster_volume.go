@@ -122,6 +122,36 @@ func CreateClusterVolume(ctx context.Context, native *incusapi.Client, store *jo
 	if err != nil {
 		return err
 	}
+	return RecoverClusterVolumeCreate(ctx, native, store, key)
+}
+
+// RecoverClusterVolumeCreate settles a submitted create using readback only.
+func RecoverClusterVolumeCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, key manifest.Identity) error {
+	if native == nil || store == nil || key.Kind != manifest.StorageVolumeKind || key.Project != native.Project() {
+		return ErrGuard
+	}
+	id, err := uuid.Parse(key.Member)
+	if err != nil {
+		return ErrGuard
+	}
+	member, ok := store.EnrolledMember(id)
+	if !ok {
+		return ErrGuard
+	}
+	entry, err := store.Get(ctx, key)
+	if err != nil || entry.Pending == nil {
+		return err
+	}
+	pending := entry.Pending
+	if pending.Action != journal.Create || pending.Operation != uuid.Nil {
+		return ErrRecovery
+	}
+	switch pending.Phase {
+	case journal.Submitting, journal.Submitted, journal.Uncertain, journal.Verified:
+	default:
+		return ErrRecovery
+	}
+
 	if _, err := native.VerifyMemberEnrollment(ctx, member.Name, id); err != nil {
 		return errors.Join(ErrRecovery, err)
 	}
@@ -136,12 +166,12 @@ func CreateClusterVolume(ctx context.Context, native *incusapi.Client, store *jo
 	if err != nil {
 		return ErrRecovery
 	}
-	observed, err := ownership.VolumeProjection(live.Writable(), plan.Fields)
+	observed, err := ownership.VolumeProjection(live.Writable(), pending.OwnedFields)
 	if err != nil {
 		return ErrRecovery
 	}
-	if err := store.VerifyNativeOnMember(ctx, key, intent.ID, marker, journal.Hash(observed), "", id.String()); err != nil {
+	if err := store.VerifyNativeOnMember(ctx, key, pending.ID, marker, journal.Hash(observed), "", id.String()); err != nil {
 		return err
 	}
-	return store.Commit(ctx, key, intent.ID)
+	return store.Commit(ctx, key, pending.ID)
 }
