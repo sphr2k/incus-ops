@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -38,13 +39,27 @@ func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publi
 		if err != nil || snapshot.Revision != publication.Revision || len(snapshot.Bundle.DNS) != 0 || len(snapshot.Bundle.Registries) != 0 {
 			return ErrUnsafe
 		}
+		// Ownership records outlive their declarations. A retained marker is
+		// not evidence that the current snapshot still authorizes a grant.
+		placed := make(map[manifest.Identity]bool)
+		if len(snapshot.Bundle.Bindings) != 0 {
+			set, err := j.DecodeSnapshot(h.Snapshot)
+			if err != nil {
+				return ErrWrongJournal
+			}
+			for _, instance := range set.Instances {
+				if j.enrollment[instance.Spec.Placement.Member] == member {
+					placed[manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}] = true
+				}
+			}
+		}
 		for _, grant := range snapshot.Bundle.Bindings {
 			key := policyTarget(grant)
 			entry, err := j.readEntry(ctx, key)
 			if err != nil {
 				return err
 			}
-			if !slices.Contains(h.Bound, key) || entry.Applied == nil || entry.Applied.Retained || entry.Applied.Member != member.String() || entry.Applied.Marker.Resource != grant.ResourceID {
+			if !placed[key] || !slices.Contains(h.Bound, key) || entry.Applied == nil || entry.Applied.Retained || entry.Applied.Member != member.String() || entry.Applied.Marker.Resource != grant.ResourceID {
 				return ErrUnsafe
 			}
 		}

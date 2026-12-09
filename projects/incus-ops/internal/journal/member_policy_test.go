@@ -125,3 +125,54 @@ func TestMemberPolicyPersistsAndRejectsSharedEpoch(t *testing.T) {
 	}
 
 }
+
+func TestMemberPolicyRejectsRemovedInstanceWithAppliedOwnership(t *testing.T) {
+	ctx := t.Context()
+	member := manifest.MemberEnrollment{Name: "node-a", ID: uuid.New()}
+	j, err := InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), testBinding, []manifest.MemberEnrollment{member})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	const volume = `{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: node-a}}}`
+	const instance = `{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: demo-app}, spec: {incus: {type: container}, placement: {member: node-a}}}`
+	before, err := manifest.DecodeCluster("sandbox", []string{member.Name}, strings.NewReader(volume), strings.NewReader(instance))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, before, []manifest.Identity{testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request(rev, Create)
+	req.Member = member.ID.String()
+	intent := prepare(t, j, req)
+	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.VerifyNativeOnMember(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition, uuid.NewString(), req.Member); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	data, policyRev, err := (policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 1, Bindings: []policy.Binding{{ID: "b-" + strings.Repeat("a", 32), ResourceID: intent.Marker.Resource, Project: testKey.Project, Instance: testKey.Name, Provider: policy.Doppler, Env: map[string]string{"VALUE": "FIXTURE"}}}}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := PolicyPublication{Source: rev, Revision: policyRev, Data: data}
+	if err := j.StageMemberPolicy(ctx, member.ID, pub); err != nil {
+		t.Fatal(err)
+	}
+	after, err := manifest.DecodeCluster("sandbox", []string{member.Name}, strings.NewReader(volume))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Source, err = j.ActivateDesiredSnapshot(ctx, rev, revisionTwo, after, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.StageMemberPolicy(ctx, member.ID, pub); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("removed instance still admitted a policy: %v", err)
+	}
+}
