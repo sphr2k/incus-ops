@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,10 +31,10 @@ func (h tcpTestHandler) GetStatus(ctx context.Context, r *pb.StatusRequest) (*pb
 	return h.hub.GetStatus(ctx, r)
 }
 
-func TestTCPPeerEnrollment(t *testing.T) {
+func fixtureIssuer(t *testing.T) func(*x509.Certificate, ed25519.PrivateKey, x509.ExtKeyUsage) (tls.Certificate, *x509.Certificate, ed25519.PrivateKey) {
 	now := time.Now()
 	serial := int64(0)
-	issue := func(parent *x509.Certificate, signer ed25519.PrivateKey, usage x509.ExtKeyUsage) (tls.Certificate, *x509.Certificate, ed25519.PrivateKey) {
+	return func(parent *x509.Certificate, signer ed25519.PrivateKey, usage x509.ExtKeyUsage) (tls.Certificate, *x509.Certificate, ed25519.PrivateKey) {
 		t.Helper()
 		pub, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -59,6 +60,10 @@ func TestTCPPeerEnrollment(t *testing.T) {
 		}
 		return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}, cert, key
 	}
+}
+
+func TestTCPPeerEnrollment(t *testing.T) {
+	issue := fixtureIssuer(t)
 	_, ca, key := issue(nil, nil, 0)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
@@ -160,4 +165,84 @@ func TestMemberPolicyRejectsForeignBundleBeforeDial(t *testing.T) {
 			t.Fatalf("invalid publication accepted: %v", err)
 		}
 	}
+}
+
+func TestMemberPolicyRoutingOverMutualTLS(t *testing.T) {
+	issue := fixtureIssuer(t)
+	_, ca, key := issue(nil, nil, 0)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	identity, _, _ := issue(ca, key, x509.ExtKeyUsageClientAuth)
+	peers := make([]MemberPeer, 2)
+	handlers := make([]*memberTestBroker, 2)
+	servers := make([]*httptest.Server, 2)
+	for i := range peers {
+		cert, _, _ := issue(ca, key, x509.ExtKeyUsageServerAuth)
+		epoch := uuid.New()
+		session := uuid.New()
+		handler := &memberTestBroker{tcpTestHandler: tcpTestHandler{hub: NewStatusHub(session)}, epoch: epoch, session: session}
+		srv := httptest.NewUnstartedServer(Handler(handler))
+		cfg, err := TCPTLSConfig(cert, roots, []PeerPin{sha256.Sum256(identity.Certificate[0])})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.TLS = cfg
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		peers[i] = MemberPeer{Enrollment: uuid.New(), Epoch: epoch, Origin: srv.URL, Pins: []PeerPin{sha256.Sum256(cert.Certificate[0])}}
+		handlers[i], servers[i] = handler, srv
+	}
+	clients, err := NewMemberClients(identity, roots, peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clients.Close)
+	publish := func(i int, generation uint64) error {
+		peer := peers[i]
+		data, rev, err := (policy.Bundle{Version: policy.Version, Epoch: peer.Epoch, Generation: generation, Bindings: []policy.Binding{}}).Encode()
+		if err != nil {
+			return err
+		}
+		if err := clients.ApplyPolicy(t.Context(), peer.Enrollment, data, rev); err != nil {
+			return err
+		}
+		_, err = clients.ReadAck(t.Context(), peer.Enrollment, rev, time.Second*10)
+		return err
+	}
+	if err := publish(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if handlers[1].writes.Load() != 0 {
+		t.Fatal("publication reached the wrong peer")
+	}
+	if err := publish(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	servers[0].Close()
+	if err := publish(0, 2); err == nil {
+		t.Fatal("offline broker unexpectedly accepted publication")
+	}
+	if handlers[1].writes.Load() != 1 {
+		t.Fatal("offline publication fell back to the healthy peer")
+	}
+	if err := publish(1, 2); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type memberTestBroker struct {
+	tcpTestHandler
+	epoch, session uuid.UUID
+	writes         atomic.Int32
+}
+
+func (b *memberTestBroker) ApplyPolicy(_ context.Context, req *pb.PolicyRequest) (*pb.PolicyReceipt, error) {
+	snapshot, err := policy.DecodeBundle(req.CanonicalBundle)
+	if err != nil || snapshot.Revision.Epoch != b.epoch {
+		return nil, errors.New("incorrect fixture policy")
+	}
+	b.writes.Add(1)
+	now := time.Now()
+	b.hub.Publish(b.session, snapshot.Revision, policy.Ack{Version: policy.Version, Revision: snapshot.Revision, Ready: []string{}, RefreshedAt: now}, policy.RefreshReport{}, nil, now)
+	return &pb.PolicyReceipt{Accepted: Revision(snapshot.Revision)}, nil
 }
