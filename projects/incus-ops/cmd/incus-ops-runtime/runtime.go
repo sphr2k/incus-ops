@@ -75,6 +75,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
 	flags.StringVar(&cfg.BrokerPolicy.ControlDir, "control-dir", "", "Read-only broker management socket volume")
+	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for localFile and Doppler tokens")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")
 	flags.StringVar(&cfg.Certificates.ExportDir, "cert-export-dir", "", "Narrow certificate export directory mounted read-only by broker")
 	flags.StringVar(&cfg.Certificates.ACMECA, "acme-ca", "", "Optional ACME directory URL override (defaults to Let's Encrypt)")

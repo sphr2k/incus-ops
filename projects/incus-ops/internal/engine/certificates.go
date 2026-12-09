@@ -21,6 +21,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -40,7 +41,7 @@ type CertificateConfig struct {
 }
 
 func (c CertificateConfig) Enabled() bool {
-	return c.StorageDir != "" && c.ExportDir != ""
+	return c.StorageDir != ""
 }
 
 // CertificateStatus is metadata-only COSI status for one Certificate resource.
@@ -81,6 +82,7 @@ type certificateController struct {
 	epoch       uuid.UUID
 	controlDir  string
 	manager     certificateManager
+	authority   *material.Authority
 	metrics     *telemetry.Reconcile
 	newProvider func(providerName string, spec manifest.DNSProviderSpec, rev policy.Revision) certmagic.DNSProvider
 }
@@ -224,7 +226,7 @@ func (c *certificateController) reconcileOne(
 		c.metrics.CertificateObserved(cert.Metadata.Name, time.Time{}, true)
 		return status
 	}
-	provider := c.dnsProvider(cert.Spec.DNSProviderRef.Name, plan.config, policyRev)
+	provider := c.dnsProvider(active.graph.dns[cert.Spec.DNSProviderRef.Name], cert.Spec.DNSProviderRef.Name, plan.config, policyRev)
 	res, err := c.manager.Ensure(ctx, certs.EnsureRequest{
 		Name:        cert.Metadata.Name,
 		DNSNames:    cert.Spec.DNSNames,
@@ -243,7 +245,7 @@ func (c *certificateController) reconcileOne(
 	return status
 }
 
-func (c *certificateController) dnsProvider(providerName string, spec manifest.DNSProviderSpec, rev policy.Revision) certmagic.DNSProvider {
+func (c *certificateController) dnsProvider(grant policy.DNSGrant, providerName string, spec manifest.DNSProviderSpec, rev policy.Revision) certmagic.DNSProvider {
 	if c.newProvider != nil {
 		return c.newProvider(providerName, spec, rev)
 	}
@@ -253,6 +255,9 @@ func (c *certificateController) dnsProvider(providerName string, spec manifest.D
 		Zone:           cf.Zone,
 		AllowedDomains: spec.AllowedDomains,
 		Token: func(ctx context.Context) (string, error) {
+			if c.authority != nil {
+				return c.authority.ResolveDNSGrant(ctx, grant)
+			}
 			return instancedns.BrokerToken(ctx, c.controlDir, policy.DNSCredentialRequest{
 				Revision: rev,
 				Provider: providerName,

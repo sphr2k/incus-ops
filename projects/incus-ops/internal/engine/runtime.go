@@ -27,6 +27,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -41,6 +42,7 @@ type Config struct {
 	Git                gitsource.Config
 	Observer           observer.Options
 	BrokerPolicy       BrokerPolicyConfig
+	CredentialsDir     string
 	Certificates       CertificateConfig
 	Launch             reconcile.LaunchConfig
 	JournalPath        string
@@ -253,6 +255,16 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err != nil {
 			return err
 		}
+		var authority *material.Authority
+		if cfg.CredentialsDir != "" {
+			authority, err = material.NewAuthority(material.Config{
+				CredentialsDir: cfg.CredentialsDir,
+				Certs:          certMgr,
+			})
+			if err != nil {
+				return err
+			}
+		}
 		if err := r.engine.RegisterController(&certificateController{
 			store:      r.store,
 			st:         r.st,
@@ -260,6 +272,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			epoch:      cfg.BrokerPolicy.Epoch,
 			controlDir: cfg.BrokerPolicy.ControlDir,
 			manager:    certMgr,
+			authority:  authority,
 			metrics:    cfg.Metrics,
 		}); err != nil {
 			return err

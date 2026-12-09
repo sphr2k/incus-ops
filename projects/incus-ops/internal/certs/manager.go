@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/caddyserver/certmagic"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -67,20 +69,36 @@ type Manager struct {
 	locks map[string]*sync.Mutex
 }
 
+// Projection is a coherent certificate chain and private key read directly from
+// reconcile's private CertMagic storage for authorized workload material push.
+type Projection struct {
+	Generation string
+	NotAfter   time.Time
+	ChainPEM   []byte
+	KeyPEM     []byte
+}
+
 func NewManager(cfg Config) (*Manager, error) {
-	if !filepath.IsAbs(cfg.StorageDir) || !filepath.IsAbs(cfg.ExportDir) {
-		return nil, errors.New("certificate storage and export directories must be absolute paths")
+	if !filepath.IsAbs(cfg.StorageDir) {
+		return nil, errors.New("certificate storage directory must be an absolute path")
 	}
 	cleanStorage := filepath.Clean(cfg.StorageDir)
-	cleanExport := filepath.Clean(cfg.ExportDir)
-	if pathContains(cleanStorage, cleanExport) || pathContains(cleanExport, cleanStorage) {
-		return nil, errors.New("certificate storage and broker export directories must be strictly separate")
+	var exporter *Exporter
+	if cfg.ExportDir != "" {
+		if !filepath.IsAbs(cfg.ExportDir) {
+			return nil, errors.New("certificate export directory must be an absolute path")
+		}
+		cleanExport := filepath.Clean(cfg.ExportDir)
+		if pathContains(cleanStorage, cleanExport) || pathContains(cleanExport, cleanStorage) {
+			return nil, errors.New("certificate storage and broker export directories must be strictly separate")
+		}
+		var err error
+		exporter, err = NewExporter(cleanExport)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := os.MkdirAll(cleanStorage, 0o700); err != nil {
-		return nil, err
-	}
-	exporter, err := NewExporter(cleanExport)
-	if err != nil {
 		return nil, err
 	}
 	if cfg.ACMECA == "" {
@@ -119,6 +137,7 @@ func (m *Manager) lockFor(name string) func() {
 
 func storageCertKey(name string) string { return "incus-ops-certs/" + name + "/chain.pem" }
 func storagePrivKey(name string) string { return "incus-ops-certs/" + name + "/key.pem" }
+func storageGenKey(name string) string  { return "incus-ops-certs/" + name + "/generation" }
 
 // Ensure issues or renews one multi-SAN certificate containing the exact declared
 // DNSNames set using CertMagic DNS-01 only, persists it in private StorageDir,
@@ -136,13 +155,20 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 	// Reuse persisted certificate from StorageDir if valid, matching exact SANs,
 	// and outside the renewal window (unless ForceRenew is requested).
 	if !req.ForceRenew {
-		if chainPEM, keyPEM, ok := m.loadReusable(ctx, req.Name, names); ok {
+		if chainPEM, keyPEM, leaf, ok := m.loadReusable(ctx, req.Name, names); ok {
 			defer clear(keyPEM)
-			gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
+			if m.exporter != nil {
+				gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
+				if err != nil {
+					return EnsureResult{}, err
+				}
+				return EnsureResult{Generation: gen, NotAfter: notAfter, SANs: names, Changed: changed}, nil
+			}
+			gen, err := m.ensureOpaqueGeneration(ctx, req.Name)
 			if err != nil {
 				return EnsureResult{}, err
 			}
-			return EnsureResult{Generation: gen, NotAfter: notAfter, SANs: names, Changed: changed}, nil
+			return EnsureResult{Generation: gen, NotAfter: leaf.NotAfter.UTC(), SANs: names, Changed: false}, nil
 		}
 	}
 
@@ -196,52 +222,133 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 	if err := m.storage.Store(ctx, storagePrivKey(req.Name), keyPEM); err != nil {
 		return EnsureResult{}, err
 	}
-
-	gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
-	if err != nil {
+	opaqueGen := "cert-" + uuid.NewString()
+	if err := m.storage.Store(ctx, storageGenKey(req.Name), []byte(opaqueGen)); err != nil {
 		return EnsureResult{}, err
 	}
+
+	if m.exporter != nil {
+		gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
+		if err != nil {
+			return EnsureResult{}, err
+		}
+		return EnsureResult{
+			Generation: gen,
+			NotAfter:   notAfter,
+			SANs:       gotSANs,
+			Changed:    changed,
+		}, nil
+	}
 	return EnsureResult{
-		Generation: gen,
-		NotAfter:   notAfter,
+		Generation: opaqueGen,
+		NotAfter:   leaf.NotAfter.UTC(),
 		SANs:       gotSANs,
-		Changed:    changed,
+		Changed:    true,
 	}, nil
 }
 
-func (m *Manager) loadReusable(ctx context.Context, name string, wantSANs []string) ([]byte, []byte, bool) {
+func (m *Manager) ensureOpaqueGeneration(ctx context.Context, name string) (string, error) {
+	if raw, err := m.storage.Load(ctx, storageGenKey(name)); err == nil {
+		if gen := strings.TrimSpace(string(raw)); gen != "" {
+			return gen, nil
+		}
+	}
+	gen := "cert-" + uuid.NewString()
+	if err := m.storage.Store(ctx, storageGenKey(name), []byte(gen)); err != nil {
+		return "", err
+	}
+	return gen, nil
+}
+
+func (m *Manager) loadReusable(ctx context.Context, name string, wantSANs []string) ([]byte, []byte, *x509.Certificate, bool) {
 	chainPEM, err := m.storage.Load(ctx, storageCertKey(name))
 	if err != nil || len(chainPEM) == 0 {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	keyPEM, err := m.storage.Load(ctx, storagePrivKey(name))
 	if err != nil || len(keyPEM) == 0 {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
 	if err != nil || len(pair.Certificate) == 0 {
 		clear(keyPEM)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
 		clear(keyPEM)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	gotSANs := slices.Clone(leaf.DNSNames)
 	slices.Sort(gotSANs)
 	if !slices.Equal(gotSANs, wantSANs) || time.Until(leaf.NotAfter) <= renewalWindow {
 		clear(keyPEM)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return chainPEM, keyPEM, true
+	return chainPEM, keyPEM, leaf, true
 }
 
-// Revoke removes exported material for a removed or revoked Certificate.
-func (m *Manager) Revoke(name string) error {
+// ReadProjection reads a coherent, valid certificate chain and private key
+// directly from reconcile's private CertMagic storage. The ACME account key
+// remains strictly private to CertMagic and is never exposed.
+func (m *Manager) ReadProjection(ctx context.Context, name string) (Projection, error) {
+	if !policy.ValidFileKey(name) {
+		return Projection{}, ErrInvalidExport
+	}
 	unlock := m.lockFor(name)
 	defer unlock()
-	return m.exporter.Revoke(name)
+
+	chainPEM, err := m.storage.Load(ctx, storageCertKey(name))
+	if err != nil || len(chainPEM) == 0 {
+		return Projection{}, ErrNotExported
+	}
+	keyPEM, err := m.storage.Load(ctx, storagePrivKey(name))
+	if err != nil || len(keyPEM) == 0 {
+		return Projection{}, ErrNotExported
+	}
+	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
+	if err != nil || len(pair.Certificate) == 0 {
+		clear(keyPEM)
+		return Projection{}, ErrInvalidExport
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		clear(keyPEM)
+		return Projection{}, ErrInvalidExport
+	}
+	if !time.Now().Before(leaf.NotAfter) {
+		clear(keyPEM)
+		return Projection{}, ErrInvalidExport
+	}
+	gen, err := m.ensureOpaqueGeneration(ctx, name)
+	if err != nil {
+		clear(keyPEM)
+		return Projection{}, err
+	}
+	return Projection{
+		Generation: gen,
+		NotAfter:   leaf.NotAfter.UTC(),
+		ChainPEM:   chainPEM,
+		KeyPEM:     keyPEM,
+	}, nil
+}
+
+// Revoke removes certificate material for a removed or revoked Certificate
+// while preserving CertMagic's private ACME account key.
+func (m *Manager) Revoke(name string) error {
+	if !policy.ValidFileKey(name) {
+		return ErrInvalidExport
+	}
+	unlock := m.lockFor(name)
+	defer unlock()
+	ctx := context.Background()
+	_ = m.storage.Delete(ctx, storageCertKey(name))
+	_ = m.storage.Delete(ctx, storagePrivKey(name))
+	_ = m.storage.Delete(ctx, storageGenKey(name))
+	if m.exporter != nil {
+		return m.exporter.Revoke(name)
+	}
+	return nil
 }
 
 func (m *Manager) newACMEIssuer(provider certmagic.DNSProvider) *certmagic.ACMEIssuer {
