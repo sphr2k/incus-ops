@@ -15,6 +15,33 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
+// RecoverPendingClusterCreates attempts recorded cluster creates independently.
+// Callers serialize the sweep with dispatch and provide a bounded context.
+// Prepared intents have not reached Incus and are left to admission.
+func RecoverPendingClusterCreates(ctx context.Context, native *incusapi.Client, store *journal.Journal) error {
+	if native == nil || store == nil || !native.Clustered() {
+		return ErrGuard
+	}
+	entries, err := store.List(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		if entry.Key.Project != native.Project() || entry.Key.Kind != manifest.InstanceKind || entry.Pending == nil || entry.Pending.Action != journal.Create || entry.Pending.Member == "" || entry.Pending.Phase == journal.Prepared {
+			continue
+		}
+		if err := RecoverRecordedClusterCreate(ctx, native, store, entry.Key); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // RecoverRecordedClusterCreate derives the target exclusively from the
 // operation journal, not from current desired placement or a caller's target.
 func RecoverRecordedClusterCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, key manifest.Identity) error {
