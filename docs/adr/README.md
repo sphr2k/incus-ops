@@ -33,3 +33,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-030 — Modular control plane and explicit reconciliation ownership](030-modular-control-plane.md)
 - [ADR-031 — Member-scoped placement and broker delivery on Incus clusters](031-incus-cluster-placement.md)
 - [ADR-032 — Central material authority and member-local delivery](032-central-material-delivery.md)
+- [ADR-034 — Map co-located workload manifests into Configuration (proposed)](034-manifest-mapping.md)
