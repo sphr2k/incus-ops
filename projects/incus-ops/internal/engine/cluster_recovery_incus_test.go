@@ -151,6 +151,10 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			}
 
 		}
+		if err := reconcileClusterVolumeCreates(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, members); err != nil {
+			t.Fatalf("repeat volume reconciliation: %v", err)
+		}
+
 	})
 
 	t.Run("recover create after lost reply", func(t *testing.T) {
