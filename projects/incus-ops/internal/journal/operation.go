@@ -220,6 +220,43 @@ func (j *Journal) ConfirmRejected(ctx context.Context, key manifest.Identity, id
 	})
 }
 
+// AbortUnappliedUpdate clears a pending Update intent that has no recorded
+// native operation when a fresh authoritative read proves the live resource
+// still carries the exact previous Applied marker and native identity.
+func (j *Journal) AbortUnappliedUpdate(ctx context.Context, key manifest.Identity, id uuid.UUID, observed Marker, nativeUUID string) error {
+	if !validNativeUUID(key, nativeUUID) {
+		return ErrUnsafe
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight[id] {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain)
+		if err != nil {
+			return err
+		}
+		if pending.Action != Update || pending.Operation != uuid.Nil || entry.Applied == nil {
+			return ErrUncertain
+		}
+		applied := entry.Applied
+		if observed != applied.Marker ||
+			applied.Marker.Controller != pending.Marker.Controller ||
+			applied.Marker.Source != pending.Marker.Source ||
+			applied.Marker.Resource != pending.Marker.Resource ||
+			applied.Marker.Desired == pending.Marker.Desired {
+			return ErrUncertain
+		}
+		if (pending.NativeUUID != "" && pending.NativeUUID != nativeUUID) ||
+			(applied.NativeUUID != "" && applied.NativeUUID != nativeUUID) {
+			return ErrUncertain
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
 func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id uuid.UUID) (Intent, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

@@ -79,13 +79,20 @@ func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload 
 	return operationID(op, err)
 }
 
-// Incus reports project/device admission denials before creating the update
-// operation. A generic HTTP error does not prove that dispatch failed.
+// Incus reports synchronous pre-dispatch validation and admission denials on
+// PUT /1.0/instances/{name} (HTTP 400/403/422) without creating an async
+// operation. HTTP 412 is left intact so callers classify it as a stale ETag.
 func instanceUpdateDenied(err error) bool {
 	var status api.StatusError
-	return errors.As(err, &status) &&
-		(status.Status() == http.StatusBadRequest || status.Status() == http.StatusForbidden) &&
-		strings.HasPrefix(status.Error(), "Failed checking if instance update allowed: ")
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch status.Status() {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
 }
 
 // ChangePower takes a freshly checked instance identity at its caller. The

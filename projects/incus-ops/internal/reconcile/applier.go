@@ -238,6 +238,8 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 				rejection = ErrUnsupported
 			case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
 				rejection = journal.ErrStale
+			case r.Action == journal.Update && api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
+				rejection = ErrUnsupported
 			}
 			if rejection != nil {
 				return uuid.Nil, journal.ErrNotSubmitted
@@ -302,9 +304,18 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if !live.present() {
 		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
 	}
-	if live.marker != pending.Marker ||
-		(pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
+	if (pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
 		(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
+		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+	}
+	if live.marker != pending.Marker {
+		if pending.Action == journal.Update && pending.Operation == uuid.Nil &&
+			entry.Applied != nil && live.marker == entry.Applied.Marker &&
+			entry.Applied.Marker.Controller == pending.Marker.Controller &&
+			entry.Applied.Marker.Source == pending.Marker.Source &&
+			entry.Applied.Marker.Resource == pending.Marker.Resource {
+			return a.journal.AbortUnappliedUpdate(ctx, entry.Key, pending.ID, live.marker, live.nativeUUID())
+		}
 		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
 	if pending.BaseImage != "" && (live.instance == nil ||
