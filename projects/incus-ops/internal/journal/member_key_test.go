@@ -68,7 +68,7 @@ func TestJournalRejectsVolumeKeysOutsideEnrollment(t *testing.T) {
 func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "cluster.db")
-	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}}
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
 	j, err := InitializeCluster(ctx, path, testBinding, members)
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +89,10 @@ func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 	req.Revision, err = j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, set, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	req.Member = members[1].ID.String()
+	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("registered but wrong member: %v", err)
 	}
 	req.Member = members[0].ID.String()
 	intent, err := j.Prepare(ctx, req)
