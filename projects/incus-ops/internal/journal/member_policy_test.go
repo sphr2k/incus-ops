@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -56,4 +57,32 @@ func TestMemberPolicyPersistsAndRejectsSharedEpoch(t *testing.T) {
 	if err != nil || got.Revision.Valid() {
 		t.Fatalf("rejected publication persisted: %v", err)
 	}
+	calls := 0
+	publish := func(_ context.Context, member uuid.UUID, stored PolicyPublication) error {
+		calls++
+		if member != members[0].ID || stored.Revision != pub.Revision || string(stored.Data) != string(pub.Data) {
+			t.Fatalf("unexpected dispatch: %v", member)
+		}
+		stored.Data[0] = '!'
+		return nil
+	}
+	expected := pub
+	expected.Data = []byte("not the staged bytes")
+	if err := reopened.PublishMemberPolicy(ctx, members[0].ID, expected, publish); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.PublishMemberPolicy(ctx, members[1].ID, pub, publish); !errors.Is(err, ErrStale) {
+		t.Fatalf("foreign publication: %v", err)
+	}
+	if _, err := reopened.ActivateDesiredSnapshot(ctx, rev, revisionTwo, set, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.PublishMemberPolicy(ctx, members[0].ID, pub, publish); !errors.Is(err, ErrStale) {
+		t.Fatalf("retired publication: %v", err)
+	}
+	got, err = reopened.MemberPolicy(ctx, members[0].ID)
+	if err != nil || calls != 1 || string(got.Data) != string(pub.Data) {
+		t.Fatalf("publication was mutated or sent again: %v", err)
+	}
+
 }

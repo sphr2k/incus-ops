@@ -105,3 +105,28 @@ func (j *Journal) validateMemberPolicies(h *header) error {
 	}
 	return nil
 }
+
+// PublishMemberPolicy passes the exact stored bytes to a member-scoped
+// transport. The callback must honor ctx and must not reenter the journal.
+func (j *Journal) PublishMemberPolicy(ctx context.Context, member uuid.UUID, expected PolicyPublication, publish func(context.Context, uuid.UUID, PolicyPublication) error) error {
+	if _, ok := j.EnrolledMember(member); !ok || publish == nil {
+		return ErrUnsafe
+	}
+	j.fence.RLock()
+	defer j.fence.RUnlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	stored, ok := h.MemberPolicies[member]
+	if !ok || h.Active != expected.Source || stored.Source != expected.Source || stored.Revision != expected.Revision {
+		return ErrStale
+	}
+	stored.Data = slices.Clone(stored.Data)
+	return publish(ctx, member, stored)
+}
