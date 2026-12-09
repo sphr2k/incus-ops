@@ -1,0 +1,127 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNativeClusterCreateRecovery(t *testing.T) {
+	dir := os.Getenv("INCUS_CLUSTER_FIXTURE_TLS")
+	if dir == "" {
+		t.Skip("requires disposable cluster fixture")
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	c, err := incusapi.Connect(t.Context(), incusapi.Config{Endpoint: os.Getenv("INCUS_CLUSTER_FIXTURE_ENDPOINT"), Project: "cluster-fixture", ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	t.Run("recover create after lost reply", func(t *testing.T) {
+		ctx := t.Context()
+		pin, err := incusapi.ServerIdentity(read("server.crt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}
+		id, err := uuid.Parse(strings.TrimSpace(read("node-b.enrollment")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		members := []manifest.MemberEnrollment{{Name: "node-b", ID: id}}
+		path := filepath.Join(t.TempDir(), "journal")
+		j, err := journal.InitializeCluster(ctx, path, binding, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if j != nil {
+				_ = j.Close()
+			}
+		}()
+		set, err := manifest.DecodeCluster("cluster-fixture", []string{"node-b"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: recover-node-b}, spec: {incus: {type: container}, placement: {member: node-b}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev, err := j.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := manifest.Identity{Kind: manifest.InstanceKind, Project: "cluster-fixture", Name: "recover-node-b"}
+		description := "recovery fixture"
+		fields := []ownership.Field{{Kind: ownership.Description}}
+		expected, err := instanceProjection(api.InstancePut{Description: description}, fields, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent, err := j.Prepare(ctx, journal.Request{Key: key, Member: id.String(), Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte(description)), Postcondition: expected, OwnedFields: fields})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer, err := incusapi.NewClusterInstanceWriter(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var native uuid.UUID
+		err = j.Submit(ctx, key, intent.ID, func(ctx context.Context, pending journal.Intent) (uuid.UUID, error) {
+			if pending.Member != id.String() {
+				return uuid.Nil, journal.ErrNotSubmitted
+			}
+			config := pending.Marker.Values()
+			op, err := writer.Create(ctx, "node-b", id, api.InstancesPost{Name: key.Name, Type: api.InstanceTypeContainer, Source: api.InstanceSource{Type: "image", Fingerprint: os.Getenv("INCUS_CLUSTER_FIXTURE_IMAGE")}, InstancePut: api.InstancePut{Description: description, Config: config, Architecture: os.Getenv("INCUS_CLUSTER_FIXTURE_ARCH"), Devices: map[string]map[string]string{"root": {"type": "disk", "pool": "local", "path": "/"}}}})
+			if err != nil {
+				return op, err
+			}
+			native = op
+			return uuid.Nil, errors.New("simulated lost create response")
+		})
+		if !errors.Is(err, journal.ErrUncertain) || native == uuid.Nil {
+			t.Fatalf("expected uncertain create: %v", err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		j, err = journal.OpenCluster(ctx, path, binding, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := j.Get(ctx, key)
+		if err != nil || entry.Pending == nil || entry.Pending.Member != id.String() || entry.Pending.Operation != uuid.Nil {
+			t.Fatalf("lost recovery provenance: %v", err)
+		}
+		// Wait only in the harness, not in recovery: the reopened journal does not know the native operation ID.
+		result, err := c.WaitOperationOnMember(ctx, "node-b", id, native)
+		if err != nil || result.StatusCode != api.Success {
+			t.Fatalf("fixture operation: %v", err)
+		}
+		wrong := members[0]
+		wrong.ID = uuid.New()
+		if err := RecoverClusterCreate(ctx, c, j, wrong, key); !errors.Is(err, ErrRecovery) {
+			t.Fatalf("wrong-member recovery: %v", err)
+		}
+		if err := RecoverClusterCreate(ctx, c, j, members[0], key); err != nil {
+			t.Fatal(err)
+		}
+		entry, err = j.Get(ctx, key)
+		if err != nil || entry.Pending != nil || entry.Applied == nil || entry.Applied.Member != id.String() {
+			t.Fatalf("create did not settle on original member: %v", err)
+		}
+	})
+
+}
