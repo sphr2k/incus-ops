@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${INCUS_CLUSTER_FIXTURE_ENDPOINT:?Set the disposable cluster HTTPS endpoint}"
+: "${INCUS_CLUSTER_FIXTURE_TLS:?Set the fixture TLS file directory}"
+: "${1:?Pass the Incus CLI remote name for the disposable cluster}"
+[[ $# == 1 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ && $1 != local ]]
+remote=$1
+project=cluster-fixture
+cd "$(dirname "$0")/../.."
+
+# Refuse to provision through a CLI remote other than the endpoint under test.
+incus remote list --format=json | jq -e --arg remote "$remote" --arg endpoint "$INCUS_CLUSTER_FIXTURE_ENDPOINT" '
+  .[$remote] | .Addr == $endpoint and .Protocol == "incus" and .Public == false
+' >/dev/null
+incus cluster list "$remote:" --format=json | jq -e '
+  length == 2 and ([.[].server_name] | sort) == ["node-a", "node-b"] and all(.[]; .status == "Online")
+' >/dev/null
+for member in node-a node-b; do
+  incus query "$remote:/1.0/storage-pools/local?target=$member" | jq -e '.driver == "dir" and .status == "Created"' >/dev/null
+done
+
+# Install cleanup only after creating a fresh project; never reuse one.
+incus project create "$remote:$project" -c features.storage.volumes=true
+created=()
+cleanup() {
+  local rc=$? member
+  trap - EXIT
+  for member in "${created[@]}"; do
+    incus storage volume delete "$remote:local" data --project "$project" --target "$member" || rc=1
+  done
+  incus project delete "$remote:$project" || rc=1
+  exit "$rc"
+}
+trap cleanup EXIT
+for member in node-a node-b; do
+  incus storage volume create "$remote:local" data --project "$project" --target "$member" --description "$member"
+  created+=("$member")
+done
+go test ./internal/incusapi -run '^TestNativeClusterLocalVolumeRouting$' -count=1 -v
