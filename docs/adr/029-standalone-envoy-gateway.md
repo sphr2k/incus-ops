@@ -1,6 +1,6 @@
 # ADR-029 — Standalone Envoy Gateway and native resource projection
 
-Status: Selected ingress design direction, subject to evaluation #282. Supersedes the retired custom ingress proposals PR #220 and PR #225 (ADR-028); #219 is closed as not planned. Control-plane prerequisites ADR-030 (#306/#309/#310) and ADR-032 (#346/#327) are implemented; bootstrap certificate volume wiring is tracked in #369 (PR #370). No production migration is authorized without separate deployment approval.
+Status: Accepted (#282). Supersedes the retired custom ingress proposals PR #220 and PR #225 (ADR-028); #219 is closed as not planned. Control-plane prerequisites ADR-030 (#306/#309/#310), ADR-032 (#346/#327), CertMagic bootstrap wiring (#369/PR #370), native `Instance.spec.preStart` (#373/PR #374), and `/dev/shm` private tmpfs secret roots (#375/PR #376) are implemented in `incus-ops` v0.19.0.
 
 ## Context
 
@@ -35,7 +35,7 @@ metadata:
   name: gateway-resources
 spec:
   files:
-    /etc/envoy-gateway/resources:
+    /dev/shm/envoy-gateway/resources:
       activation: Restart
       tree:
         gateway.yaml:
