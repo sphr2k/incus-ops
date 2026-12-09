@@ -49,4 +49,4 @@ jobs:
           scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-runtime" incus-ops-runtime
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
-          SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
+          RUN_VOLUME_LIFECYCLE=1 SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
