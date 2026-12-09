@@ -46,6 +46,10 @@ func (h *StatusHub) Scope() Scope {
 }
 
 func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, armed map[string]uuid.UUID, now time.Time) {
+	h.PublishWithMaterial(session, accepted, ack, report, armed, nil, now)
+}
+
+func (h *StatusHub) PublishWithMaterial(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, armed map[string]uuid.UUID, material map[string]MaterialReadiness, now time.Time) {
 	next := &pb.BrokerStatus{
 		Session:            session.String(),
 		Accepted:           Revision(accepted),
@@ -56,6 +60,12 @@ func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack pol
 		next.Active = Revision(ack.Revision)
 		next.Ready = true
 		next.ReadyBindings = append([]string(nil), ack.Ready...)
+		if len(material) > 0 {
+			next.Material = make(map[string]*pb.MaterialStatus, len(material))
+			for id, m := range material {
+				next.Material[id] = materialStatusProto(m)
+			}
+		}
 		if report.Session == session && report.Current(accepted, now, 20*time.Second) {
 			next.Refresh = make(map[string]*pb.RefreshResult, len(report.Results))
 			for id, result := range report.Results {

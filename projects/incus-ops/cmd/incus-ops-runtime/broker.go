@@ -55,10 +55,10 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if (token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
+	if (!control.anySet() && token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
 		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) ||
 		(config.CertExportDir != "" && !filepath.IsAbs(config.CertExportDir)) {
-		_, _ = fmt.Fprintln(stderr, "broker requires an absolute credential root or Doppler token file")
+		_, _ = fmt.Fprintln(stderr, "broker requires an absolute credential root, Doppler token file, or TCP mTLS control")
 		return 2
 	}
 	var err error
