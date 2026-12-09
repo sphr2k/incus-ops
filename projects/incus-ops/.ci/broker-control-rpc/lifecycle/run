@@ -65,7 +65,7 @@ for try in $(seq 1 30); do
   sleep 1
 done
 readarray -t digests < "$fixture/digests"
-[[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
+[[ ${#digests[@]} == 5 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" && ${digests[2]} != "${digests[4]}" ]]
 if [[ "$scenario" == status ]]; then
   INCUS_PRUNE_FIXTURE_DIR="$fixture" INCUS_PRUNE_FIXTURE_ENDPOINT="$endpoint" INCUS_PRUNE_FIXTURE_REGISTRY="$origin" \
     go test -count=1 -run '^TestPruneLifecycleOnIncus$' -v ./internal/engine
@@ -76,6 +76,7 @@ if [[ "$scenario" == fresh ]]; then
   initial_digest=${digests[1]}
   initial_app=split-app
 fi
+nonroot_digest=${digests[4]}
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
@@ -276,6 +277,69 @@ wait_binding_status() {
   done
   return 1
 }
+# Image GID 4242 differs from the broker. Declare oci.gid=65532 so the process
+# joins the broker group without widening socket modes. Sibling mounts stay exclusive.
+verify_nonroot_broker_socket() {
+  local primary=nonroot-a sibling=nonroot-b revision primary_binding sibling_binding
+  for app in "$primary" "$sibling"; do
+    cat > "$app.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: $app}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  restartOnCrash: false
+  allowRestart: true
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.gid: "65532"
+YAML
+  done
+  git add "$primary.yaml" "$sibling.yaml"
+  git commit -qm "start non-root workloads with distinct image GIDs"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_app "$primary" >/dev/null
+  wait_app "$sibling" >/dev/null
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  wait_binding_status "$sibling" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project config get "$sibling" oci.uid)" = 4242
+  test "$(incus_project config get "$sibling" oci.gid)" = 65532
+  test "$(incus_project file pull "$primary/fixture-version" -)" = nonroot
+  test "$(incus_project file pull "$sibling/fixture-version" -)" = nonroot
+
+  primary_binding=$(incus_project config device get "$primary" ops-socket source)
+  sibling_binding=$(incus_project config device get "$sibling" ops-socket source)
+  test -n "$primary_binding"
+  test -n "$sibling_binding"
+  test "$primary_binding" != "$sibling_binding"
+  case "$primary_binding" in */*) ;; *) echo "primary socket mount is not an exclusive binding path" >&2; return 1 ;; esac
+  case "$sibling_binding" in */*) ;; *) echo "sibling socket mount is not an exclusive binding path" >&2; return 1 ;; esac
+
+  # Exclusive subpath mounts: each guest only has its binding directory at /ops-socket.
+  # wait_app already proved the init path resolved the authorized secret over that socket.
+  primary_listing=$(incus_project file list "$primary/ops-socket/" --format=json)
+  sibling_listing=$(incus_project file list "$sibling/ops-socket/" --format=json)
+  jq -e --arg sock s.sock '[.[].name] == [$sock]' <<<"$primary_listing" >/dev/null
+  jq -e --arg sock s.sock '[.[].name] == [$sock]' <<<"$sibling_listing" >/dev/null
+  if incus_project file list "$primary/ops-socket/../$(basename "$sibling_binding")/" --format=json >/dev/null 2>&1; then
+    echo "primary workload reached the sibling binding path" >&2
+    return 1
+  fi
+  if incus_project file list "$sibling/ops-socket/../$(basename "$primary_binding")/" --format=json >/dev/null 2>&1; then
+    echo "sibling workload reached the primary binding path" >&2
+    return 1
+  fi
+}
 wait_app "$initial_app" >/dev/null
 if [[ "$scenario" == fresh ]]; then
   for role in "$reconciler" "$broker"; do
@@ -284,7 +348,8 @@ if [[ "$scenario" == fresh ]]; then
   done
   verify_split_init "$initial_app"
   verify_first_binding_rollout
-  echo "Verified direct CLI bootstrap of both split roles and dedicated init for a new workload."
+  verify_nonroot_broker_socket
+  echo "Verified direct CLI bootstrap, dedicated init, and non-root broker socket isolation."
   exit 0
 fi
 old_app_pid=$(app_pid legacy-app)
