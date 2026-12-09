@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,4 +83,27 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 	if err != nil || info.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("workload socket not published: %v", err)
 	}
+	if code, got := resolveUnix(t, cfg.SocketDir, record.ID); code != http.StatusOK || got.Generation != rev.Generation || got.Env["VALUE"] != "synthetic-private" {
+		t.Fatal("workload did not resolve its authorized fixture value")
+	}
+	data, next := rpcBundle(t, cfg, 2)
+	if err := client.ApplyPolicy(t.Context(), data, next); err != nil {
+		t.Fatal(err)
+	}
+	status, err = client.GetStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err = brokercontrol.Ack(status, next, time.Now(), time.Minute)
+	if err != nil || len(ack.Ready) != 0 {
+		t.Fatalf("revocation not acknowledged: %v", err)
+	}
+	response, err := policyUnixClient(t, cfg.SocketDir, record.ID).Get("http://unix/v1/resolve")
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("revoked workload socket remained reachable: %v", err)
+	}
+
 }
