@@ -17,6 +17,8 @@ func TestRuntimeDispatch(t *testing.T) {
 		{[]string{"broker", "run", "-policy-dir", "/ops-policy"}, 2, "flag provided but not defined: -policy-dir"},
 		{[]string{"reconcile", "run", "-ack-dir", "/ops-ack"}, 2, "flag provided but not defined: -ack-dir"},
 		{[]string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
+		{[]string{"reconcile", "recover-cluster", "--apply"}, 2, "flag provided but not defined"},
+		{[]string{"reconcile", "recover-cluster"}, 2, "recovery requires the existing journal binding"},
 		{[]string{"reconcile", "validate"}, 2, "unexpected argument"},
 	}
 	for _, test := range tests {

@@ -136,3 +136,21 @@ func TestClusterPlacementResolvesSameNameMountsLocally(t *testing.T) {
 		t.Fatalf("accepted mount on another member: %v", err)
 	}
 }
+
+func TestRecoveryOnlyRejectsApplyAndInitialization(t *testing.T) {
+	for _, cfg := range []Config{{Apply: true, JournalPath: "unused"}, {InitializeJournal: true, JournalPath: "unused"}} {
+		if err := RecoverClusterJournal(t.Context(), cfg, nil); !errors.Is(err, reconcile.ErrGuard) {
+			t.Fatalf("unexpected result: %v", err)
+		}
+	}
+}
+
+func TestLegacyRuntimeRejectsMultiMemberSource(t *testing.T) {
+	for _, members := range [][]string{{}, {"node-a", "node-b"}} {
+		var cfg Config
+		cfg.Git.ClusterMembers = members
+		if runtime, err := New(t.Context(), cfg); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
+			t.Fatalf("legacy runtime accepted cluster configuration: %v", err)
+		}
+	}
+}

@@ -65,8 +65,12 @@ func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload 
 	if !ExactETag(etag) || payload.Stateful || payload.Restore != "" {
 		return uuid.Nil, ErrUnsafeMutation
 	}
-	if err := w.checkInstanceMember(ctx, name); err != nil {
-		return uuid.Nil, err
+	if w.member != "" {
+		if err := verifyMemberUpdate(etag, func() (*api.Instance, string, error) {
+			return w.GetInstance(ctx, name)
+		}); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	return operationID(w.server.WithContext(ctx).UpdateInstance(name, payload, etag))
 }
@@ -108,19 +112,39 @@ func (w *Writer) UpdateVolume(ctx context.Context, pool, name, etag string, payl
 		return uuid.Nil, errors.Join(ErrNotDispatched, err)
 	}
 	if w.member != "" {
-		if _, _, err := w.GetCustomVolume(ctx, pool, name); err != nil {
-			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		if err := verifyMemberUpdate(etag, func() (*api.StorageVolume, string, error) {
+			return w.GetCustomVolume(ctx, pool, name)
+		}); err != nil {
+			return uuid.Nil, err
 		}
 	}
 	return uuid.Nil, w.server.WithContext(ctx).UpdateStoragePoolVolume(pool, "custom", name, payload, etag)
 }
 
+// verifyMemberUpdate denies dispatch if fresh placement evidence does not
+// identify the same revision the caller planned to update. The native PUT
+// must still carry the original ETag to guard against a subsequent change.
+func verifyMemberUpdate[T any](expected string, read func() (*T, string, error)) error {
+	resource, etag, err := read()
+	if err != nil {
+		return errors.Join(ErrNotDispatched, err)
+	}
+	if resource == nil || !ExactETag(expected) || etag != expected {
+		return errors.Join(ErrNotDispatched, ErrUnsafeMutation)
+	}
+	return nil
+}
+
 // WaitOperation polls the scoped API until a final result or cancellation.
 func (w *Writer) WaitOperation(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
+	return waitOperation(ctx, id, w.Operation)
+}
+
+func waitOperation(ctx context.Context, id uuid.UUID, read func(context.Context, uuid.UUID) (*api.Operation, error)) (*api.Operation, error) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		op, err := w.Operation(ctx, id)
+		op, err := read(ctx, id)
 		if err != nil {
 			return nil, err
 		}

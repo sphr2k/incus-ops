@@ -274,6 +274,22 @@ func (j *Journal) Verify(ctx context.Context, key manifest.Identity, id uuid.UUI
 // VerifyNative binds the verified postcondition to the native instance UUID
 // when Incus exposes it. Existing journal entries without a UUID remain valid.
 func (j *Journal) VerifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest, nativeUUID string) error {
+	if j.enrollment != nil {
+		return ErrUnsafe
+	}
+	return j.verifyNative(ctx, key, id, marker, observed, nativeUUID, "")
+}
+
+// VerifyNativeOnMember requires the enrollment returned by authoritative
+// readback of the original member. A matching marker alone is insufficient.
+func (j *Journal) VerifyNativeOnMember(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest, nativeUUID, member string) error {
+	if j.enrollment == nil || member == "" {
+		return ErrUnsafe
+	}
+	return j.verifyNative(ctx, key, id, marker, observed, nativeUUID, member)
+}
+
+func (j *Journal) verifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest, nativeUUID, member string) error {
 	if !validNativeUUID(key, nativeUUID) {
 		return ErrUnsafe
 	}
@@ -286,6 +302,15 @@ func (j *Journal) VerifyNative(ctx context.Context, key manifest.Identity, id uu
 		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain, Verified)
 		if err != nil {
 			return err
+		}
+		if j.enrollment != nil {
+			expected := pending.Member
+			if key.Kind == manifest.StorageVolumeKind {
+				expected = key.Member
+			}
+			if expected != member || (key.Kind == manifest.InstanceKind && nativeUUID == "") {
+				return ErrUncertain
+			}
 		}
 		if pending.Action == Delete || pending.Marker != marker || pending.Postcondition != observed ||
 			(pending.NativeUUID != "" && pending.NativeUUID != nativeUUID) ||
