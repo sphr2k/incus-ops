@@ -72,6 +72,9 @@ type Runtime struct {
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	if cfg.Git.ClusterMembers != nil {
+		return nil, errClusterDispatcherUnavailable
+	}
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
@@ -193,6 +196,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			store:       r.store,
 			dir:         cfg.ManagementDir,
 			identity:    cfg.ManagementIdentity,
+			manualOnly:  cfg.BrokerPolicy.TCPClient != nil,
 		}
 		s.handoff = r.management
 	}
@@ -210,7 +214,10 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
 		}
-		r.broker, err = brokercontrol.NewClient(filepath.Join(cfg.BrokerPolicy.ControlDir, brokercontrol.SocketName))
+		r.broker = cfg.BrokerPolicy.TCPClient
+		if r.broker == nil {
+			r.broker, err = brokercontrol.NewClient(filepath.Join(cfg.BrokerPolicy.ControlDir, brokercontrol.SocketName))
+		}
 		if err != nil {
 			return err
 		}

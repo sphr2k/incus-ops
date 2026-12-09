@@ -142,11 +142,20 @@ func decodePlatform(data []byte, platform *map[string]any) error {
 // DecodeFiles validates pre-rendered resource documents through the same
 // decoder used by explicit manifest inputs.
 func DecodeFiles(project string, files [][]byte) (Set, error) {
+	return Decode(project, fileReaders(files)...)
+}
+
+// DecodeClusterFiles validates pre-rendered documents using explicit member enrollment.
+func DecodeClusterFiles(project string, members []string, files [][]byte) (Set, error) {
+	return DecodeCluster(project, members, fileReaders(files)...)
+}
+
+func fileReaders(files [][]byte) []io.Reader {
 	inputs := make([]io.Reader, 0, len(files))
 	for _, data := range files {
 		inputs = append(inputs, bytes.NewReader(data))
 	}
-	return Decode(project, inputs...)
+	return inputs
 }
 
 type sourceRenderer struct {

@@ -35,10 +35,18 @@ cleanup() {
     incus storage volume delete "$remote:local" data --project "$project" --target "$member" || rc=1
   done
   for member in node-a node-b; do
+    for volume in missing-fixture-volume sweep-fixture-volume; do
+      if incus storage volume show "$remote:local" "$volume" --project "$project" --target "$member" >/dev/null 2>&1; then
+        incus storage volume delete "$remote:local" "$volume" --project "$project" --target "$member" || rc=1
+      fi
+    done
     if incus info "$remote:placed-$member" --project "$project" >/dev/null 2>&1; then
       incus delete --force "$remote:placed-$member" --project "$project" || rc=1
     fi
   done
+  if incus info "$remote:recover-node-b" --project "$project" >/dev/null 2>&1; then
+    incus delete "$remote:recover-node-b" --project "$project" || rc=1
+  fi
   if incus image info "$remote:cluster-routing-fixture" --project "$project" >/dev/null 2>&1; then
     incus image delete "$remote:cluster-routing-fixture" --project "$project" || rc=1
   fi
@@ -73,3 +81,5 @@ INCUS_CLUSTER_FIXTURE_IMAGE=$(incus query "$remote:/1.0/images/aliases/cluster-r
 export INCUS_CLUSTER_FIXTURE_IMAGE
 export INCUS_CLUSTER_FIXTURE_ARCH="$architecture"
 go test ./internal/incusapi -run '^TestNativeClusterLocalVolumeRouting$' -count=1 -v
+go build -o "$image_dir/runtime" ./cmd/incus-ops-runtime
+INCUS_CLUSTER_FIXTURE_RUNTIME="$image_dir/runtime" go test ./internal/engine -run '^TestNativeClusterCreateRecovery$' -count=1 -v

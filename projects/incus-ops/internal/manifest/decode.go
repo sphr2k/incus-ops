@@ -61,6 +61,15 @@ func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 	return decodeWithinLimit(defaultProject, MaxInputBytes, decodeLive, inputs...)
 }
 
+// DecodeCluster validates explicit placement against enrolled member names.
+// Enrollment is independent of reachability and does not authorize writes.
+func DecodeCluster(defaultProject string, members []string, inputs ...io.Reader) (Set, error) {
+	if len(members) == 0 {
+		return Set{}, errors.New("cluster placement requires enrolled members")
+	}
+	return decodeWithPlacement(defaultProject, MaxInputBytes, decodeLive, members, inputs...)
+}
+
 type decodeMode uint8
 
 const (
@@ -69,6 +78,10 @@ const (
 )
 
 func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
+	return decodeWithPlacement(defaultProject, maxBytes, mode, nil, inputs...)
+}
+
+func decodeWithPlacement(defaultProject string, maxBytes int, mode decodeMode, members []string, inputs ...io.Reader) (Set, error) {
 	var set Set
 	sources := &lifecycleSources{refs: make(map[int]NamedReference)}
 	remaining := int64(maxBytes)
@@ -114,7 +127,7 @@ func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inp
 	if err := sources.normalize(set, defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := set.validate(); err != nil {
+	if err := set.validate(members); err != nil {
 		return Set{}, err
 	}
 	if err := set.validateIncusOps(); err != nil {

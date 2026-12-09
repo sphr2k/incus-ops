@@ -256,8 +256,8 @@ func (ref Reference) identity(project string) (Identity, error) {
 	}
 	switch ref.Kind {
 	case InstanceKind:
-		if ref.Pool != "" {
-			return Identity{}, errors.New("only volume references may specify pool")
+		if ref.Pool != "" || ref.Member != "" {
+			return Identity{}, errors.New("only volume references may specify pool or member")
 		}
 	case StorageVolumeKind:
 		if !validName(ref.Pool) {
@@ -266,10 +266,13 @@ func (ref Reference) identity(project string) (Identity, error) {
 	default:
 		return Identity{}, errors.New("unsupported reference kind")
 	}
-	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name}, nil
+	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name, Member: ref.Member}, nil
 }
 
-func (set Set) validate() error {
+func (set Set) validate(members []string) error {
+	if err := set.validatePlacement(members); err != nil {
+		return err
+	}
 	if err := set.validateScrapeTargets(); err != nil {
 		return err
 	}
@@ -284,7 +287,7 @@ func (set Set) validate() error {
 	}
 	graph := make(map[Identity][]Identity)
 	var order []Identity
-	add := func(id Identity, refs []Reference) error {
+	add := func(id Identity, member string, refs []Reference) error {
 		if ManagementName(id.Name) {
 			return errors.New("resource name is reserved for external management")
 		}
@@ -297,6 +300,9 @@ func (set Set) validate() error {
 			dependency, err := ref.identity(id.Project)
 			if err != nil {
 				return err
+			}
+			if dependency.Kind == StorageVolumeKind && dependency.Member == "" {
+				dependency.Member = member
 			}
 			if seen[dependency] {
 				return errors.New("duplicate dependsOn reference")
@@ -311,14 +317,14 @@ func (set Set) validate() error {
 
 	for _, item := range set.Instances {
 		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
-		if err := add(id, item.Spec.DependsOn); err != nil {
+		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
 			return err
 		}
 		if devices := item.Spec.Incus.Devices; devices != nil {
 			for _, name := range slices.Sorted(maps.Keys(*devices)) {
 				device := (*devices)[name]
 				if source := device["source"]; source != "" {
-					dependency := Identity{Kind: StorageVolumeKind, Project: id.Project, Pool: device["pool"], Name: source}
+					dependency := Identity{Kind: StorageVolumeKind, Project: id.Project, Pool: device["pool"], Name: source, Member: placementMember(item.Spec.Placement)}
 					if !slices.Contains(graph[id], dependency) {
 						graph[id] = append(graph[id], dependency)
 					}
@@ -327,13 +333,13 @@ func (set Set) validate() error {
 		}
 	}
 	for _, item := range set.StorageVolumes {
-		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name}
-		if err := add(id, item.Spec.DependsOn); err != nil {
+		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name, Member: placementMember(item.Spec.Placement)}
+		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
 			return err
 		}
 	}
 
-	if set.PruneEnabled() {
+	if set.PruneEnabled() || len(members) != 0 {
 		for _, id := range order {
 			for _, dependency := range graph[id] {
 				if _, exists := graph[dependency]; !exists {
