@@ -4,6 +4,7 @@ package broker
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log"
@@ -62,7 +63,27 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	return root, nil
 }
 
-func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub) (func(), error) {
+func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub, tcp *TCPControlConfig) (func(), error) {
+	if tcp != nil {
+		host, port, err := net.SplitHostPort(tcp.Address)
+		if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
+			return nil, errors.New("broker TCP control requires an explicit bind IP and port")
+		}
+		cfg, err := brokercontrol.TCPTLSConfig(tcp.Identity, tcp.ClientRoots, tcp.ReconcilerPins)
+		if err != nil {
+			return nil, err
+		}
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", tcp.Address)
+		if err != nil {
+			return nil, errors.New("cannot listen on broker TCP control address")
+		}
+		if err := s.startDNSListener(s.controlRoot); err != nil {
+			_ = listener.Close()
+			return nil, err
+		}
+		return s.serveControl(ctx, hub, tls.NewListener(listener, cfg), func() {}), nil
+	}
+
 	root := s.controlRoot
 	name := brokercontrol.SocketName
 	path := filepath.Join(root.Name(), name)
@@ -104,6 +125,10 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		remove()
 		return nil, err
 	}
+	return s.serveControl(ctx, hub, l, remove), nil
+}
+
+func (s *service) serveControl(ctx context.Context, hub *brokercontrol.StatusHub, l net.Listener, remove func()) func() {
 	var connections atomic.Int32
 	server := &http.Server{
 		Handler: brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
@@ -128,7 +153,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		_ = server.Close()
 		<-done
 		remove()
-	}, nil
+	}
 }
 
 // Publish a live observation of the exclusive RPC control plane.
