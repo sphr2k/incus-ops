@@ -51,6 +51,14 @@ func TestStrictRolloutEvidence(t *testing.T) {
 			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
 				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
 		}},
+		{"proven absent volume", "rollout_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, Resource{Kind: "StorageVolume", Project: "example", Pool: "local", Name: "old",
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentVolumeReason}})
+		}},
+		{"volume with instance orphan reason", "resource_not_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, Resource{Kind: "StorageVolume", Project: "example", Pool: "local", Name: "old",
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+		}},
 		{"unverified orphan", "resource_not_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
 				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Pending, AbsentOrphanReason}})
