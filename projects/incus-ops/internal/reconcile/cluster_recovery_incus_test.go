@@ -115,6 +115,32 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		if err := RecoverClusterCreate(ctx, c, j, wrong, key); !errors.Is(err, ErrRecovery) {
 			t.Fatalf("wrong-member recovery: %v", err)
 		}
+		setDescription := func(value string) {
+			t.Helper()
+			live, etag, err := c.GetEnrolledMemberInstance(ctx, "node-b", id, key.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put := live.Writable()
+			put.Description = value
+			op, err := writer.Update(ctx, "node-b", id, key.Name, etag, put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := c.WaitOperationOnMember(ctx, "node-b", id, op)
+			if err != nil || result.StatusCode != api.Success {
+				t.Fatalf("fixture drift update: %v", err)
+			}
+		}
+		setDescription("out-of-band drift")
+		if err := RecoverClusterCreate(ctx, c, j, members[0], key); !errors.Is(err, ErrRecovery) {
+			t.Fatalf("drift recovery: %v", err)
+		}
+		entry, err = j.Get(ctx, key)
+		if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain || entry.Applied != nil {
+			t.Fatalf("drift changed durable recovery state: %v", err)
+		}
+		setDescription(description)
 		if err := RecoverClusterCreate(ctx, c, j, members[0], key); err != nil {
 			t.Fatal(err)
 		}
