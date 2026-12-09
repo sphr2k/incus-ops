@@ -142,3 +142,22 @@ func TestMemberClientsDoNotSharePeerPinsOrFallback(t *testing.T) {
 	}
 
 }
+
+func TestMemberPolicyRejectsForeignBundleBeforeDial(t *testing.T) {
+	id, epoch := uuid.New(), uuid.New()
+	// The nil transport would panic if invalid evidence reached the RPC path.
+	clients := &MemberClients{byID: map[uuid.UUID]*Client{id: {}}, epochs: map[uuid.UUID]uuid.UUID{id: epoch}}
+	for _, candidateEpoch := range []uuid.UUID{epoch, uuid.New()} {
+		bundle := policy.Bundle{Version: policy.Version, Epoch: candidateEpoch, Generation: 1, Bindings: []policy.Binding{}}
+		data, revision, err := bundle.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidateEpoch == epoch {
+			revision.Generation++
+		}
+		if err := clients.ApplyPolicy(t.Context(), id, data, revision); !errors.Is(err, ErrInvalidStatus) {
+			t.Fatalf("invalid publication accepted: %v", err)
+		}
+	}
+}
