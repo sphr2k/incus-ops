@@ -1,0 +1,57 @@
+package incusapi
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+// ClusterInstanceWriter dispatches explicitly placed instance operations.
+// Its caller owns the journal fence and must verify storage dependencies.
+type ClusterInstanceWriter struct{ client *Client }
+
+func NewClusterInstanceWriter(client *Client) (*ClusterInstanceWriter, error) {
+	if client == nil || !client.clustered || client.member != "" {
+		return nil, ErrClusterMember
+	}
+	return &ClusterInstanceWriter{client: client}, nil
+}
+
+// Create only accepts a project-local image fingerprint and an explicit
+// architecture. It never lets the scheduler pick a different member.
+func (w *ClusterInstanceWriter) Create(ctx context.Context, member string, enrollment uuid.UUID, post api.InstancesPost) (uuid.UUID, error) {
+	rejected := func(err error) (uuid.UUID, error) { return uuid.Nil, errors.Join(ErrNotDispatched, err) }
+	if !validMember.MatchString(post.Name) || post.Architecture == "" || post.Start || post.Ephemeral || post.Stateful || post.Restore != "" || (post.Type != api.InstanceTypeContainer && post.Type != api.InstanceTypeVM) || post.Source.Type != "image" || !ociFingerprint.MatchString(post.Source.Fingerprint) {
+		return rejected(ErrUnsafeMutation)
+	}
+	c := w.client
+	local, err := (&Writer{Client: c}).ProjectImages(ctx)
+	if err != nil || !local {
+		return rejected(errors.Join(ErrOCIImage, err))
+	}
+	image, _, err := c.server.WithContext(ctx).GetImage(post.Source.Fingerprint)
+	if err != nil || image == nil || image.Fingerprint != post.Source.Fingerprint || image.Architecture != post.Architecture || image.Type != string(post.Type) {
+		return rejected(errors.Join(ErrOCIImage, err))
+	}
+	instances, err := c.ListInstances(ctx)
+	if err != nil {
+		return rejected(err)
+	}
+	for _, instance := range instances {
+		if instance.Name == post.Name {
+			return rejected(ErrUnsafeMutation)
+		}
+	}
+	actual, err := c.VerifyMemberEnrollment(ctx, member, enrollment)
+	if err != nil {
+		return rejected(err)
+	}
+	if actual.Architecture != post.Architecture {
+		return rejected(ErrClusterMember)
+	}
+	// Rebuild the source so a caller cannot introduce a remote image fetch.
+	post.Source = api.InstanceSource{Type: "image", Fingerprint: post.Source.Fingerprint}
+	return operationID(c.server.WithContext(ctx).UseTarget(member).CreateInstance(post))
+}
