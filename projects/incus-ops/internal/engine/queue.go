@@ -67,26 +67,26 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
-	fileOperations      sync.RWMutex
-	keyLocks            keyLocker
-	slowOnce            sync.Once
-	slowSlots           *capacityGate
-	ordinaryConcurrency uint
-	slowConcurrency     uint
-	handlers            map[targetKind]nativeHandler
-	filePools           []string
-	native              *incusapi.Writer
-	poolApprovals       []string
-	controller          uuid.UUID
-	managementIdentity  string
-	statusDirectory     string
-	st                  state.State
-	store               *journal.Journal
-	applier             *reconcile.Applier
-	stager              bindingStager
-	launch              *boundLauncher
-	retainer            *reconcile.Applier
-	pruner              *reconcile.Applier
+	fileOperations           sync.RWMutex
+	keyLocks                 keyLocker
+	slowOnce                 sync.Once
+	slowSlots                *capacityGate
+	ordinaryConcurrency      uint
+	slowConcurrency          uint
+	handlers                 map[targetKind]nativeHandler
+	filePools                []string
+	native                   *incusapi.Writer
+	poolApprovals            []string
+	controller               uuid.UUID
+	managementIdentity       string
+	statusDirectory          string
+	st                       state.State
+	store                    *journal.Journal
+	applier                  *reconcile.Applier
+	stager                   bindingStager
+	launch                   *boundLauncher
+	retainer                 *reconcile.Applier
+	pruner                   *reconcile.Applier
 	adopter                  *reconcile.Applier
 	adoptionApprovals        []journal.Digest
 	recoverer                *reconcile.Applier
@@ -172,7 +172,7 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	for _, entry := range entries {
 		id := nativeID(entry.Key)
 		if _, desired := active.graph.nodes[id]; !desired && entry.Key.Project == q.project &&
-			(entry.Pending != nil || entry.Applied != nil) {
+			retirableEntry(entry) {
 			mapped = append(mapped, metadata(intentType, id))
 		}
 	}
@@ -272,7 +272,13 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 		return false, err
 	}
 	for _, entry := range items {
-		if entry.Key.Project == q.project && nativeID(entry.Key) == id && (entry.Pending != nil || entry.Applied != nil) {
+		if entry.Key.Project == q.project && nativeID(entry.Key) == id && retirableEntry(entry) {
+			if finalized, err := q.finalizeRetiredInstance(ctx, entry, rev); finalized || err != nil {
+				return false, err
+			}
+			if entry.Applied == nil && entry.Pending == nil {
+				return false, nil
+			}
 			if handled, err := q.prune(ctx, entry, rev); handled || err != nil {
 				return false, err
 			}
@@ -280,6 +286,15 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 				return true, nil
 			}
 			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
+				if err == nil && settled && entry.Key.Kind == manifest.InstanceKind {
+					current, readErr := q.store.Get(ctx, entry.Key)
+					if readErr != nil {
+						return false, readErr
+					}
+					if finalized, finalizeErr := q.finalizeRetiredInstance(ctx, current, rev); finalized || finalizeErr != nil {
+						return false, finalizeErr
+					}
+				}
 				return settled, err
 			}
 			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
@@ -518,4 +533,9 @@ func statusReason(err error) string {
 	default:
 		return "apply_blocked"
 	}
+}
+
+// Empty instance entries can remain after a completed prune or recovery.
+func retirableEntry(entry journal.Entry) bool {
+	return entry.Pending != nil || entry.Applied != nil || entry.Key.Kind == manifest.InstanceKind
 }

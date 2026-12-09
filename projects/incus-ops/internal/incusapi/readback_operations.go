@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 )
 
@@ -35,12 +36,15 @@ func (c *Client) NoActiveProjectOperations(ctx context.Context) bool {
 
 // AuthoritativeInventory verifies the caller can see the complete native inventory.
 func (c *Client) AuthoritativeInventory(ctx context.Context) bool {
-	server := c.server.WithContext(ctx)
+	return authoritativeInventory(c.server.WithContext(ctx), false)
+}
+
+func authoritativeInventory(server incus.InstanceServer, clustered bool) bool {
 	// Incus omits the config ETag when the caller cannot view the full
 	// server configuration. Any public user.ui.* settings are insufficient.
 	info, configETag, err := server.GetServer()
 	if err != nil || info == nil || info.Auth != "trusted" || info.Public ||
-		info.Environment.ServerClustered || info.AuthUserMethod != api.AuthenticationMethodTLS ||
+		info.Environment.ServerClustered != clustered || info.AuthUserMethod != api.AuthenticationMethodTLS ||
 		info.Config == nil || configETag == "" || !unrestrictedTLSRoute(info.Config) ||
 		!validCertificateFingerprint(info.AuthUserName) {
 		return false
@@ -90,4 +94,22 @@ func terminalOperationInventory(data json.RawMessage) bool {
 // TerminalOperationStatus excludes invalid and unrecognized status codes.
 func TerminalOperationStatus(status api.StatusCode) bool {
 	return status == api.Success || status == api.Failure || status == api.Cancelled
+}
+
+// ProveProjectInstanceAbsent checks the project-wide name, not just its former
+// cluster member. A filtered inventory or an inaccessible endpoint is not proof.
+func (c *Client) ProveProjectInstanceAbsent(ctx context.Context, name string) bool {
+	server := c.server
+	if c.clustered {
+		if c.inventory == nil {
+			return false
+		}
+		server = c.inventory
+	}
+	scoped := server.WithContext(ctx)
+	if !authoritativeInventory(scoped, c.clustered) {
+		return false
+	}
+	instance, _, err := scoped.GetInstance(name)
+	return ctx.Err() == nil && instance == nil && api.StatusErrorCheck(err, http.StatusNotFound)
 }
