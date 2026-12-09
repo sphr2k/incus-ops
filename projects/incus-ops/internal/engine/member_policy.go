@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,13 +53,27 @@ func publishMemberPolicies(ctx context.Context, store *journal.Journal, transpor
 		return nil, err
 	}
 	results := make(map[uuid.UUID]memberPolicyResult, len(publications))
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	slots := make(chan struct{}, 4)
 	for _, member := range slices.SortedFunc(maps.Keys(publications), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
-		// Cap the whole attempt, including the acknowledgment read. Production
-		// transport honors cancellation; the journal serializes actual sends.
-		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
-		ack, err := publishMemberPolicy(attempt, store, transport, member, publications[member])
-		cancel()
-		results[member] = memberPolicyResult{Ack: ack, Err: err}
+		select {
+		case <-ctx.Done():
+			mu.Lock()
+			results[member] = memberPolicyResult{Err: ctx.Err()}
+			mu.Unlock()
+		case slots <- struct{}{}:
+			workers.Go(func() {
+				defer func() { <-slots }()
+				attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				ack, err := publishMemberPolicy(attempt, store, transport, member, publications[member])
+				mu.Lock()
+				results[member] = memberPolicyResult{Ack: ack, Err: err}
+				mu.Unlock()
+			})
+		}
 	}
+	workers.Wait()
 	return results, nil
 }

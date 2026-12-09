@@ -97,16 +97,36 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 				return rejected
 			}
 			if id != sibling || r != siblingRev || string(got) != string(siblingData) {
-				t.Fatal("wrong sibling publication")
+				t.Error("wrong sibling publication")
 			}
 			return nil
 		},
 		read: func(id uuid.UUID, r policy.Revision) (policy.Ack, error) {
 			if id != sibling || r != siblingRev {
-				t.Fatal("wrong sibling ACK")
+				t.Error("wrong sibling ACK")
 			}
 			return policy.Ack{Revision: r}, nil
 		},
+	}
+	siblingReady := make(chan struct{})
+	originalApply := batch.apply
+	batch.apply = func(id uuid.UUID, data []byte, rev policy.Revision) error {
+		if id == member {
+			select {
+			case <-siblingReady:
+			case <-time.After(5 * time.Second):
+				return errors.New("healthy broker blocked behind slow member")
+			}
+		}
+		return originalApply(id, data, rev)
+	}
+	originalRead := batch.read
+	batch.read = func(id uuid.UUID, rev policy.Revision) (policy.Ack, error) {
+		ack, err := originalRead(id, rev)
+		if id == sibling && err == nil {
+			close(siblingReady)
+		}
+		return ack, err
 	}
 	results, err := publishMemberPolicies(ctx, store, batch)
 	if err != nil {
