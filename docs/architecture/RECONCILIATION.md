@@ -124,7 +124,7 @@ MVP: **field-scoped three-way merge** für native `config`, `devices` und option
 | Key nicht mehr in D | owned | beliebig | Key entfernen, soweit sicher; Journal-Ownership danach entfernen |
 | Key nicht in D | unowned | beliebig | erhalten |
 
-Bei Incus-Ops-eigenen Instanzen sind `limits.cpu` und `limits.memory` auch ohne früheren Eintrag im Journal verwaltet. Fehlt der Key im Git-Soll, wird der lokale Override entfernt. Geerbte Profilwerte und native Defaults bleiben wirksam. Für laufende Management-Container gilt derselbe Vergleich. Der Reconciler prüft Ownership, Management-Identität, aktuelle Revision und Beobachtungsabdeckung vor dem bedingten Update.
+Bei Incus-Ops-eigenen Instanzen sind `limits.cpu`, `limits.memory`, `boot.autostart` und `security.protection.delete` auch ohne früheren Eintrag im Journal verwaltet. Fehlt der Key im Git-Soll, wird der lokale Override entfernt. Geerbte Profilwerte und native Defaults bleiben wirksam. OCI-Image-Defaults (`oci.*`) und `security.secureboot` bleiben auf dem deklarierten Ownership-Pfad, weil Live-Updates dort nicht sicher sind. Für laufende Management-Container gilt derselbe Vergleich. Reine Plan-/OpenTofu-Vorschauen teilen dieselben Diff-Regeln: eine Entfernung nennt Feld, beobachteten Wert und leeres Soll. Der Reconciler prüft Ownership, Management-Identität, aktuelle Revision und Beobachtungsabdeckung vor dem bedingten Update.
 
 Serverseitige Normalisierung (units, leere Maps, defaults, booleans in Stringmaps) adapter-spezifisch; Hash über gewünschte Projektion plus erwartete normalisierte Managed Projection; wenn API den Wert nach Write normalisiert und nicht äquivalent erkennbar ist, blockieren nach begrenztem Retry statt permanenter Schreibschleife. Fehlende native Config-Keys im GET können effektive Defaults bedeuten; lokale explizite Ownership muss dennoch konsistent bleiben. Security-sensitive/native Escape-Hatch-Keys siehe Secrets/Operations.
 
@@ -180,7 +180,7 @@ Der Reconciler verlangt `instances_rebuild`, ein lokales OCI-Ziel-Image der pass
 
 Hot-update-fähige Felder mit dokumentierter Capability-Liste anwenden; für Cold-Changes geplanten Stop/Update/Start nur bei expliziter `allowRestart` (Default false für VM/Persistent, true für disposable OCI als Vorschlag). Kein automatischer Restart bei unklarer Live-Update-Fähigkeit. Start erst wenn Binding-Policy ACK und Contract installiert. Manual `incus start` kann Broker nicht umgehen, weil init im tatsächlichen OCI entrypoint; Admin kann das natürlich ändern und ist trusted. Event-only kann kurzzeitige Drift nicht verhindern (keine Admission). Für GitOps-only power state kein hektisches Re-Start bei fehlendem Broker; feste retry budgets und readiness conditions. `Running` prüft Incus state, nicht App readiness.
 
-Bei Start und Stop eines Containers prüft die Journal-Recovery den Ownership-Marker, den Power-Zustand und die übrige verwaltete Konfiguration. Gleichzeitige Änderungen an `limits.cpu` und `limits.memory` werden anschließend per bedingtem Update korrigiert. Ältere offene Power-Intents behalten ihre vollständige Postcondition. Vor einem Downgrade offene Operationen abarbeiten.
+Bei Start und Stop eines Containers prüft die Journal-Recovery den Ownership-Marker, den Power-Zustand und die übrige verwaltete Konfiguration. Gleichzeitige Änderungen an den immer verwalteten Config-Overrides werden anschließend per bedingtem Update korrigiert. Ältere offene Power-Intents behalten ihre vollständige Postcondition. Vor einem Downgrade offene Operationen abarbeiten.
 
 ### Deklarativer Image-Import
 

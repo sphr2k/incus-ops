@@ -8,20 +8,31 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
-// InstanceLimit reports config keys that Incus-Ops owns on its instances
-// independently of whether Git declares a local override.
+// InstanceLimit reports always-owned managed config keys. Incus-Ops owns these
+// on its instances independently of whether Git declares a local override. An
+// absent desired value removes the live override; profile and native defaults
+// remain effective. OCI image-default keys stay on the declared-field path.
 func InstanceLimit(key string) bool {
-	return key == "limits.cpu" || key == "limits.memory"
+	return slices.Contains(instanceLimitKeys[:], key)
 }
 
-var instanceLimitKeys = [...]string{"limits.cpu", "limits.memory"}
+var instanceLimitKeys = [...]string{
+	"limits.cpu",
+	"limits.memory",
+	"boot.autostart",
+	"security.protection.delete",
+}
 
+// LimitChange is a shared managed-field diff for runtime reconciliation and
+// CLI/OpenTofu plan review. An empty After means the desired override is absent.
 type LimitChange struct {
-	Key, Before, After string
+	Key    string `json:"field"`
+	Before string `json:"before"`
+	After  string `json:"after"`
 }
 
-// InstanceLimitChanges compares local overrides only. An absent override
-// leaves the effective value to the profile or Incus itself.
+// InstanceLimitChanges compares always-owned local overrides only. An absent
+// override leaves the effective value to the profile or Incus itself.
 func InstanceLimitChanges(live api.ConfigMap, desired *map[string]string) []LimitChange {
 	var changes []LimitChange
 	for _, key := range instanceLimitKeys {

@@ -18,11 +18,13 @@ const (
 
 // InstancePlan is the pure, COSI-independent update plan for a native Incus
 // instance. Both the runtime applier and external CLI/OpenTofu planners share
-// this decision logic.
+// this decision logic. Changes lists always-owned config diffs; an empty After
+// marks a removal of an observed override.
 type InstancePlan struct {
 	Action  PlanAction
 	Payload api.InstancePut
 	Fields  []ownership.Field
+	Changes []ownership.LimitChange
 	Changed bool
 }
 
@@ -62,6 +64,7 @@ func PlanInstanceUpdate(live api.Instance, spec manifest.InstanceFields, last []
 		Action:  action,
 		Payload: payload,
 		Fields:  next,
+		Changes: ownership.InstanceLimitChanges(live.Config, spec.Config),
 		Changed: changed,
 	}, nil
 }

@@ -150,14 +150,7 @@ func plan(ctx context.Context, diff *schema.ResourceDiff, _ any) error {
 		return diff.SetNew("review_digest", "handed-off")
 	}
 	settings.Preview = func(plan bootstrap.LivePlan) error {
-		var actions, blockers []string
-		for _, change := range plan.Resources {
-			action := fmt.Sprintf("%s %s %s/%s", change.Action, change.Kind, change.Scope, change.Name)
-			actions = append(actions, action)
-			if change.Action == "blocked" {
-				blockers = append(blockers, action+": "+change.Blocker)
-			}
-		}
+		actions, blockers := reviewActions(plan)
 		if len(blockers) != 0 {
 			return fmt.Errorf("the Incus bootstrap plan has blockers: %s", strings.Join(blockers, "; "))
 		}
@@ -205,4 +198,27 @@ func read(ctx context.Context, data *schema.ResourceData, _ any) diag.Diagnostic
 		return diag.Errorf("could not verify the existing bootstrap handoff")
 	}
 	return nil
+}
+
+// reviewActions renders resource and field-level plan output. Removals keep the
+// observed value and leave the desired value empty so absent overrides are explicit.
+func reviewActions(plan bootstrap.LivePlan) (actions, blockers []string) {
+	for _, change := range plan.Resources {
+		action := fmt.Sprintf("%s %s %s/%s", change.Action, change.Kind, change.Scope, change.Name)
+		actions = append(actions, action)
+		for _, field := range change.Fields {
+			switch {
+			case field.After == "":
+				actions = append(actions, fmt.Sprintf("remove %s/%s %s (was %q)", change.Scope, change.Name, field.Field, field.Before))
+			case field.Before == "":
+				actions = append(actions, fmt.Sprintf("set %s/%s %s %q", change.Scope, change.Name, field.Field, field.After))
+			default:
+				actions = append(actions, fmt.Sprintf("change %s/%s %s %q → %q", change.Scope, change.Name, field.Field, field.Before, field.After))
+			}
+		}
+		if change.Action == "blocked" {
+			blockers = append(blockers, action+": "+change.Blocker)
+		}
+	}
+	return actions, blockers
 }
