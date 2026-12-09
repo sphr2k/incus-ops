@@ -1,8 +1,10 @@
 package reconcile
 
 import (
+	"errors"
 	"maps"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -148,5 +150,121 @@ func TestFinalizeJournalRecoveryPlanMarksDuplicatesAndHashesApproval(t *testing.
 		if got.Class != RecoveryDuplicate {
 			t.Fatalf("expected duplicate for unsupported collision, got %+v", got)
 		}
+	}
+}
+
+func TestApplyJournalRecoverySeedsOwnershipWithoutNativeWrites(t *testing.T) {
+	a, native, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	binding := store.Binding()
+	desired := desiredInstance()
+	desired.Spec.Incus.Source = nil
+	desiredHash, err := digest(desired.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := uuid.MustParse("44444444-4444-4444-4444-444444444444")
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	native.change(func(f *fixture) {
+		f.workload = &api.Instance{
+			Name: name, Project: project, Type: string(api.InstanceTypeContainer), StatusCode: api.Running, CreatedAt: created,
+			InstancePut: api.InstancePut{Config: api.ConfigMap{
+				"limits.cpu":                  "1",
+				"user.foreign":                "preserve",
+				"volatile.uuid":               uuid.New().String(),
+				"user.incus-ops.owner":        binding.Controller.String(),
+				"user.incus-ops.source":       binding.Source.String(),
+				"user.incus-ops.resource-id":  resource.String(),
+				"user.incus-ops.desired-hash": string(desiredHash),
+			}},
+		}
+		f.volume = &api.StorageVolume{
+			Name: volumeName, Project: project, Type: "custom", ContentType: "filesystem", CreatedAt: created,
+			StorageVolumePut: api.StorageVolumePut{Config: api.ConfigMap{
+				"user.incus-ops.owner":        binding.Controller.String(),
+				"user.incus-ops.source":       binding.Source.String(),
+				"user.incus-ops.resource-id":  uuid.MustParse("55555555-5555-5555-5555-555555555555").String(),
+				"user.incus-ops.desired-hash": "",
+			}},
+		}
+	})
+	volDesired := manifest.StorageVolume{
+		Metadata: manifest.Metadata{Name: volumeName, Project: project},
+		Spec:     manifest.StorageVolumeSpec{Pool: pool, Incus: manifest.StorageVolumeFields{ContentType: "filesystem"}},
+	}
+	volHash, err := digest(volDesired.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native.change(func(f *fixture) {
+		f.volume.Config["user.incus-ops.desired-hash"] = string(volHash)
+	})
+	targets := []RecoveryTarget{
+		{Key: instanceKey, Instance: &desired},
+		{Key: volumeKey, Volume: &volDesired},
+	}
+	plan, err := a.ApplyJournalRecovery(ctx, targets, rev, nil)
+	if !errors.Is(err, ErrJournalRecoveryApproval) || plan.Recoverable != 2 || plan.Approval == "" {
+		t.Fatalf("plan-only recovery returned %+v, %v", plan, err)
+	}
+	baseline := 0
+	native.change(func(f *fixture) { baseline = f.changeCount })
+	if _, err := a.ApplyJournalRecovery(ctx, targets, rev, []journal.Digest{plan.Approval}); err != nil {
+		t.Fatal(err)
+	}
+	native.change(func(f *fixture) {
+		if f.changeCount != baseline {
+			t.Fatalf("journal recovery mutated Incus: writes %d", f.changeCount-baseline)
+		}
+	})
+	for _, key := range []manifest.Identity{instanceKey, volumeKey} {
+		entry, err := store.Get(ctx, key)
+		if err != nil || entry.Applied == nil || entry.Pending != nil {
+			t.Fatalf("missing recovered ownership for %v: %+v, %v", key, entry, err)
+		}
+	}
+	inst, err := store.Get(ctx, instanceKey)
+	if err != nil || inst.Applied.Marker.Resource != resource {
+		t.Fatalf("instance resource id not preserved: %+v, %v", inst.Applied, err)
+	}
+	native.change(func(f *fixture) {
+		f.workload.Config["limits.cpu"] = "9"
+		f.etag++
+	})
+	if _, err := a.ApplyJournalRecovery(ctx, targets, rev, []journal.Digest{plan.Approval}); !errors.Is(err, ErrJournalRecoveryApproval) && !errors.Is(err, ErrJournalRecoveryUnavailable) {
+		t.Fatalf("drifted live object accepted stale approval: %v", err)
+	}
+}
+
+func TestApplyJournalRecoveryRejectsForeignAndDuplicate(t *testing.T) {
+	a, native, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	binding := store.Binding()
+	desired := desiredInstance()
+	desired.Spec.Incus.Source = nil
+	desiredHash, err := digest(desired.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := uuid.MustParse("66666666-6666-6666-6666-666666666666")
+	native.change(func(f *fixture) {
+		f.workload = &api.Instance{
+			Name: name, Project: project, Type: string(api.InstanceTypeContainer), StatusCode: api.Running, CreatedAt: time.Now(),
+			InstancePut: api.InstancePut{Config: api.ConfigMap{
+				"limits.cpu": "1",
+				"user.incus-ops.owner":        uuid.MustParse("99999999-9999-9999-9999-999999999999").String(),
+				"user.incus-ops.source":       binding.Source.String(),
+				"user.incus-ops.resource-id":  shared.String(),
+				"user.incus-ops.desired-hash": string(desiredHash),
+			}},
+		}
+	})
+	plan, err := a.ApplyJournalRecovery(ctx, []RecoveryTarget{{Key: instanceKey, Instance: &desired}}, rev, nil)
+	if !errors.Is(err, ErrJournalRecoveryApproval) || plan.Recoverable != 0 {
+		t.Fatalf("foreign marker must not be recoverable: %+v, %v", plan, err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Applied != nil {
+		t.Fatalf("foreign marker wrote ownership: %+v, %v", entry, err)
 	}
 }

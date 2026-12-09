@@ -103,6 +103,15 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.AdoptionApprovals = append(cfg.AdoptionApprovals, digest)
 		return nil
 	})
+	flags.BoolVar(&cfg.PlanJournalRecovery, "plan-journal-recovery", false, "Review journal ownership recovery with regular apply paused")
+	flags.Func("approve-journal-recovery", "Approve the exact JournalRecoveryApproval digest from status (repeatable)", func(value string) error {
+		digest, err := journal.ParseDigest(value)
+		if err != nil {
+			return err
+		}
+		cfg.JournalRecoveryApprovals = append(cfg.JournalRecoveryApprovals, digest)
+		return nil
+	})
 	flags.Func("approve-rebuild", "Approve the exact RebuildApproval digest from status (repeatable)", func(value string) error {
 		digest, err := journal.ParseDigest(value)
 		if err != nil {
@@ -123,6 +132,15 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	if cfg.Apply && (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) {
 		_, _ = fmt.Fprintln(stderr, "adoption requires regular apply to be paused")
+		return 2
+	}
+	if cfg.Apply && (cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) != 0) {
+		_, _ = fmt.Fprintln(stderr, "journal recovery requires regular apply to be paused")
+		return 2
+	}
+	if (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) &&
+		(cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) != 0) {
+		_, _ = fmt.Fprintln(stderr, "journal recovery and adoption are mutually exclusive")
 		return 2
 	}
 	id, err := uuid.Parse(*controllerID)

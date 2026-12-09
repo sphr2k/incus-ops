@@ -53,10 +53,12 @@ type Config struct {
 	AllowPower         bool
 	DiskWorker         incusapi.DiskWorkerConfig
 	PrivateRegistry    PrivateRegistryConfig
-	RebuildApprovals   []journal.Digest
-	PlanAdoption       bool
-	AdoptionApprovals  []journal.Digest
-	Metrics            *telemetry.Reconcile
+	RebuildApprovals         []journal.Digest
+	PlanAdoption             bool
+	AdoptionApprovals        []journal.Digest
+	PlanJournalRecovery      bool
+	JournalRecoveryApprovals []journal.Digest
+	Metrics                  *telemetry.Reconcile
 }
 
 type Runtime struct {
@@ -81,6 +83,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
 		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
+		((cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0) && cfg.Apply) ||
+		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) &&
+			(cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0)) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
 		(cfg.PrivateRegistry.enabled() && (!cfg.Apply || !cfg.PrivateRegistry.valid() || !cfg.BrokerPolicy.enabled() ||
 			!slices.Contains(cfg.Observer.Pools, cfg.PrivateRegistry.Pool))) ||
@@ -187,6 +192,13 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
+	}
+	if cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
+		q.recoverer, err = reconcile.New(w, r.store, q.recoverGuard, reconcile.Options{Metrics: cfg.Metrics})
+		if err != nil {
+			return err
+		}
+		q.journalRecoveryApprovals = slices.Clone(cfg.JournalRecoveryApprovals)
 	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
 		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
@@ -471,13 +483,16 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Ready            bool
 			Retained         bool
 			Reason           string
-			AdoptionApproval journal.Digest           `json:",omitempty"`
-			RebuildApproval  journal.Digest           `json:",omitempty"`
-			RebuildFrom      string                   `json:",omitempty"`
-			RebuildTo        string                   `json:",omitempty"`
-			Recovery         reconcile.RecoveryStatus `json:",omitzero"`
+			AdoptionApproval        journal.Digest           `json:",omitempty"`
+			RebuildApproval         journal.Digest           `json:",omitempty"`
+			RebuildFrom             string                   `json:",omitempty"`
+			RebuildTo               string                   `json:",omitempty"`
+			JournalRecoveryApproval journal.Digest           `json:",omitempty"`
+			JournalRecoverable      int                      `json:",omitempty"`
+			Recovery                reconcile.RecoveryStatus `json:",omitzero"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo, current.Recovery})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo,
+			current.JournalRecoveryApproval, current.JournalRecoverable, current.Recovery})
 	case *observer.Coverage:
 		return encoder.Encode(struct {
 			Kind     string
