@@ -20,6 +20,8 @@ func localManifests(args []string, stdout, stderr io.Writer, preview bool) int {
 	project := flags.String("project", "", "default project for manifests that omit metadata.project")
 	assetRoot := flags.String("asset-root", manifest.DefaultAssetRoot, "admitted repo-relative root for Configuration gitPath assets")
 	var identity bool
+	var members []string
+	registerClusterMembers(flags, &members)
 	if !preview {
 		flags.BoolVar(&identity, "management-identity", false, "Print the validated management configuration digest")
 	}
@@ -49,10 +51,14 @@ func localManifests(args []string, stdout, stderr io.Writer, preview bool) int {
 	if preview || (flags.NArg() == 1 && statErr == nil && info.IsDir()) {
 		rendered, err = renderDirectory(flags.Arg(0))
 		if err == nil {
-			set, err = manifest.DecodeFiles(*project, rendered)
+			if members != nil {
+				set, err = manifest.DecodeClusterFiles(*project, members, rendered)
+			} else {
+				set, err = manifest.DecodeFiles(*project, rendered)
+			}
 		}
 	} else {
-		set, err = decodeLocalFiles(*project, flags.Args())
+		set, err = decodeLocalFiles(*project, flags.Args(), members)
 	}
 	if err == nil && len(set.ReferencedGitPaths()) > 0 {
 		repoRoot := "."
@@ -89,7 +95,7 @@ func localManifests(args []string, stdout, stderr io.Writer, preview bool) int {
 	return 0
 }
 
-func decodeLocalFiles(project string, names []string) (manifest.Set, error) {
+func decodeLocalFiles(project string, names, members []string) (manifest.Set, error) {
 	inputs := make([]io.Reader, 0, len(names))
 	for index, name := range names {
 		info, err := os.Stat(name)
@@ -103,5 +109,18 @@ func decodeLocalFiles(project string, names []string) (manifest.Set, error) {
 		defer func() { _ = file.Close() }()
 		inputs = append(inputs, file)
 	}
+	if members != nil {
+		return manifest.DecodeCluster(project, members, inputs...)
+	}
 	return manifest.Decode(project, inputs...)
+}
+
+func registerClusterMembers(flags *flag.FlagSet, members *[]string) {
+	flags.Func("cluster-member", "Enrolled cluster member for placement validation (repeatable)", func(value string) error {
+		if value == "" {
+			return errors.New("cluster member cannot be empty")
+		}
+		*members = append(*members, value)
+		return nil
+	})
 }

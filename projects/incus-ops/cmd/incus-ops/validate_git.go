@@ -16,6 +16,7 @@ func validateGit(args []string, stdout, stderr io.Writer) int {
 	var config gitsource.Config
 	flags := flag.NewFlagSet("validate-git", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	registerClusterMembers(flags, &config.ClusterMembers)
 	flags.StringVar(&config.URL, "url", "", "HTTPS repository URL without credentials")
 	flags.StringVar(&config.Ref, "ref", "", "full branch or tag ref, or SHA-1 commit ID")
 	flags.StringVar(&config.Path, "path", ".", "manifest directory relative to the repository root")

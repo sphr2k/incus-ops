@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Config struct {
 	Path                string
 	AssetRoot           string
 	Project             string
+	ClusterMembers      []string
 	TokenFile           string
 	CAFile              string
 	Timeout             time.Duration
@@ -38,11 +40,12 @@ type Config struct {
 // Snapshot holds an immutable, statically validated tree. The zero snapshot
 // represents the absence of an accepted revision.
 type Snapshot struct {
-	Revision  string
-	project   string
-	assetRoot string
-	files     [][]byte
-	assets    map[string]manifest.AssetEntry
+	Revision       string
+	project        string
+	clusterMembers []string
+	assetRoot      string
+	files          [][]byte
+	assets         map[string]manifest.AssetEntry
 }
 
 // SnapshotFromFiles constructs a Snapshot from raw manifest files for testing.
@@ -52,7 +55,7 @@ func SnapshotFromFiles(revision, project string, files [][]byte) Snapshot {
 
 // Manifests returns an independent copy of the validated manifests with bound assets.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
-	set, err := manifest.DecodeFiles(snapshot.project, snapshot.files)
+	set, err := decodeFiles(snapshot.project, snapshot.clusterMembers, snapshot.files)
 	if err != nil {
 		return manifest.Set{}, err
 	}
@@ -93,6 +96,7 @@ func New(ctx context.Context, config Config) (*Source, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	config.ClusterMembers = slices.Clone(config.ClusterMembers)
 	return &Source{gate: make(chan struct{}, 1), config: config}, nil
 }
 
@@ -180,11 +184,12 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 	}
 	if revision != source.snapshot.Revision {
 		source.snapshot = Snapshot{
-			Revision:  revision,
-			project:   source.config.Project,
-			assetRoot: source.config.AssetRoot,
-			files:     files,
-			assets:    assets,
+			Revision:       revision,
+			project:        source.config.Project,
+			clusterMembers: source.config.ClusterMembers,
+			assetRoot:      source.config.AssetRoot,
+			files:          files,
+			assets:         assets,
 		}
 		result.Changed = true
 	}
@@ -229,9 +234,20 @@ func (source *Source) candidate(ctx context.Context, previous string) (string, [
 	if err != nil {
 		return revision, nil, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
-	set, err := manifest.DecodeFiles(source.config.Project, files)
+	set, err := decodeFiles(source.config.Project, source.config.ClusterMembers, files)
 	if err != nil {
 		return revision, nil, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+	}
+	// The cache can reject a move early only when it is the exact predecessor.
+	// A cold cache leaves authoritative transition checks to admission.
+	if source.config.ClusterMembers != nil && previous != "" && source.snapshot.Revision == previous {
+		prior, err := source.snapshot.Manifests()
+		if err != nil {
+			return revision, nil, nil, err
+		}
+		if err := manifest.CheckInstancePlacementTransition(prior, set); err != nil {
+			return revision, nil, nil, err
+		}
 	}
 	paths := set.ReferencedGitPaths()
 	var assets map[string]manifest.AssetEntry
@@ -252,4 +268,11 @@ func (source *Source) Close() error {
 	defer func() { <-source.gate }()
 	source.closed = true
 	return nil
+}
+
+func decodeFiles(project string, members []string, files [][]byte) (manifest.Set, error) {
+	if members != nil {
+		return manifest.DecodeClusterFiles(project, members, files)
+	}
+	return manifest.DecodeFiles(project, files)
 }

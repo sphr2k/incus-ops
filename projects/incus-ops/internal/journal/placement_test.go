@@ -1,0 +1,92 @@
+package journal
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+)
+
+func TestCheckClusterPlacementFromDurableSnapshot(t *testing.T) {
+	members := []string{"node-a", "node-b"}
+	decode := func(member string) manifest.Set {
+		t.Helper()
+		set, err := manifest.DecodeCluster("lab", members, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: app}, spec: {incus: {type: container}, placement: {member: `+member+`}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	before, moved := decode("node-a"), decode("node-b")
+	data, err := manifest.EncodeClusterSnapshot(before, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, rev := newJournal(t)
+	if err := j.CheckClusterPlacement(t.Context(), rev, before, members); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("missing predecessor: %v", err)
+	}
+	if err := j.modify(t.Context(), newDocument(headerID, document{}), func(d *document) error { d.Header.Snapshot = data; d.Header.SnapshotSize = 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CheckClusterPlacement(t.Context(), rev, before, members); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CheckClusterPlacement(t.Context(), rev, moved, members); err == nil {
+		t.Fatal("implicit move accepted")
+	}
+	if err := j.CheckClusterPlacement(t.Context(), Revision{}, before, members); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale predecessor: %v", err)
+	}
+}
+
+func TestClusterActivationAfterReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "journal.db")
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
+	decode := func(member string) manifest.Set {
+		t.Helper()
+		set, err := manifest.DecodeCluster("lab", []string{"node-a", "node-b"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: app}, spec: {incus: {type: container}, placement: {member: `+member+`}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	j, err := InitializeCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := decode("node-a")
+	revision, err := j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, original, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, path, testBinding); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("standalone open: %v", err)
+	}
+	replacement := append([]manifest.MemberEnrollment(nil), members...)
+	replacement[0].ID = uuid.New()
+	if _, err := OpenCluster(ctx, path, testBinding, replacement); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("replacement open: %v", err)
+	}
+	j, err = OpenCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, revisionTwo, decode("node-b"), nil); err == nil {
+		t.Fatal("implicit move accepted after reopen")
+	}
+	if got, _, err := j.ActiveSnapshot(ctx); err != nil || got != revision {
+		t.Fatalf("rejected activation changed revision: %v, %v", got, err)
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, revisionTwo, original, nil); err != nil {
+		t.Fatal(err)
+	}
+}

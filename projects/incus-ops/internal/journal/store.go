@@ -34,8 +34,9 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
-	PruneEnabled  bool          `json:",omitempty"`
-	PruneTargets  []PruneTarget `json:",omitempty"`
+	Enrollment    map[string]uuid.UUID `json:",omitempty"`
+	PruneEnabled  bool                 `json:",omitempty"`
+	PruneTargets  []PruneTarget        `json:",omitempty"`
 	Schema        int
 	Binding       Binding
 	Active        Revision
@@ -78,6 +79,7 @@ func (d document) DeepCopy() document {
 	var copy document
 	if d.Header != nil {
 		c := *d.Header
+		c.Enrollment = maps.Clone(c.Enrollment)
 		c.Retired = slices.Clone(c.Retired)
 		c.Snapshot = slices.Clone(c.Snapshot)
 		c.PruneTargets = slices.Clone(c.PruneTargets)
@@ -144,27 +146,28 @@ func (d *document) UnmarshalProto(data []byte) error {
 // Journal uses a private COSI state so observed runtime objects stay ephemeral.
 // The revision fence spans durable intent admission and the API submission.
 type Journal struct {
-	state    state.State
-	store    *bolt.BackingStore
-	binding  Binding
-	fence    sync.RWMutex
-	mu       sync.Mutex
-	closed   bool
-	faulted  bool
-	inFlight map[uuid.UUID]bool
+	enrollment map[string]uuid.UUID
+	state      state.State
+	store      *bolt.BackingStore
+	binding    Binding
+	fence      sync.RWMutex
+	mu         sync.Mutex
+	closed     bool
+	faulted    bool
+	inFlight   map[uuid.UUID]bool
 }
 
 // Initialize explicitly creates a new journal. A missing file on normal open
 // is a recovery condition, not permission to start with empty ownership.
 func Initialize(ctx context.Context, path string, binding Binding) (*Journal, error) {
-	return openJournal(ctx, path, binding, true)
+	return openJournal(ctx, path, binding, true, nil)
 }
 
 func Open(ctx context.Context, path string, binding Binding) (*Journal, error) {
-	return openJournal(ctx, path, binding, false)
+	return openJournal(ctx, path, binding, false, nil)
 }
 
-func openJournal(ctx context.Context, path string, binding Binding, create bool) (*Journal, error) {
+func openJournal(ctx context.Context, path string, binding Binding, create bool, enrollment map[string]uuid.UUID) (*Journal, error) {
 	if binding.Controller == uuid.Nil || binding.Server == uuid.Nil || binding.Source == uuid.Nil {
 		return nil, ErrWrongJournal
 	}
@@ -189,9 +192,9 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool)
 		return nil, ErrUnavailable
 	}
 	st := state.WrapCore(inmem.NewStateWithOptions(inmem.WithBackingStore(backing)))
-	j := &Journal{state: st, store: backing, binding: binding, inFlight: make(map[uuid.UUID]bool)}
+	j := &Journal{enrollment: enrollment, state: st, store: backing, binding: binding, inFlight: make(map[uuid.UUID]bool)}
 	if create {
-		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding}})
+		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding, Enrollment: enrollment}})
 		if err := st.Create(ctx, initial); err != nil {
 			_ = backing.Close()
 			return nil, ErrUnavailable
@@ -229,7 +232,7 @@ func (j *Journal) validate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if meta.Binding != j.binding || meta.Schema != schema ||
+	if !maps.Equal(meta.Enrollment, j.enrollment) || meta.Binding != j.binding || meta.Schema != schema ||
 		(meta.Active.Generation == 0 && (meta.Active.Commit != "" || len(meta.Retired) != 0)) ||
 		(meta.Active.Generation != 0 && (!commitPattern.MatchString(meta.Active.Commit) ||
 			meta.Active.Generation != uint64(len(meta.Retired))+1)) {
@@ -246,7 +249,7 @@ func (j *Journal) validate(ctx context.Context) error {
 		}
 	}
 	if len(meta.Snapshot) != 0 {
-		set, err := manifest.DecodeSnapshot(meta.Snapshot)
+		set, err := j.DecodeSnapshot(meta.Snapshot)
 		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
 			return ErrWrongJournal
 		}
@@ -269,19 +272,24 @@ func (j *Journal) validate(ctx context.Context) error {
 		if entry.Launch != nil && !entry.Launch.valid(entry.Key, entry.Applied) {
 			return ErrWrongJournal
 		}
+		for _, retired := range entry.RetiredIntents {
+			if !j.validOperationMember(entry.Key, retired.Member) {
+				return ErrWrongJournal
+			}
+		}
 		if pending := entry.Pending; pending != nil {
 			switch pending.Phase {
 			case Prepared, Submitting, Submitted, Uncertain, Verified:
 			default:
 				return ErrWrongJournal
 			}
-			if pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
+			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
 				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}
 		}
-		if applied := entry.Applied; applied != nil && (applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
+		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
 			!j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
 				applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal
@@ -335,7 +343,7 @@ func (j *Journal) readEntries(ctx context.Context) ([]Entry, error) {
 		if entry == nil {
 			return nil, ErrWrongJournal
 		}
-		id, err := keyID(entry.Key)
+		id, err := j.entryKeyID(entry.Key)
 		if err != nil || id != item.Metadata().ID() {
 			return nil, ErrWrongJournal
 		}
@@ -427,7 +435,7 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision, commit string,
 	set manifest.Set, bindings []manifest.Identity,
 ) (Revision, error) {
-	data, count, err := desiredSnapshot(set)
+	data, count, err := j.desiredSnapshot(set)
 	if err != nil {
 		return Revision{}, err
 	}
@@ -439,7 +447,7 @@ func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision
 func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, commit string,
 	set manifest.Set, bindings []manifest.Identity,
 ) error {
-	data, count, err := desiredSnapshot(set)
+	data, count, err := j.desiredSnapshot(set)
 	if err != nil {
 		return err
 	}
@@ -452,15 +460,24 @@ func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, c
 	if err != nil {
 		return err
 	}
-	return checkActivation(h, previous, commit, count, bindings, data)
+	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data)
 }
 
-func desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
+func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
 	if count == 0 {
 		return nil, 0, ErrUnsafe
 	}
-	data, err := manifest.EncodeSnapshot(set)
+	var data json.RawMessage
+	var err error
+	if j.enrollment != nil {
+		if set.PruneEnabled() {
+			return nil, 0, ErrUnsafe
+		}
+		data, err = manifest.EncodeClusterSnapshot(set, j.memberNames())
+	} else {
+		data, err = manifest.EncodeSnapshot(set)
+	}
 	if err != nil {
 		return nil, 0, ErrUnsafe
 	}
@@ -511,7 +528,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 	var revision Revision
 	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
 		h := doc.Header
-		if err := checkActivation(h, previous, commit, count, bindings, snapshot); err != nil {
+		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot); err != nil {
 			return err
 		}
 		for _, key := range bindings {
@@ -532,8 +549,10 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
 		}
-		if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
-			return err
+		if j.enrollment == nil {
+			if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
+				return err
+			}
 		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
@@ -554,7 +573,7 @@ func (j *Journal) Get(ctx context.Context, key manifest.Identity) (Entry, error)
 }
 
 func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, error) {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return Entry{}, err
 	}
