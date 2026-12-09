@@ -427,7 +427,7 @@ func (j *Journal) ResetMissingBoundInstance(
 		if entry.Pending != nil {
 			return ErrPending
 		}
-		if entry.Applied == nil || entry.Applied.Retained || entry.Launch == nil {
+		if entry.Applied == nil || entry.Applied.Retained || entry.Applied.Lifecycle != Disposable || entry.Launch == nil {
 			return ErrOwnership
 		}
 		if entry.Applied.Marker != expectedApplied.Marker || *entry.Launch != expectedLaunch {
@@ -438,6 +438,9 @@ func (j *Journal) ResetMissingBoundInstance(
 		}
 		entry.Applied = nil
 		entry.Launch = nil
+		entry.Started = false
+		entry.StartAttempts = 0
+		entry.LastStart = time.Time{}
 		return nil
 	})
 }

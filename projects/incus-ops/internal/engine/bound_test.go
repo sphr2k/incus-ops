@@ -296,7 +296,60 @@ func TestReconcileBoundRecoversMissingInstanceAfterRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.Applied != nil || entry.Launch != nil {
-		t.Fatalf("expected dead Applied/Launch records to be cleared, got applied=%+v launch=%+v", entry.Applied, entry.Launch)
+	if entry.Applied != nil || entry.Launch != nil || entry.Started || entry.StartAttempts != 0 || !entry.LastStart.IsZero() {
+		t.Fatalf("expected dead Applied/Launch and power history to be cleared, got %+v", entry)
+	}
+
+	// Persistent roots must NEVER be automatically replaced when missing in Incus.
+	pKey := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "persistent-db"}
+	pRev, err := store.ActivateSnapshotWithBindings(ctx, rev, strings.Repeat("b", 40), 1, []manifest.Identity{pKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pCreate, err := store.Prepare(ctx, journal.Request{
+		Key: pKey, Revision: pRev, Action: journal.Create, Lifecycle: journal.Persistent,
+		DesiredHash: journal.Hash([]byte("desired-p")), Postcondition: journal.Hash([]byte("created-p")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Submit(ctx, pKey, pCreate.ID, func(context.Context, journal.Intent) (uuid.UUID, error) { return uuid.New(), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Verify(ctx, pKey, pCreate.ID, pCreate.Marker, pCreate.Postcondition); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(ctx, pKey, pCreate.ID); err != nil {
+		t.Fatal(err)
+	}
+	pGrant := policy.Binding{
+		ResourceID: pCreate.Marker.Resource, Project: pKey.Project, Instance: pKey.Name,
+		Provider: policy.Doppler, Env: map[string]string{"DB_KEY": "VALUE"},
+	}
+	pPub, err := store.PreparePolicy(ctx, pRev, epoch, []policy.Binding{pGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pSnap, err := policy.DecodeBundle(pPub.Data)
+	if err != nil || len(pSnap.Bundle.Bindings) != 1 {
+		t.Fatalf("unexpected persistent bundle: %v", err)
+	}
+	pLaunch := journal.Launch{
+		BindingID: pSnap.Bundle.Bindings[0].ID, ResourceID: pCreate.Marker.Resource, Generation: pPub.Revision.Generation,
+		Contract: journal.Hash([]byte("c-p")), Origin: journal.Hash([]byte("o-p")),
+	}
+	if err := store.RecordLaunch(ctx, pKey, pRev, pPub.Revision, pLaunch); err != nil {
+		t.Fatal(err)
+	}
+	pRevoked, err := store.PreparePolicy(ctx, pRev, epoch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.Publish(session, pRevoked.Revision, policy.Ack{Version: policy.Version, Revision: pRevoked.Revision, Ready: []string{}, RefreshedAt: time.Now()}, policy.RefreshReport{}, nil, time.Now())
+	pNode := node{key: pKey, instance: &manifest.Instance{}, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"DB_KEY": "VALUE"},
+	}}
+	if err := q.reconcileBound(ctx, pNode, pRev); !errors.Is(err, journal.ErrOwnership) {
+		t.Fatalf("missing Persistent root must fail with ErrOwnership, got %v", err)
 	}
 }
