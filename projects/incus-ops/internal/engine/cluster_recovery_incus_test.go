@@ -12,6 +12,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,11 +53,17 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			}
 			members = append(members, manifest.MemberEnrollment{Name: name, ID: id})
 		}
-		store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}, members)
+		path := filepath.Join(t.TempDir(), "journal")
+		binding := journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}
+		store, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = store.Close() })
+		t.Cleanup(func() {
+			if store != nil {
+				_ = store.Close()
+			}
+		})
 		var docs []io.Reader
 		for _, member := range members {
 			docs = append(docs, strings.NewReader(fmt.Sprintf(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: missing-fixture-volume}, spec: {pool: local, placement: {member: %s}}}`, member.Name)))
@@ -80,9 +87,53 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			if err != nil || plan.Action != reconcile.PlanCreate {
 				t.Fatalf("missing volume on %s: %v", member.Name, err)
 			}
-			if err := reconcile.CreateClusterVolume(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, manifest.StorageVolumeFields{}); err != nil {
-				t.Fatal(err)
+			if member.Name == "node-a" {
+				if err := reconcile.CreateClusterVolume(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, manifest.StorageVolumeFields{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				projection, err := ownership.VolumeProjection(plan.Create.StorageVolumePut, plan.Fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				digest := journal.Hash(projection)
+				intent, err := store.Prepare(ctx, journal.Request{Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: digest, Postcondition: digest, OwnedFields: plan.Fields})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writer, err := incusapi.NewClusterVolumeWriter(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lost := false
+				err = store.Submit(ctx, key, intent.ID, func(ctx context.Context, pending journal.Intent) (uuid.UUID, error) {
+					post := plan.Create
+					post.Config = maps.Clone(post.Config)
+					if post.Config == nil {
+						post.Config = make(api.ConfigMap)
+					}
+					maps.Copy(post.Config, pending.Marker.Values())
+					if err := writer.Create(ctx, member.Name, member.ID, key.Pool, post); err != nil {
+						return uuid.Nil, err
+					}
+					lost = true
+					return uuid.Nil, errors.New("simulated lost volume create response")
+				})
+				if !lost || !errors.Is(err, journal.ErrUncertain) {
+					t.Fatalf("expected uncertain volume create: %v", err)
+				}
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store, err = journal.OpenCluster(ctx, path, binding, members)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile.RecoverClusterVolumeCreate(ctx, c, store, key); err != nil {
+					t.Fatal(err)
+				}
 			}
+
 			entry, err := store.Get(ctx, key)
 			if err != nil || entry.Applied == nil || entry.Pending != nil {
 				t.Fatalf("create did not settle on %s: %v", member.Name, err)
