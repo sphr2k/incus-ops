@@ -29,8 +29,9 @@ func (t testMemberPolicyTransport) ReadAck(_ context.Context, id uuid.UUID, rev 
 
 func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.T) {
 	ctx := t.Context()
-	member := uuid.New()
-	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}, []manifest.MemberEnrollment{{Name: "node-a", ID: member}})
+	member := uuid.MustParse("10000000-0000-4000-8000-000000000001")
+	sibling := uuid.MustParse("20000000-0000-4000-8000-000000000002")
+	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}, []manifest.MemberEnrollment{{Name: "node-a", ID: member}, {Name: "node-b", ID: sibling}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +82,35 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 	}
 	if sends != 2 || reads != 1 {
 		t.Fatalf("unexpected calls: %d / %d", sends, reads)
+	}
+	siblingData, siblingRev, err := (policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 1, Bindings: []policy.Binding{}}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingPub := journal.PolicyPublication{Source: rev, Revision: siblingRev, Data: siblingData}
+	if err := store.StageMemberPolicy(ctx, sibling, siblingPub); err != nil {
+		t.Fatal(err)
+	}
+	batch := testMemberPolicyTransport{
+		apply: func(id uuid.UUID, got []byte, r policy.Revision) error {
+			if id == member {
+				return rejected
+			}
+			if id != sibling || r != siblingRev || string(got) != string(siblingData) {
+				t.Fatal("wrong sibling publication")
+			}
+			return nil
+		},
+		read: func(id uuid.UUID, r policy.Revision) (policy.Ack, error) {
+			if id != sibling || r != siblingRev {
+				t.Fatal("wrong sibling ACK")
+			}
+			return policy.Ack{Revision: r}, nil
+		},
+	}
+	results := publishMemberPolicies(ctx, store, batch, map[uuid.UUID]journal.PolicyPublication{member: pub, sibling: siblingPub})
+	if !errors.Is(results[member].Err, rejected) || results[member].Ack.Revision.Valid() || results[sibling].Err != nil || results[sibling].Ack.Revision != siblingRev {
+		t.Fatalf("member failure was not isolated: %+v", results)
 	}
 	transport.read = func(_ uuid.UUID, r policy.Revision) (policy.Ack, error) {
 		_, err := store.ActivateDesiredSnapshot(ctx, rev, strings.Repeat("b", 40), set, nil)

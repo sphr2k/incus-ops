@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,4 +37,24 @@ func publishMemberPolicy(ctx context.Context, store *journal.Journal, transport 
 		return policy.Ack{}, err
 	}
 	return ack, nil
+}
+
+// memberPolicyResult describes one publication attempt. A failed member has
+// no acknowledgment and does not prevent attempts for the other members.
+type memberPolicyResult struct {
+	Ack policy.Ack
+	Err error
+}
+
+func publishMemberPolicies(ctx context.Context, store *journal.Journal, transport memberPolicyTransport, publications map[uuid.UUID]journal.PolicyPublication) map[uuid.UUID]memberPolicyResult {
+	results := make(map[uuid.UUID]memberPolicyResult, len(publications))
+	for _, member := range slices.SortedFunc(maps.Keys(publications), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+		// Cap the whole attempt, including the acknowledgment read. Production
+		// transport honors cancellation; the journal serializes actual sends.
+		attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ack, err := publishMemberPolicy(attempt, store, transport, member, publications[member])
+		cancel()
+		results[member] = memberPolicyResult{Ack: ack, Err: err}
+	}
+	return results
 }
