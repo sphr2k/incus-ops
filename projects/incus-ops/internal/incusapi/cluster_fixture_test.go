@@ -2,17 +2,20 @@ package incusapi
 
 import (
 	"errors"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 )
 
 // The disposable cluster fixture creates a custom volume named data in pool
 // local on each member, with description set to that member's name. This test
-// deliberately exercises native routing without creating or changing anything.
+// exercises native routing and ETag enforcement on the fixture volumes.
 func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 	dir := os.Getenv("INCUS_CLUSTER_FIXTURE_TLS")
 	if dir == "" {
@@ -57,4 +60,34 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			}
 		})
 	}
+	t.Run("targeted update", func(t *testing.T) {
+		ctx := t.Context()
+		volume, etag, err := c.GetMemberCustomVolume(ctx, "node-a", "local", "data")
+		if err != nil || !ExactETag(etag) {
+			t.Fatalf("read update precondition: %v", err)
+		}
+		put := volume.Writable()
+		// Incus 7.7 hashes the volume configuration, not its description.
+		put.Config = maps.Clone(put.Config)
+		if put.Config == nil {
+			put.Config = make(api.ConfigMap)
+		}
+		put.Config["user.fixture-revision"] = "updated"
+		put.Description = "updated-on-node-a"
+		target := c.server.WithContext(ctx).UseTarget("node-a")
+		if err := target.UpdateStoragePoolVolume("local", "custom", "data", put, etag); err != nil {
+			t.Fatal(err)
+		}
+		put.Description = "stale update"
+		if err := target.UpdateStoragePoolVolume("local", "custom", "data", put, etag); !api.StatusErrorCheck(err, http.StatusPreconditionFailed) {
+			t.Fatalf("expected stale update rejection, got %v", err)
+		}
+		for member, description := range map[string]string{"node-a": "updated-on-node-a", "node-b": "node-b"} {
+			got, _, err := c.GetMemberCustomVolume(ctx, member, "local", "data")
+			if err != nil || got.Description != description {
+				t.Fatalf("unexpected volume after targeted update on %s: %v", member, err)
+			}
+		}
+	})
+
 }
