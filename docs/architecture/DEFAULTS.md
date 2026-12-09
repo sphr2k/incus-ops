@@ -48,7 +48,7 @@ Native settings not explicitly overridden remain subject to the supported native
 | Global prune | false | true for IncusOps v1alpha3 | Explicit false disables automatic prune |
 | File removal | Reference-aware staged projection lifecycle | Remove unused generated projection | Reject dangling references; preserve in-use revisions |
 | Secret removal | Reference/grant model | Remove unused grants and projections | Revoke safely; never delete provider-owned secret values |
-| ScrapeTarget removal | Not implemented | Remove discovery target | Subject to #153 |
+| ScrapeTarget removal | Absent from discovery output | Omit removed targets from file-SD; empty retired consumer volumes | Implemented publisher path; Homelab/runtime acceptance remains under [#153](https://github.com/sphr2k/incus-ops/issues/153) |
 | Storage retention | Retain | Retain | Never cascade from instance deletion |
 | Management removal | Protected | Protected | Dedicated recovery/decommission path |
 | Unowned or ambiguous native resource | No automatic adoption or mutation | Unchanged | Fresh ownership/identity and complete observer coverage required |

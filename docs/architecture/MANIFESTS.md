@@ -33,7 +33,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 ### Gemeinsame Spec-Felder
 
 - `dependsOn`: explizite Objektref-Liste; `kind`, `name`, optional `project`, `pool`; harte Existenz-/Konvergenzabhängigkeit, keine implizite App-Readiness.
-- `deletionPolicy`: `Retain` (Standard), `Delete` nur opt-in plus globale Prune-Freigabe. Für VMs, StorageVolumes und andere persistente Ressourcen Retain im MVP fest; Rootdisk-Delete nur manuell. Kein Delete durch Auslassen einer Datei.
+- `deletionPolicy`: Legacy- und persistente Ressourcen bleiben bei `Retain`. Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`; die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Für VMs, StorageVolumes und andere persistente Ressourcen ist Retain fest; Rootdisk-Delete nur manuell. Kein Delete durch Auslassen einer Datei.
 - `incus`: typisierter nativer payload, pro Kind erlaubte Felder. Bei Erweiterung neue Felder erst durch Schema-Review hinzufügen.
 - `allowRestart` (nur Instance): explizite Erlaubnis für Cold-Updates; Default false für persistent, true für ausdrücklich disposable OCI. `RecreateRoot` erfordert Disposable und erlaubt den hierfür nötigen geplanten Stop/Start.
 
