@@ -32,7 +32,8 @@ const (
 	maxPreStartEnv        = 32
 	maxPreStartPathBytes  = 512
 	minPreStartTimeoutSec = 1
-	maxPreStartTimeoutSec = 300
+	maxPreStartTimeoutSec = 90
+	maxPreStartTotalSec   = 90
 )
 
 type PreStartStep struct {
@@ -151,6 +152,7 @@ func (contract Contract) validate() error {
 		return ErrContract
 	}
 	seenSteps := make(map[string]bool, len(contract.PreStart))
+	totalTimeoutSec := 0
 	for _, step := range contract.PreStart {
 		if step.Name == "" || len(step.Name) > 63 || seenSteps[step.Name] ||
 			!utf8.ValidString(step.Name) || strings.ContainsAny(step.Name, "/\\\x00\r\n") {
@@ -174,6 +176,10 @@ func (contract Contract) validate() error {
 			return ErrContract
 		}
 		if step.TimeoutSeconds < minPreStartTimeoutSec || step.TimeoutSeconds > maxPreStartTimeoutSec {
+			return ErrContract
+		}
+		totalTimeoutSec += step.TimeoutSeconds
+		if totalTimeoutSec > maxPreStartTotalSec {
 			return ErrContract
 		}
 		if len(step.Env) > maxPreStartEnv {

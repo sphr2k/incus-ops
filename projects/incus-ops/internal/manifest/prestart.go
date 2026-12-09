@@ -19,7 +19,8 @@ const (
 	MaxPreStartPathBytes   = 512
 	DefaultPreStartTimeout = 30 * time.Second
 	MinPreStartTimeout     = time.Second
-	MaxPreStartTimeout     = 5 * time.Minute
+	MaxPreStartTimeout     = 90 * time.Second
+	MaxPreStartTotalTimeout = 90 * time.Second
 )
 
 func validPreStartPath(p string) bool {
@@ -44,6 +45,7 @@ func (spec *InstanceSpec) normalizePreStart(oci, management bool) error {
 		return errors.New("Instance preStart exceeds step limit")
 	}
 	seen := make(map[string]bool, len(spec.PreStart))
+	var totalTimeout time.Duration
 	for i := range spec.PreStart {
 		step := &spec.PreStart[i]
 		if !validName(step.Name) || seen[step.Name] {
@@ -70,14 +72,20 @@ func (spec *InstanceSpec) normalizePreStart(oci, management bool) error {
 		if step.UnlessExists != "" && step.OnlyIfExists == step.UnlessExists {
 			return errors.New("preStart unlessExists and onlyIfExists must not be identical")
 		}
+		d := DefaultPreStartTimeout
 		if step.Timeout == "" {
-			step.Timeout = DefaultPreStartTimeout.String()
+			step.Timeout = d.String()
 		} else {
-			d, err := time.ParseDuration(step.Timeout)
+			var err error
+			d, err = time.ParseDuration(step.Timeout)
 			if err != nil || d < MinPreStartTimeout || d > MaxPreStartTimeout || d%time.Second != 0 {
-				return errors.New("preStart timeout must be a whole-second duration between 1s and 5m")
+				return errors.New("preStart timeout must be a whole-second duration between 1s and 90s")
 			}
 			step.Timeout = d.String()
+		}
+		totalTimeout += d
+		if totalTimeout > MaxPreStartTotalTimeout {
+			return errors.New("total preStart timeout across all steps must not exceed 90s")
 		}
 		if len(step.Env) > MaxPreStartEnv {
 			return errors.New("preStart env exceeds entry limit")

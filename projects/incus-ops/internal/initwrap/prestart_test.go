@@ -143,4 +143,13 @@ func TestContractPreStartEncodeDecodeValidation(t *testing.T) {
 	if _, err := c.Encode(); !errors.Is(err, ErrContract) {
 		t.Fatalf("expected ErrContract for invalid timeoutSeconds, got %v", err)
 	}
+
+	// Reject cumulative timeoutSeconds exceeding 90s.
+	c.PreStart = []PreStartStep{
+		{Name: "a", Argv: []string{"/bin/true"}, TimeoutSeconds: 60},
+		{Name: "b", Argv: []string{"/bin/true"}, TimeoutSeconds: 31},
+	}
+	if _, err := c.Encode(); !errors.Is(err, ErrContract) {
+		t.Fatalf("expected ErrContract for total timeout > 90s, got %v", err)
+	}
 }

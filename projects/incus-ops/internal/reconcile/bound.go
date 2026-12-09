@@ -411,11 +411,15 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 		return journal.Launch{}, ErrLaunch
 	}
 	contractHash := journal.Hash(data)
-	if previous := entry.Launch; previous != nil && previous.BindingID == grant.ID && previous.Origin == origin && previous.Contract == contractHash {
-		if _, err := volumes.read(ctx, a.native, *previous); err != nil {
-			return journal.Launch{}, ErrLaunchFile
+	if previous := entry.Launch; previous != nil && previous.BindingID == grant.ID && previous.Origin == origin {
+		reuse := contract
+		reuse.MinGeneration = previous.Generation
+		if reuseData, err := reuse.Encode(); err == nil && previous.Contract == journal.Hash(reuseData) {
+			if _, err := volumes.read(ctx, a.native, *previous); err != nil {
+				return journal.Launch{}, ErrLaunchFile
+			}
+			return *previous, nil
 		}
-		return *previous, nil
 	}
 	launch := journal.Launch{ResourceID: grant.ResourceID, BindingID: grant.ID, Generation: publication.Generation,
 		Contract: contractHash, Origin: origin}

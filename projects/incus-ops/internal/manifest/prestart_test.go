@@ -149,12 +149,17 @@ func TestPreStartValidationRejectsInvalidSpecs(t *testing.T) {
 		{
 			name:  "timeout too large",
 			steps: []PreStartStep{{Name: "init", Argv: []string{"/bin/true"}, Timeout: "10m"}},
-			want:  "between 1s and 5m",
+			want:  "between 1s and 90s",
 		},
 		{
 			name:  "sub-second timeout",
 			steps: []PreStartStep{{Name: "init", Argv: []string{"/bin/true"}, Timeout: "1500ms"}},
 			want:  "whole-second duration",
+		},
+		{
+			name:  "total timeout exceeds 90s",
+			steps: []PreStartStep{{Name: "a", Argv: []string{"/bin/true"}, Timeout: "60s"}, {Name: "b", Argv: []string{"/bin/true"}, Timeout: "31s"}},
+			want:  "total preStart timeout",
 		},
 		{
 			name:  "invalid env key",
