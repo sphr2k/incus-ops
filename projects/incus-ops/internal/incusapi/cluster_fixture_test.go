@@ -126,4 +126,36 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 
 	})
 
+	t.Run("targeted instance create", func(t *testing.T) {
+		fingerprint := os.Getenv("INCUS_CLUSTER_FIXTURE_IMAGE")
+		if fingerprint == "" {
+			t.Fatal("fixture image is required")
+		}
+		writer, err := NewClusterInstanceWriter(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range []string{"node-a", "node-b"} {
+			ctx := t.Context()
+			id, err := uuid.Parse(strings.TrimSpace(read(member + ".enrollment")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := "placed-" + member
+			payload := api.InstancesPost{Name: name, Type: api.InstanceTypeContainer, Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint}, InstancePut: api.InstancePut{Architecture: os.Getenv("INCUS_CLUSTER_FIXTURE_ARCH"), Devices: map[string]map[string]string{"root": {"type": "disk", "pool": "local", "path": "/"}}}}
+			op, err := writer.Create(ctx, member, id, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := (&Writer{Client: c}).WaitOperation(ctx, op)
+			if err != nil || result.StatusCode != api.Success {
+				t.Fatalf("create operation: %v, %v", result, err)
+			}
+			instance, _, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
+			if err != nil || instance.StatusCode != api.Stopped {
+				t.Fatalf("placement/readback: %v", err)
+			}
+		}
+	})
+
 }

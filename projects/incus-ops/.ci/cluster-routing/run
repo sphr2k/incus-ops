@@ -27,12 +27,22 @@ done
 # Install cleanup only after creating a fresh project; never reuse one.
 incus project create "$remote:$project" -c features.storage.volumes=true
 created=()
+image_dir=$(mktemp -d)
 cleanup() {
   local rc=$? member
   trap - EXIT
   for member in "${created[@]}"; do
     incus storage volume delete "$remote:local" data --project "$project" --target "$member" || rc=1
   done
+  for member in node-a node-b; do
+    if incus info "$remote:placed-$member" --project "$project" >/dev/null 2>&1; then
+      incus delete "$remote:placed-$member" --project "$project" || rc=1
+    fi
+  done
+  if incus image info "$remote:cluster-routing-fixture" --project "$project" >/dev/null 2>&1; then
+    incus image delete "$remote:cluster-routing-fixture" --project "$project" || rc=1
+  fi
+  rm -rf "$image_dir"
   incus project delete "$remote:$project" || rc=1
   exit "$rc"
 }
@@ -41,4 +51,12 @@ for member in node-a node-b; do
   incus storage volume create "$remote:local" data --project "$project" --target "$member" --description "$member"
   created+=("$member")
 done
+architecture=$(incus cluster list "$remote:" --format=json | jq -er 'map(.architecture) | unique | if length == 1 then .[0] else error("fixture requires matching architectures") end')
+mkdir "$image_dir/rootfs"
+printf 'architecture: %s\ncreation_date: %s\n' "$architecture" "$(date +%s)" > "$image_dir/metadata.yaml"
+tar -C "$image_dir" -czf "$image_dir/image.tar.gz" metadata.yaml rootfs
+incus image import "$image_dir/image.tar.gz" "$remote:" --project "$project" --alias cluster-routing-fixture
+INCUS_CLUSTER_FIXTURE_IMAGE=$(incus query "$remote:/1.0/images/aliases/cluster-routing-fixture?project=$project" | jq -er .target)
+export INCUS_CLUSTER_FIXTURE_IMAGE
+export INCUS_CLUSTER_FIXTURE_ARCH="$architecture"
 go test ./internal/incusapi -run '^TestNativeClusterLocalVolumeRouting$' -count=1 -v
