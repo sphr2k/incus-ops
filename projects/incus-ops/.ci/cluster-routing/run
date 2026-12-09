@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 
 # Refuse to provision through a CLI remote other than the endpoint under test.
 incus remote list --format=json | jq -e --arg remote "$remote" --arg endpoint "$INCUS_CLUSTER_FIXTURE_ENDPOINT" '
-  .[$remote] | .Addr == $endpoint and .Protocol == "incus" and .Public == false
+  .[$remote] | .Addrs == [$endpoint] and .Protocol == "incus" and .AuthType == "tls" and .Public == false
 ' >/dev/null
 incus cluster list "$remote:" --format=json | jq -e '
   length == 2 and ([.[].server_name] | sort) == ["node-a", "node-b"] and all(.[]; .status == "Online")
