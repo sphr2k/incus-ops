@@ -107,3 +107,25 @@ func (c *Client) GetEnrolledMemberInstance(ctx context.Context, member string, e
 	}
 	return instance, etag, lookupErr
 }
+
+// OperationOnMember returns an operation only if Incus attributes it to the
+// original enrolled member. Missing records are not proof of no mutation.
+func (c *Client) OperationOnMember(ctx context.Context, member string, enrollment, id uuid.UUID) (*api.Operation, error) {
+	if id == uuid.Nil {
+		return nil, ErrUnsafeMutation
+	}
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, err
+	}
+	op, err := c.Operation(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if op == nil || op.ID != id.String() || op.Location != member {
+		return nil, ErrClusterMember
+	}
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, err
+	}
+	return op, nil
+}

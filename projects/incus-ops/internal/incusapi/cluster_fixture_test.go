@@ -151,6 +151,10 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil || result.StatusCode != api.Success {
 				t.Fatalf("create operation: %v, %v", result, err)
 			}
+			if got, err := c.OperationOnMember(ctx, member, id, op); err != nil || got.StatusCode != api.Success {
+				t.Fatalf("member operation readback: %v", err)
+			}
+
 			instance, etag, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
 			if err != nil || instance.StatusCode != api.Stopped {
 				t.Fatalf("placement/readback: %v", err)
@@ -165,6 +169,10 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if got, err := c.OperationOnMember(ctx, wrong, wrongID, op); got != nil || !errors.Is(err, ErrClusterMember) {
+				t.Fatalf("operation from another member accepted: %v", err)
+			}
+
 			if _, err := writer.Update(ctx, wrong, wrongID, name, etag, put); !errors.Is(err, ErrNotDispatched) {
 				t.Fatalf("wrong-member update: %v", err)
 			}
