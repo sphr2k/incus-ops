@@ -42,16 +42,18 @@ var (
 )
 
 type actionStatus struct {
-	Revision               journal.Revision
-	Ready                  bool
-	Retained               bool
-	Reason                 string
-	Observed               uint64
-	AdoptionApproval       journal.Digest
-	RebuildApproval        journal.Digest
-	RebuildFrom, RebuildTo string
-	Recovery               reconcile.RecoveryStatus
-	Collection             fileCollectionStatus
+	Revision                journal.Revision
+	Ready                   bool
+	Retained                bool
+	Reason                  string
+	Observed                uint64
+	AdoptionApproval        journal.Digest
+	RebuildApproval         journal.Digest
+	RebuildFrom, RebuildTo  string
+	JournalRecoveryApproval journal.Digest
+	JournalRecoverable      int
+	Recovery                reconcile.RecoveryStatus
+	Collection              fileCollectionStatus
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }
@@ -85,11 +87,14 @@ type workQueue struct {
 	launch              *boundLauncher
 	retainer            *reconcile.Applier
 	pruner              *reconcile.Applier
-	adopter             *reconcile.Applier
-	adoptionApprovals   []journal.Digest
-	apply               bool
-	project             string
-	metrics             *telemetry.Reconcile
+	adopter                  *reconcile.Applier
+	adoptionApprovals        []journal.Digest
+	recoverer                *reconcile.Applier
+	journalRecoveryApprovals []journal.Digest
+	recoveryMu               sync.Mutex
+	apply                    bool
+	project                  string
+	metrics                  *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -230,7 +235,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	result := outcome.status
 	err = outcome.err
 	if err != nil {
-		result.Reason = statusReason(err)
+		if result.Reason == "" {
+			result.Reason = statusReason(err)
+		}
 		var recovery *reconcile.RecoveryError
 		if errors.As(err, &recovery) {
 			result.Recovery = recovery.Status()
@@ -252,7 +259,8 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		}
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
+		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -300,6 +308,10 @@ func (q *workQueue) adoptGuard(ctx context.Context, key manifest.Identity, rev j
 	return q.authorize(ctx, key, rev, adoptResource)
 }
 
+func (q *workQueue) recoverGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	return q.authorize(ctx, key, rev, recoverResource)
+}
+
 type admission uint8
 
 const (
@@ -307,11 +319,12 @@ const (
 	stageInstance
 	retainResource
 	adoptResource
+	recoverResource
 	updateManagementLimits
 )
 
 func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
-	if !q.apply && intended != adoptResource {
+	if !q.apply && intended != adoptResource && intended != recoverResource {
 		return errPaused
 	}
 	if manifest.ManagementName(key.Name) && intended != updateManagementLimits {
@@ -368,7 +381,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return incusapi.ErrManagedNetwork
 		}
 	}
-	if intended == adoptResource {
+	if intended == adoptResource || intended == recoverResource {
 		return nil
 	}
 	if intended == stageInstance {
@@ -460,6 +473,10 @@ func statusReason(err error) string {
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
 		return "adoption_unavailable"
+	case errors.Is(err, reconcile.ErrJournalRecoveryApproval):
+		return "journal_recovery_approval_required"
+	case errors.Is(err, reconcile.ErrJournalRecoveryUnavailable):
+		return "journal_recovery_unavailable"
 	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
 		return "secret_binding_restart_disabled"
 	case errors.Is(err, journal.ErrRestartDisabled):

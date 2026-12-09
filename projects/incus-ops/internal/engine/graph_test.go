@@ -227,3 +227,47 @@ spec:
 		})
 	}
 }
+
+func TestRecoveryTargetsSkipManagementRoles(t *testing.T) {
+	set, err := manifest.Decode("test", strings.NewReader(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.IncusOps = &manifest.IncusOps{
+		Metadata: manifest.Metadata{Project: "test"},
+		Spec: manifest.IncusOpsSpec{
+			ReconcilerRef: manifest.NamedReference{Name: "workload"},
+			BrokerRef:     manifest.NamedReference{Name: "other"},
+			Credentials: manifest.ManagementCredentials{
+				IncusClientCertificate: manifest.DirectSecretRef{Provider: "local", Key: "client.crt"},
+				IncusClientKey:         manifest.DirectSecretRef{Provider: "local", Key: "client.key"},
+			},
+		},
+	}
+	set.Providers = []manifest.SecretProvider{{
+		Metadata: manifest.Metadata{Project: "test", Name: "local"},
+		Spec: manifest.SecretProviderSpec{
+			Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-credentials", Directory: "private"},
+		},
+	}}
+	other := set.Instances[0]
+	other.Metadata.Name = "other"
+	app := set.Instances[0]
+	app.Metadata.Name = "app"
+	set.Instances = append(set.Instances, other, app)
+	graph, err := compileGraph(set, "test", []string{"local"}, reconcile.LaunchConfig{Pool: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := recoveryTargets(graph)
+	names := map[string]bool{}
+	for _, target := range targets {
+		if graph.managementRole(target.Key) {
+			t.Fatalf("management role included in recovery targets: %v", target.Key)
+		}
+		names[target.Key.Name] = true
+	}
+	if !names["app"] || names["workload"] || names["other"] {
+		t.Fatalf("unexpected recovery targets: %v", names)
+	}
+}
