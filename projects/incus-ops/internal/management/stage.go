@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -37,8 +38,11 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		return err
 	}
 	from, err := previous.ManagementIdentity()
-	if err != nil || from != c.Identity {
-		return errUpgrade
+	if err != nil {
+		return err
+	}
+	if from != c.Identity {
+		return fmt.Errorf("%w: active identity does not match coordinator", errUpgrade)
 	}
 	to, err := desired.ManagementIdentity()
 	if err != nil {
@@ -54,41 +58,70 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	}
 	defer func() { _ = root.Close() }()
 	p, err := ReadPlan(root)
-	if (!errors.Is(err, os.ErrNotExist) && err != nil) || (err == nil && (p.Owner != c.Owner || p.Phase != complete || p.To != from)) {
-		return errUpgrade
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case p.Owner != c.Owner || p.Phase != complete || p.To != from:
+		return fmt.Errorf("%w: prior plan is incompatible", errUpgrade)
 	}
 	layout := desired.IncusOps.Spec
 	p = Plan{Owner: c.Owner, Bootstrap: c.Bootstrap, From: from, To: to,
 		PreviousCommit: previousCommit, Commit: commit, Snapshot: snapshot, Architecture: image.Architecture,
 		Reconciler: layout.ReconcilerRef.Name, Broker: layout.BrokerRef.Name, Phase: staged}
 	reconciler, _, err := c.Writer.GetInstance(ctx, p.Reconciler)
-	if err != nil || reconciler == nil {
-		return errUpgrade
+	if err != nil {
+		return err
+	}
+	if reconciler == nil {
+		return fmt.Errorf("%w: reconciler instance missing", errUpgrade)
 	}
 	p.FromImage = reconciler.Config["volatile.base_image"]
-	if !policy.ValidDigest(p.FromImage) || !validBootstrapMarker(root, p, p.From) || c.Writer.CheckVolumeProject(ctx) != nil {
-		return errUpgrade
+	if !policy.ValidDigest(p.FromImage) {
+		return fmt.Errorf("%w: reconciler base image is not a digest", errUpgrade)
+	}
+	if !validBootstrapMarker(root, p, p.From) {
+		return fmt.Errorf("%w: bootstrap handoff marker mismatch", errUpgrade)
+	}
+	if err := c.Writer.CheckVolumeProject(ctx); err != nil {
+		return fmt.Errorf("%w: volume project check: %v", errUpgrade, err)
 	}
 	source := image.Source.OCI.NativePublicSource()
 	p.ToImage, err = c.Writer.ImportOCIImage(ctx, api.InstanceSource{
 		Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias,
 	}, p.Architecture, true)
 	if err != nil {
-		return err
+		return fmt.Errorf("import management upgrade image: %w", err)
 	}
 	process, err := c.Writer.OCIImageProcess(ctx, p.ToImage)
-	if err != nil || process.User.UID == 0 || process.User.GID == 0 {
-		return errUpgrade
+	if err != nil {
+		return fmt.Errorf("%w: inspect upgrade image process: %v", errUpgrade, err)
+	}
+	if process.User.UID == 0 || process.User.GID == 0 {
+		return fmt.Errorf("%w: upgrade image runs as root", errUpgrade)
 	}
 	defaults := process.Defaults()
 	hashes := []*string{&p.ReconcilerSpec, &p.BrokerSpec}
 	for i, r := range p.roles() {
 		live, _, err := readRole(ctx, c.Writer, p, r)
-		if err != nil || live.StatusCode != api.Running || live.Config["volatile.base_image"] != p.FromImage ||
-			live.Config["oci.uid"] != defaults["oci.uid"] || live.Config["oci.gid"] != defaults["oci.gid"] ||
-			live.Config["oci.cwd"] != defaults["oci.cwd"] || verifyVolumes(ctx, c.Writer, p, live) != nil ||
-			c.Writer.CheckRebuild(ctx, r.name) != nil {
-			return errUpgrade
+		if err != nil {
+			return fmt.Errorf("%w: read role %s: %v", errUpgrade, r.name, err)
+		}
+		if live.StatusCode != api.Running {
+			return fmt.Errorf("%w: role %s is not running", errUpgrade, r.name)
+		}
+		if live.Config["volatile.base_image"] != p.FromImage {
+			return fmt.Errorf("%w: role %s base image drifted", errUpgrade, r.name)
+		}
+		if live.Config["oci.uid"] != defaults["oci.uid"] || live.Config["oci.gid"] != defaults["oci.gid"] ||
+			live.Config["oci.cwd"] != defaults["oci.cwd"] {
+			return fmt.Errorf("%w: role %s OCI process defaults drifted", errUpgrade, r.name)
+		}
+		if err := verifyVolumes(ctx, c.Writer, p, live); err != nil {
+			return fmt.Errorf("%w: role %s volumes: %v", errUpgrade, r.name, err)
+		}
+		if err := c.Writer.CheckRebuild(ctx, r.name); err != nil {
+			return fmt.Errorf("%w: role %s rebuild precondition: %v", errUpgrade, r.name, err)
 		}
 		*hashes[i], err = roleHash(live, p, r.mode)
 		if err != nil {

@@ -190,7 +190,13 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		!absentEntriesUnchanged(current.Entries, absent) {
 		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
 	}
-	if current, err := readSource(ctx, r.st); err != nil || !current.Fresh || current.Revision != active.Revision {
+	// Preserve stable non-fresh source reasons (e.g. management_upgrade_blocked).
+	// Only overwrite when the source resource moved during this sample.
+	if current, err := readSource(ctx, r.st); err != nil ||
+		current.Revision != active.Revision ||
+		current.Fresh != active.Fresh ||
+		current.Reason != active.Reason ||
+		current.Candidate != active.Candidate {
 		d.Source.Condition = condition(deploymentstatus.Unknown, "source_changed_during_read")
 	}
 	if d.Resources != nil && p.resourcesApplied(d.Resources) {

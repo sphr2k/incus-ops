@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -135,7 +136,7 @@ func power(ctx context.Context, w native, live *api.Instance, desired api.Status
 }
 
 func verifyVolumes(ctx context.Context, w native, p Plan, live *api.Instance) error {
-	for _, d := range live.Devices {
+	for name, d := range live.Devices {
 		bootstrapVolume := strings.HasPrefix(d["source"], "ops-")
 		legacyMetrics := !bootstrapVolume && live.Name == p.Reconciler &&
 			d["source"] != "" && d["path"] == manifest.IncusMetricsMount
@@ -145,21 +146,33 @@ func verifyVolumes(ctx context.Context, w native, p Plan, live *api.Instance) er
 		case d["type"] == "disk" && d["pool"] != "" && strings.HasPrefix(d["path"], "/ops-") &&
 			(bootstrapVolume || legacyMetrics):
 			volume, _, err := w.GetCustomVolume(ctx, d["pool"], d["source"])
-			if err != nil || volume == nil || volume.Name != d["source"] || volume.Type != "custom" ||
+			if err != nil {
+				return fmt.Errorf("device %s volume %s: %w", name, d["source"], err)
+			}
+			if volume == nil || volume.Name != d["source"] || volume.Type != "custom" ||
 				volume.ContentType != "filesystem" || volume.Config["security.shifted"] != "true" {
-				return errUpgrade
+				return fmt.Errorf("%w: device %s volume %s is not a shifted filesystem", errUpgrade, name, d["source"])
 			}
 			if legacyMetrics {
 				argv, argsErr := roleArgs(live, "reconcile")
 				marker, err := journal.ReadMarker(volume.Config)
-				if argsErr != nil || !slices.Contains(argv, "-incus-metrics") || err != nil || marker.Controller != p.Owner {
-					return errUpgrade
+				if argsErr != nil {
+					return fmt.Errorf("%w: device %s role args: %v", errUpgrade, name, argsErr)
+				}
+				if !slices.Contains(argv, "-incus-metrics") {
+					return fmt.Errorf("%w: device %s missing -incus-metrics", errUpgrade, name)
+				}
+				if err != nil {
+					return fmt.Errorf("%w: device %s journal marker: %v", errUpgrade, name, err)
+				}
+				if marker.Controller != p.Owner {
+					return fmt.Errorf("%w: device %s journal marker owner mismatch", errUpgrade, name)
 				}
 			} else if volume.Config[incusapi.BootstrapOwnerKey] != p.Owner.String() {
-				return errUpgrade
+				return fmt.Errorf("%w: device %s bootstrap owner mismatch", errUpgrade, name)
 			}
 		default:
-			return errUpgrade
+			return fmt.Errorf("%w: unsupported device %s", errUpgrade, name)
 		}
 	}
 	return nil
