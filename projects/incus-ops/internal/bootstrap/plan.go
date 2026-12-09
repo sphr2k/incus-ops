@@ -13,6 +13,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
 // LivePlan holds the public bootstrap comparison. Native payloads and ETags
@@ -139,6 +140,15 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 			case api.Stopped:
 				native.Action, native.Blocker = "update", ""
 				native.Fields = []incusapi.BootstrapFieldChange{{Field: "power", Before: "stopped", After: "running"}}
+			}
+			desired := map[string]string(role.Config)
+			for _, change := range ownership.InstanceLimitChanges(live.Config, &desired) {
+				native.Fields = append(native.Fields, incusapi.BootstrapFieldChange{
+					Field: change.Key, Before: change.Before, After: change.After,
+				})
+				if native.Action == "unchanged" {
+					native.Action = "update"
+				}
 			}
 		}
 		add("Instance", role.Name, scope, native)

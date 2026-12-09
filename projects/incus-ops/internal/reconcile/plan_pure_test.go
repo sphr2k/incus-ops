@@ -121,6 +121,28 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 		t.Fatalf("PlanInstanceUpdate diverged from ownership.PlanManagedInstance: got %+v", instPlan)
 	}
 
+	// Absent always-owned keys surface as removals with empty After for shared plan review.
+	driftLive := liveInst
+	driftLive.Config = map[string]string{
+		"limits.cpu":                 "1",
+		"security.protection.delete": "true",
+		"user.foreign":               "untouched",
+	}
+	emptyDesired := manifest.InstanceFields{}
+	removalPlan, err := PlanInstanceUpdate(driftLive, emptyDesired, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRemoval := []ownership.LimitChange{
+		{Key: "limits.cpu", Before: "1", After: ""},
+		{Key: "security.protection.delete", Before: "true", After: ""},
+	}
+	if removalPlan.Action != PlanUpdate || !removalPlan.Changed ||
+		!reflect.DeepEqual(removalPlan.Changes, wantRemoval) ||
+		removalPlan.Payload.Config["user.foreign"] != "untouched" {
+		t.Fatalf("expected shared removal plan, got %+v", removalPlan)
+	}
+
 	// PlanProject projects description and config identically.
 	proj := manifest.Project{
 		Metadata: manifest.Metadata{Name: "demo"},
