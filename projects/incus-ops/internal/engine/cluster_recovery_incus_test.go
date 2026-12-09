@@ -11,6 +11,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -150,8 +151,18 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		if err := j.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if err := RecoverClusterJournal(ctx, cfg, members); err != nil {
-			t.Fatal(err)
+		runtime := os.Getenv("INCUS_CLUSTER_FIXTURE_RUNTIME")
+		if runtime == "" {
+			t.Fatal("fixture runtime binary is required")
+		}
+		cmd := exec.CommandContext(ctx, runtime, "reconcile", "recover-cluster",
+			"-endpoint", cfg.Incus.Endpoint, "-project", cfg.Incus.Project,
+			"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
+			"-journal", path, "-controller-id", cfg.ControllerID.String(),
+			"-server-cert", filepath.Join(dir, "server.crt"), "-client-cert", filepath.Join(dir, "client.crt"),
+			"-client-key", filepath.Join(dir, "client.key"), "-enrollment", "node-b="+id.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("runtime recovery: %v: %s", err, out)
 		}
 		j, err = journal.OpenCluster(ctx, path, binding, members)
 		if err != nil {
