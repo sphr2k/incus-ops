@@ -36,7 +36,7 @@ cleanup() {
   done
   for member in node-a node-b; do
     if incus info "$remote:placed-$member" --project "$project" >/dev/null 2>&1; then
-      incus delete "$remote:placed-$member" --project "$project" || rc=1
+      incus delete --force "$remote:placed-$member" --project "$project" || rc=1
     fi
   done
   if incus image info "$remote:cluster-routing-fixture" --project "$project" >/dev/null 2>&1; then
@@ -53,6 +53,19 @@ for member in node-a node-b; do
 done
 architecture=$(incus cluster list "$remote:" --format=json | jq -er 'map(.architecture) | unique | if length == 1 then .[0] else error("fixture requires matching architectures") end')
 mkdir "$image_dir/rootfs"
+case "$architecture" in
+  aarch64) goarch=arm64 ;;
+  x86_64) goarch=amd64 ;;
+  *) printf 'Unsupported fixture architecture: %s\n' "$architecture" >&2; exit 1 ;;
+esac
+cat > "$image_dir/init.go" <<'GO'
+package main
+import("os";"os/signal";"syscall")
+func main(){ done:=make(chan os.Signal,1); signal.Notify(done,syscall.SIGTERM,syscall.SIGINT,syscall.SIGPWR); <-done }
+GO
+CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -o "$image_dir/rootfs/sbin-init" "$image_dir/init.go"
+mkdir "$image_dir/rootfs/sbin"
+mv "$image_dir/rootfs/sbin-init" "$image_dir/rootfs/sbin/init"
 printf 'architecture: %s\ncreation_date: %s\n' "$architecture" "$(date +%s)" > "$image_dir/metadata.yaml"
 tar -C "$image_dir" -czf "$image_dir/image.tar.gz" metadata.yaml rootfs
 incus image import "$image_dir/image.tar.gz" "$remote:" --project "$project" --alias cluster-routing-fixture

@@ -142,7 +142,7 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := "placed-" + member
-			payload := api.InstancesPost{Name: name, Type: api.InstanceTypeContainer, Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint}, InstancePut: api.InstancePut{Architecture: os.Getenv("INCUS_CLUSTER_FIXTURE_ARCH"), Devices: map[string]map[string]string{"root": {"type": "disk", "pool": "local", "path": "/"}}}}
+			payload := api.InstancesPost{Name: name, Type: api.InstanceTypeContainer, Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint}, InstancePut: api.InstancePut{Architecture: os.Getenv("INCUS_CLUSTER_FIXTURE_ARCH"), Config: api.ConfigMap{"raw.lxc": "lxc.signal.halt = SIGTERM"}, Devices: map[string]map[string]string{"root": {"type": "disk", "pool": "local", "path": "/"}}}}
 			op, err := writer.Create(ctx, member, id, payload)
 			if err != nil {
 				t.Fatal(err)
@@ -179,6 +179,27 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 			updated, _, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
 			if err != nil || updated.Description != put.Description {
 				t.Fatalf("update readback: %v", err)
+			}
+			incarnation, err := uuid.Parse(updated.Config["volatile.uuid"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []struct {
+				action string
+				status api.StatusCode
+			}{{"start", api.Running}, {"stop", api.Stopped}} {
+				op, err := writer.ChangePower(ctx, member, id, name, incarnation, step.action)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := (&Writer{Client: c}).WaitOperation(ctx, op)
+				if err != nil || result.StatusCode != api.Success {
+					t.Fatalf("%s operation: %v, %v", step.action, result, err)
+				}
+				live, _, err := c.GetEnrolledMemberInstance(ctx, member, id, name)
+				if err != nil || live.StatusCode != step.status {
+					t.Fatalf("%s readback: %v", step.action, err)
+				}
 			}
 
 		}
