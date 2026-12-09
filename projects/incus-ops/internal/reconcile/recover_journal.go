@@ -386,15 +386,15 @@ func recoveryRootSource(target RecoveryTarget, live resourceState) (journal.Dige
 		return "", nil
 	}
 	source := target.Instance.Spec.Incus.Source
-	switch {
-	case source.Protocol == "oci":
+	switch source.Protocol {
+	case "oci":
 		// Match create/rebuild: seed RootSource from the immutable OCI declaration.
 		payload, ok := target.Instance.Spec.Incus.CreatePayload(target.Key.Name)
 		if !ok || !immutableImage(payload.Source) {
 			return "", ErrJournalRecoveryUnavailable
 		}
 		return digest(source)
-	case source.Protocol == "":
+	case "":
 		if !hexDigest(source.Fingerprint) || live.instance == nil ||
 			source.Fingerprint != live.instance.Config["volatile.base_image"] {
 			return "", ErrJournalRecoveryUnavailable
