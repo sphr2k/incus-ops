@@ -69,7 +69,7 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 			if id != member || r != policyRev {
 				t.Fatal("wrong ACK target")
 			}
-			return policy.Ack{Revision: r}, nil
+			return policy.Ack{Version: policy.Version, Revision: r, Ready: []string{}, RefreshedAt: time.Now()}, nil
 		},
 	}
 	sendErr = rejected
@@ -105,7 +105,7 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 			if id != sibling || r != siblingRev {
 				t.Error("wrong sibling ACK")
 			}
-			return policy.Ack{Revision: r}, nil
+			return policy.Ack{Version: policy.Version, Revision: r, Ready: []string{}, RefreshedAt: time.Now()}, nil
 		},
 	}
 	siblingReady := make(chan struct{})
@@ -140,7 +140,7 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		return policy.Ack{Revision: r}, nil
+		return policy.Ack{Version: policy.Version, Revision: r, Ready: []string{}, RefreshedAt: time.Now()}, nil
 	}
 	if ack, err := publishMemberPolicy(ctx, store, transport, member, pub); !errors.Is(err, journal.ErrStale) || ack.Revision.Valid() {
 		t.Fatalf("accepted ACK after source advanced: %v", err)
@@ -153,14 +153,19 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 }
 
 func TestDiscardStaleMemberResults(t *testing.T) {
-	first, second := uuid.New(), uuid.New()
+	first, second, expired := uuid.New(), uuid.New(), uuid.New()
+	now := time.Now()
 	rev := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("a", 64)}
 	from := journal.Revision{Commit: strings.Repeat("a", 40), Generation: 1}
 	sent := journal.PolicyPublication{Source: from, Revision: rev}
-	results := map[uuid.UUID]memberPolicyResult{first: {Ack: policy.Ack{Revision: rev}}, second: {Ack: policy.Ack{Revision: rev}}}
+	results := map[uuid.UUID]memberPolicyResult{first: {Ack: policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: now}}, second: {Ack: policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: now}}}
+	results[expired] = memberPolicyResult{Ack: policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: now.Add(-2 * brokerAckMaxAge)}}
 	changed := sent
 	changed.Revision.Generation++
-	discardStaleMemberResults(results, map[uuid.UUID]journal.PolicyPublication{first: sent, second: sent}, map[uuid.UUID]journal.PolicyPublication{first: sent, second: changed})
+	discardStaleMemberResults(results, map[uuid.UUID]journal.PolicyPublication{first: sent, second: sent, expired: sent}, map[uuid.UUID]journal.PolicyPublication{first: sent, second: changed, expired: sent}, now)
+	if results[expired].Err == nil || results[expired].Ack.Revision.Valid() {
+		t.Fatal("expired ACK was returned")
+	}
 	if results[first].Err != nil || results[first].Ack.Revision != rev || !errors.Is(results[second].Err, journal.ErrStale) || results[second].Ack.Revision.Valid() {
 		t.Fatalf("unexpected results: %+v", results)
 	}

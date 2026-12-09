@@ -81,11 +81,11 @@ func publishMemberPolicies(ctx context.Context, store *journal.Journal, transpor
 	if err != nil {
 		return nil, err
 	}
-	discardStaleMemberResults(results, publications, current)
+	discardStaleMemberResults(results, publications, current, time.Now())
 	return results, nil
 }
 
-func discardStaleMemberResults(results map[uuid.UUID]memberPolicyResult, publications, current map[uuid.UUID]journal.PolicyPublication) {
+func discardStaleMemberResults(results map[uuid.UUID]memberPolicyResult, publications, current map[uuid.UUID]journal.PolicyPublication, now time.Time) {
 	for member, result := range results {
 		if result.Err != nil {
 			continue
@@ -94,6 +94,8 @@ func discardStaleMemberResults(results map[uuid.UUID]memberPolicyResult, publica
 		sent := publications[member]
 		if !ok || latest.Source != sent.Source || latest.Revision != sent.Revision {
 			results[member] = memberPolicyResult{Err: journal.ErrStale}
+		} else if !result.Ack.Current(sent.Revision, now, brokerAckMaxAge) {
+			results[member] = memberPolicyResult{Err: brokercontrol.ErrInvalidStatus}
 		}
 	}
 }
