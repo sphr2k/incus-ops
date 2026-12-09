@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. The project is design-stage, not implemented. GitHub Issues own actionable work and acceptance.
+Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. Each ADR records its design status and implementation scope. GitHub Issues own actionable work and acceptance.
 
 - [ADR-001 — incusos](001-incusos.md)
 - [ADR-002 — runtime-roles](002-runtime-roles.md)
@@ -31,3 +31,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-027 — WireGuard ingress](027-wireguard-ingress.md)
 - [ADR-030 — Modular control plane and explicit reconciliation ownership](030-modular-control-plane.md)
 - [ADR-031 — Member-scoped placement and broker delivery on Incus clusters](031-incus-cluster-placement.md)
+- [ADR-032 — Central material authority and member-local delivery](032-central-material-delivery.md)
