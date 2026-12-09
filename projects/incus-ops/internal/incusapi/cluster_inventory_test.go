@@ -3,6 +3,7 @@ package incusapi
 import (
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -150,5 +151,33 @@ func TestVerifyMemberEnrollment(t *testing.T) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 		})
+	}
+}
+
+func TestEnrolledVolumeInventoryDiscardsEmptyResultAfterReplacement(t *testing.T) {
+	id := uuid.New()
+	replacement := uuid.New()
+	var listed atomic.Bool
+	c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1.0":
+			reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"clustering", "storage"}, "environment": map[string]bool{"server_clustered": true}})
+		case "/1.0/cluster/members/node-a":
+			marker := id
+			if listed.Load() {
+				marker = replacement
+			}
+			reply(w, map[string]any{"server_name": "node-a", "status": "Online", "config": map[string]string{"user.incus-ops.enrollment": marker.String()}})
+		case "/1.0/storage-pools/local/volumes/custom":
+			listed.Store(true)
+			reply(w, []any{})
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			replyError(w, http.StatusNotFound)
+		}
+	})
+	volumes, err := c.ListEnrolledMemberCustomVolumes(t.Context(), "node-a", id, "local")
+	if !listed.Load() || volumes != nil || !errors.Is(err, ErrClusterMember) {
+		t.Fatalf("replacement inventory accepted: %v, %v", volumes, err)
 	}
 }

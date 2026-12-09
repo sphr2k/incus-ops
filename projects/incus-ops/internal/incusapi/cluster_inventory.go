@@ -77,3 +77,20 @@ func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enroll
 	}
 	return member, nil
 }
+
+// ListEnrolledMemberCustomVolumes checks the enrollment on both sides of the
+// inventory read. Even an empty response is discarded if membership changes
+// during the read. This is observation evidence, not a mutation fence.
+func (c *Client) ListEnrolledMemberCustomVolumes(ctx context.Context, member string, enrollment uuid.UUID, pool string) ([]api.StorageVolume, error) {
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, err
+	}
+	volumes, err := c.ListMemberCustomVolumes(ctx, member, pool)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, err
+	}
+	return volumes, nil
+}
