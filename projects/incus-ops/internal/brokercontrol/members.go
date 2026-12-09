@@ -90,3 +90,20 @@ func (c *MemberClients) ReadAck(ctx context.Context, id uuid.UUID, expected poli
 	}
 	return Ack(status, expected, time.Now(), maxAge)
 }
+
+// ApplyPolicy sends a durable publication only to its enrolled broker. Verify
+// the bundle as well as the expected revision before crossing the network.
+func (c *MemberClients) ApplyPolicy(ctx context.Context, id uuid.UUID, data []byte, expected policy.Revision) error {
+	client, err := c.ForMember(id)
+	if err != nil {
+		return err
+	}
+	if !expected.Valid() || expected.Epoch != c.epochs[id] {
+		return ErrInvalidStatus
+	}
+	snapshot, err := policy.DecodeBundle(data)
+	if err != nil || snapshot.Revision != expected {
+		return ErrInvalidStatus
+	}
+	return client.ApplyPolicy(ctx, data, expected)
+}
