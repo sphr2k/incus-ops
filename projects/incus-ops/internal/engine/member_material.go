@@ -80,7 +80,9 @@ func publishMemberMaterials(
 	for _, member := range slices.SortedFunc(maps.Keys(bundles), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
 		expected, ok := publications[member]
 		if !ok {
+			mu.Lock()
 			results[member] = memberMaterialResult{Err: journal.ErrStale}
+			mu.Unlock()
 			continue
 		}
 		bundle := bundles[member]
