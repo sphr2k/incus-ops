@@ -74,14 +74,29 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 		}
 		put.Config["user.fixture-revision"] = "updated"
 		put.Description = "updated-on-node-a"
-		target := c.server.WithContext(ctx).UseTarget("node-a")
-		if err := target.UpdateStoragePoolVolume("local", "custom", "data", put, etag); err != nil {
+		id, err := uuid.Parse(strings.TrimSpace(read("node-a.enrollment")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer, err := NewClusterVolumeWriter(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Update(ctx, "node-a", uuid.New(), "local", "data", etag, put); !errors.Is(err, ErrNotDispatched) {
+			t.Fatalf("wrong enrollment: %v", err)
+		}
+		if err := writer.Update(ctx, "node-a", id, "local", "data", etag, put); err != nil {
 			t.Fatal(err)
 		}
 		put.Description = "stale update"
-		if err := target.UpdateStoragePoolVolume("local", "custom", "data", put, etag); !api.StatusErrorCheck(err, http.StatusPreconditionFailed) {
-			t.Fatalf("expected stale update rejection, got %v", err)
+		if err := writer.Update(ctx, "node-a", id, "local", "data", etag, put); !errors.Is(err, ErrNotDispatched) {
+			t.Fatalf("stale preflight: %v", err)
 		}
+		target := c.server.WithContext(ctx).UseTarget("node-a")
+		if err := target.UpdateStoragePoolVolume("local", "custom", "data", put, etag); !api.StatusErrorCheck(err, http.StatusPreconditionFailed) {
+			t.Fatalf("native stale rejection: %v", err)
+		}
+
 		for member, description := range map[string]string{"node-a": "updated-on-node-a", "node-b": "node-b"} {
 			got, _, err := c.GetMemberCustomVolume(ctx, member, "local", "data")
 			if err != nil || got.Description != description {
