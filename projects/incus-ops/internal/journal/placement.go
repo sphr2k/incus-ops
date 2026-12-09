@@ -104,3 +104,17 @@ func (j *Journal) entryKeyID(key manifest.Identity) (string, error) {
 	}
 	return "", ErrUnsafe
 }
+
+// Instance keys remain project-wide; cluster instance operations carry their
+// member separately. Local volumes already carry it in the durable key.
+func (j *Journal) validOperationMember(key manifest.Identity, member string) bool {
+	if j.enrollment == nil || key.Kind != manifest.InstanceKind {
+		return member == ""
+	}
+	for _, id := range j.enrollment {
+		if id.String() == member {
+			return true
+		}
+	}
+	return false
+}
