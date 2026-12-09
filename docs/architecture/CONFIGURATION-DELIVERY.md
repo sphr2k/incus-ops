@@ -2,6 +2,8 @@
 
 The configuration API and certificate lifecycle were delivered under [ADR-030](../adr/030-modular-control-plane.md) in #309 and #310. [ADR-032](../adr/032-central-material-delivery.md) defines the next material delivery contract under #327. Envoy integration remains tracked in #282.
 
+The proposed [ManifestMapping source](MANIFEST-MAPPING.md) extends Configuration trees without changing secret delivery or `gitPath` (ADR-034, #388).
+
 ## 1. Canonical model
 
 There is exactly one authored application configuration API: Instance references reusable Configuration resources. Configuration has no consumer reference or independent delivery lifecycle. SecretProvider identifies external material; Certificate owns a certificate lifecycle. Remove File, Secret and SecretBinding as public kinds and Instance.spec.files, secretEnv and secretRefresh. No compatibility decoder, aliases, legacy fallback fields, dual writers or persistent translation layer. Native environment overrides must not create another authored application configuration path; OCI image defaults remain intact. Native storage mounts remain for storage, not alternative managed configuration delivery.
