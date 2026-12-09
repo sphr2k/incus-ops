@@ -292,7 +292,10 @@ func TestNativeClusterLocalVolumeRouting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := j.VerifyNative(ctx, key, entry.Pending.ID, marker, journal.Hash([]byte(live.Description)), live.Config["volatile.uuid"]); err != nil {
+		if err := j.VerifyNativeOnMember(ctx, key, entry.Pending.ID, marker, journal.Hash([]byte(live.Description)), live.Config["volatile.uuid"], uuid.NewString()); !errors.Is(err, journal.ErrUncertain) {
+			t.Fatalf("wrong-member verification: %v", err)
+		}
+		if err := j.VerifyNativeOnMember(ctx, key, entry.Pending.ID, marker, journal.Hash([]byte(live.Description)), live.Config["volatile.uuid"], id.String()); err != nil {
 			t.Fatal(err)
 		}
 		if err := j.Commit(ctx, key, intent.ID); err != nil {
