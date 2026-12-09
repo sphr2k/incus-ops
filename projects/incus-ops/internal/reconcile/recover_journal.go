@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"slices"
@@ -94,14 +95,30 @@ func PlanJournalRecoveryInstance(binding journal.Binding, key manifest.Identity,
 		return item
 	}
 	item.OwnedFields = owned
-	liveHash, err := ownership.InstanceProjection(live.Writable(), owned)
+	desiredPut := api.InstancePut{Config: config, Devices: devices}
+	if fields.Description != nil {
+		desiredPut.Description = *fields.Description
+	}
+	if fields.Profiles != nil {
+		desiredPut.Profiles = *fields.Profiles
+	}
+	want, err := ownership.InstanceProjection(desiredPut, owned)
+	if err != nil {
+		item.Class, item.Reason = RecoveryUnsupported, "desired_projection_unavailable"
+		return item
+	}
+	got, err := ownership.InstanceProjection(live.Writable(), owned)
 	if err != nil {
 		item.Class, item.Reason = RecoveryUnsupported, "live_projection_unavailable"
 		return item
 	}
-	item.LiveHash = journal.Hash(liveHash)
+	item.LiveHash = journal.Hash(got)
 	if marker.Desired != desiredHash {
 		item.Class, item.Reason = RecoveryDrifted, "desired_hash_differs"
+		return item
+	}
+	if !bytes.Equal(want, got) {
+		item.Class, item.Reason = RecoveryDrifted, "managed_fields_differ"
 		return item
 	}
 	item.Class = RecoveryRecoverable
@@ -144,14 +161,27 @@ func PlanJournalRecoveryVolume(binding journal.Binding, key manifest.Identity, l
 		return item
 	}
 	item.OwnedFields = owned
-	liveHash, err := ownership.VolumeProjection(live.Writable(), owned)
+	desiredPut := api.StorageVolumePut{Config: config}
+	if desired.Spec.Incus.Description != nil {
+		desiredPut.Description = *desired.Spec.Incus.Description
+	}
+	want, err := ownership.VolumeProjection(desiredPut, owned)
+	if err != nil {
+		item.Class, item.Reason = RecoveryUnsupported, "desired_projection_unavailable"
+		return item
+	}
+	got, err := ownership.VolumeProjection(live.Writable(), owned)
 	if err != nil {
 		item.Class, item.Reason = RecoveryUnsupported, "live_projection_unavailable"
 		return item
 	}
-	item.LiveHash = journal.Hash(liveHash)
+	item.LiveHash = journal.Hash(got)
 	if marker.Desired != desiredHash {
 		item.Class, item.Reason = RecoveryDrifted, "desired_hash_differs"
+		return item
+	}
+	if !bytes.Equal(want, got) {
+		item.Class, item.Reason = RecoveryDrifted, "managed_fields_differ"
 		return item
 	}
 	item.Class = RecoveryRecoverable
@@ -168,19 +198,17 @@ func FinalizeJournalRecoveryPlan(binding journal.Binding, rev journal.Revision, 
 			cmp.Compare(a.Key.Project, b.Key.Project),
 			cmp.Compare(a.Key.Pool, b.Key.Pool),
 			cmp.Compare(a.Key.Name, b.Key.Name),
+			cmp.Compare(a.Key.Member, b.Key.Member),
 		)
 	})
 	seen := map[uuid.UUID]int{}
 	for i, item := range plan.Items {
-		if item.Class != RecoveryRecoverable && item.Class != RecoveryDrifted {
-			continue
-		}
-		if item.Marker.Resource == uuid.Nil {
+		if item.Marker.Resource == uuid.Nil || !boundMarkerClass(item.Class) {
 			continue
 		}
 		if prev, ok := seen[item.Marker.Resource]; ok {
 			plan.Items[i].Class, plan.Items[i].Reason = RecoveryDuplicate, "duplicate_resource_id"
-			if plan.Items[prev].Class == RecoveryRecoverable || plan.Items[prev].Class == RecoveryDrifted {
+			if boundMarkerClass(plan.Items[prev].Class) {
 				plan.Items[prev].Class, plan.Items[prev].Reason = RecoveryDuplicate, "duplicate_resource_id"
 			}
 			continue
@@ -198,12 +226,21 @@ func FinalizeJournalRecoveryPlan(binding journal.Binding, rev journal.Revision, 
 	return plan
 }
 
+func boundMarkerClass(class RecoveryClass) bool {
+	switch class {
+	case RecoveryRecoverable, RecoveryDrifted, RecoveryUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 func journalRecoveryApproval(binding journal.Binding, rev journal.Revision, items []RecoveryItem) journal.Digest {
 	payload := fmt.Sprintf("journal-recovery-v1\n%s\n%s\n%s\n%s\n%d\n",
 		binding.Controller, binding.Server, binding.Source, rev.Commit, rev.Generation)
 	for _, item := range items {
-		payload += fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			item.Key.Kind, item.Key.Project, item.Key.Pool, item.Key.Name,
+		payload += fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			item.Key.Kind, item.Key.Project, item.Key.Pool, item.Key.Name, item.Key.Member,
 			item.Marker.Resource, item.DesiredHash, item.LiveHash, fieldsDigest(item.OwnedFields))
 	}
 	return journal.Hash([]byte(payload))

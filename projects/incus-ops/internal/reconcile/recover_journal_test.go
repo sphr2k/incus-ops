@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/google/uuid"
@@ -62,15 +63,26 @@ func TestPlanJournalRecoveryInstanceClassifiesMarkers(t *testing.T) {
 		t.Fatalf("expected foreign, got %s", got.Class)
 	}
 
-	drifted := *live
+	clone := func(base *api.Instance) *api.Instance {
+		copy := *base
+		copy.Config = maps.Clone(base.Config)
+		return &copy
+	}
+	drifted := clone(live)
 	drifted.Config["user.incus-ops.desired-hash"] = string(journal.Hash([]byte("other")))
-	if got := PlanJournalRecoveryInstance(binding, key, &drifted, desired, desiredHash); got.Class != RecoveryDrifted {
-		t.Fatalf("expected drifted, got %s", got.Class)
+	if got := PlanJournalRecoveryInstance(binding, key, drifted, desired, desiredHash); got.Class != RecoveryDrifted || got.Reason != "desired_hash_differs" {
+		t.Fatalf("expected desired-hash drift, got %+v", got)
 	}
 
-	malformed := *live
+	fieldDrift := clone(live)
+	fieldDrift.Config["limits.cpu"] = "2"
+	if got := PlanJournalRecoveryInstance(binding, key, fieldDrift, desired, desiredHash); got.Class != RecoveryDrifted || got.Reason != "managed_fields_differ" {
+		t.Fatalf("expected managed field drift, got %+v", got)
+	}
+
+	malformed := clone(live)
 	malformed.Config["user.incus-ops.owner"] = "not-a-uuid"
-	if got := PlanJournalRecoveryInstance(binding, key, &malformed, desired, desiredHash); got.Class != RecoveryMalformed {
+	if got := PlanJournalRecoveryInstance(binding, key, malformed, desired, desiredHash); got.Class != RecoveryMalformed {
 		t.Fatalf("expected malformed, got %s", got.Class)
 	}
 }
@@ -118,5 +130,23 @@ func TestFinalizeJournalRecoveryPlanMarksDuplicatesAndHashesApproval(t *testing.
 	changed.LiveHash = journal.Hash([]byte("changed-live"))
 	if FinalizeJournalRecoveryPlan(binding, rev, []RecoveryItem{changed}).Approval == plan.Approval {
 		t.Fatal("live projection changes must invalidate the approval digest")
+	}
+	memberA, memberB := ok, ok
+	memberA.Key.Member, memberB.Key.Member = "node-a", "node-b"
+	if FinalizeJournalRecoveryPlan(binding, rev, []RecoveryItem{memberA}).Approval ==
+		FinalizeJournalRecoveryPlan(binding, rev, []RecoveryItem{memberB}).Approval {
+		t.Fatal("member identity must participate in the approval digest")
+	}
+
+	unsupported := item("ghost", RecoveryUnsupported)
+	unsupported.Marker.Resource = unique
+	plan = FinalizeJournalRecoveryPlan(binding, rev, []RecoveryItem{ok, unsupported})
+	if plan.Recoverable != 0 {
+		t.Fatalf("unsupported duplicate must demote recoverable peer: %+v", plan.Items)
+	}
+	for _, got := range plan.Items {
+		if got.Class != RecoveryDuplicate {
+			t.Fatalf("expected duplicate for unsupported collision, got %+v", got)
+		}
 	}
 }
