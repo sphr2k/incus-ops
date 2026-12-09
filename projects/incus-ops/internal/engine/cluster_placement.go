@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"errors"
 	"github.com/google/uuid"
 	"maps"
 	"slices"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
+
+var errClusterDispatcherUnavailable = errors.New("multi-member placement requires a member-aware reconcile dispatcher")
 
 // clusterPlacement resolves the native graph's placement edges without
 // giving the legacy dispatcher authority to write cluster resources.

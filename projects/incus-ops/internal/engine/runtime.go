@@ -72,6 +72,9 @@ type Runtime struct {
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	if cfg.Git.ClusterMembers != nil {
+		return nil, errClusterDispatcherUnavailable
+	}
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||

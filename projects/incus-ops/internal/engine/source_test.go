@@ -144,3 +144,13 @@ func TestRecoveryOnlyRejectsApplyAndInitialization(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyRuntimeRejectsMultiMemberSource(t *testing.T) {
+	for _, members := range [][]string{{}, {"node-a", "node-b"}} {
+		var cfg Config
+		cfg.Git.ClusterMembers = members
+		if runtime, err := New(t.Context(), cfg); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
+			t.Fatalf("legacy runtime accepted cluster configuration: %v", err)
+		}
+	}
+}
