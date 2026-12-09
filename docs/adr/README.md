@@ -30,3 +30,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-026 — CI ownership](026-ci-ownership.md)
 - [ADR-027 — WireGuard ingress](027-wireguard-ingress.md)
 - [ADR-030 — Modular control plane and explicit reconciliation ownership](030-modular-control-plane.md)
+- [ADR-031 — Member-scoped placement and broker delivery on Incus clusters](031-incus-cluster-placement.md)

@@ -3,6 +3,8 @@
 
 ### Single-member reconciliation on a cluster
 
+For the proposed multi-member architecture, see the [cluster deployment contract](CLUSTER-DEPLOYMENT.md). That design does not change the limits of this recovery mode.
+
 `incus-ops-runtime reconcile run -cluster-member <member>` opts an existing
 project into single-member reconciliation on a clustered Incus server. The
 pinned endpoint must be that member, and the project's instances and custom
