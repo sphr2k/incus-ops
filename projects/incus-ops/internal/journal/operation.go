@@ -232,6 +232,15 @@ func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id
 		if err := j.checkActive(ctx, pending.Revision); err != nil {
 			return err
 		}
+		if j.enrollment != nil {
+			h, err := j.readHeader(ctx)
+			if err != nil {
+				return err
+			}
+			if err := j.checkOperationPlacement(h, Request{Key: key, Member: pending.Member}); err != nil {
+				return err
+			}
+		}
 		pending.Phase = Submitting
 		intent = *pending
 		return nil
