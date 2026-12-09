@@ -76,4 +76,4 @@ INCUS_CLUSTER_FIXTURE_IMAGE=$(incus query "$remote:/1.0/images/aliases/cluster-r
 export INCUS_CLUSTER_FIXTURE_IMAGE
 export INCUS_CLUSTER_FIXTURE_ARCH="$architecture"
 go test ./internal/incusapi -run '^TestNativeClusterLocalVolumeRouting$' -count=1 -v
-go test ./internal/reconcile -run '^TestNativeClusterCreateRecovery$' -count=1 -v
+go test ./internal/engine -run '^TestNativeClusterCreateRecovery$' -count=1 -v

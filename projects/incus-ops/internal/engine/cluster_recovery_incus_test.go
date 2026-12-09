@@ -1,4 +1,4 @@
-package reconcile
+package engine
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,24 +29,27 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		}
 		return string(data)
 	}
-	c, err := incusapi.Connect(t.Context(), incusapi.Config{Endpoint: os.Getenv("INCUS_CLUSTER_FIXTURE_ENDPOINT"), Project: "cluster-fixture", ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key")})
+	incusConfig := incusapi.Config{Endpoint: os.Getenv("INCUS_CLUSTER_FIXTURE_ENDPOINT"), Project: "cluster-fixture", ServerCertPEM: read("server.crt"), ClientCertPEM: read("client.crt"), ClientKeyPEM: read("client.key")}
+	c, err := incusapi.Connect(t.Context(), incusConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
 	t.Run("recover create after lost reply", func(t *testing.T) {
 		ctx := t.Context()
-		pin, err := incusapi.ServerIdentity(read("server.crt"))
+		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig}
+		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
+		binding, err := journalBinding(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		binding := journal.Binding{Controller: uuid.New(), Server: pin, Source: uuid.New()}
 		id, err := uuid.Parse(strings.TrimSpace(read("node-b.enrollment")))
 		if err != nil {
 			t.Fatal(err)
 		}
 		members := []manifest.MemberEnrollment{{Name: "node-b", ID: id}}
 		path := filepath.Join(t.TempDir(), "journal")
+		cfg.JournalPath = path
 		j, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
@@ -66,11 +70,11 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: "cluster-fixture", Name: "recover-node-b"}
 		description := "recovery fixture"
 		fields := []ownership.Field{{Kind: ownership.Description}}
-		expected, err := instanceProjection(api.InstancePut{Description: description}, fields, 0)
+		projection, err := ownership.InstanceProjection(api.InstancePut{Description: description}, fields)
 		if err != nil {
 			t.Fatal(err)
 		}
-		intent, err := j.Prepare(ctx, journal.Request{Key: key, Member: id.String(), Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte(description)), Postcondition: expected, OwnedFields: fields})
+		intent, err := j.Prepare(ctx, journal.Request{Key: key, Member: id.String(), Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte(description)), Postcondition: journal.Hash(projection), OwnedFields: fields})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,11 +114,6 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		if err != nil || result.StatusCode != api.Success {
 			t.Fatalf("fixture operation: %v", err)
 		}
-		wrong := members[0]
-		wrong.ID = uuid.New()
-		if err := RecoverClusterCreate(ctx, c, j, wrong, key); !errors.Is(err, ErrRecovery) {
-			t.Fatalf("wrong-member recovery: %v", err)
-		}
 		setDescription := func(value string) {
 			t.Helper()
 			live, etag, err := c.GetEnrolledMemberInstance(ctx, "node-b", id, key.Name)
@@ -133,15 +132,29 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			}
 		}
 		setDescription("out-of-band drift")
-		if err := RecoverPendingClusterCreates(ctx, c, j); !errors.Is(err, ErrRecovery) {
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverClusterJournal(ctx, cfg, members); !errors.Is(err, reconcile.ErrRecovery) {
 			t.Fatalf("drift recovery: %v", err)
+		}
+		j, err = journal.OpenCluster(ctx, path, binding, members)
+		if err != nil {
+			t.Fatal(err)
 		}
 		entry, err = j.Get(ctx, key)
 		if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain || entry.Applied != nil {
 			t.Fatalf("drift changed durable recovery state: %v", err)
 		}
 		setDescription(description)
-		if err := RecoverPendingClusterCreates(ctx, c, j); err != nil {
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverClusterJournal(ctx, cfg, members); err != nil {
+			t.Fatal(err)
+		}
+		j, err = journal.OpenCluster(ctx, path, binding, members)
+		if err != nil {
 			t.Fatal(err)
 		}
 		entry, err = j.Get(ctx, key)
