@@ -94,3 +94,16 @@ func (c *Client) ListEnrolledMemberCustomVolumes(ctx context.Context, member str
 	}
 	return volumes, nil
 }
+
+// GetEnrolledMemberInstance brackets a project-wide instance lookup with
+// enrollment checks. This is observation evidence, not an atomic write fence.
+func (c *Client) GetEnrolledMemberInstance(ctx context.Context, member string, enrollment uuid.UUID, name string) (*api.Instance, string, error) {
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, "", err
+	}
+	instance, etag, lookupErr := c.GetInstanceOnMember(ctx, member, name)
+	if _, err := c.VerifyMemberEnrollment(ctx, member, enrollment); err != nil {
+		return nil, "", err
+	}
+	return instance, etag, lookupErr
+}

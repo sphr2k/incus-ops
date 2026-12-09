@@ -181,3 +181,38 @@ func TestEnrolledVolumeInventoryDiscardsEmptyResultAfterReplacement(t *testing.T
 		t.Fatalf("replacement inventory accepted: %v, %v", volumes, err)
 	}
 }
+
+func TestEnrolledInstanceLookupRejectsReplacement(t *testing.T) {
+	id, replacement := uuid.New(), uuid.New()
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var lookedUp atomic.Bool
+			c := connectTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/1.0":
+					reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"clustering"}, "environment": map[string]bool{"server_clustered": true}})
+				case "/1.0/cluster/members/node-a":
+					marker := id
+					if lookedUp.Load() {
+						marker = replacement
+					}
+					reply(w, map[string]any{"server_name": "node-a", "status": "Online", "config": map[string]string{"user.incus-ops.enrollment": marker.String()}})
+				case "/1.0/instances/app":
+					lookedUp.Store(true)
+					if status == http.StatusNotFound {
+						replyError(w, status)
+						return
+					}
+					reply(w, map[string]string{"name": "app", "location": "node-a"})
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					replyError(w, http.StatusNotFound)
+				}
+			})
+			instance, etag, err := c.GetEnrolledMemberInstance(t.Context(), "node-a", id, "app")
+			if !lookedUp.Load() || instance != nil || etag != "" || !errors.Is(err, ErrClusterMember) {
+				t.Fatalf("replacement lookup returned %v, %q, %v", instance, etag, err)
+			}
+		})
+	}
+}
