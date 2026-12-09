@@ -76,6 +76,13 @@ class WorkflowRunSelectionTest(unittest.TestCase):
 
 
 class IncusProductRoutingTest(unittest.TestCase):
+    def test_skill_updates_require_only_skill_verification(self):
+        skill = ".agents/skills/incus-ops-autopilot/SKILL.md"
+        pin = ".agents/skills/incus-ops-autopilot/SOURCE.md"
+        self.assertEqual(gate["required_workflows"]({skill, pin}), {gate["SKILL"]})
+        self.assertEqual(gate["required_workflows"]({skill, "README.md"}), {gate["SKILL"]})
+        self.assertIn(gate["INCUS"], gate["required_workflows"]({skill, "projects/incus-ops/go.mod"}))
+
     def test_require_the_product_check_for_its_inputs(self):
         for path in (*gate["INCUS_INPUTS"], "projects/incus-ops/cmd/incus-ops/main.go"):
             with self.subTest(path=path):

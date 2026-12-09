@@ -16,6 +16,13 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^\\.agents\\/skills\\/incus-ops-autopilot\\/SOURCE\\.md$/"],
+      "matchStrings": ["# renovate: datasource=docker depName=(?<depName>[^\\s]+)\\r?\\nversion=(?<currentValue>[^\\s]+)\\r?\\ndigest=(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "/^projects\\/.*\\.image$/",
         "/^projects\\/dex\\/base-images\\.patch$/"
@@ -62,6 +69,17 @@
     }
   ],
   "packageRules": [
+    {
+      "matchPackageNames": ["ghcr.io/sphr2k/skills/incus-ops-autopilot"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "postUpgradeTasks": {
+        "commands": ["bash scripts/sync-oci-skill.sh --update"],
+        "fileFilters": [".agents/skills/incus-ops-autopilot/SKILL.md"],
+        "executionMode": "branch"
+      }
+    },
     {
       "matchManagers": ["github-actions"],
       "matchDatasources": ["!docker"],
