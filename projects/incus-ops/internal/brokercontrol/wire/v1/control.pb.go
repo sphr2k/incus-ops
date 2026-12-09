@@ -76,15 +76,68 @@ func (RefreshState) EnumDescriptor() ([]byte, []int) {
 	return file_wire_v1_control_proto_rawDescGZIP(), []int{0}
 }
 
+type Scope struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deployment    string                 `protobuf:"bytes,1,opt,name=deployment,proto3" json:"deployment,omitempty"`
+	Member        string                 `protobuf:"bytes,2,opt,name=member,proto3" json:"member,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Scope) Reset() {
+	*x = Scope{}
+	mi := &file_wire_v1_control_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Scope) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Scope) ProtoMessage() {}
+
+func (x *Scope) ProtoReflect() protoreflect.Message {
+	mi := &file_wire_v1_control_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Scope.ProtoReflect.Descriptor instead.
+func (*Scope) Descriptor() ([]byte, []int) {
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Scope) GetDeployment() string {
+	if x != nil {
+		return x.Deployment
+	}
+	return ""
+}
+
+func (x *Scope) GetMember() string {
+	if x != nil {
+		return x.Member
+	}
+	return ""
+}
+
 type StatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Scope         *Scope                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StatusRequest) Reset() {
 	*x = StatusRequest{}
-	mi := &file_wire_v1_control_proto_msgTypes[0]
+	mi := &file_wire_v1_control_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -96,7 +149,7 @@ func (x *StatusRequest) String() string {
 func (*StatusRequest) ProtoMessage() {}
 
 func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[0]
+	mi := &file_wire_v1_control_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -109,7 +162,14 @@ func (x *StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
 func (*StatusRequest) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{0}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *StatusRequest) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
 }
 
 type Revision struct {
@@ -123,7 +183,7 @@ type Revision struct {
 
 func (x *Revision) Reset() {
 	*x = Revision{}
-	mi := &file_wire_v1_control_proto_msgTypes[1]
+	mi := &file_wire_v1_control_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -135,7 +195,7 @@ func (x *Revision) String() string {
 func (*Revision) ProtoMessage() {}
 
 func (x *Revision) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[1]
+	mi := &file_wire_v1_control_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -148,7 +208,7 @@ func (x *Revision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revision.ProtoReflect.Descriptor instead.
 func (*Revision) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{1}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Revision) GetEpoch() string {
@@ -185,7 +245,7 @@ type RefreshResult struct {
 
 func (x *RefreshResult) Reset() {
 	*x = RefreshResult{}
-	mi := &file_wire_v1_control_proto_msgTypes[2]
+	mi := &file_wire_v1_control_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -197,7 +257,7 @@ func (x *RefreshResult) String() string {
 func (*RefreshResult) ProtoMessage() {}
 
 func (x *RefreshResult) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[2]
+	mi := &file_wire_v1_control_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -210,7 +270,7 @@ func (x *RefreshResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshResult.ProtoReflect.Descriptor instead.
 func (*RefreshResult) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{2}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RefreshResult) GetStartup() string {
@@ -257,13 +317,14 @@ type BrokerStatus struct {
 	Refresh            map[string]*RefreshResult `protobuf:"bytes,5,rep,name=refresh,proto3" json:"refresh,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	ObservedAtUnixNano int64                     `protobuf:"varint,6,opt,name=observed_at_unix_nano,json=observedAtUnixNano,proto3" json:"observed_at_unix_nano,omitempty"`
 	Ready              bool                      `protobuf:"varint,7,opt,name=ready,proto3" json:"ready,omitempty"`
+	Scope              *Scope                    `protobuf:"bytes,8,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *BrokerStatus) Reset() {
 	*x = BrokerStatus{}
-	mi := &file_wire_v1_control_proto_msgTypes[3]
+	mi := &file_wire_v1_control_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -275,7 +336,7 @@ func (x *BrokerStatus) String() string {
 func (*BrokerStatus) ProtoMessage() {}
 
 func (x *BrokerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[3]
+	mi := &file_wire_v1_control_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -288,7 +349,7 @@ func (x *BrokerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrokerStatus.ProtoReflect.Descriptor instead.
 func (*BrokerStatus) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{3}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *BrokerStatus) GetSession() string {
@@ -340,19 +401,27 @@ func (x *BrokerStatus) GetReady() bool {
 	return false
 }
 
+func (x *BrokerStatus) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
 // The canonical policy bundle encoding is shared with the durable journal.
 // Preserve its exact bytes and hash instead of introducing a second schema.
 type PolicyRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Revision        *Revision              `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
 	CanonicalBundle []byte                 `protobuf:"bytes,2,opt,name=canonical_bundle,json=canonicalBundle,proto3" json:"canonical_bundle,omitempty"`
+	Scope           *Scope                 `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PolicyRequest) Reset() {
 	*x = PolicyRequest{}
-	mi := &file_wire_v1_control_proto_msgTypes[4]
+	mi := &file_wire_v1_control_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -364,7 +433,7 @@ func (x *PolicyRequest) String() string {
 func (*PolicyRequest) ProtoMessage() {}
 
 func (x *PolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[4]
+	mi := &file_wire_v1_control_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -377,7 +446,7 @@ func (x *PolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyRequest.ProtoReflect.Descriptor instead.
 func (*PolicyRequest) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{4}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *PolicyRequest) GetRevision() *Revision {
@@ -394,6 +463,13 @@ func (x *PolicyRequest) GetCanonicalBundle() []byte {
 	return nil
 }
 
+func (x *PolicyRequest) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
 type PolicyReceipt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Accepted      *Revision              `protobuf:"bytes,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
@@ -403,7 +479,7 @@ type PolicyReceipt struct {
 
 func (x *PolicyReceipt) Reset() {
 	*x = PolicyReceipt{}
-	mi := &file_wire_v1_control_proto_msgTypes[5]
+	mi := &file_wire_v1_control_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -415,7 +491,7 @@ func (x *PolicyReceipt) String() string {
 func (*PolicyReceipt) ProtoMessage() {}
 
 func (x *PolicyReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[5]
+	mi := &file_wire_v1_control_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -428,7 +504,7 @@ func (x *PolicyReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyReceipt.ProtoReflect.Descriptor instead.
 func (*PolicyReceipt) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{5}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *PolicyReceipt) GetAccepted() *Revision {
@@ -446,13 +522,14 @@ type ClaimRequest struct {
 	Startup       string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
 	Event         string                 `protobuf:"bytes,5,opt,name=event,proto3" json:"event,omitempty"`
 	Claim         string                 `protobuf:"bytes,6,opt,name=claim,proto3" json:"claim,omitempty"`
+	Scope         *Scope                 `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ClaimRequest) Reset() {
 	*x = ClaimRequest{}
-	mi := &file_wire_v1_control_proto_msgTypes[6]
+	mi := &file_wire_v1_control_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -464,7 +541,7 @@ func (x *ClaimRequest) String() string {
 func (*ClaimRequest) ProtoMessage() {}
 
 func (x *ClaimRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[6]
+	mi := &file_wire_v1_control_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -477,7 +554,7 @@ func (x *ClaimRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimRequest.ProtoReflect.Descriptor instead.
 func (*ClaimRequest) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{6}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ClaimRequest) GetRevision() *Revision {
@@ -522,6 +599,13 @@ func (x *ClaimRequest) GetClaim() string {
 	return ""
 }
 
+func (x *ClaimRequest) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
 type ClaimReceipt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Claimed       bool                   `protobuf:"varint,1,opt,name=claimed,proto3" json:"claimed,omitempty"`
@@ -531,7 +615,7 @@ type ClaimReceipt struct {
 
 func (x *ClaimReceipt) Reset() {
 	*x = ClaimReceipt{}
-	mi := &file_wire_v1_control_proto_msgTypes[7]
+	mi := &file_wire_v1_control_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +627,7 @@ func (x *ClaimReceipt) String() string {
 func (*ClaimReceipt) ProtoMessage() {}
 
 func (x *ClaimReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[7]
+	mi := &file_wire_v1_control_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +640,7 @@ func (x *ClaimReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimReceipt.ProtoReflect.Descriptor instead.
 func (*ClaimReceipt) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{7}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ClaimReceipt) GetClaimed() bool {
@@ -573,13 +657,14 @@ type StartupRequest struct {
 	Binding         string                 `protobuf:"bytes,3,opt,name=binding,proto3" json:"binding,omitempty"`
 	Startup         string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
 	PreviousStartup string                 `protobuf:"bytes,5,opt,name=previous_startup,json=previousStartup,proto3" json:"previous_startup,omitempty"`
+	Scope           *Scope                 `protobuf:"bytes,6,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *StartupRequest) Reset() {
 	*x = StartupRequest{}
-	mi := &file_wire_v1_control_proto_msgTypes[8]
+	mi := &file_wire_v1_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -591,7 +676,7 @@ func (x *StartupRequest) String() string {
 func (*StartupRequest) ProtoMessage() {}
 
 func (x *StartupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[8]
+	mi := &file_wire_v1_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -604,7 +689,7 @@ func (x *StartupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartupRequest.ProtoReflect.Descriptor instead.
 func (*StartupRequest) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{8}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StartupRequest) GetRevision() *Revision {
@@ -642,6 +727,13 @@ func (x *StartupRequest) GetPreviousStartup() string {
 	return ""
 }
 
+func (x *StartupRequest) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
 type StartupReceipt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Startup       string                 `protobuf:"bytes,1,opt,name=startup,proto3" json:"startup,omitempty"`
@@ -651,7 +743,7 @@ type StartupReceipt struct {
 
 func (x *StartupReceipt) Reset() {
 	*x = StartupReceipt{}
-	mi := &file_wire_v1_control_proto_msgTypes[9]
+	mi := &file_wire_v1_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -663,7 +755,7 @@ func (x *StartupReceipt) String() string {
 func (*StartupReceipt) ProtoMessage() {}
 
 func (x *StartupReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_wire_v1_control_proto_msgTypes[9]
+	mi := &file_wire_v1_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -676,7 +768,7 @@ func (x *StartupReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartupReceipt.ProtoReflect.Descriptor instead.
 func (*StartupReceipt) Descriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{9}
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StartupReceipt) GetStartup() string {
@@ -686,12 +778,180 @@ func (x *StartupReceipt) GetStartup() string {
 	return ""
 }
 
+// Reserved for #332: bounded typed workload material push on this same endpoint.
+// Receipts remain metadata-only.
+type PushMaterialRequest struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Scope              *Scope                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	Revision           *Revision              `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Session            string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Binding            string                 `protobuf:"bytes,4,opt,name=binding,proto3" json:"binding,omitempty"`
+	MaterialGeneration string                 `protobuf:"bytes,5,opt,name=material_generation,json=materialGeneration,proto3" json:"material_generation,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *PushMaterialRequest) Reset() {
+	*x = PushMaterialRequest{}
+	mi := &file_wire_v1_control_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushMaterialRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushMaterialRequest) ProtoMessage() {}
+
+func (x *PushMaterialRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wire_v1_control_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushMaterialRequest.ProtoReflect.Descriptor instead.
+func (*PushMaterialRequest) Descriptor() ([]byte, []int) {
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PushMaterialRequest) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
+func (x *PushMaterialRequest) GetRevision() *Revision {
+	if x != nil {
+		return x.Revision
+	}
+	return nil
+}
+
+func (x *PushMaterialRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *PushMaterialRequest) GetBinding() string {
+	if x != nil {
+		return x.Binding
+	}
+	return ""
+}
+
+func (x *PushMaterialRequest) GetMaterialGeneration() string {
+	if x != nil {
+		return x.MaterialGeneration
+	}
+	return ""
+}
+
+type PushMaterialReceipt struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Scope              *Scope                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	Revision           *Revision              `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Session            string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Binding            string                 `protobuf:"bytes,4,opt,name=binding,proto3" json:"binding,omitempty"`
+	MaterialGeneration string                 `protobuf:"bytes,5,opt,name=material_generation,json=materialGeneration,proto3" json:"material_generation,omitempty"`
+	Accepted           bool                   `protobuf:"varint,6,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *PushMaterialReceipt) Reset() {
+	*x = PushMaterialReceipt{}
+	mi := &file_wire_v1_control_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushMaterialReceipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushMaterialReceipt) ProtoMessage() {}
+
+func (x *PushMaterialReceipt) ProtoReflect() protoreflect.Message {
+	mi := &file_wire_v1_control_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushMaterialReceipt.ProtoReflect.Descriptor instead.
+func (*PushMaterialReceipt) Descriptor() ([]byte, []int) {
+	return file_wire_v1_control_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PushMaterialReceipt) GetScope() *Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
+func (x *PushMaterialReceipt) GetRevision() *Revision {
+	if x != nil {
+		return x.Revision
+	}
+	return nil
+}
+
+func (x *PushMaterialReceipt) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *PushMaterialReceipt) GetBinding() string {
+	if x != nil {
+		return x.Binding
+	}
+	return ""
+}
+
+func (x *PushMaterialReceipt) GetMaterialGeneration() string {
+	if x != nil {
+		return x.MaterialGeneration
+	}
+	return ""
+}
+
+func (x *PushMaterialReceipt) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
 var File_wire_v1_control_proto protoreflect.FileDescriptor
 
 const file_wire_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x15wire/v1/control.proto\x12\x19incusops.brokercontrol.v1\"\x0f\n" +
-	"\rStatusRequest\"T\n" +
+	"\x15wire/v1/control.proto\x12\x19incusops.brokercontrol.v1\"?\n" +
+	"\x05Scope\x12\x1e\n" +
+	"\n" +
+	"deployment\x18\x01 \x01(\tR\n" +
+	"deployment\x12\x16\n" +
+	"\x06member\x18\x02 \x01(\tR\x06member\"G\n" +
+	"\rStatusRequest\x126\n" +
+	"\x05scope\x18\x01 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"T\n" +
 	"\bRevision\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\tR\x05epoch\x12\x1e\n" +
 	"\n" +
@@ -703,7 +963,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12=\n" +
 	"\x05state\x18\x03 \x01(\x0e2'.incusops.brokercontrol.v1.RefreshStateR\x05state\x12/\n" +
 	"\x14checked_at_unix_nano\x18\x04 \x01(\x03R\x11checkedAtUnixNano\x12#\n" +
-	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\"\xcc\x03\n" +
+	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\"\x84\x04\n" +
 	"\fBrokerStatus\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12?\n" +
 	"\baccepted\x18\x02 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\x12;\n" +
@@ -711,44 +971,62 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x0eready_bindings\x18\x04 \x03(\tR\rreadyBindings\x12N\n" +
 	"\arefresh\x18\x05 \x03(\v24.incusops.brokercontrol.v1.BrokerStatus.RefreshEntryR\arefresh\x121\n" +
 	"\x15observed_at_unix_nano\x18\x06 \x01(\x03R\x12observedAtUnixNano\x12\x14\n" +
-	"\x05ready\x18\a \x01(\bR\x05ready\x1ad\n" +
+	"\x05ready\x18\a \x01(\bR\x05ready\x126\n" +
+	"\x05scope\x18\b \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\x1ad\n" +
 	"\fRefreshEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12>\n" +
-	"\x05value\x18\x02 \x01(\v2(.incusops.brokercontrol.v1.RefreshResultR\x05value:\x028\x01\"{\n" +
+	"\x05value\x18\x02 \x01(\v2(.incusops.brokercontrol.v1.RefreshResultR\x05value:\x028\x01\"\xb3\x01\n" +
 	"\rPolicyRequest\x12?\n" +
 	"\brevision\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12)\n" +
-	"\x10canonical_bundle\x18\x02 \x01(\fR\x0fcanonicalBundle\"P\n" +
+	"\x10canonical_bundle\x18\x02 \x01(\fR\x0fcanonicalBundle\x126\n" +
+	"\x05scope\x18\x03 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"P\n" +
 	"\rPolicyReceipt\x12?\n" +
-	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\xc9\x01\n" +
+	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\x81\x02\n" +
 	"\fClaimRequest\x12?\n" +
 	"\brevision\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
 	"\asession\x18\x02 \x01(\tR\asession\x12\x18\n" +
 	"\abinding\x18\x03 \x01(\tR\abinding\x12\x18\n" +
 	"\astartup\x18\x04 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x05 \x01(\tR\x05event\x12\x14\n" +
-	"\x05claim\x18\x06 \x01(\tR\x05claim\"(\n" +
+	"\x05claim\x18\x06 \x01(\tR\x05claim\x126\n" +
+	"\x05scope\x18\a \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"(\n" +
 	"\fClaimReceipt\x12\x18\n" +
-	"\aclaimed\x18\x01 \x01(\bR\aclaimed\"\xca\x01\n" +
+	"\aclaimed\x18\x01 \x01(\bR\aclaimed\"\x82\x02\n" +
 	"\x0eStartupRequest\x12?\n" +
 	"\brevision\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
 	"\asession\x18\x02 \x01(\tR\asession\x12\x18\n" +
 	"\abinding\x18\x03 \x01(\tR\abinding\x12\x18\n" +
 	"\astartup\x18\x04 \x01(\tR\astartup\x12)\n" +
-	"\x10previous_startup\x18\x05 \x01(\tR\x0fpreviousStartup\"*\n" +
+	"\x10previous_startup\x18\x05 \x01(\tR\x0fpreviousStartup\x126\n" +
+	"\x05scope\x18\x06 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"*\n" +
 	"\x0eStartupReceipt\x12\x18\n" +
-	"\astartup\x18\x01 \x01(\tR\astartup*\xa3\x01\n" +
+	"\astartup\x18\x01 \x01(\tR\astartup\"\xf3\x01\n" +
+	"\x13PushMaterialRequest\x126\n" +
+	"\x05scope\x18\x01 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\x12?\n" +
+	"\brevision\x18\x02 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x18\n" +
+	"\abinding\x18\x04 \x01(\tR\abinding\x12/\n" +
+	"\x13material_generation\x18\x05 \x01(\tR\x12materialGeneration\"\x8f\x02\n" +
+	"\x13PushMaterialReceipt\x126\n" +
+	"\x05scope\x18\x01 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\x12?\n" +
+	"\brevision\x18\x02 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x18\n" +
+	"\abinding\x18\x04 \x01(\tR\abinding\x12/\n" +
+	"\x13material_generation\x18\x05 \x01(\tR\x12materialGeneration\x12\x1a\n" +
+	"\baccepted\x18\x06 \x01(\bR\baccepted*\xa3\x01\n" +
 	"\fRefreshState\x12\x1d\n" +
 	"\x19REFRESH_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19REFRESH_STATE_UNCONFIRMED\x10\x01\x12\x1d\n" +
 	"\x19REFRESH_STATE_UNAVAILABLE\x10\x02\x12\x1b\n" +
 	"\x17REFRESH_STATE_UNCHANGED\x10\x03\x12\x19\n" +
-	"\x15REFRESH_STATE_CHANGED\x10\x042\x80\x04\n" +
+	"\x15REFRESH_STATE_CHANGED\x10\x042\xf0\x04\n" +
 	"\rBrokerControl\x12a\n" +
 	"\vApplyPolicy\x12(.incusops.brokercontrol.v1.PolicyRequest\x1a(.incusops.brokercontrol.v1.PolicyReceipt\x12`\n" +
 	"\fClaimRefresh\x12'.incusops.brokercontrol.v1.ClaimRequest\x1a'.incusops.brokercontrol.v1.ClaimReceipt\x12f\n" +
 	"\x0ePrepareStartup\x12).incusops.brokercontrol.v1.StartupRequest\x1a).incusops.brokercontrol.v1.StartupReceipt\x12^\n" +
 	"\tGetStatus\x12(.incusops.brokercontrol.v1.StatusRequest\x1a'.incusops.brokercontrol.v1.BrokerStatus\x12b\n" +
-	"\vWatchStatus\x12(.incusops.brokercontrol.v1.StatusRequest\x1a'.incusops.brokercontrol.v1.BrokerStatus0\x01BFZDgithub.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpbb\x06proto3"
+	"\vWatchStatus\x12(.incusops.brokercontrol.v1.StatusRequest\x1a'.incusops.brokercontrol.v1.BrokerStatus0\x01\x12n\n" +
+	"\fPushMaterial\x12..incusops.brokercontrol.v1.PushMaterialRequest\x1a..incusops.brokercontrol.v1.PushMaterialReceiptBFZDgithub.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpbb\x06proto3"
 
 var (
 	file_wire_v1_control_proto_rawDescOnce sync.Once
@@ -763,46 +1041,60 @@ func file_wire_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_wire_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_wire_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_wire_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_wire_v1_control_proto_goTypes = []any{
-	(RefreshState)(0),      // 0: incusops.brokercontrol.v1.RefreshState
-	(*StatusRequest)(nil),  // 1: incusops.brokercontrol.v1.StatusRequest
-	(*Revision)(nil),       // 2: incusops.brokercontrol.v1.Revision
-	(*RefreshResult)(nil),  // 3: incusops.brokercontrol.v1.RefreshResult
-	(*BrokerStatus)(nil),   // 4: incusops.brokercontrol.v1.BrokerStatus
-	(*PolicyRequest)(nil),  // 5: incusops.brokercontrol.v1.PolicyRequest
-	(*PolicyReceipt)(nil),  // 6: incusops.brokercontrol.v1.PolicyReceipt
-	(*ClaimRequest)(nil),   // 7: incusops.brokercontrol.v1.ClaimRequest
-	(*ClaimReceipt)(nil),   // 8: incusops.brokercontrol.v1.ClaimReceipt
-	(*StartupRequest)(nil), // 9: incusops.brokercontrol.v1.StartupRequest
-	(*StartupReceipt)(nil), // 10: incusops.brokercontrol.v1.StartupReceipt
-	nil,                    // 11: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
+	(RefreshState)(0),           // 0: incusops.brokercontrol.v1.RefreshState
+	(*Scope)(nil),               // 1: incusops.brokercontrol.v1.Scope
+	(*StatusRequest)(nil),       // 2: incusops.brokercontrol.v1.StatusRequest
+	(*Revision)(nil),            // 3: incusops.brokercontrol.v1.Revision
+	(*RefreshResult)(nil),       // 4: incusops.brokercontrol.v1.RefreshResult
+	(*BrokerStatus)(nil),        // 5: incusops.brokercontrol.v1.BrokerStatus
+	(*PolicyRequest)(nil),       // 6: incusops.brokercontrol.v1.PolicyRequest
+	(*PolicyReceipt)(nil),       // 7: incusops.brokercontrol.v1.PolicyReceipt
+	(*ClaimRequest)(nil),        // 8: incusops.brokercontrol.v1.ClaimRequest
+	(*ClaimReceipt)(nil),        // 9: incusops.brokercontrol.v1.ClaimReceipt
+	(*StartupRequest)(nil),      // 10: incusops.brokercontrol.v1.StartupRequest
+	(*StartupReceipt)(nil),      // 11: incusops.brokercontrol.v1.StartupReceipt
+	(*PushMaterialRequest)(nil), // 12: incusops.brokercontrol.v1.PushMaterialRequest
+	(*PushMaterialReceipt)(nil), // 13: incusops.brokercontrol.v1.PushMaterialReceipt
+	nil,                         // 14: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
 }
 var file_wire_v1_control_proto_depIdxs = []int32{
-	0,  // 0: incusops.brokercontrol.v1.RefreshResult.state:type_name -> incusops.brokercontrol.v1.RefreshState
-	2,  // 1: incusops.brokercontrol.v1.BrokerStatus.accepted:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 2: incusops.brokercontrol.v1.BrokerStatus.active:type_name -> incusops.brokercontrol.v1.Revision
-	11, // 3: incusops.brokercontrol.v1.BrokerStatus.refresh:type_name -> incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
-	2,  // 4: incusops.brokercontrol.v1.PolicyRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 5: incusops.brokercontrol.v1.PolicyReceipt.accepted:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 6: incusops.brokercontrol.v1.ClaimRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 7: incusops.brokercontrol.v1.StartupRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	3,  // 8: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry.value:type_name -> incusops.brokercontrol.v1.RefreshResult
-	5,  // 9: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:input_type -> incusops.brokercontrol.v1.PolicyRequest
-	7,  // 10: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:input_type -> incusops.brokercontrol.v1.ClaimRequest
-	9,  // 11: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:input_type -> incusops.brokercontrol.v1.StartupRequest
-	1,  // 12: incusops.brokercontrol.v1.BrokerControl.GetStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
-	1,  // 13: incusops.brokercontrol.v1.BrokerControl.WatchStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
-	6,  // 14: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:output_type -> incusops.brokercontrol.v1.PolicyReceipt
-	8,  // 15: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:output_type -> incusops.brokercontrol.v1.ClaimReceipt
-	10, // 16: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:output_type -> incusops.brokercontrol.v1.StartupReceipt
-	4,  // 17: incusops.brokercontrol.v1.BrokerControl.GetStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
-	4,  // 18: incusops.brokercontrol.v1.BrokerControl.WatchStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
-	14, // [14:19] is the sub-list for method output_type
-	9,  // [9:14] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	1,  // 0: incusops.brokercontrol.v1.StatusRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	0,  // 1: incusops.brokercontrol.v1.RefreshResult.state:type_name -> incusops.brokercontrol.v1.RefreshState
+	3,  // 2: incusops.brokercontrol.v1.BrokerStatus.accepted:type_name -> incusops.brokercontrol.v1.Revision
+	3,  // 3: incusops.brokercontrol.v1.BrokerStatus.active:type_name -> incusops.brokercontrol.v1.Revision
+	14, // 4: incusops.brokercontrol.v1.BrokerStatus.refresh:type_name -> incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
+	1,  // 5: incusops.brokercontrol.v1.BrokerStatus.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 6: incusops.brokercontrol.v1.PolicyRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 7: incusops.brokercontrol.v1.PolicyRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 8: incusops.brokercontrol.v1.PolicyReceipt.accepted:type_name -> incusops.brokercontrol.v1.Revision
+	3,  // 9: incusops.brokercontrol.v1.ClaimRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 10: incusops.brokercontrol.v1.ClaimRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 11: incusops.brokercontrol.v1.StartupRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 12: incusops.brokercontrol.v1.StartupRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	1,  // 13: incusops.brokercontrol.v1.PushMaterialRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 14: incusops.brokercontrol.v1.PushMaterialRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 15: incusops.brokercontrol.v1.PushMaterialReceipt.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 16: incusops.brokercontrol.v1.PushMaterialReceipt.revision:type_name -> incusops.brokercontrol.v1.Revision
+	4,  // 17: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry.value:type_name -> incusops.brokercontrol.v1.RefreshResult
+	6,  // 18: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:input_type -> incusops.brokercontrol.v1.PolicyRequest
+	8,  // 19: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:input_type -> incusops.brokercontrol.v1.ClaimRequest
+	10, // 20: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:input_type -> incusops.brokercontrol.v1.StartupRequest
+	2,  // 21: incusops.brokercontrol.v1.BrokerControl.GetStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
+	2,  // 22: incusops.brokercontrol.v1.BrokerControl.WatchStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
+	12, // 23: incusops.brokercontrol.v1.BrokerControl.PushMaterial:input_type -> incusops.brokercontrol.v1.PushMaterialRequest
+	7,  // 24: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:output_type -> incusops.brokercontrol.v1.PolicyReceipt
+	9,  // 25: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:output_type -> incusops.brokercontrol.v1.ClaimReceipt
+	11, // 26: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:output_type -> incusops.brokercontrol.v1.StartupReceipt
+	5,  // 27: incusops.brokercontrol.v1.BrokerControl.GetStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
+	5,  // 28: incusops.brokercontrol.v1.BrokerControl.WatchStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
+	13, // 29: incusops.brokercontrol.v1.BrokerControl.PushMaterial:output_type -> incusops.brokercontrol.v1.PushMaterialReceipt
+	24, // [24:30] is the sub-list for method output_type
+	18, // [18:24] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_wire_v1_control_proto_init() }
@@ -816,7 +1108,7 @@ func file_wire_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wire_v1_control_proto_rawDesc), len(file_wire_v1_control_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

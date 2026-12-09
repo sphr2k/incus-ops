@@ -5,15 +5,24 @@ package incusops.brokercontrol.v1;
 option go_package = "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpb";
 
 // Management metadata only. Never include secret values or rendered digests.
+// PushMaterial is reserved on this same endpoint for #332.
 service BrokerControl {
   rpc ApplyPolicy(PolicyRequest) returns (PolicyReceipt);
   rpc ClaimRefresh(ClaimRequest) returns (ClaimReceipt);
   rpc PrepareStartup(StartupRequest) returns (StartupReceipt);
   rpc GetStatus(StatusRequest) returns (BrokerStatus);
   rpc WatchStatus(StatusRequest) returns (stream BrokerStatus);
+  rpc PushMaterial(PushMaterialRequest) returns (PushMaterialReceipt);
 }
 
-message StatusRequest {}
+message Scope {
+  string deployment = 1;
+  string member = 2;
+}
+
+message StatusRequest {
+  Scope scope = 1;
+}
 
 message Revision {
   string epoch = 1;
@@ -45,6 +54,7 @@ message BrokerStatus {
   map<string, RefreshResult> refresh = 5;
   int64 observed_at_unix_nano = 6;
   bool ready = 7;
+  Scope scope = 8;
 }
 
 // The canonical policy bundle encoding is shared with the durable journal.
@@ -52,6 +62,7 @@ message BrokerStatus {
 message PolicyRequest {
   Revision revision = 1;
   bytes canonical_bundle = 2;
+  Scope scope = 3;
 }
 message PolicyReceipt {
   Revision accepted = 1;
@@ -63,6 +74,7 @@ message ClaimRequest {
   string startup = 4;
   string event = 5;
   string claim = 6;
+  Scope scope = 7;
 }
 message ClaimReceipt {
   bool claimed = 1;
@@ -73,7 +85,26 @@ message StartupRequest {
   string binding = 3;
   string startup = 4;
   string previous_startup = 5;
+  Scope scope = 6;
 }
 message StartupReceipt {
   string startup = 1;
+}
+
+// Reserved for #332: bounded typed workload material push on this same endpoint.
+// Receipts remain metadata-only.
+message PushMaterialRequest {
+  Scope scope = 1;
+  Revision revision = 2;
+  string session = 3;
+  string binding = 4;
+  string material_generation = 5;
+}
+message PushMaterialReceipt {
+  Scope scope = 1;
+  Revision revision = 2;
+  string session = 3;
+  string binding = 4;
+  string material_generation = 5;
+  bool accepted = 6;
 }

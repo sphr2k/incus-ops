@@ -76,7 +76,17 @@ func (s *service) rpcStatus() (policy.Ack, policy.RefreshReport, map[string]uuid
 	return policy.Ack{Version: policy.Version, Revision: s.current.Revision, Ready: ready, RefreshedAt: now}, report, armed
 }
 
+func (h *rpcControl) checkScope(raw *pb.Scope) error {
+	if h.Scope().Valid() && !h.Scope().Matches(raw) {
+		return connect.NewError(connect.CodePermissionDenied, "broker scope mismatch")
+	}
+	return nil
+}
+
 func (h *rpcControl) GetStatus(ctx context.Context, req *pb.StatusRequest) (*pb.BrokerStatus, error) {
+	if err := h.checkScope(req.GetScope()); err != nil {
+		return nil, err
+	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	if ctx.Err() != nil {
@@ -87,6 +97,9 @@ func (h *rpcControl) GetStatus(ctx context.Context, req *pb.StatusRequest) (*pb.
 }
 
 func (h *rpcControl) ApplyPolicy(ctx context.Context, req *pb.PolicyRequest) (*pb.PolicyReceipt, error) {
+	if err := h.checkScope(req.GetScope()); err != nil {
+		return nil, err
+	}
 	s := h.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,6 +154,9 @@ func parseID(raw string) uuid.UUID {
 }
 
 func (h *rpcControl) ClaimRefresh(ctx context.Context, req *pb.ClaimRequest) (*pb.ClaimReceipt, error) {
+	if err := h.checkScope(req.GetScope()); err != nil {
+		return nil, err
+	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	if ctx.Err() != nil {
@@ -155,6 +171,9 @@ func (h *rpcControl) ClaimRefresh(ctx context.Context, req *pb.ClaimRequest) (*p
 }
 
 func (h *rpcControl) PrepareStartup(ctx context.Context, req *pb.StartupRequest) (*pb.StartupReceipt, error) {
+	if err := h.checkScope(req.GetScope()); err != nil {
+		return nil, err
+	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	if ctx.Err() != nil {
@@ -170,4 +189,12 @@ func (h *rpcControl) PrepareStartup(ctx context.Context, req *pb.StartupRequest)
 	}
 	h.s.publishControl(h.StatusHub, nil)
 	return &pb.StartupReceipt{Startup: req.Startup}, nil
+}
+
+// PushMaterial is reserved on this same ConnectRPC endpoint for #332.
+func (h *rpcControl) PushMaterial(_ context.Context, req *pb.PushMaterialRequest) (*pb.PushMaterialReceipt, error) {
+	if err := h.checkScope(req.GetScope()); err != nil {
+		return nil, err
+	}
+	return nil, connect.NewError(connect.CodeUnimplemented, "broker material push is reserved for #332")
 }

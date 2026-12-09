@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,6 +36,59 @@ type Options struct {
 	BrokerTokens                                map[string]string
 	PoolApprovals                               []string
 	Checkpoints                                 CheckpointStore
+	BrokerControl                               *TCPControlOptions
+}
+
+// TCPControlOptions wires the private ConnectRPC TCP/mTLS management endpoint
+// into bootstrapped management roles and readiness probes.
+type TCPControlOptions struct {
+	Member             uuid.UUID
+	ListenAddress      string
+	ConnectURL         string
+	BrokerCertPath     string
+	BrokerKeyPath      string
+	ReconcilerCertPath string
+	ReconcilerKeyPath  string
+	CAPath             string
+	BrokerPins         []string
+	ReconcilerPins     []string
+}
+
+func (o *TCPControlOptions) validate(deployment uuid.UUID) error {
+	if o == nil {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(o.ListenAddress)
+	if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
+		return errors.New("bootstrap TCP control requires an explicit bind IP and port")
+	}
+	if len(o.ReconcilerPins) == 0 {
+		return errors.New("bootstrap TCP control requires reconciler peer pins")
+	}
+	for _, file := range []string{o.BrokerCertPath, o.BrokerKeyPath, o.ReconcilerCertPath, o.ReconcilerKeyPath, o.CAPath} {
+		if !path.IsAbs(file) || path.Clean(file) != file || strings.HasPrefix(file, "/ops-socket/") || file == "/ops-socket" {
+			return errors.New("bootstrap TCP control TLS paths must be absolute and outside workload sockets")
+		}
+	}
+	if !o.probe(deployment).Valid() {
+		return errors.New("bootstrap TCP control options are invalid")
+	}
+	return nil
+}
+
+func (o *TCPControlOptions) probe(deployment uuid.UUID) incusapi.BrokerControlTCPProbe {
+	if o == nil {
+		return incusapi.BrokerControlTCPProbe{}
+	}
+	return incusapi.BrokerControlTCPProbe{
+		URL:        o.ConnectURL,
+		Deployment: deployment,
+		Member:     o.Member,
+		CertPath:   o.ReconcilerCertPath,
+		KeyPath:    o.ReconcilerKeyPath,
+		CAPath:     o.CAPath,
+		BrokerPins: slices.Clone(o.BrokerPins),
+	}
 }
 
 type checkpoint struct {
@@ -48,12 +103,13 @@ type checkpoint struct {
 }
 
 type deployment struct {
-	writer   *incusapi.Writer
-	layout   layout
-	state    checkpoint
-	identity string
-	uid, gid uint32
-	volumes  map[string]incusapi.BootstrapVolume
+	writer        *incusapi.Writer
+	layout        layout
+	state         checkpoint
+	identity      string
+	uid, gid      uint32
+	volumes       map[string]incusapi.BootstrapVolume
+	brokerControl *TCPControlOptions
 }
 
 var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
@@ -143,9 +199,12 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
 	expected.Binding = hex.EncodeToString(binding[:])
-	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
+	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume), brokerControl: cfg.BrokerControl}
 	d.state, err = loadStoredCheckpoint(ctx, store, expected)
 	if err != nil {
+		return err
+	}
+	if err := cfg.BrokerControl.validate(d.state.Owner); err != nil {
 		return err
 	}
 	if cfg.ReviewedPlan != "" {
@@ -330,6 +389,9 @@ func (d deployment) policyAcknowledged(ctx context.Context) (bool, error) {
 	role, err := d.readRole(ctx, d.layout.roles[0])
 	if err != nil || role.StatusCode != api.Running {
 		return false, err
+	}
+	if d.brokerControl != nil {
+		return d.writer.ProbeBrokerControlTCP(ctx, role.Name, d.uid, d.gid, d.state.Epoch, d.brokerControl.probe(d.state.Owner))
 	}
 	return d.writer.ProbeBrokerControl(ctx, role.Name, d.uid, d.gid, d.state.Epoch)
 }

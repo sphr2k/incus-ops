@@ -16,10 +16,39 @@ import (
 // TCPControlConfig opts into a dedicated mutually authenticated control listener.
 // The control directory is still needed for the separate local DNS socket.
 type TCPControlConfig struct {
-	Address        string
-	Identity       tls.Certificate
-	ClientRoots    *x509.CertPool
-	ReconcilerPins []brokercontrol.PeerPin
+	Address         string
+	Scope           brokercontrol.Scope
+	Identity        tls.Certificate
+	ClientRoots     *x509.CertPool
+	ReconcilerPins  []brokercontrol.PeerPin
+	Trust           *brokercontrol.PeerTrust
+	CredentialPaths []string
+}
+
+func (c *TCPControlConfig) resolvedScope() brokercontrol.Scope {
+	if c == nil {
+		return brokercontrol.Scope{}
+	}
+	if c.Trust != nil {
+		return c.Trust.Scope()
+	}
+	return c.Scope
+}
+
+func (c *TCPControlConfig) tlsConfig() (*tls.Config, brokercontrol.Scope, error) {
+	if c == nil {
+		return nil, brokercontrol.Scope{}, nil
+	}
+	if c.Trust != nil {
+		scope := c.Trust.Scope()
+		if c.Scope.Valid() && c.Scope != scope {
+			return nil, brokercontrol.Scope{}, errors.New("broker TCP control scope does not match trust identity")
+		}
+		cfg, err := brokercontrol.TCPTLSConfigWithTrust(c.Trust)
+		return cfg, scope, err
+	}
+	cfg, err := brokercontrol.TCPTLSConfig(c.Scope, c.Identity, c.ClientRoots, c.ReconcilerPins)
+	return cfg, c.Scope, err
 }
 
 type ServiceConfig struct {

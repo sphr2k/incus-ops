@@ -21,6 +21,7 @@ const maxWatchers = 8
 // level-triggered observation: slow readers can skip intermediate snapshots.
 type StatusHub struct {
 	mu               sync.Mutex
+	scope            Scope
 	current          *pb.BrokerStatus
 	changed          chan struct{}
 	watchers         chan struct{}
@@ -28,15 +29,29 @@ type StatusHub struct {
 }
 
 func NewStatusHub(session uuid.UUID) *StatusHub {
+	return NewScopedStatusHub(session, Scope{})
+}
+
+func NewScopedStatusHub(session uuid.UUID, scope Scope) *StatusHub {
 	return &StatusHub{
-		current:  &pb.BrokerStatus{Session: session.String()},
+		scope:    scope,
+		current:  &pb.BrokerStatus{Session: session.String(), Scope: scope.Proto()},
 		changed:  make(chan struct{}),
 		watchers: make(chan struct{}, maxWatchers),
 	}
 }
 
+func (h *StatusHub) Scope() Scope {
+	return h.scope
+}
+
 func (h *StatusHub) Publish(session uuid.UUID, accepted policy.Revision, ack policy.Ack, report policy.RefreshReport, armed map[string]uuid.UUID, now time.Time) {
-	next := &pb.BrokerStatus{Session: session.String(), Accepted: Revision(accepted), ObservedAtUnixNano: now.UnixNano()}
+	next := &pb.BrokerStatus{
+		Session:            session.String(),
+		Accepted:           Revision(accepted),
+		ObservedAtUnixNano: now.UnixNano(),
+		Scope:              h.scope.Proto(),
+	}
 	if ack.Current(accepted, now, 20*time.Second) {
 		next.Active = Revision(ack.Revision)
 		next.Ready = true
@@ -108,12 +123,18 @@ func (h *StatusHub) snapshot() (*pb.BrokerStatus, <-chan struct{}) {
 	return proto.CloneOf(h.current), h.changed
 }
 
-func (h *StatusHub) GetStatus(context.Context, *pb.StatusRequest) (*pb.BrokerStatus, error) {
+func (h *StatusHub) GetStatus(_ context.Context, req *pb.StatusRequest) (*pb.BrokerStatus, error) {
+	if h.scope.Valid() && !h.scope.Matches(req.GetScope()) {
+		return nil, connect.NewError(connect.CodePermissionDenied, "broker scope mismatch")
+	}
 	snapshot, _ := h.snapshot()
 	return snapshot, nil
 }
 
-func (h *StatusHub) WatchStatus(ctx context.Context, _ *pb.StatusRequest, stream controlpbconnect.BrokerControlWatchStatusServerStream) error {
+func (h *StatusHub) WatchStatus(ctx context.Context, req *pb.StatusRequest, stream controlpbconnect.BrokerControlWatchStatusServerStream) error {
+	if h.scope.Valid() && !h.scope.Matches(req.GetScope()) {
+		return connect.NewError(connect.CodePermissionDenied, "broker scope mismatch")
+	}
 	select {
 	case h.watchers <- struct{}{}:
 		defer func() { <-h.watchers }()
@@ -161,6 +182,14 @@ func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAg
 	return ack, nil
 }
 
+// ScopedAck validates both the deployment/member scope and the policy revision.
+func ScopedAck(status *pb.BrokerStatus, scope Scope, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.Ack, error) {
+	if !scope.Valid() || !scope.Matches(status.GetScope()) {
+		return policy.Ack{}, ErrInvalidStatus
+	}
+	return Ack(status, expected, now, maxAge)
+}
+
 // Current validates a complete live observation within the configured epoch.
 func Current(status *pb.BrokerStatus, epoch uuid.UUID, now time.Time, maxAge time.Duration) (policy.Ack, uuid.UUID, error) {
 	if status == nil || status.Accepted == nil || epoch == uuid.Nil || status.Accepted.Epoch != epoch.String() {
@@ -173,4 +202,13 @@ func Current(status *pb.BrokerStatus, epoch uuid.UUID, now time.Time, maxAge tim
 		return policy.Ack{}, uuid.Nil, ErrInvalidStatus
 	}
 	return ack, session, nil
+}
+
+// ScopedCurrent validates a complete live observation within the configured
+// deployment, member enrollment, and policy epoch.
+func ScopedCurrent(status *pb.BrokerStatus, scope Scope, epoch uuid.UUID, now time.Time, maxAge time.Duration) (policy.Ack, uuid.UUID, error) {
+	if !scope.Valid() || !scope.Matches(status.GetScope()) {
+		return policy.Ack{}, uuid.Nil, ErrInvalidStatus
+	}
+	return Current(status, epoch, now, maxAge)
 }

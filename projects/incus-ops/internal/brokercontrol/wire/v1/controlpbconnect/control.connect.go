@@ -35,6 +35,8 @@ const (
 	BrokerControlGetStatusProcedure = "/incusops.brokercontrol.v1.BrokerControl/GetStatus"
 	// BrokerControlWatchStatusProcedure is the procedure name of the BrokerControl's WatchStatus RPC.
 	BrokerControlWatchStatusProcedure = "/incusops.brokercontrol.v1.BrokerControl/WatchStatus"
+	// BrokerControlPushMaterialProcedure is the procedure name of the BrokerControl's PushMaterial RPC.
+	BrokerControlPushMaterialProcedure = "/incusops.brokercontrol.v1.BrokerControl/PushMaterial"
 )
 
 var (
@@ -73,6 +75,13 @@ var (
 			Procedure:  BrokerControlWatchStatusProcedure,
 		}
 	})
+	brokerControlPushMaterialSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wire_v1_control_proto.Services().ByName("BrokerControl").Methods().ByName("PushMaterial"),
+			Procedure:  BrokerControlPushMaterialProcedure,
+		}
+	})
 )
 
 // BrokerControlClient is a client for the incusops.brokercontrol.v1.BrokerControl service.
@@ -82,6 +91,7 @@ type BrokerControlClient interface {
 	PrepareStartup(context.Context, *v1.StartupRequest) (*v1.StartupReceipt, error)
 	GetStatus(context.Context, *v1.StatusRequest) (*v1.BrokerStatus, error)
 	WatchStatus(context.Context, *v1.StatusRequest) (BrokerControlWatchStatusClientStream, error)
+	PushMaterial(context.Context, *v1.PushMaterialRequest) (*v1.PushMaterialReceipt, error)
 }
 
 // NewBrokerControlClient constructs a client for the incusops.brokercontrol.v1.BrokerControl
@@ -118,6 +128,7 @@ type BrokerControlHandler interface {
 	PrepareStartup(context.Context, *v1.StartupRequest) (*v1.StartupReceipt, error)
 	GetStatus(context.Context, *v1.StatusRequest) (*v1.BrokerStatus, error)
 	WatchStatus(context.Context, *v1.StatusRequest, BrokerControlWatchStatusServerStream) error
+	PushMaterial(context.Context, *v1.PushMaterialRequest) (*v1.PushMaterialReceipt, error)
 }
 
 // RegisterBrokerControlHandler registers svc as the incusops.brokercontrol.v1.BrokerControl
@@ -130,6 +141,7 @@ func RegisterBrokerControlHandler(server *connect.Server, svc BrokerControlHandl
 		connect.Method{Spec: brokerControlPrepareStartupSpec(), Handler: adapter.prepareStartup},
 		connect.Method{Spec: brokerControlGetStatusSpec(), Handler: adapter.getStatus},
 		connect.Method{Spec: brokerControlWatchStatusSpec(), Handler: adapter.watchStatus},
+		connect.Method{Spec: brokerControlPushMaterialSpec(), Handler: adapter.pushMaterial},
 	)
 }
 
@@ -170,6 +182,10 @@ func (UnimplementedBrokerControlHandler) GetStatus(context.Context, *v1.StatusRe
 
 func (UnimplementedBrokerControlHandler) WatchStatus(context.Context, *v1.StatusRequest, BrokerControlWatchStatusServerStream) error {
 	return connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.WatchStatus is not implemented")
+}
+
+func (UnimplementedBrokerControlHandler) PushMaterial(context.Context, *v1.PushMaterialRequest) (*v1.PushMaterialReceipt, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.brokercontrol.v1.BrokerControl.PushMaterial is not implemented")
 }
 
 type brokerControlClient struct {
@@ -214,6 +230,14 @@ func (c *brokerControlClient) WatchStatus(ctx context.Context, req *v1.StatusReq
 		return BrokerControlWatchStatusClientStream{}, err
 	}
 	return BrokerControlWatchStatusClientStream{stream: stream}, nil
+}
+
+func (c *brokerControlClient) PushMaterial(ctx context.Context, req *v1.PushMaterialRequest) (*v1.PushMaterialReceipt, error) {
+	var res v1.PushMaterialReceipt
+	if err := c.client.CallUnary(ctx, brokerControlPushMaterialSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 type brokerControlHandler struct{ svc BrokerControlHandler }
@@ -272,4 +296,16 @@ func (h brokerControlHandler) watchStatus(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	return h.svc.WatchStatus(ctx, &req, BrokerControlWatchStatusServerStream{stream: stream})
+}
+
+func (h brokerControlHandler) pushMaterial(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PushMaterialRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PushMaterial(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

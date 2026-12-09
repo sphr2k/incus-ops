@@ -9,9 +9,31 @@ import (
 )
 
 func Handler(h controlpbconnect.BrokerControlHandler) http.Handler {
+	return newHandler(h, false)
+}
+
+// TCPHandler mounts the ConnectRPC BrokerControl service for the private
+// TCP/mTLS management endpoint and rejects missing or unsupported wire versions.
+func TCPHandler(h controlpbconnect.BrokerControlHandler) http.Handler {
+	return newHandler(h, true)
+}
+
+func newHandler(h controlpbconnect.BrokerControlHandler, requireWireVersion bool) http.Handler {
 	server := connect.NewServer()
 	controlpbconnect.RegisterBrokerControlHandler(server, h)
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server, connecthttp.WithReadMaxBytes(maxMessageBytes))
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		version := r.Header.Get(WireVersionHeader)
+		if version == "" {
+			if requireWireVersion {
+				http.Error(w, "unsupported broker control wire version", http.StatusBadRequest)
+				return
+			}
+		} else if version != WireVersion {
+			http.Error(w, "unsupported broker control wire version", http.StatusBadRequest)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }

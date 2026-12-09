@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -253,4 +255,42 @@ func testInput(t *testing.T, data string) string {
 		t.Fatal(err)
 	}
 	return filename
+}
+
+func TestTCPControlOptionsValidationAndWorkloadIsolation(t *testing.T) {
+	deployment, member := uuid.New(), uuid.New()
+	pin := strings.Repeat("a", 64)
+	valid := &TCPControlOptions{
+		Member:             member,
+		ListenAddress:      "10.0.0.10:8443",
+		ConnectURL:         "https://10.0.0.10:8443",
+		BrokerCertPath:     "/ops-control-tls/broker.crt",
+		BrokerKeyPath:      "/ops-control-tls/broker.key",
+		ReconcilerCertPath: "/ops-control-tls/reconciler.crt",
+		ReconcilerKeyPath:  "/ops-control-tls/reconciler.key",
+		CAPath:             "/ops-control-tls/ca.crt",
+		BrokerPins:         []string{pin},
+		ReconcilerPins:     []string{strings.Repeat("b", 64)},
+	}
+	if err := valid.validate(deployment); err != nil {
+		t.Fatalf("expected valid TCPControlOptions, got %v", err)
+	}
+	// Reject plaintext connect URL.
+	badPlain := *valid
+	badPlain.ConnectURL = "http://10.0.0.10:8443"
+	if err := badPlain.validate(deployment); err == nil {
+		t.Fatal("accepted plaintext ConnectURL in bootstrap TCPControlOptions")
+	}
+	// Reject control TLS credentials placed under workload socket mount.
+	badLeak := *valid
+	badLeak.BrokerKeyPath = "/ops-socket/broker.key"
+	if err := badLeak.validate(deployment); err == nil {
+		t.Fatal("accepted control TLS key under /ops-socket")
+	}
+	// Reject wildcard listen address.
+	badWildcard := *valid
+	badWildcard.ListenAddress = "0.0.0.0:8443"
+	if err := badWildcard.validate(deployment); err == nil {
+		t.Fatal("accepted unspecified listen IP in bootstrap TCPControlOptions")
+	}
 }

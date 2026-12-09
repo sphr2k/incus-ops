@@ -1,0 +1,338 @@
+package brokercontrol
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net/url"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/google/uuid"
+
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
+)
+
+const (
+	// WireVersionHeader carries the explicit broker control wire revision.
+	WireVersionHeader = "Incus-Ops-Wire-Version"
+	// WireVersion is the single supported broker control wire revision.
+	WireVersion = "1"
+
+	identityScheme = "incus-ops"
+	identityHost   = "control"
+)
+
+// Role identifies the control-plane participant encoded in a peer certificate.
+type Role string
+
+const (
+	RoleReconciler Role = "reconciler"
+	RoleBroker     Role = "broker"
+)
+
+// Scope binds control messages and transport peers to one deployment and member enrollment.
+type Scope struct {
+	Deployment uuid.UUID
+	Member     uuid.UUID
+}
+
+func (s Scope) Valid() bool {
+	return s.Deployment != uuid.Nil && s.Member != uuid.Nil
+}
+
+func (s Scope) Proto() *pb.Scope {
+	if !s.Valid() {
+		return nil
+	}
+	return &pb.Scope{Deployment: s.Deployment.String(), Member: s.Member.String()}
+}
+
+func (s Scope) Matches(raw *pb.Scope) bool {
+	if !s.Valid() || raw == nil {
+		return false
+	}
+	dep, err := uuid.Parse(raw.GetDeployment())
+	if err != nil || dep != s.Deployment {
+		return false
+	}
+	member, err := uuid.Parse(raw.GetMember())
+	return err == nil && member == s.Member
+}
+
+// PeerIdentity binds an mTLS certificate to its deployment, role, and member enrollment.
+type PeerIdentity struct {
+	Deployment uuid.UUID
+	Member     uuid.UUID
+	Role       Role
+}
+
+func ReconcilerIdentity(deployment uuid.UUID) PeerIdentity {
+	return PeerIdentity{Deployment: deployment, Role: RoleReconciler}
+}
+
+func BrokerIdentity(deployment, member uuid.UUID) PeerIdentity {
+	return PeerIdentity{Deployment: deployment, Member: member, Role: RoleBroker}
+}
+
+func (id PeerIdentity) Valid() bool {
+	if id.Deployment == uuid.Nil {
+		return false
+	}
+	switch id.Role {
+	case RoleReconciler:
+		return id.Member == uuid.Nil
+	case RoleBroker:
+		return id.Member != uuid.Nil
+	default:
+		return false
+	}
+}
+
+// URI returns the canonical X.509 URI SAN for this control-plane identity.
+func (id PeerIdentity) URI() (*url.URL, error) {
+	if !id.Valid() {
+		return nil, errors.New("invalid broker control peer identity")
+	}
+	var path string
+	switch id.Role {
+	case RoleReconciler:
+		path = "/v1/deployments/" + id.Deployment.String() + "/reconciler"
+	case RoleBroker:
+		path = "/v1/deployments/" + id.Deployment.String() + "/members/" + id.Member.String() + "/broker"
+	}
+	return &url.URL{Scheme: identityScheme, Host: identityHost, Path: path}, nil
+}
+
+// VerifyCert checks that the leaf certificate carries the exact control-plane
+// URI SAN and compatible key usage for this identity.
+func (id PeerIdentity) VerifyCert(cert *x509.Certificate) error {
+	want, err := id.URI()
+	if err != nil || cert == nil {
+		return errors.New("invalid broker control peer certificate")
+	}
+	var matched int
+	for _, u := range cert.URIs {
+		if u == nil || u.Scheme != identityScheme {
+			continue
+		}
+		if u.String() != want.String() {
+			return errors.New("broker control peer certificate identity mismatch")
+		}
+		matched++
+	}
+	if matched != 1 {
+		return errors.New("broker control peer certificate missing enrolled identity")
+	}
+	if len(cert.ExtKeyUsage) > 0 {
+		wantUsage := x509.ExtKeyUsageServerAuth
+		if id.Role == RoleReconciler {
+			wantUsage = x509.ExtKeyUsageClientAuth
+		}
+		if !slices.Contains(cert.ExtKeyUsage, wantUsage) {
+			return errors.New("broker control peer certificate has wrong extended key usage")
+		}
+	}
+	return nil
+}
+
+type trustSnapshot struct {
+	identity tls.Certificate
+	roots    *x509.CertPool
+	pins     map[PeerPin]bool
+}
+
+// PeerTrust holds rotatable local credentials, CA roots, and peer pins bound
+// to immutable deployment and member identities. Rotating credentials or pins
+// never changes the policy epoch.
+type PeerTrust struct {
+	local        PeerIdentity
+	expectedPeer PeerIdentity
+	current      atomic.Pointer[trustSnapshot]
+
+	mu       sync.Mutex
+	onUpdate []func()
+}
+
+func NewPeerTrust(local, expectedPeer PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*PeerTrust, error) {
+	if !local.Valid() || !expectedPeer.Valid() || local.Deployment != expectedPeer.Deployment || local.Role == expectedPeer.Role {
+		return nil, errors.New("broker control requires matching deployment and distinct local/peer roles")
+	}
+	snap, err := buildTrustSnapshot(local, identity, roots, pins)
+	if err != nil {
+		return nil, err
+	}
+	t := &PeerTrust{local: local, expectedPeer: expectedPeer}
+	t.current.Store(snap)
+	return t, nil
+}
+
+func buildTrustSnapshot(local PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*trustSnapshot, error) {
+	if roots == nil || len(identity.Certificate) == 0 || identity.PrivateKey == nil {
+		return nil, errors.New("broker control requires a TLS identity and dedicated roots")
+	}
+	leaf := identity.Leaf
+	if leaf == nil {
+		var err error
+		leaf, err = x509.ParseCertificate(identity.Certificate[0])
+		if err != nil {
+			return nil, errors.New("cannot parse broker control TLS certificate")
+		}
+		identity.Leaf = leaf
+	}
+	if err := local.VerifyCert(leaf); err != nil {
+		return nil, err
+	}
+	allowed, err := buildPinSet(pins)
+	if err != nil {
+		return nil, err
+	}
+	return &trustSnapshot{identity: identity, roots: roots.Clone(), pins: allowed}, nil
+}
+
+func buildPinSet(pins []PeerPin) (map[PeerPin]bool, error) {
+	allowed := make(map[PeerPin]bool, len(pins))
+	for _, pin := range pins {
+		if pin == (PeerPin{}) {
+			return nil, errors.New("empty broker control peer pin")
+		}
+		allowed[pin] = true
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("broker control requires enrolled peer pins")
+	}
+	return allowed, nil
+}
+
+func (t *PeerTrust) Scope() Scope {
+	if t == nil {
+		return Scope{}
+	}
+	if t.local.Role == RoleBroker {
+		return Scope{Deployment: t.local.Deployment, Member: t.local.Member}
+	}
+	return Scope{Deployment: t.expectedPeer.Deployment, Member: t.expectedPeer.Member}
+}
+
+func (t *PeerTrust) addOnUpdate(fn func()) {
+	if fn == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onUpdate = append(t.onUpdate, fn)
+}
+
+func (t *PeerTrust) notifyUpdate() {
+	t.mu.Lock()
+	callbacks := slices.Clone(t.onUpdate)
+	t.mu.Unlock()
+	for _, fn := range callbacks {
+		fn()
+	}
+}
+
+// Update atomically rotates local credentials, CA roots, and/or allowed peer pins.
+func (t *PeerTrust) Update(identity tls.Certificate, roots *x509.CertPool, pins []PeerPin) error {
+	if t == nil {
+		return errors.New("nil broker control trust")
+	}
+	snap, err := buildTrustSnapshot(t.local, identity, roots, pins)
+	if err != nil {
+		return err
+	}
+	t.current.Store(snap)
+	t.notifyUpdate()
+	return nil
+}
+
+// UpdatePins atomically updates the allowed peer certificate pins for rotation
+// overlap and subsequent old-pin removal without altering the policy epoch.
+func (t *PeerTrust) UpdatePins(pins []PeerPin) error {
+	if t == nil {
+		return errors.New("nil broker control trust")
+	}
+	allowed, err := buildPinSet(pins)
+	if err != nil {
+		return err
+	}
+	prev := t.current.Load()
+	t.current.Store(&trustSnapshot{
+		identity: prev.identity,
+		roots:    prev.roots.Clone(),
+		pins:     allowed,
+	})
+	t.notifyUpdate()
+	return nil
+}
+
+// UpdateIdentity atomically rotates the local certificate and roots while
+// preserving the current allowed peer pins.
+func (t *PeerTrust) UpdateIdentity(identity tls.Certificate, roots *x509.CertPool) error {
+	if t == nil {
+		return errors.New("nil broker control trust")
+	}
+	prev := t.current.Load()
+	if roots == nil {
+		roots = prev.roots
+	}
+	pins := make([]PeerPin, 0, len(prev.pins))
+	for pin := range prev.pins {
+		pins = append(pins, pin)
+	}
+	return t.Update(identity, roots, pins)
+}
+
+func (t *PeerTrust) verifyPeer(state tls.ConnectionState) error {
+	snap := t.current.Load()
+	if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+		return errors.New("broker control peer is not verified")
+	}
+	leaf := state.PeerCertificates[0]
+	if !snap.pins[sha256.Sum256(leaf.Raw)] {
+		return errors.New("broker control peer is not enrolled")
+	}
+	return t.expectedPeer.VerifyCert(leaf)
+}
+
+func (t *PeerTrust) ServerTLSConfig() (*tls.Config, error) {
+	if t == nil || t.local.Role != RoleBroker {
+		return nil, errors.New("broker control server requires a broker identity")
+	}
+	snap := t.current.Load()
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{snap.identity},
+		ClientCAs:    snap.roots.Clone(),
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			cur := t.current.Load()
+			return &tls.Config{
+				MinVersion:       tls.VersionTLS13,
+				Certificates:     []tls.Certificate{cur.identity},
+				ClientCAs:        cur.roots.Clone(),
+				ClientAuth:       tls.RequireAndVerifyClientCert,
+				VerifyConnection: t.verifyPeer,
+			}, nil
+		},
+		VerifyConnection: t.verifyPeer,
+	}, nil
+}
+
+func (t *PeerTrust) ClientTLSConfig() (*tls.Config, error) {
+	if t == nil || t.local.Role != RoleReconciler {
+		return nil, errors.New("broker control client requires a reconciler identity")
+	}
+	snap := t.current.Load()
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    snap.roots.Clone(),
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cur := t.current.Load()
+			return &cur.identity, nil
+		},
+		VerifyConnection: t.verifyPeer,
+	}, nil
+}
