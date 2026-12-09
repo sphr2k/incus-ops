@@ -108,7 +108,10 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 			return policy.Ack{Revision: r}, nil
 		},
 	}
-	results := publishMemberPolicies(ctx, store, batch, map[uuid.UUID]journal.PolicyPublication{member: pub, sibling: siblingPub})
+	results, err := publishMemberPolicies(ctx, store, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !errors.Is(results[member].Err, rejected) || results[member].Ack.Revision.Valid() || results[sibling].Err != nil || results[sibling].Ack.Revision != siblingRev {
 		t.Fatalf("member failure was not isolated: %+v", results)
 	}
@@ -121,6 +124,10 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 	}
 	if ack, err := publishMemberPolicy(ctx, store, transport, member, pub); !errors.Is(err, journal.ErrStale) || ack.Revision.Valid() {
 		t.Fatalf("accepted ACK after source advanced: %v", err)
+	}
+	results, err = publishMemberPolicies(ctx, store, batch)
+	if err != nil || len(results) != 0 {
+		t.Fatalf("retired policies appeared in active outbox: %v", err)
 	}
 
 }

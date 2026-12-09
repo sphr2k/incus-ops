@@ -153,3 +153,28 @@ func currentMemberPolicy(h *header, member uuid.UUID, expected PolicyPublication
 	}
 	return stored, nil
 }
+
+// ActiveMemberPolicies snapshots the outbox for the currently accepted source.
+// Publication still checks the exact source and policy again before dispatch.
+func (j *Journal) ActiveMemberPolicies(ctx context.Context) (map[uuid.UUID]PolicyPublication, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return nil, err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if j.enrollment == nil {
+		return nil, ErrUnsafe
+	}
+	active := make(map[uuid.UUID]PolicyPublication)
+	for member, publication := range h.MemberPolicies {
+		if publication.Source == h.Active {
+			publication.Data = slices.Clone(publication.Data)
+			active[member] = publication
+		}
+	}
+	return active, nil
+}

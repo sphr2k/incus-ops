@@ -46,7 +46,11 @@ type memberPolicyResult struct {
 	Err error
 }
 
-func publishMemberPolicies(ctx context.Context, store *journal.Journal, transport memberPolicyTransport, publications map[uuid.UUID]journal.PolicyPublication) map[uuid.UUID]memberPolicyResult {
+func publishMemberPolicies(ctx context.Context, store *journal.Journal, transport memberPolicyTransport) (map[uuid.UUID]memberPolicyResult, error) {
+	publications, err := store.ActiveMemberPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
 	results := make(map[uuid.UUID]memberPolicyResult, len(publications))
 	for _, member := range slices.SortedFunc(maps.Keys(publications), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
 		// Cap the whole attempt, including the acknowledgment read. Production
@@ -56,5 +60,5 @@ func publishMemberPolicies(ctx context.Context, store *journal.Journal, transpor
 		cancel()
 		results[member] = memberPolicyResult{Ack: ack, Err: err}
 	}
-	return results
+	return results, nil
 }
