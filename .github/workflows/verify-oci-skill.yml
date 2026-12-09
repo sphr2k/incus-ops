@@ -1,0 +1,28 @@
+name: Verify OCI skill
+on:
+  pull_request:
+    paths:
+      - '.agents/skills/incus-ops-autopilot/**'
+      - 'scripts/sync-oci-skill.sh'
+      - '.github/workflows/verify-oci-skill.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sphr2k/ci
+          ref: 3ab4a71ea529d679d2b8586bedc60123579f3cfd
+          path: .ci
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          install: false
+          cache: false
+      - run: .ci/scripts/install-tools.sh oras cosign
+      - run: bash scripts/sync-oci-skill.sh --verify

@@ -1,3 +1,3 @@
-Source: sphr2k/skills, commit 580ffd5f17eeb18146438bbe53a89b6b2cb76b54
-Path: plugins/sphr2k-skills/skills/incus-ops-autopilot/SKILL.md
-Update: copy the skill from a reviewed commit and update this pin in the same PR.
+# renovate: datasource=docker depName=ghcr.io/sphr2k/skills/incus-ops-autopilot
+version=v0.1.0
+digest=sha256:d7d77786024b9743f36cdf72deb378a753e59ed35ff0dcbe5c6ae1ad13c9a129

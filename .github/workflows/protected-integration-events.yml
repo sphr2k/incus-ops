@@ -7,7 +7,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, edited, closed]
   # No PR code, artifacts or caches are loaded into this job.
   workflow_run:
-    workflows: [Incus Ops PR, Image import KVM, Renovate configuration, Kairos install media, Kairos Ingress OCI release, CI runner image, Dex OCI, Wireproxy ingress images]
+    workflows: [Incus Ops PR, Image import KVM, Renovate configuration, Kairos install media, Kairos Ingress OCI release, CI runner image, Dex OCI, Wireproxy ingress images, Verify OCI skill]
     types: [in_progress, completed]
 
 concurrency:

@@ -14,6 +14,8 @@ INCUS_INPUTS = {
 }
 KVM = ".github/workflows/image-import-kvm.yml"
 RENOVATE = ".github/workflows/renovate-config.yml"
+SKILL = ".github/workflows/verify-oci-skill.yml"
+SKILL_INPUTS = {SKILL, "scripts/sync-oci-skill.sh"}
 KAIROS_MEDIA = ".github/workflows/kairos-install-media.yml"
 KAIROS_INGRESS = ".github/workflows/kairos-ingress-release.yml"
 KAIROS_RELEASE = ".github/workflows/kairos-release.yml"
@@ -36,11 +38,16 @@ def api(endpoint, paginate=False):
 
 
 def required_workflows(paths):
+    skill_paths = {path for path in paths if path.startswith(".agents/skills/incus-ops-autopilot/") or path in SKILL_INPUTS}
+    if skill_paths == paths:
+        return {SKILL}
     if all(path.endswith(".md") and not path.startswith("projects/") for path in paths):
         # The manifest contract is an actual build input despite being Markdown.
         if "docs/architecture/MANIFESTS.md" not in paths:
-            return set()
+            return {SKILL} if skill_paths else set()
     workflows = {RENOVATE}
+    if skill_paths:
+        workflows.add(SKILL)
     for path in paths:
         if path.startswith("projects/incus-ops/") or path in INCUS_INPUTS:
             workflows.add(INCUS)
