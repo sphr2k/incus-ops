@@ -3,6 +3,7 @@ package reconcile
 import (
 	"errors"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -266,5 +267,47 @@ func TestApplyJournalRecoveryRejectsForeignAndDuplicate(t *testing.T) {
 	entry, err := store.Get(ctx, instanceKey)
 	if err != nil || entry.Applied != nil {
 		t.Fatalf("foreign marker wrote ownership: %+v, %v", entry, err)
+	}
+}
+
+func TestApplyJournalRecoverySeedsOCIRootSource(t *testing.T) {
+	a, native, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	binding := store.Binding()
+	desired := desiredInstance()
+	desiredHash, err := digest(desired.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoot, err := digest(desired.Spec.Incus.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := uuid.MustParse("77777777-7777-7777-7777-777777777777")
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	native.change(func(f *fixture) {
+		f.workload = &api.Instance{
+			Name: name, Project: project, Type: string(api.InstanceTypeContainer), StatusCode: api.Running, CreatedAt: created,
+			InstancePut: api.InstancePut{Config: api.ConfigMap{
+				"limits.cpu":                  "1",
+				"volatile.base_image":         strings.Repeat("b", 64),
+				"user.incus-ops.owner":        binding.Controller.String(),
+				"user.incus-ops.source":       binding.Source.String(),
+				"user.incus-ops.resource-id":  resource.String(),
+				"user.incus-ops.desired-hash": string(desiredHash),
+			}},
+		}
+	})
+	targets := []RecoveryTarget{{Key: instanceKey, Instance: &desired}}
+	plan, err := a.ApplyJournalRecovery(ctx, targets, rev, nil)
+	if !errors.Is(err, ErrJournalRecoveryApproval) || plan.Recoverable != 1 {
+		t.Fatalf("OCI recovery plan returned %+v, %v", plan, err)
+	}
+	if _, err := a.ApplyJournalRecovery(ctx, targets, rev, []journal.Digest{plan.Approval}); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Applied == nil || entry.Applied.RootSource != wantRoot {
+		t.Fatalf("OCI RootSource not recovered: %+v, %v", entry.Applied, err)
 	}
 }

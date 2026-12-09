@@ -377,6 +377,11 @@ func recoveryTargets(g *graph) []reconcile.RecoveryTarget {
 		if n.instance == nil && n.volume == nil {
 			continue
 		}
+		// Management roles use the dedicated limits path; including them here
+		// makes recoverResource authorize fail and aborts the whole plan.
+		if g.managementRole(n.key) {
+			continue
+		}
 		targets = append(targets, reconcile.RecoveryTarget{Key: n.key, Instance: n.instance, Volume: n.volume})
 	}
 	return targets
