@@ -40,6 +40,15 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return Intent{}, err
 	}
+	if j.enrollment != nil {
+		h, err := j.readHeader(ctx)
+		if err != nil {
+			return Intent{}, err
+		}
+		if err := j.checkOperationPlacement(h, req); err != nil {
+			return Intent{}, err
+		}
+	}
 	if req.Action == Delete {
 		h, err := j.readHeader(ctx)
 		if err != nil {

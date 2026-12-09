@@ -118,3 +118,26 @@ func (j *Journal) validOperationMember(key manifest.Identity, member string) boo
 	}
 	return false
 }
+
+// checkOperationPlacement runs under the journal lock after the revision
+// fence. Enrollment alone does not authorize operations on a member.
+func (j *Journal) checkOperationPlacement(h *header, req Request) error {
+	set, err := j.decodeSnapshot(h.Snapshot)
+	if err != nil {
+		return errors.Join(ErrWrongJournal, err)
+	}
+	if req.Key.Kind == manifest.InstanceKind {
+		for _, instance := range set.Instances {
+			if instance.Metadata.Project == req.Key.Project && instance.Metadata.Name == req.Key.Name && j.enrollment[instance.Spec.Placement.Member].String() == req.Member {
+				return nil
+			}
+		}
+	} else if req.Key.Kind == manifest.StorageVolumeKind {
+		for _, volume := range set.StorageVolumes {
+			if volume.Metadata.Project == req.Key.Project && volume.Metadata.Name == req.Key.Name && volume.Spec.Pool == req.Key.Pool && j.enrollment[volume.Spec.Placement.Member].String() == req.Key.Member {
+				return nil
+			}
+		}
+	}
+	return ErrUnsafe
+}
