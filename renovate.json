@@ -74,6 +74,10 @@
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false,
+      "branchConcurrentLimit": 0,
+      "prConcurrentLimit": 0,
+      "prHourlyLimit": 0,
+      "rebaseWhen": "behind-base-branch",
       "postUpgradeTasks": {
         "commands": ["bash scripts/sync-oci-skill.sh --update"],
         "fileFilters": [".agents/skills/incus-ops-autopilot/SKILL.md"],

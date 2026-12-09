@@ -26,3 +26,5 @@ jobs:
           cache: false
       - run: .ci/scripts/install-tools.sh oras cosign
       - run: bash scripts/sync-oci-skill.sh --verify
+        env:
+          GH_TOKEN: ${{ github.token }}
