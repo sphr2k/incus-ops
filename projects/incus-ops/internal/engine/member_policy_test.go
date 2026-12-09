@@ -151,3 +151,17 @@ func TestPublishMemberPolicyUsesStoredBytesAndRequiresSuccessfulSend(t *testing.
 	}
 
 }
+
+func TestDiscardStaleMemberResults(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	rev := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("a", 64)}
+	from := journal.Revision{Commit: strings.Repeat("a", 40), Generation: 1}
+	sent := journal.PolicyPublication{Source: from, Revision: rev}
+	results := map[uuid.UUID]memberPolicyResult{first: {Ack: policy.Ack{Revision: rev}}, second: {Ack: policy.Ack{Revision: rev}}}
+	changed := sent
+	changed.Revision.Generation++
+	discardStaleMemberResults(results, map[uuid.UUID]journal.PolicyPublication{first: sent, second: sent}, map[uuid.UUID]journal.PolicyPublication{first: sent, second: changed})
+	if results[first].Err != nil || results[first].Ack.Revision != rev || !errors.Is(results[second].Err, journal.ErrStale) || results[second].Ack.Revision.Valid() {
+		t.Fatalf("unexpected results: %+v", results)
+	}
+}

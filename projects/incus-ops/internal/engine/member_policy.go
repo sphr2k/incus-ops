@@ -75,5 +75,25 @@ func publishMemberPolicies(ctx context.Context, store *journal.Journal, transpor
 		}
 	}
 	workers.Wait()
+	// Read one consistent journal view: an early ACK can outlive its source
+	// while the batch is still waiting for a different member.
+	current, err := store.ActiveMemberPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	discardStaleMemberResults(results, publications, current)
 	return results, nil
+}
+
+func discardStaleMemberResults(results map[uuid.UUID]memberPolicyResult, publications, current map[uuid.UUID]journal.PolicyPublication) {
+	for member, result := range results {
+		if result.Err != nil {
+			continue
+		}
+		latest, ok := current[member]
+		sent := publications[member]
+		if !ok || latest.Source != sent.Source || latest.Revision != sent.Revision {
+			results[member] = memberPolicyResult{Err: journal.ErrStale}
+		}
+	}
 }
