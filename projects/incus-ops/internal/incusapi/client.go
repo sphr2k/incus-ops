@@ -41,6 +41,7 @@ type Client struct {
 	dial          func(context.Context) (*incus.ProtocolIncus, error)
 	project       string
 	clustered     bool
+	serverName    string
 	member        string
 	inventory     *incus.ProtocolIncus
 	architectures []string
@@ -61,7 +62,7 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		client.Close()
 		return nil, errors.New("client identity was not authenticated by Incus")
 	}
-	client.clustered, client.architectures = info.Environment.ServerClustered, info.Environment.Architectures
+	client.clustered, client.serverName, client.architectures = info.Environment.ServerClustered, info.Environment.ServerName, info.Environment.Architectures
 	if config.ClusterMember != "" {
 		if !validMember.MatchString(config.ClusterMember) || !client.clustered || info.Environment.ServerName != config.ClusterMember {
 			client.Close()
@@ -174,6 +175,9 @@ func (c *Client) Project() string { return c.project }
 func (c *Client) MemberScoped() bool { return c.member != "" }
 
 func (c *Client) Clustered() bool { return c.clustered }
+
+// ServerName returns the Incus server name reported by /1.0.
+func (c *Client) ServerName() string { return c.serverName }
 
 func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
 	project, _, err := c.server.WithContext(ctx).GetProject(c.project)

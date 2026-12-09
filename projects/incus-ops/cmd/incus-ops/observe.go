@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 
 	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
@@ -87,40 +86,29 @@ func newObserveCommand(state *cliState) *cobra.Command {
 			}
 
 			if client.Clustered() && !client.MemberScoped() {
-				members, listErr := client.ListClusterMembers(ctx)
+				member := client.ServerName()
 				client.Close()
-				if listErr != nil || len(members) == 0 {
+				if member == "" {
 					return charmcli.Usage(errors.New("clustered Incus server requires --member <name>"))
 				}
-				sort.Slice(members, func(i, j int) bool {
-					return members[i].ServerName < members[j].ServerName
-				})
-				names := make([]string, 0, len(members))
-				opts := make([]ui.Option[string], 0, len(members))
-				for _, m := range members {
-					names = append(names, m.ServerName)
-					label := m.ServerName
-					if m.Status != "" {
-						label += " (" + m.Status + ")"
-					}
-					opts = append(opts, ui.Option[string]{Label: label, Value: m.ServerName})
-				}
 				if !state.runtime.Capabilities.Interactive {
-					return charmcli.Usage(fmt.Errorf("clustered Incus server requires --member <name> (available: %s)", strings.Join(names, ", ")))
+					return charmcli.Usage(fmt.Errorf("clustered Incus server requires --member %s (pinned endpoint belongs to %s)", member, member))
 				}
-				chosen, selErr := ui.Select(ctx, state.runtime, ui.SelectOptions[string]{
-					Title:       "Select cluster member to observe",
-					Description: "This Incus server is clustered; choose one member to stream.",
-					Options:     opts,
-					Filtering:   len(opts) > 5,
+				ok, confirmErr := ui.Confirm(ctx, state.runtime, ui.ConfirmOptions{
+					Title:       fmt.Sprintf("Observe cluster member %q?", member),
+					Description: fmt.Sprintf("Pinned endpoint %s belongs to member %s (other members require their own pinned endpoint).", cfg.Endpoint, member),
+					Default:     true,
 				})
-				if selErr != nil {
-					return selErr
+				if confirmErr != nil {
+					return confirmErr
 				}
-				cfg.ClusterMember = chosen
+				if !ok {
+					return context.Canceled
+				}
+				cfg.ClusterMember = member
 				client, err = incusapi.Connect(ctx, cfg)
 				if err != nil {
-					return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection to member %q: %w", chosen, err))
+					return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection to member %q: %w", member, err))
 				}
 			}
 			defer client.Close()

@@ -138,11 +138,3 @@ func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrol
 	})
 }
 
-// ListClusterMembers returns all cluster members when connected to a clustered
-// Incus server without an active member scope.
-func (c *Client) ListClusterMembers(ctx context.Context) ([]api.ClusterMember, error) {
-	if !c.clustered || c.member != "" {
-		return nil, ErrClusterMember
-	}
-	return c.server.WithContext(ctx).GetClusterMembers()
-}
