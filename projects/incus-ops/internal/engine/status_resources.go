@@ -57,9 +57,13 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		if item.Retained && entry.Pending == nil {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
-		} else if err == nil && live[key.Name] == nil && item.Observed.State == "Missing" && evidence.absent(entry) {
-			item.Reconciliation = condition(deploymentstatus.Verified, deploymentstatus.AbsentOrphanReason)
-			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: deploymentstatus.AbsentOrphanReason}
+		} else if orphanObservedMissing(key, err, live, item.Observed.State) && evidence.absent(entry) {
+			reason := deploymentstatus.AbsentOrphanReason
+			if key.Kind == manifest.StorageVolumeKind {
+				reason = deploymentstatus.AbsentVolumeReason
+			}
+			item.Reconciliation = condition(deploymentstatus.Verified, reason)
+			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: reason}
 			absent[key] = entry
 		} else if entry.Pending != nil {
 			item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
@@ -121,6 +125,20 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Name, b.Name))
 	})
 	return result, absent
+}
+
+func orphanObservedMissing(key manifest.Identity, listErr error, live map[string]*api.Instance, state string) bool {
+	if state != "Missing" {
+		return false
+	}
+	switch key.Kind {
+	case manifest.InstanceKind:
+		return listErr == nil && live[key.Name] == nil
+	case manifest.StorageVolumeKind:
+		return key.Pool != ""
+	default:
+		return false
+	}
 }
 
 func resourceStatus(kind manifest.Kind, name, project, pool string, accepted bool) deploymentstatus.Resource {
