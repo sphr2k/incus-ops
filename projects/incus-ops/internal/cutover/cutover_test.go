@@ -196,3 +196,59 @@ func TestRollbackPreservesRevocationsAndRejectsDowngradeOverNewerRevocations(t *
 		t.Fatalf("expected ErrRollbackWouldLoseRevocations, got %v", err)
 	}
 }
+
+func TestLoadBrokerStateMatchesProductionHighWaterJSON(t *testing.T) {
+	epoch := uuid.New()
+	raw := `{"version":1,"epoch":"` + epoch.String() + `","generation":4,"hash":"` + strings.Repeat("a", 64) + `","bindings":{"b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"` + strings.Repeat("1", 64) + `"},"retired":{"b-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":true},"transport":"rpc","policy":"e30="}`
+	path := filepath.Join(t.TempDir(), "high-water.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadBrokerState(path)
+	if err != nil {
+		t.Fatalf("LoadBrokerState rejected valid production high-water.json: %v", err)
+	}
+	if st.Epoch != epoch || st.Generation != 4 || !st.Retired["b-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] || string(st.Policy) != "{}" {
+		t.Fatalf("unexpected decoded production state: %+v", st)
+	}
+}
+
+func TestRestoreCheckpointFailsClosedOnMalformedCurrentState(t *testing.T) {
+	work := t.TempDir()
+	journalPath := filepath.Join(work, "journal.db")
+	brokerStatePath := filepath.Join(work, "high-water.json")
+	checkpointDir := filepath.Join(work, "checkpoint")
+	if err := os.WriteFile(journalPath, []byte("journal-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	epoch := uuid.New()
+	writeBrokerState(t, brokerStatePath, BrokerState{
+		Version:   policy.Version,
+		Revision:  policy.Revision{Epoch: epoch, Generation: 2, Hash: strings.Repeat("a", 64)},
+		Bindings:  map[string]string{},
+		Retired:   map[string]bool{},
+		Transport: "rpc",
+	})
+	in := PreflightInput{
+		DeploymentID: uuid.New(), OriginalMemberID: uuid.New(), AcceptedRevision: strings.Repeat("f", 40),
+		OldWriterPaused: true, JournalPath: journalPath, BrokerStatePath: brokerStatePath,
+		Target: TargetTopology{ReleaseDigest: "sha256:" + strings.Repeat("c", 64), ReconcilerRole: "ops-reconcile", BrokerRole: "ops-broker", BrokerTCPListen: "10.0.0.10:8443"},
+	}
+	if _, err := CreateCheckpoint(in, checkpointDir); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the live broker state: RestoreCheckpoint MUST fail closed and not overwrite journal or state.
+	if err := os.WriteFile(brokerStatePath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, []byte("journal-newer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreCheckpoint(checkpointDir, journalPath, brokerStatePath); !errors.Is(err, ErrRollbackWouldLoseRevocations) {
+		t.Fatalf("expected ErrRollbackWouldLoseRevocations on malformed current state, got %v", err)
+	}
+	gotJournal, err := os.ReadFile(journalPath)
+	if err != nil || string(gotJournal) != "journal-newer" {
+		t.Fatal("RestoreCheckpoint overwrote journal despite malformed live broker state")
+	}
+}

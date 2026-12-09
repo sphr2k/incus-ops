@@ -31,15 +31,16 @@ var (
 
 const checkpointManifestFile = "checkpoint.json"
 
-// BrokerState mirrors the durable high-water authorization metadata stored by
-// a broker on disk. It never contains secret material bytes.
+// BrokerState mirrors the exact durable high-water.json format persisted by
+// internal/broker (embedded policy.Revision with top-level epoch/generation/hash
+// and base64-encoded Policy bytes). It never contains secret material bytes.
 type BrokerState struct {
-	Version   int               `json:"version"`
-	Revision  policy.Revision   `json:"revision"`
+	Version int `json:"version"`
+	policy.Revision
 	Bindings  map[string]string `json:"bindings"`
 	Retired   map[string]bool   `json:"retired"`
 	Transport string            `json:"transport,omitempty"`
-	Policy    json.RawMessage   `json:"policy,omitempty"`
+	Policy    []byte            `json:"policy,omitempty"`
 }
 
 func LoadBrokerState(path string) (BrokerState, error) {
@@ -51,7 +52,7 @@ func LoadBrokerState(path string) (BrokerState, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return BrokerState{}, err
 	}
-	if st.Version != policy.Version || st.Revision.Epoch == uuid.Nil {
+	if st.Version != policy.Version || st.Epoch == uuid.Nil {
 		return BrokerState{}, ErrPreflightFailed
 	}
 	if st.Bindings == nil {
@@ -140,8 +141,8 @@ func Preflight(in PreflightInput) (PreflightReport, error) {
 		DeploymentID:     in.DeploymentID,
 		OriginalMemberID: in.OriginalMemberID,
 		AcceptedRevision: in.AcceptedRevision,
-		BrokerEpoch:      st.Revision.Epoch,
-		BrokerGeneration: st.Revision.Generation,
+		BrokerEpoch:      st.Epoch,
+		BrokerGeneration: st.Generation,
 		ActiveBindings:   len(st.Bindings),
 		RetiredBindings:  len(st.Retired),
 	}, nil
@@ -191,9 +192,9 @@ func CreateCheckpoint(in PreflightInput, checkpointDir string) (Checkpoint, erro
 		DeploymentID:     in.DeploymentID,
 		OriginalMemberID: in.OriginalMemberID,
 		AcceptedRevision: in.AcceptedRevision,
-		BrokerEpoch:      st.Revision.Epoch,
-		BrokerGeneration: st.Revision.Generation,
-		BrokerHash:       st.Revision.Hash,
+		BrokerEpoch:      st.Epoch,
+		BrokerGeneration: st.Generation,
+		BrokerHash:       st.Hash,
 		RetiredBindings:  retired,
 		Files:            files,
 	}
@@ -231,10 +232,10 @@ func VerifyCheckpoint(checkpointDir string) (Checkpoint, error) {
 // independent broker state with its own epoch rather than cloning the original
 // member's state or epoch.
 func ValidateAddedMemberState(original Checkpoint, added BrokerState) error {
-	if added.Revision.Epoch == uuid.Nil || added.Revision.Epoch == original.BrokerEpoch {
+	if added.Epoch == uuid.Nil || added.Epoch == original.BrokerEpoch {
 		return ErrClonedBrokerState
 	}
-	if added.Revision.Generation != 0 || len(added.Bindings) != 0 || len(added.Retired) != 0 {
+	if added.Generation != 0 || len(added.Bindings) != 0 || len(added.Retired) != 0 {
 		return ErrClonedBrokerState
 	}
 	return nil
@@ -244,10 +245,10 @@ func ValidateAddedMemberState(original Checkpoint, added BrokerState) error {
 // cannot be restored over a broker state that has advanced its generation or
 // recorded newer revocations.
 func ValidateRollback(cp Checkpoint, current BrokerState) error {
-	if cp.BrokerEpoch != current.Revision.Epoch {
+	if cp.BrokerEpoch != current.Epoch {
 		return ErrRollbackWouldLoseRevocations
 	}
-	if current.Revision.Generation > cp.BrokerGeneration {
+	if current.Generation > cp.BrokerGeneration {
 		return ErrRollbackWouldLoseRevocations
 	}
 	cpRetired := make(map[string]bool, len(cp.RetiredBindings))
@@ -269,10 +270,18 @@ func RestoreCheckpoint(checkpointDir, targetJournalPath, targetBrokerStatePath s
 	if err != nil {
 		return err
 	}
-	if current, err := LoadBrokerState(targetBrokerStatePath); err == nil {
+	current, err := LoadBrokerState(targetBrokerStatePath)
+	switch {
+	case err == nil:
 		if err := ValidateRollback(cp, current); err != nil {
 			return err
 		}
+	case errors.Is(err, os.ErrNotExist):
+		// Explicitly restoring to an empty/missing target state path.
+	default:
+		// Fail closed: unreadable or malformed live broker state cannot prove
+		// that restoring an older checkpoint preserves newer revocations.
+		return ErrRollbackWouldLoseRevocations
 	}
 	if _, err := copyAndHash(filepath.Join(checkpointDir, "journal.db"), targetJournalPath); err != nil {
 		return err
