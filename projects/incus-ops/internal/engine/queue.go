@@ -28,6 +28,11 @@ import (
 const statusType = "ActionStatuses.incus-ops.io"
 const intentType = "ResourceIntents.incus-ops.io"
 
+// slowSlotRetry is how soon work denied a slow-import slot retries.
+// Keep this well below ordinary reconcile budgets so a freed slot is claimed
+// promptly without parking an ordinary worker while waiting.
+const slowSlotRetry = 100 * time.Millisecond
+
 var (
 	errDependency        = errors.New("dependency is not ready")
 	errBinding           = errors.New("secret binding is not ready")
@@ -206,7 +211,9 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 	if q.needsSlowSlot(ctx, target) {
 		releaseSlow, ok := q.slowGate().TryAcquire()
 		if !ok {
-			return controller.NewRequeueInterval(2 * time.Second)
+			// Retry soon so a freed slow slot is claimed without waiting out a
+			// multi-second timer; keep non-blocking so ordinary work stays free.
+			return controller.NewRequeueInterval(slowSlotRetry)
 		}
 		defer releaseSlow()
 	}
