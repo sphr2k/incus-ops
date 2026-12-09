@@ -128,3 +128,71 @@ func TestDNSAddressFamiliesCanCoexist(t *testing.T) {
 		t.Fatalf("unsafe CNAME replacement: writes=%d error=%v", api.writes, err)
 	}
 }
+
+func TestReconcileInstanceDNSHandoffAcrossInstances(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "edge.example.net", Owner: "homelab", AllowedDomains: []string{"example.net"}}
+	api := &memoryRecords{records: map[string]Record{}}
+	if _, err := Sync(t.Context(), cfg, []Publication{testInstance("ingress-old", "app.example.net")}, api, true); err != nil {
+		t.Fatalf("initial publish failed: %v", err)
+	}
+	if got, want := api.records["app.example.net"].Comment, ownerComment("homelab", "homelab"); got != want {
+		t.Fatalf("record comment = %q; want %q", got, want)
+	}
+	changes, err := Sync(t.Context(), cfg, []Publication{testInstance("ingress-new", "app.example.net")}, api, true)
+	if err != nil {
+		t.Fatalf("handoff across instances in same owner/project failed: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Action != "unchanged" || api.writes != 1 {
+		t.Fatalf("unexpected handoff changes=%+v writes=%d", changes, api.writes)
+	}
+	otherOwner := Config{Zone: "example.net", Target: "edge.example.net", Owner: "other", AllowedDomains: []string{"example.net"}}
+	if _, err := Sync(t.Context(), otherOwner, []Publication{testInstance("ingress-new", "app.example.net")}, api, true); err == nil {
+		t.Fatal("expected conflict for different DNS owner")
+	}
+}
+
+func TestReconcileInstanceDNSMigratesLegacyInstanceComment(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "edge.example.net", Owner: "homelab", AllowedDomains: []string{"example.net"}}
+	legacy := Record{
+		ID:      "legacy-1",
+		Type:    "CNAME",
+		Name:    "app.example.net",
+		Content: "edge.example.net",
+		TTL:     1,
+		Comment: legacyInstanceComment("homelab", "homelab", "web"),
+	}
+	api := &memoryRecords{records: map[string]Record{"app.example.net": legacy}}
+	changes, err := Sync(t.Context(), cfg, []Publication{testInstance("web", "app.example.net")}, api, true)
+	if err != nil {
+		t.Fatalf("legacy comment migration failed: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Action != "update" || api.writes != 1 {
+		t.Fatalf("expected in-place update for legacy comment, got changes=%+v writes=%d", changes, api.writes)
+	}
+	if got, want := api.records["app.example.net"].Comment, ownerComment("homelab", "homelab"); got != want {
+		t.Fatalf("migrated comment = %q; want %q", got, want)
+	}
+	changes, err = Sync(t.Context(), cfg, []Publication{testInstance("web", "app.example.net")}, api, true)
+	if err != nil || len(changes) != 1 || changes[0].Action != "unchanged" || api.writes != 1 {
+		t.Fatalf("legacy migration was not stable: changes=%+v writes=%d error=%v", changes, api.writes, err)
+	}
+}
+
+func TestReconcileInstanceDNSRejectsForeignLegacyComment(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "edge.example.net", Owner: "homelab", AllowedDomains: []string{"example.net"}}
+	legacy := Record{
+		ID:      "legacy-other",
+		Type:    "CNAME",
+		Name:    "app.example.net",
+		Content: "edge.example.net",
+		TTL:     1,
+		Comment: legacyInstanceComment("homelab", "homelab", "ingress-old"),
+	}
+	api := &memoryRecords{records: map[string]Record{"app.example.net": legacy}}
+	if _, err := Sync(t.Context(), cfg, []Publication{testInstance("ingress-new", "app.example.net")}, api, true); err == nil || api.writes != 0 {
+		t.Fatalf("foreign instance legacy comment was adopted: writes=%d error=%v", api.writes, err)
+	}
+	if api.records["app.example.net"] != legacy {
+		t.Fatal("rejected legacy record was modified")
+	}
+}
