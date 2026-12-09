@@ -68,7 +68,7 @@ func serve(dir, address, scenario string) error {
 	go func() { served <- server.ServeTLS(listener, "", "") }()
 	defer server.Close()
 	digests := make(map[string]string)
-	versions := []string{"before", "after", "workload", "bad-init"}
+	versions := []string{"before", "after", "workload", "bad-init", "nonroot"}
 	if scenario == "status" {
 		versions = append(versions, "prune-before", "prune-after")
 	}
@@ -78,7 +78,7 @@ func serve(dir, address, scenario string) error {
 			return err
 		}
 		repository := "management"
-		if version == "workload" || strings.HasPrefix(version, "prune-") {
+		if version == "workload" || version == "nonroot" || strings.HasPrefix(version, "prune-") {
 			repository = "app"
 		}
 		tag, err := name.NewTag(address + "/fixture/" + repository + ":" + version)
@@ -116,7 +116,7 @@ func serve(dir, address, scenario string) error {
 		}
 	}
 	digestFile := filepath.Join(dir, "digests")
-	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"), 0644); err != nil {
+	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"+digests["nonroot"]+"\n"), 0644); err != nil {
 		return err
 	}
 	if err := os.Rename(digestFile+".tmp", digestFile); err != nil {
@@ -132,7 +132,7 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	case "after", "bad-init":
 		entrypoint = "/ko-app/incus-ops-runtime"
 		binaryName = "incus-ops-runtime"
-	case "workload", "prune-before", "prune-after":
+	case "workload", "nonroot", "prune-before", "prune-after":
 		entrypoint = "/fixture-workload"
 		binaryName = "fixture-workload"
 	}
@@ -151,7 +151,7 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 			return nil, err
 		}
 	}
-	if version == "workload" || strings.HasPrefix(version, "prune-") {
+	if version == "workload" || version == "nonroot" || strings.HasPrefix(version, "prune-") {
 		if err := archive.WriteHeader(&tar.Header{Name: "fixture-ready/", Typeflag: tar.TypeDir, Mode: 0777}); err != nil {
 			return nil, err
 		}
@@ -161,11 +161,17 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 		mode int64
 		data []byte
 	}
+	uid, gid := "65532", "65532"
+	if version == "nonroot" {
+		// Image identity differs from the broker (65532). The reconciler may
+		// declare oci.gid to join the broker group without widening sockets.
+		uid, gid = "4242", "4242"
+	}
 	files := []fixtureFile{
 		{entrypoint[1:], 0755, binary},
 		{"etc/ssl/certs/ca-certificates.crt", 0644, ca},
-		{"etc/passwd", 0644, []byte("fixture:x:65532:65532:fixture:/:/bin/false\n")},
-		{"etc/group", 0644, []byte("fixture:x:65532:\n")},
+		{"etc/passwd", 0644, []byte("fixture:x:" + uid + ":" + gid + ":fixture:/:/bin/false\n")},
+		{"etc/group", 0644, []byte("fixture:x:" + gid + ":\n")},
 		{"fixture-version", 0644, []byte(version + "\n")},
 	}
 	if version == "after" || version == "bad-init" {
@@ -213,7 +219,7 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	}
 	config.OS = "linux"
 	config.Architecture = "amd64"
-	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: "65532:65532", WorkingDir: "/"}
+	config.Config = v1.Config{Entrypoint: []string{entrypoint}, User: uid + ":" + gid, WorkingDir: "/"}
 	if strings.HasPrefix(version, "prune-") {
 		config.Config.Env = []string{"FIXTURE_SECRET=fixture-authorized"}
 	}
