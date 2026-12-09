@@ -3,13 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strings"
 
+	"github.com/spf13/cobra"
+	"github.com/sphr2k/charmcli"
 	"github.com/sphr2k/charmcli/operation"
 	"github.com/sphr2k/charmcli/output"
 	"github.com/sphr2k/charmcli/render"
@@ -20,160 +19,228 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-func runBootstrap(args []string, stdout, stderr io.Writer) int {
-	return runBootstrapOperation("", args, stdout, stderr)
+type bootstrapFlags struct {
+	git          gitsource.Config
+	opts         bootstrap.Options
+	brokerTokens []string
+	approvals    []string
 }
 
-func runBootstrapOperation(verb string, args []string, stdout, stderr io.Writer) int {
-	var config gitsource.Config
-	cfg := bootstrap.Options{BrokerTokens: make(map[string]string)}
-	flags := flag.NewFlagSet("incus-ops bootstrap", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.StringVar(&config.URL, "url", "", "HTTPS Git repository URL")
-	flags.StringVar(&config.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
-	flags.StringVar(&config.Path, "path", ".", "Manifest root relative to the repository")
-	flags.StringVar(&config.TokenFile, "token-file", "", "Absolute path to the read-only Git token")
-	flags.StringVar(&config.CAFile, "ca-file", "", "Absolute path to the Git server CA bundle")
-	apply := flags.Bool("apply", verb == "apply", "Stage and start management roles, then hand off to the reconciler")
-	var format string
-	if verb != "" {
-		flags.StringVar(&format, "output", "human", "Output format: human or json")
-		flags.StringVar(&format, "o", "human", "Output format: human or json")
+func (f *bootstrapFlags) addCommonFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.git.URL, "url", "", "HTTPS Git repository URL")
+	cmd.Flags().StringVar(&f.git.Ref, "ref", "", "Full Git ref or SHA-1 commit ID")
+	cmd.Flags().StringVar(&f.git.Path, "path", ".", "Manifest root relative to the repository")
+	cmd.Flags().StringVar(&f.git.TokenFile, "token-file", "", "Absolute path to the read-only Git token")
+	cmd.Flags().StringVar(&f.git.CAFile, "ca-file", "", "Absolute path to the Git server CA bundle")
+	cmd.Flags().StringVar(&f.opts.Revision, "revision", "", "Exact verified Git revision authorized for bootstrap")
+	cmd.Flags().StringVar(&f.opts.StateDir, "state-dir", "", "Persistent private local bootstrap checkpoint directory")
+	cmd.Flags().StringVar(&f.opts.Endpoint, "endpoint", "", "Incus HTTPS origin reachable by both workstation and reconciler")
+	cmd.Flags().StringVar(&f.opts.ServerCert, "server-cert", "", "Pinned Incus server certificate file")
+	cmd.Flags().StringVar(&f.opts.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
+	cmd.Flags().StringVar(&f.opts.ClientKey, "client-key", "", "Private Incus operator key file")
+	cmd.Flags().StringVar(&f.opts.Network, "network", "", "Existing network fallback for roles without networkRef")
+	cmd.Flags().StringVar(&f.opts.ACMECA, "acme-ca", "", "Optional ACME directory URL override for CertMagic (defaults to Let's Encrypt)")
+	cmd.Flags().StringVar(&f.opts.ACMEEmail, "acme-email", "", "Optional ACME account contact email for CertMagic")
+	cmd.Flags().StringArrayVar(&f.brokerTokens, "broker-token-file", nil, "Doppler provider name and private token file as provider=/path (repeatable)")
+	cmd.Flags().StringArrayVar(&f.approvals, "approve-pool-adoption", nil, "Approve the exact reported pool adoption digest (repeatable)")
+}
+
+func (f *bootstrapFlags) resolve() (bootstrap.Options, error) {
+	if f.git.URL == "" || f.git.Ref == "" {
+		return bootstrap.Options{}, errors.New("bootstrap requires --url and --ref")
 	}
-	if verb == "apply" {
-		flags.StringVar(&cfg.ReviewedPlan, "plan-digest", "", "Digest from the reviewed bootstrap plan")
-	}
-	rpc := flags.Bool("broker-control-rpc", true, "Deprecated compatibility flag; bootstrap always uses the broker control socket")
-	flags.StringVar(&cfg.Revision, "revision", "", "Exact verified Git revision authorized for bootstrap")
-	flags.StringVar(&cfg.StateDir, "state-dir", "", "Persistent private local bootstrap checkpoint directory")
-	flags.StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin reachable by both workstation and reconciler")
-	flags.StringVar(&cfg.ServerCert, "server-cert", "", "Pinned Incus server certificate file")
-	flags.StringVar(&cfg.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
-	flags.StringVar(&cfg.ClientKey, "client-key", "", "Private Incus operator key file")
-	flags.StringVar(&cfg.Network, "network", "", "Existing network fallback for roles without networkRef")
-	flags.StringVar(&cfg.ACMECA, "acme-ca", "", "Optional ACME directory URL override for CertMagic (defaults to Let's Encrypt)")
-	flags.StringVar(&cfg.ACMEEmail, "acme-email", "", "Optional ACME account contact email for CertMagic")
-	flags.Func("broker-token-file", "Doppler provider name and private token file as provider=/path (repeatable)", func(value string) error {
+	cfg := f.opts
+	cfg.Git = f.git
+	cfg.BrokerTokens = make(map[string]string, len(f.brokerTokens))
+	for _, value := range f.brokerTokens {
 		provider, file, ok := strings.Cut(value, "=")
 		if !ok || provider == "" || file == "" || cfg.BrokerTokens[provider] != "" {
-			return errors.New("expected a unique provider and file")
+			return bootstrap.Options{}, fmt.Errorf("invalid --broker-token-file %q: expected a unique provider=/path", value)
 		}
 		cfg.BrokerTokens[provider] = file
-		return nil
-	})
-	flags.Func("approve-pool-adoption", "Approve the exact reported pool adoption digest (repeatable)", func(value string) error {
+	}
+	for _, value := range f.approvals {
 		if !policy.ValidDigest(value) {
-			return errors.New("expected the reported pool adoption digest")
+			return bootstrap.Options{}, fmt.Errorf("invalid --approve-pool-adoption %q: expected sha256:<hex>", value)
 		}
 		cfg.PoolApprovals = append(cfg.PoolApprovals, value)
-		return nil
-	})
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
 	}
-	if flags.NArg() != 0 || config.URL == "" || config.Ref == "" {
-		_, _ = fmt.Fprintln(stderr, "bootstrap requires a Git URL and ref")
-		return 2
-	}
-	if !*rpc {
-		_, _ = fmt.Fprintln(stderr, "file-based broker bootstrap has been removed")
-		return 2
-	}
-	cfg.Git = config
-	if verb != "" {
-		if *apply != (verb == "apply") || (format != "human" && format != "json") {
-			_, _ = fmt.Fprintln(stderr, "invalid bootstrap operation or output format")
-			return 2
-		}
-		if *apply && (!policy.ValidDigest(cfg.ReviewedPlan) || cfg.Revision == "") {
-			_, _ = fmt.Fprintln(stderr, "apply bootstrap requires -revision and -plan-digest from the reviewed plan")
-			return 2
-		}
-		cfg.Progress = func(step string) { _, _ = fmt.Fprintln(stderr, step) }
-	} else if *apply {
-		if err := cfg.Validate(); err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-			return 2
-		}
-	} else if cfg.StateDir != "" || cfg.Endpoint != "" || cfg.ServerCert != "" || cfg.ClientCert != "" ||
-		cfg.ClientKey != "" || cfg.Network != "" || len(cfg.BrokerTokens) != 0 || len(cfg.PoolApprovals) != 0 {
-		_, _ = fmt.Fprintln(stderr, "Incus deployment inputs require -apply")
-		return 2
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	source, err := gitsource.New(ctx, config)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	defer func() { _ = source.Close() }()
-	result, err := source.Poll(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	desired, err := result.Snapshot.Manifests()
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	plan, err := desired.PlanBootstrap(config.TokenFile != "")
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if cfg.Revision != "" && cfg.Revision != result.Snapshot.Revision {
-		_, _ = fmt.Fprintln(stderr, "the Git snapshot does not match the authorized bootstrap revision")
-		return 1
-	}
-	if verb == "plan" {
-		cfg.Revision = result.Snapshot.Revision
-		cfg.Preview = func(review bootstrap.LivePlan) error {
-			return writeBootstrapPlan(stdout, format, review)
-		}
-	}
-	if *apply || cfg.Preview != nil {
-		var reviewed bootstrap.LivePlan
-		if verb == "apply" {
-			cfg.OnReviewed = func(plan bootstrap.LivePlan) { reviewed = plan }
-		}
-		if err := bootstrap.Apply(ctx, cfg, source, result, desired, plan); err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-			return 1
-		}
-		if cfg.Preview != nil {
-			return 0
-		}
-		if format == "json" {
-			result := bootstrap.ApplyResult{Revision: result.Snapshot.Revision, Project: desired.Project.Metadata.Name,
-				Status: "handed-off", Plan: reviewed}
-			if err := output.Write(stdout, output.JSON, result, output.Renderers[bootstrap.ApplyResult]{}); err != nil {
-				_, _ = fmt.Fprintln(stderr, err)
-				return 1
-			}
-			return 0
-		}
-		_, _ = fmt.Fprintf(stdout, "Handed off bootstrap revision %s in project %s after broker policy acknowledgment\n",
-			result.Snapshot.Revision, desired.Project.Metadata.Name)
-		return 0
-	}
-	_, _ = fmt.Fprintf(stdout, "Validated bootstrap plan for revision %s with project %s, reconciler %s, broker %s and required pools %s\n",
-		result.Snapshot.Revision, desired.Project.Metadata.Name, plan.Reconciler.Metadata.Name, plan.Broker.Metadata.Name, strings.Join(plan.Pools, ", "))
-	for _, network := range plan.Networks {
-		_, _ = fmt.Fprintf(stdout, "Required network %s (%s in %s)\n", network.Metadata.Name, network.Spec.Type, network.Spec.Project)
-	}
-	if plan.Reconciler.Spec.NetworkRef == nil || plan.Broker.Spec.NetworkRef == nil {
-		_, _ = fmt.Fprintln(stdout, "A management role requires an existing network supplied with -network")
-	}
-	return 0
+	return cfg, nil
 }
 
-func writeBootstrapPlan(w io.Writer, format string, review bootstrap.LivePlan) error {
-	return output.Write(w, output.Format(format), review, output.Renderers[bootstrap.LivePlan]{Human: renderBootstrapPlan})
+func newPlanBootstrapCommand(state *cliState) *cobra.Command {
+	var bf bootstrapFlags
+	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
+
+	cmd := &cobra.Command{
+		Use:   "bootstrap",
+		Short: "Compare a verified Git snapshot with the live Incus server",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := selector.Format()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			cfg, err := bf.resolve()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			cfg.Progress = func(step string) { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), step) }
+
+			ctx, cancel := state.commandContext(cmd.Context(), 0)
+			defer cancel()
+
+			source, err := gitsource.New(ctx, cfg.Git)
+			if err != nil {
+				return charmcli.Failure(err)
+			}
+			defer func() { _ = source.Close() }()
+
+			result, err := source.Poll(ctx)
+			if err != nil {
+				return classifyBootstrapError(err)
+			}
+			desired, err := result.Snapshot.Manifests()
+			if err != nil {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+				return charmcli.Exit(1)
+			}
+			plan, err := desired.PlanBootstrap(cfg.Git.TokenFile != "")
+			if err != nil {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+				return charmcli.Exit(1)
+			}
+			if cfg.Revision != "" && cfg.Revision != result.Snapshot.Revision {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "the Git snapshot does not match the authorized bootstrap revision")
+				return charmcli.Exit(1)
+			}
+			cfg.Revision = result.Snapshot.Revision
+			cfg.Preview = func(review bootstrap.LivePlan) error {
+				return writeBootstrapPlan(cmd.OutOrStdout(), format, review)
+			}
+			if err := bootstrap.Apply(ctx, cfg, source, result, desired, plan); err != nil {
+				return classifyBootstrapError(err)
+			}
+			return nil
+		},
+	}
+
+	bf.addCommonFlags(cmd)
+	selector.AddFlags(cmd)
+	return cmd
+}
+
+func newApplyBootstrapCommand(state *cliState) *cobra.Command {
+	var (
+		bf  bootstrapFlags
+		yes bool
+	)
+	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
+
+	cmd := &cobra.Command{
+		Use:   "bootstrap",
+		Short: "Apply a reviewed bootstrap plan",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := selector.Format()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			cfg, err := bf.resolve()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			if !policy.ValidDigest(cfg.ReviewedPlan) || cfg.Revision == "" {
+				return charmcli.Usage(errors.New("apply bootstrap requires --revision and --plan-digest from the reviewed plan"))
+			}
+
+			ctx, cancel := state.commandContext(cmd.Context(), 0)
+			defer cancel()
+
+			source, err := gitsource.New(ctx, cfg.Git)
+			if err != nil {
+				return charmcli.Failure(err)
+			}
+			defer func() { _ = source.Close() }()
+
+			result, err := source.Poll(ctx)
+			if err != nil {
+				return classifyBootstrapError(err)
+			}
+			desired, err := result.Snapshot.Manifests()
+			if err != nil {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+				return charmcli.Exit(1)
+			}
+			plan, err := desired.PlanBootstrap(cfg.Git.TokenFile != "")
+			if err != nil {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+				return charmcli.Exit(1)
+			}
+			if cfg.Revision != result.Snapshot.Revision {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "the Git snapshot does not match the authorized bootstrap revision")
+				return charmcli.Exit(1)
+			}
+
+			if err := ui.ConfirmExact(ctx, state.runtime, ui.ConfirmExactOptions{
+				Title:       fmt.Sprintf("Apply bootstrap plan to project %s?", desired.Project.Metadata.Name),
+				Description: fmt.Sprintf("Endpoint %s · revision %s · plan %s", cfg.Endpoint, result.Snapshot.Revision, cfg.ReviewedPlan),
+				Expected:    desired.Project.Metadata.Name,
+				Placeholder: desired.Project.Metadata.Name,
+				Bypass:      yes,
+			}); err != nil {
+				if errors.Is(err, ui.ErrNonInteractive) {
+					return charmcli.Usage(errors.New("apply bootstrap requires --yes in non-interactive mode"))
+				}
+				return err
+			}
+
+			var reviewed bootstrap.LivePlan
+			cfg.OnReviewed = func(live bootstrap.LivePlan) { reviewed = live }
+			cfg.Progress = func(step string) { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), step) }
+
+			applyErr := ui.Activity(ctx, state.runtime, "Applying bootstrap plan", func(actCtx context.Context) error {
+				return bootstrap.Apply(actCtx, cfg, source, result, desired, plan)
+			})
+			if applyErr != nil {
+				return classifyBootstrapError(applyErr)
+			}
+
+			res := bootstrap.ApplyResult{
+				Revision: result.Snapshot.Revision,
+				Project:  desired.Project.Metadata.Name,
+				Status:   "handed-off",
+				Plan:     reviewed,
+			}
+			return output.Write(cmd.OutOrStdout(), format, res, output.Renderers[bootstrap.ApplyResult]{
+				Human: func(w io.Writer, r bootstrap.ApplyResult) error {
+					styler := render.New(w)
+					ui.PrintStatusLine(w, styler, ui.StatusLine{
+						Level: ui.EventSuccess,
+						Label: fmt.Sprintf("Handed off bootstrap revision %s in project %s after broker policy acknowledgment", r.Revision, r.Project),
+					})
+					return nil
+				},
+			})
+		},
+	}
+
+	bf.addCommonFlags(cmd)
+	cmd.Flags().StringVar(&bf.opts.ReviewedPlan, "plan-digest", "", "Digest from the reviewed bootstrap plan")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Bypass interactive confirmation")
+	selector.AddFlags(cmd)
+	return cmd
+}
+
+func classifyBootstrapError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	return charmcli.Failure(err)
+}
+
+func writeBootstrapPlan(w io.Writer, format output.Format, review bootstrap.LivePlan) error {
+	return output.Write(w, format, review, output.Renderers[bootstrap.LivePlan]{Human: renderBootstrapPlan})
 }
 
 func renderBootstrapPlan(w io.Writer, review bootstrap.LivePlan) error {
@@ -187,7 +254,7 @@ func renderBootstrapPlan(w io.Writer, review bootstrap.LivePlan) error {
 			row.Details = append(row.Details, fmt.Sprintf("%s: %q → %q", field.Field, field.Before, field.After))
 		}
 		if change.Approval != "" {
-			row.Details = append(row.Details, "-approve-pool-adoption "+change.Approval)
+			row.Details = append(row.Details, "--approve-pool-adoption "+change.Approval)
 		}
 		presentation.Changes = append(presentation.Changes, row)
 	}

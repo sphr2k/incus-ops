@@ -4,90 +4,113 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
+	"github.com/spf13/cobra"
+	"github.com/sphr2k/charmcli"
+	"github.com/sphr2k/charmcli/output"
+	"github.com/sphr2k/charmcli/render"
+	"github.com/sphr2k/charmcli/ui"
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/observer"
 )
 
-func observeIncus(args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("incus-ops reconcile observe", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	var cfg incusapi.Config
-	var options observer.Options
-	flags.StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin")
-	flags.StringVar(&cfg.Project, "project", "", "Incus project")
-	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
-	clientCert := flags.String("client-cert", "", "Client certificate file")
-	clientKey := flags.String("client-key", "", "Client private key file")
-	flags.Func("pool", "Custom-volume pool (repeatable)", func(value string) error {
-		options.Pools = append(options.Pools, value)
-		return nil
-	})
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: incus-ops reconcile observe [options]")
-		flags.PrintDefaults()
-	}
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if flags.NArg() != 0 || cfg.Endpoint == "" || cfg.Project == "" ||
-		*serverCert == "" || *clientCert == "" || *clientKey == "" {
-		_, _ = fmt.Fprintln(stderr, "reconcile observe: endpoint, project and three TLS files are required")
-		return 2
-	}
-	for _, file := range []struct {
-		path string
-		pem  *string
-	}{
-		{*serverCert, &cfg.ServerCertPEM},
-		{*clientCert, &cfg.ClientCertPEM},
-		{*clientKey, &cfg.ClientKeyPEM},
-	} {
-		data, err := os.ReadFile(file.path)
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "reconcile observe: could not read TLS files")
-			return 1
-		}
-		*file.pem = strings.TrimSpace(string(data))
+func newObserveCommand(state *cliState) *cobra.Command {
+	var (
+		cfg        incusapi.Config
+		options    observer.Options
+		serverCert string
+		clientCert string
+		clientKey  string
+	)
+	selector := output.NewSelector(output.Human, output.Human, output.JSON)
+
+	cmd := &cobra.Command{
+		Use:   "observe",
+		Short: "Stream Incus inventory and live events",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := selector.Format()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			var missing []string
+			if cfg.Endpoint == "" {
+				missing = append(missing, "--endpoint")
+			}
+			if cfg.Project == "" {
+				missing = append(missing, "--project")
+			}
+			if serverCert == "" {
+				missing = append(missing, "--server-cert")
+			}
+			if clientCert == "" {
+				missing = append(missing, "--client-cert")
+			}
+			if clientKey == "" {
+				missing = append(missing, "--client-key")
+			}
+			if len(missing) > 0 {
+				return charmcli.Usage(fmt.Errorf("observe requires %s", strings.Join(missing, ", ")))
+			}
+			for _, item := range []struct {
+				flagName string
+				path     string
+				pem      *string
+			}{
+				{"--server-cert", serverCert, &cfg.ServerCertPEM},
+				{"--client-cert", clientCert, &cfg.ClientCertPEM},
+				{"--client-key", clientKey, &cfg.ClientKeyPEM},
+			} {
+				data, readErr := os.ReadFile(item.path)
+				if readErr != nil {
+					return charmcli.Failure(fmt.Errorf("could not read %s (%s): %w", item.flagName, item.path, readErr))
+				}
+				*item.pem = strings.TrimSpace(string(data))
+			}
+
+			ctx, cancel := state.commandContext(cmd.Context(), 0)
+			defer cancel()
+			client, err := incusapi.Connect(ctx, cfg)
+			if err != nil {
+				return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection: %w", err))
+			}
+			defer client.Close()
+
+			controller, err := observer.New(client, options)
+			if err != nil {
+				return charmcli.Failure(err)
+			}
+			if err := reportCoverage(ctx, controller, cmd.OutOrStdout(), format); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return context.Canceled
+				}
+				return charmcli.Failure(fmt.Errorf("observer stopped with error: %w", err))
+			}
+			return nil
+		},
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	client, err := incusapi.Connect(ctx, cfg)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "reconcile observe: could not establish authenticated Incus connection")
-		return 1
-	}
-	defer client.Close()
-	controller, err := observer.New(client, options)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "reconcile observe: %v\n", err)
-		return 1
-	}
-	if err := reportCoverage(ctx, controller, stdout); err != nil {
-		_, _ = fmt.Fprintln(stderr, "reconcile observe: could not run observer")
-		return 1
-	}
-	return 0
+	selector.AddFlags(cmd)
+	cmd.Flags().StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin")
+	cmd.Flags().StringVar(&cfg.Project, "project", "", "Incus project")
+	cmd.Flags().StringVar(&serverCert, "server-cert", "", "Pinned server certificate file")
+	cmd.Flags().StringVar(&clientCert, "client-cert", "", "Client certificate file")
+	cmd.Flags().StringVar(&clientKey, "client-key", "", "Client private key file")
+	cmd.Flags().StringArrayVar(&options.Pools, "pool", nil, "Custom-volume pool (repeatable)")
+	return cmd
 }
 
-func reportCoverage(ctx context.Context, observerController *observer.Controller, output io.Writer) error {
+func reportCoverage(ctx context.Context, observerController *observer.Controller, out io.Writer, format output.Format) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	st := state.WrapCore(inmem.NewState())
@@ -105,7 +128,8 @@ func reportCoverage(ctx context.Context, observerController *observer.Controller
 	finished := make(chan error, 1)
 	go func() { finished <- engine.Run(ctx) }()
 
-	encoder := json.NewEncoder(output)
+	encoder := json.NewEncoder(out)
+	styler := render.New(out)
 	for {
 		select {
 		case err := <-finished:
@@ -116,10 +140,20 @@ func reportCoverage(ctx context.Context, observerController *observer.Controller
 				return errors.Join(event.Error, <-finished)
 			}
 			if event.Type == state.Created || event.Type == state.Updated {
-				if err := encoder.Encode(event.Resource.(*observer.Coverage).TypedSpec()); err != nil {
-					cancel()
-					return errors.Join(err, <-finished)
+				spec := event.Resource.(*observer.Coverage).TypedSpec()
+				if format == output.JSON {
+					if err := encoder.Encode(spec); err != nil {
+						cancel()
+						return errors.Join(err, <-finished)
+					}
+					continue
 				}
+				raw, _ := json.Marshal(spec)
+				ui.PrintStatusLine(out, styler, ui.StatusLine{
+					Level: ui.EventInfo,
+					Label: "coverage",
+					Value: string(raw),
+				})
 			}
 		}
 	}

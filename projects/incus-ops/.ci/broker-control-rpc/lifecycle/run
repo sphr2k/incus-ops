@@ -134,10 +134,10 @@ git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
 git push -q "$fixture/repos/desired.git" main
 
-bootstrap_args=(-url "$origin/git/desired.git" -ref refs/heads/main
-  -ca-file "$fixture/ca.crt" -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge"
-  -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt"
-  -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token")
+bootstrap_args=(--url "$origin/git/desired.git" --ref refs/heads/main
+  --ca-file "$fixture/ca.crt" --revision "$revision" --state-dir "$fixture/checkpoint" --network "$bridge"
+  --endpoint "$endpoint" --server-cert "$fixture/incus.crt" --client-cert "$fixture/client.crt"
+  --client-key "$fixture/client.key" --broker-token-file "doppler=$fixture/doppler-token")
 bootstrap_plan() { "$RUNNER_TEMP/incus-ops" plan bootstrap "${bootstrap_args[@]}" -o json; }
 plan=$(bootstrap_plan)
 jq -e --arg revision "$revision" '
@@ -161,7 +161,7 @@ reviewed=$(jq -er .digest <<<"$plan")
 incus storage create rpc-lifecycle-pool dir
 blocked=$(bootstrap_plan)
 jq -e '.resources[] | select(.kind == "StoragePool" and .action == "blocked") | .approval' <<<"$blocked" >/dev/null
-if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
   echo "Bootstrap applied a stale plan." >&2
   exit 1
 fi
@@ -173,15 +173,15 @@ fi
 incus storage delete rpc-lifecycle-pool
 git commit --allow-empty -qm "change reviewed ref"
 git push -q "$fixture/repos/desired.git" main
-if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
   echo "Bootstrap applied a stale Git revision." >&2
   exit 1
 fi
 grep -Fq 'Git snapshot does not match the authorized bootstrap revision' "$fixture/stale.err"
 revision=$(git rev-parse HEAD)
-bootstrap_args+=(-revision "$revision")
+bootstrap_args+=(--revision "$revision")
 reviewed=$(bootstrap_plan | jq -er .digest)
-"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" -o json |
+"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" -o json |
   jq -e --arg revision "$revision" '.revision == $revision and .status == "handed-off"' >/dev/null
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 
@@ -429,7 +429,7 @@ jq -e --arg broker "$broker" '
     .fields[] | select(.field=="power" and .before=="stopped" and .after=="running")] | length == 1)
 ' <<<"$resume_plan" >/dev/null
 "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" \
-  -plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
+  --yes --plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
   jq -e --arg broker "$broker" '.plan.resources[] | select(.name==$broker and .action=="update")' >/dev/null
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {

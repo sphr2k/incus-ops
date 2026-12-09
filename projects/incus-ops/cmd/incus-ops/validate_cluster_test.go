@@ -1,9 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -15,12 +15,12 @@ func TestValidateClusterPlacement(t *testing.T) {
 	}
 	for _, input := range []string{file, dir} {
 		for _, member := range []string{"", "node-a", "node-b"} {
-			args := []string{"-project", "lab"}
+			args := []string{"validate", "--project", "lab"}
 			if member != "" {
-				args = append(args, "-cluster-member", member)
+				args = append(args, "--cluster-member", member)
 			}
-			var out, diagnostic strings.Builder
-			if code := localManifests(append(args, input), &out, &diagnostic, false); (code == 0) != (member == "node-a") {
+			var out, diagnostic bytes.Buffer
+			if code := run(append(args, input), &out, &diagnostic); (code == 0) != (member == "node-a") {
 				t.Fatalf("member %q: exit %d: %s", member, code, diagnostic.String())
 			}
 		}
