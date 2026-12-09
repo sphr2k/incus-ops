@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sphr2k/charmcli"
 	"github.com/sphr2k/charmcli/output"
 	"github.com/sphr2k/charmcli/render"
+	"github.com/sphr2k/charmcli/ui"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -233,6 +235,40 @@ func newStatusCommand(state *cliState) *cobra.Command {
 	return cmd
 }
 
+type kindSummary struct {
+	Kind     string `json:"kind" yaml:"kind"`
+	Total    int    `json:"total" yaml:"total"`
+	Verified int    `json:"verified" yaml:"verified"`
+	Pending  int    `json:"pending" yaml:"pending"`
+	Other    int    `json:"other" yaml:"other"`
+}
+
+func summarizeKinds(resources []deploymentstatus.Resource) []kindSummary {
+	byKind := make(map[string]*kindSummary)
+	for _, res := range resources {
+		entry := byKind[res.Kind]
+		if entry == nil {
+			entry = &kindSummary{Kind: res.Kind}
+			byKind[res.Kind] = entry
+		}
+		entry.Total++
+		switch strings.ToLower(string(res.Reconciliation.State)) {
+		case "verified":
+			entry.Verified++
+		case "pending":
+			entry.Pending++
+		default:
+			entry.Other++
+		}
+	}
+	out := make([]kindSummary, 0, len(byKind))
+	for _, entry := range byKind {
+		out = append(out, *entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
+	return out
+}
+
 func newGetCommand(state *cliState) *cobra.Command {
 	var (
 		rf   readbackFlags
@@ -241,26 +277,12 @@ func newGetCommand(state *cliState) *cobra.Command {
 	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
 
 	cmd := &cobra.Command{
-		Use:   "get <kind> [name]",
+		Use:   "get [kind] [name]",
 		Short: "List accepted resources and their sync state",
-		Args:  cobra.RangeArgs(1, 2),
+		Args:  cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := selector.Format()
 			if err != nil {
-				return charmcli.Usage(err)
-			}
-			kind, err := normalizeResourceKind(args[0])
-			if err != nil {
-				return charmcli.Usage(err)
-			}
-			name := ""
-			if len(args) == 2 {
-				if !statusName.MatchString(args[1]) {
-					return charmcli.Usage(fmt.Errorf("invalid resource name %q", args[1]))
-				}
-				name = args[1]
-			}
-			if err := validatePoolFlag(kind, pool); err != nil {
 				return charmcli.Usage(err)
 			}
 			needLive, err := rf.validate(false)
@@ -276,6 +298,72 @@ func newGetCommand(state *cliState) *cobra.Command {
 			if client != nil {
 				defer client.Close()
 			}
+
+			var kind, name string
+			if len(args) == 0 {
+				if pool != "" {
+					return charmcli.Usage(errors.New("--pool requires StorageVolume kind"))
+				}
+				summaries := summarizeKinds(report.Resources)
+				if state.runtime.Capabilities.Interactive && format == output.Human && len(summaries) > 0 {
+					opts := []ui.Option[string]{{
+						Label: fmt.Sprintf("All resources (%d)", len(report.Resources)),
+						Value: "",
+					}}
+					for _, s := range summaries {
+						opts = append(opts, ui.Option[string]{
+							Label: fmt.Sprintf("%s (%d)", s.Kind, s.Total),
+							Value: s.Kind,
+						})
+					}
+					chosen, selErr := ui.Select(ctx, state.runtime, ui.SelectOptions[string]{
+						Title:     "Select resource kind",
+						Options:   opts,
+						Filtering: len(opts) > 6,
+					})
+					if selErr != nil {
+						return selErr
+					}
+					kind = chosen
+				} else {
+					type summaryPayload struct {
+						SchemaVersion int           `json:"schemaVersion" yaml:"schemaVersion"`
+						Revision      string        `json:"revision" yaml:"revision"`
+						PublishedAt   time.Time     `json:"publishedAt" yaml:"publishedAt"`
+						Kinds         []kindSummary `json:"kinds" yaml:"kinds"`
+					}
+					payload := summaryPayload{
+						SchemaVersion: report.SchemaVersion,
+						Revision:      report.ActiveRevision,
+						PublishedAt:   report.PublishedAt,
+						Kinds:         summaries,
+					}
+					return output.Write(cmd.OutOrStdout(), format, payload, output.Renderers[summaryPayload]{
+						Human: func(w io.Writer, p summaryPayload) error {
+							return renderKindSummaryTable(w, p.Kinds)
+						},
+					})
+				}
+			} else {
+				var known bool
+				kind, known, err = normalizeResourceKind(args[0])
+				if err != nil {
+					return charmcli.Usage(err)
+				}
+				if !known && !hasKindInReport(report.Resources, kind) {
+					return charmcli.Usage(fmt.Errorf("unknown resource kind %q (available: %s)", args[0], strings.Join(availableKinds(report.Resources), ", ")))
+				}
+				if len(args) == 2 {
+					if !statusName.MatchString(args[1]) {
+						return charmcli.Usage(fmt.Errorf("invalid resource name %q", args[1]))
+					}
+					name = args[1]
+				}
+				if err := validatePoolFlag(kind, pool); err != nil {
+					return charmcli.Usage(err)
+				}
+			}
+
 			selected := selectResources(report.Resources, kind, name, pool)
 			if name != "" && len(selected) == 0 {
 				return charmcli.Failure(fmt.Errorf("%s %q not found", kind, name))
@@ -296,9 +384,10 @@ func newGetCommand(state *cliState) *cobra.Command {
 				PublishedAt:   report.PublishedAt,
 				Resources:     append([]deploymentstatus.Resource{}, selected...),
 			}
+			singleKind := kind != ""
 			return output.Write(cmd.OutOrStdout(), format, payload, output.Renderers[getPayload]{
 				Human: func(w io.Writer, p getPayload) error {
-					return renderResourceTable(w, p.Resources)
+					return renderResourceTable(w, p.Resources, singleKind)
 				},
 			})
 		},
@@ -318,22 +407,12 @@ func newDescribeCommand(state *cliState) *cobra.Command {
 	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
 
 	cmd := &cobra.Command{
-		Use:   "describe <kind> <name>",
+		Use:   "describe [kind] [name]",
 		Short: "Show detailed desired and observed resource state",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := selector.Format()
 			if err != nil {
-				return charmcli.Usage(err)
-			}
-			kind, err := normalizeResourceKind(args[0])
-			if err != nil {
-				return charmcli.Usage(err)
-			}
-			if !statusName.MatchString(args[1]) {
-				return charmcli.Usage(fmt.Errorf("invalid resource name %q", args[1]))
-			}
-			if err := validatePoolFlag(kind, pool); err != nil {
 				return charmcli.Usage(err)
 			}
 			needLive, err := rf.validate(false)
@@ -349,9 +428,89 @@ func newDescribeCommand(state *cliState) *cobra.Command {
 			if client != nil {
 				defer client.Close()
 			}
-			selected := selectResources(report.Resources, kind, args[1], pool)
+
+			var kind, name string
+			if len(args) >= 1 {
+				var known bool
+				kind, known, err = normalizeResourceKind(args[0])
+				if err != nil {
+					return charmcli.Usage(err)
+				}
+				if !known && !hasKindInReport(report.Resources, kind) {
+					return charmcli.Usage(fmt.Errorf("unknown resource kind %q (available: %s)", args[0], strings.Join(availableKinds(report.Resources), ", ")))
+				}
+			}
+			if len(args) == 2 {
+				if !statusName.MatchString(args[1]) {
+					return charmcli.Usage(fmt.Errorf("invalid resource name %q", args[1]))
+				}
+				name = args[1]
+			}
+			if kind != "" {
+				if err := validatePoolFlag(kind, pool); err != nil {
+					return charmcli.Usage(err)
+				}
+			} else if pool != "" {
+				return charmcli.Usage(errors.New("--pool requires StorageVolume kind"))
+			}
+
+			if len(args) < 2 {
+				if !state.runtime.Capabilities.Interactive {
+					if len(args) == 0 {
+						return charmcli.Usage(fmt.Errorf("describe requires <kind> <name> (available kinds: %s)", strings.Join(availableKinds(report.Resources), ", ")))
+					}
+					return charmcli.Usage(fmt.Errorf("describe %s requires <name>", kind))
+				}
+				if kind == "" {
+					summaries := summarizeKinds(report.Resources)
+					if len(summaries) == 0 {
+						return charmcli.Failure(errors.New("deployment status contains no resources"))
+					}
+					opts := make([]ui.Option[string], 0, len(summaries))
+					for _, s := range summaries {
+						opts = append(opts, ui.Option[string]{
+							Label: fmt.Sprintf("%s (%d)", s.Kind, s.Total),
+							Value: s.Kind,
+						})
+					}
+					kind, err = ui.Select(ctx, state.runtime, ui.SelectOptions[string]{
+						Title:     "Select resource kind",
+						Options:   opts,
+						Filtering: len(opts) > 6,
+					})
+					if err != nil {
+						return err
+					}
+				}
+				candidates := selectResources(report.Resources, kind, "", pool)
+				if len(candidates) == 0 {
+					return charmcli.Failure(fmt.Errorf("no %s resources found", kind))
+				}
+				type resKey struct{ name, pool string }
+				opts := make([]ui.Option[resKey], 0, len(candidates))
+				for _, c := range candidates {
+					label := c.Name
+					if c.Pool != "" {
+						label = c.Pool + "/" + c.Name
+					}
+					label = fmt.Sprintf("%s (%s)", label, c.Reconciliation.State)
+					opts = append(opts, ui.Option[resKey]{Label: label, Value: resKey{name: c.Name, pool: c.Pool}})
+				}
+				chosen, selErr := ui.Select(ctx, state.runtime, ui.SelectOptions[resKey]{
+					Title:     "Select " + kind,
+					Options:   opts,
+					Filtering: true,
+				})
+				if selErr != nil {
+					return selErr
+				}
+				name = chosen.name
+				pool = chosen.pool
+			}
+
+			selected := selectResources(report.Resources, kind, name, pool)
 			if len(selected) == 0 {
-				return charmcli.Failure(fmt.Errorf("%s %q not found", kind, args[1]))
+				return charmcli.Failure(fmt.Errorf("%s %q not found", kind, name))
 			}
 			if len(selected) > 1 {
 				return charmcli.Usage(errors.New("resource selector is ambiguous; use --pool to select a StorageVolume"))
@@ -383,10 +542,15 @@ type deploymentDiffPayload struct {
 	Drifted  []deploymentDiffEntry `json:"drifted" yaml:"drifted"`
 }
 
+func isActionableDiff(state string) bool {
+	return !strings.EqualFold(state, "InSync") && !strings.EqualFold(state, "NotApplicable")
+}
+
 func newDiffCommand(state *cliState) *cobra.Command {
 	var (
-		rf   readbackFlags
-		pool string
+		rf         readbackFlags
+		pool       string
+		includeAll bool
 	)
 	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
 
@@ -406,10 +570,12 @@ func newDiffCommand(state *cliState) *cobra.Command {
 			}
 			var kind, name string
 			if len(args) == 2 {
-				kind, err = normalizeResourceKind(args[0])
+				var known bool
+				kind, known, err = normalizeResourceKind(args[0])
 				if err != nil {
 					return charmcli.Usage(err)
 				}
+				_ = known
 				if !statusName.MatchString(args[1]) {
 					return charmcli.Usage(fmt.Errorf("invalid resource name %q", args[1]))
 				}
@@ -451,15 +617,20 @@ func newDiffCommand(state *cliState) *cobra.Command {
 				}); err != nil {
 					return charmcli.Failure(err)
 				}
-				if !strings.EqualFold(item.Diff.State, "InSync") {
+				if isActionableDiff(item.Diff.State) {
 					return charmcli.Exit(1)
 				}
 				return nil
 			}
 
 			drifted := make([]deploymentDiffEntry, 0)
+			actionableCount := 0
 			for _, item := range report.Resources {
-				if !strings.EqualFold(item.Diff.State, "InSync") {
+				actionable := isActionableDiff(item.Diff.State)
+				if actionable {
+					actionableCount++
+				}
+				if actionable || (includeAll && !strings.EqualFold(item.Diff.State, "InSync")) {
 					drifted = append(drifted, deploymentDiffEntry{
 						Kind:    item.Kind,
 						Name:    item.Name,
@@ -475,7 +646,7 @@ func newDiffCommand(state *cliState) *cobra.Command {
 			}); err != nil {
 				return charmcli.Failure(err)
 			}
-			if len(drifted) > 0 {
+			if actionableCount > 0 {
 				return charmcli.Exit(1)
 			}
 			return nil
@@ -485,35 +656,67 @@ func newDiffCommand(state *cliState) *cobra.Command {
 	rf.addFlags(cmd)
 	selector.AddFlags(cmd)
 	cmd.Flags().StringVar(&pool, "pool", "", "Select a StorageVolume in this pool")
+	cmd.Flags().BoolVar(&includeAll, "all", false, "Include NotApplicable resources in deployment-wide diff")
 	return cmd
 }
 
-func normalizeResourceKind(raw string) (string, error) {
+func normalizeResourceKind(raw string) (string, bool, error) {
 	if !statusName.MatchString(raw) {
-		return "", fmt.Errorf("invalid resource kind %q", raw)
+		return "", false, fmt.Errorf("invalid resource kind %q", raw)
 	}
 	switch strings.ToLower(raw) {
 	case "instance", "instances":
-		return "Instance", nil
+		return "Instance", true, nil
 	case "storagevolume", "storagevolumes", "volume", "volumes":
-		return "StorageVolume", nil
+		return "StorageVolume", true, nil
 	case "storagepool", "storagepools", "pool", "pools":
-		return "StoragePool", nil
+		return "StoragePool", true, nil
 	case "network", "networks":
-		return "Network", nil
+		return "Network", true, nil
 	case "profile", "profiles":
-		return "Profile", nil
+		return "Profile", true, nil
 	case "image", "images":
-		return "Image", nil
+		return "Image", true, nil
 	case "project", "projects":
-		return "Project", nil
+		return "Project", true, nil
 	case "configuration", "configurations":
-		return "Configuration", nil
+		return "Configuration", true, nil
+	case "certificate", "certificates":
+		return "Certificate", true, nil
+	case "dnsprovider", "dnsproviders":
+		return "DNSProvider", true, nil
+	case "secretprovider", "secretproviders":
+		return "SecretProvider", true, nil
 	case "incusops":
-		return "IncusOps", nil
+		return "IncusOps", true, nil
 	default:
-		return raw, nil
+		return raw, false, nil
 	}
+}
+
+func hasKindInReport(resources []deploymentstatus.Resource, kind string) bool {
+	for _, r := range resources {
+		if strings.EqualFold(r.Kind, kind) {
+			return true
+		}
+	}
+	return false
+}
+
+func availableKinds(resources []deploymentstatus.Resource) []string {
+	seen := make(map[string]struct{})
+	for _, r := range resources {
+		seen[r.Kind] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return []string{"Instance", "StorageVolume", "StoragePool", "Network", "Profile", "Image", "Project", "Configuration"}
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func validatePoolFlag(kind, pool string) error {
@@ -531,7 +734,7 @@ func validatePoolFlag(kind, pool string) error {
 
 func selectResources(all []deploymentstatus.Resource, kind, name, pool string) []deploymentstatus.Resource {
 	return slices.DeleteFunc(slices.Clone(all), func(item deploymentstatus.Resource) bool {
-		return !strings.EqualFold(kind, item.Kind) ||
+		return (kind != "" && !strings.EqualFold(kind, item.Kind)) ||
 			(name != "" && name != item.Name) ||
 			(pool != "" && pool != item.Pool)
 	})
@@ -539,15 +742,24 @@ func selectResources(all []deploymentstatus.Resource, kind, name, pool string) [
 
 func conditionTone(state string) render.Tone {
 	switch strings.ToLower(state) {
-	case "verified", "insync", "running", "ready", "healthy":
+	case "verified", "insync", "running", "ready", "healthy", "present":
 		return render.ToneSuccess
 	case "pending", "stale", "drifted", "warning":
 		return render.ToneWarning
-	case "unhealthy", "failed", "error", "blocked", "unknown":
+	case "unhealthy", "failed", "error", "blocked", "unknown", "missing":
 		return render.ToneError
+	case "notapplicable":
+		return render.ToneMuted
 	default:
 		return render.TonePlain
 	}
+}
+
+func dashIfEmpty(value string) string {
+	if value == "" {
+		return "—"
+	}
+	return value
 }
 
 func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, width int) error {
@@ -561,7 +773,7 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 		overallState = string(report.Conditions[0].State)
 		overallReason = report.Conditions[0].Reason
 	}
-	meta := []string{"release " + report.Release.Version}
+	meta := []string{"release " + dashIfEmpty(report.Release.Version)}
 	if overallReason != "" {
 		meta = append(meta, overallReason)
 	}
@@ -577,52 +789,163 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 		_, _ = fmt.Fprintln(w, line)
 	}
 	details := []render.Detail{
-		{Key: "Project", Value: report.Project},
-		{Key: "Active revision", Value: report.ActiveRevision},
-		{Key: "Applied revision", Value: report.AppliedRevision},
-		{Key: "Release", Value: report.Release.Version},
-		{Key: "Published", Value: report.PublishedAt.Format(time.RFC3339)},
+		{Key: "Project", Value: dashIfEmpty(report.Project)},
+		{Key: "Release", Value: dashIfEmpty(report.Release.Version)},
+		{Key: "Active revision", Value: dashIfEmpty(report.ActiveRevision)},
+		{Key: "Applied revision", Value: dashIfEmpty(report.AppliedRevision)},
 	}
+	if report.Source.CandidateRevision != "" && report.Source.CandidateRevision != report.ActiveRevision {
+		details = append(details, render.Detail{
+			Key:   "Candidate revision",
+			Value: report.Source.CandidateRevision,
+			Tone:  conditionTone(string(report.Source.State)),
+		})
+	}
+	if report.Source.Reason != "" {
+		sourceVal := strings.TrimSpace(string(report.Source.State) + " " + report.Source.Reason)
+		details = append(details, render.Detail{
+			Key:   "Source",
+			Value: sourceVal,
+			Tone:  conditionTone(string(report.Source.State)),
+		})
+	}
+	if report.PendingOps != nil {
+		details = append(details, render.Detail{Key: "Pending ops", Value: fmt.Sprintf("%d", *report.PendingOps)})
+	}
+	if report.Broker.State != "" {
+		brokerVal := string(report.Broker.State)
+		if report.Broker.PolicyGeneration > 0 {
+			brokerVal = fmt.Sprintf("%s (gen %d)", brokerVal, report.Broker.PolicyGeneration)
+		}
+		details = append(details, render.Detail{Key: "Broker", Value: brokerVal, Tone: conditionTone(string(report.Broker.State))})
+	}
+	details = append(details, render.Detail{Key: "Published", Value: report.PublishedAt.Format(time.RFC3339)})
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)
 	}
+
+	if len(report.Resources) > 0 {
+		_, _ = fmt.Fprintln(w)
+		for _, line := range r.SectionLines("RESOURCES", width) {
+			_, _ = fmt.Fprintln(w, line)
+		}
+		_ = renderKindSummaryTable(w, summarizeKinds(report.Resources))
+	}
+
 	if report.Verification != nil {
 		_, _ = fmt.Fprintln(w)
 		for _, line := range r.SectionLines("VERIFICATION", width) {
 			_, _ = fmt.Fprintln(w, line)
 		}
-		_, _ = fmt.Fprintf(w, "%s %s\n", r.Style(string(report.Verification.State), conditionTone(string(report.Verification.State))), report.Verification.Reason)
+		_ = r.Table(w, render.Table{
+			Headers: []string{"STATE", "REASON"},
+			Rows: [][]render.Cell{{
+				render.Styled(string(report.Verification.State), conditionTone(string(report.Verification.State))),
+				render.Text(report.Verification.Reason),
+			}},
+		})
 	} else if len(report.Conditions) > 0 {
 		_, _ = fmt.Fprintln(w)
 		for _, line := range r.SectionLines("CONDITIONS", width) {
 			_, _ = fmt.Fprintln(w, line)
 		}
+		rows := make([][]render.Cell, 0, len(report.Conditions))
 		for _, cond := range report.Conditions {
-			_, _ = fmt.Fprintf(w, "%s %s\n", r.Style(string(cond.State), conditionTone(string(cond.State))), cond.Reason)
+			rows = append(rows, []render.Cell{
+				render.Styled(string(cond.State), conditionTone(string(cond.State))),
+				render.Text(cond.Reason),
+			})
 		}
+		_ = r.Table(w, render.Table{
+			Headers: []string{"STATE", "REASON"},
+			Rows:    rows,
+		})
 	}
 	return nil
 }
 
-func renderResourceTable(w io.Writer, resources []deploymentstatus.Resource) error {
+func renderKindSummaryTable(w io.Writer, summaries []kindSummary) error {
+	r := render.New(w)
+	if len(summaries) == 0 {
+		_, _ = fmt.Fprintln(w, r.Muted("No resources recorded."))
+		return nil
+	}
+	rows := make([][]render.Cell, 0, len(summaries))
+	for _, s := range summaries {
+		pendingTone := render.TonePlain
+		if s.Pending > 0 {
+			pendingTone = render.ToneWarning
+		}
+		otherTone := render.TonePlain
+		if s.Other > 0 {
+			otherTone = render.ToneError
+		}
+		rows = append(rows, []render.Cell{
+			render.Text(s.Kind),
+			render.Text(fmt.Sprintf("%d", s.Total)),
+			render.Styled(fmt.Sprintf("%d", s.Verified), render.ToneSuccess),
+			render.Styled(fmt.Sprintf("%d", s.Pending), pendingTone),
+			render.Styled(fmt.Sprintf("%d", s.Other), otherTone),
+		})
+	}
+	return r.Table(w, render.Table{
+		Headers: []string{"KIND", "TOTAL", "VERIFIED", "PENDING", "OTHER"},
+		Rows:    rows,
+	})
+}
+
+func renderResourceTable(w io.Writer, resources []deploymentstatus.Resource, singleKind bool) error {
 	r := render.New(w)
 	if len(resources) == 0 {
 		_, _ = fmt.Fprintln(w, r.Muted("No matching resources."))
 		return nil
 	}
+	showPool := false
+	projects := make(map[string]struct{})
+	for _, item := range resources {
+		if item.Pool != "" {
+			showPool = true
+		}
+		if item.Project != "" {
+			projects[item.Project] = struct{}{}
+		}
+	}
+	showProject := len(projects) > 1
+
+	headers := make([]string, 0, 6)
+	if !singleKind {
+		headers = append(headers, "KIND")
+	}
+	headers = append(headers, "NAME")
+	if showProject {
+		headers = append(headers, "PROJECT")
+	}
+	if showPool {
+		headers = append(headers, "POOL")
+	}
+	headers = append(headers, "SYNC", "REASON")
+
 	rows := make([][]render.Cell, 0, len(resources))
 	for _, item := range resources {
-		rows = append(rows, []render.Cell{
-			render.Text(item.Kind),
-			render.Text(item.Name),
-			render.Text(item.Project),
-			render.Text(item.Pool),
+		row := make([]render.Cell, 0, len(headers))
+		if !singleKind {
+			row = append(row, render.Text(item.Kind))
+		}
+		row = append(row, render.Text(item.Name))
+		if showProject {
+			row = append(row, render.Text(item.Project))
+		}
+		if showPool {
+			row = append(row, render.Text(item.Pool))
+		}
+		row = append(row,
 			render.Styled(string(item.Reconciliation.State), conditionTone(string(item.Reconciliation.State))),
 			render.Text(item.Reconciliation.Reason),
-		})
+		)
+		rows = append(rows, row)
 	}
 	return r.Table(w, render.Table{
-		Headers: []string{"KIND", "NAME", "PROJECT", "POOL", "SYNC", "REASON"},
+		Headers: headers,
 		Rows:    rows,
 	})
 }
@@ -635,6 +958,9 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	}
 	if res.Pool != "" {
 		meta = append(meta, "pool "+res.Pool)
+	}
+	if res.Retained {
+		meta = append(meta, "retained")
 	}
 	for _, line := range r.ResourceHeaderLines(render.ResourceHeader{
 		Name:   res.Kind + "/" + res.Name,
@@ -649,18 +975,70 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	}
 	details := []render.Detail{
 		{Key: "Accepted", Value: fmt.Sprintf("%t", res.Accepted)},
-		{Key: "Accepted revision", Value: res.AcceptedRevision},
-		{Key: "Applied revision", Value: res.AppliedRevision},
-		{Key: "Observed state", Value: res.Observed.State, Tone: conditionTone(res.Observed.State)},
-		{Key: "Reconciliation", Value: strings.TrimSpace(string(res.Reconciliation.State) + " " + res.Reconciliation.Reason), Tone: conditionTone(string(res.Reconciliation.State))},
-		{Key: "Health", Value: strings.TrimSpace(string(res.Health.State) + " " + res.Health.Reason), Tone: conditionTone(string(res.Health.State))},
-		{Key: "Diff", Value: strings.TrimSpace(res.Diff.State + " " + res.Diff.Reason), Tone: conditionTone(res.Diff.State)},
+		{Key: "Accepted revision", Value: dashIfEmpty(res.AcceptedRevision)},
+		{Key: "Applied revision", Value: dashIfEmpty(res.AppliedRevision)},
+		{Key: "Observed state", Value: dashIfEmpty(res.Observed.State), Tone: conditionTone(res.Observed.State)},
 	}
+	if res.Observed.Power != "" {
+		details = append(details, render.Detail{Key: "Observed power", Value: res.Observed.Power, Tone: conditionTone(res.Observed.Power)})
+	}
+	if res.Observed.Type != "" {
+		details = append(details, render.Detail{Key: "Observed type", Value: res.Observed.Type})
+	}
+	details = append(details,
+		render.Detail{Key: "Reconciliation", Value: strings.TrimSpace(string(res.Reconciliation.State) + " " + res.Reconciliation.Reason), Tone: conditionTone(string(res.Reconciliation.State))},
+		render.Detail{Key: "Health", Value: strings.TrimSpace(string(res.Health.State) + " " + res.Health.Reason), Tone: conditionTone(string(res.Health.State))},
+		render.Detail{Key: "Diff", Value: strings.TrimSpace(res.Diff.State + " " + res.Diff.Reason), Tone: conditionTone(res.Diff.State)},
+	)
 	if len(res.Diff.Fields) > 0 {
 		details = append(details, render.Detail{Key: "Drifted fields", Value: strings.Join(res.Diff.Fields, ", "), Tone: render.ToneWarning})
 	}
+	if res.LastAction != nil {
+		actionSummary := strings.TrimSpace(fmt.Sprintf("%s (%s) %s", res.LastAction.Name, res.LastAction.Phase, res.LastAction.Revision))
+		if res.LastAction.Reason != "" {
+			actionSummary += " · " + res.LastAction.Reason
+		}
+		details = append(details, render.Detail{Key: "Last action", Value: actionSummary})
+	}
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)
+	}
+
+	if res.Desired != nil {
+		desired := make([]render.Detail, 0)
+		if res.Desired.InstanceType != "" {
+			desired = append(desired, render.Detail{Key: "Instance type", Value: res.Desired.InstanceType})
+		}
+		if res.Desired.Architecture != "" {
+			desired = append(desired, render.Detail{Key: "Architecture", Value: res.Desired.Architecture})
+		}
+		if res.Desired.PowerState != "" {
+			desired = append(desired, render.Detail{Key: "Power state", Value: res.Desired.PowerState})
+		}
+		if res.Desired.RootLifecycle != "" {
+			desired = append(desired, render.Detail{Key: "Root lifecycle", Value: res.Desired.RootLifecycle})
+		}
+		if res.Desired.UpdatePolicy != "" {
+			desired = append(desired, render.Detail{Key: "Update policy", Value: res.Desired.UpdatePolicy})
+		}
+		if res.Desired.DeletionPolicy != "" {
+			desired = append(desired, render.Detail{Key: "Deletion policy", Value: res.Desired.DeletionPolicy})
+		}
+		if len(res.Desired.Profiles) > 0 {
+			desired = append(desired, render.Detail{Key: "Profiles", Value: strings.Join(res.Desired.Profiles, ", ")})
+		}
+		if len(res.Desired.Dependencies) > 0 {
+			desired = append(desired, render.Detail{Key: "Dependencies", Value: strings.Join(res.Desired.Dependencies, ", ")})
+		}
+		if len(desired) > 0 {
+			_, _ = fmt.Fprintln(w)
+			for _, line := range r.SectionLines("DESIRED", width) {
+				_, _ = fmt.Fprintln(w, line)
+			}
+			for _, line := range r.DetailGridForWidth(desired, width) {
+				_, _ = fmt.Fprintln(w, line)
+			}
+		}
 	}
 	return nil
 }
@@ -689,18 +1067,32 @@ func renderAllDiffs(w io.Writer, payload deploymentDiffPayload) error {
 		_, _ = fmt.Fprintln(w, r.Success("No drift detected."))
 		return nil
 	}
+	hasFields := false
+	for _, entry := range payload.Drifted {
+		if len(entry.Diff.Fields) > 0 {
+			hasFields = true
+			break
+		}
+	}
+	headers := []string{"KIND", "NAME", "STATE", "REASON"}
+	if hasFields {
+		headers = append(headers, "FIELDS")
+	}
 	rows := make([][]render.Cell, 0, len(payload.Drifted))
 	for _, entry := range payload.Drifted {
-		rows = append(rows, []render.Cell{
+		row := []render.Cell{
 			render.Text(entry.Kind),
 			render.Text(entry.Name),
 			render.Styled(entry.Diff.State, conditionTone(entry.Diff.State)),
 			render.Text(entry.Diff.Reason),
-			render.Text(strings.Join(entry.Diff.Fields, ", ")),
-		})
+		}
+		if hasFields {
+			row = append(row, render.Text(strings.Join(entry.Diff.Fields, ", ")))
+		}
+		rows = append(rows, row)
 	}
 	return r.Table(w, render.Table{
-		Headers: []string{"KIND", "NAME", "STATE", "REASON", "FIELDS"},
+		Headers: headers,
 		Rows:    rows,
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
@@ -84,6 +85,44 @@ func newObserveCommand(state *cliState) *cobra.Command {
 			if err != nil {
 				return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection: %w", err))
 			}
+
+			if client.Clustered() && !client.MemberScoped() {
+				members, listErr := client.ListClusterMembers(ctx)
+				client.Close()
+				if listErr != nil || len(members) == 0 {
+					return charmcli.Usage(errors.New("clustered Incus server requires --member <name>"))
+				}
+				sort.Slice(members, func(i, j int) bool {
+					return members[i].ServerName < members[j].ServerName
+				})
+				names := make([]string, 0, len(members))
+				opts := make([]ui.Option[string], 0, len(members))
+				for _, m := range members {
+					names = append(names, m.ServerName)
+					label := m.ServerName
+					if m.Status != "" {
+						label += " (" + m.Status + ")"
+					}
+					opts = append(opts, ui.Option[string]{Label: label, Value: m.ServerName})
+				}
+				if !state.runtime.Capabilities.Interactive {
+					return charmcli.Usage(fmt.Errorf("clustered Incus server requires --member <name> (available: %s)", strings.Join(names, ", ")))
+				}
+				chosen, selErr := ui.Select(ctx, state.runtime, ui.SelectOptions[string]{
+					Title:       "Select cluster member to observe",
+					Description: "This Incus server is clustered; choose one member to stream.",
+					Options:     opts,
+					Filtering:   len(opts) > 5,
+				})
+				if selErr != nil {
+					return selErr
+				}
+				cfg.ClusterMember = chosen
+				client, err = incusapi.Connect(ctx, cfg)
+				if err != nil {
+					return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection to member %q: %w", chosen, err))
+				}
+			}
 			defer client.Close()
 
 			controller, err := observer.New(client, options)
@@ -103,6 +142,7 @@ func newObserveCommand(state *cliState) *cobra.Command {
 	selector.AddFlags(cmd)
 	cmd.Flags().StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	cmd.Flags().StringVar(&cfg.Project, "project", "", "Incus project")
+	cmd.Flags().StringVar(&cfg.ClusterMember, "member", "", "Cluster member to observe (required on clustered servers)")
 	cmd.Flags().StringVar(&serverCert, "server-cert", "", "Pinned server certificate file")
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "Client certificate file")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "Client private key file")
