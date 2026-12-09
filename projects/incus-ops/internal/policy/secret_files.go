@@ -7,6 +7,8 @@ import (
 
 const (
 	SecretDirectory = "/run/incus-ops/secrets"
+	ShmDirectory    = "/dev/shm"
+	ShmPrefix       = "/dev/shm/"
 
 	ActivationRestart = "Restart"
 	ActivationLive    = "Live"
@@ -39,6 +41,9 @@ func ValidSecretFile(target string) bool {
 	}
 	for _, reserved := range reservedGuestPrefixes {
 		if target == reserved || strings.HasPrefix(target, reserved+"/") {
+			if reserved == "/dev" && IsShmSecretRoot(target) {
+				continue
+			}
 			return false
 		}
 	}
@@ -53,4 +58,10 @@ func ValidSecretFile(target string) bool {
 		}
 	}
 	return true
+}
+
+// IsShmSecretRoot reports whether target is a clean path strictly inside the
+// container's native /dev/shm tmpfs mount (excluding /dev/shm itself).
+func IsShmSecretRoot(target string) bool {
+	return strings.HasPrefix(target, ShmPrefix) && len(target) > len(ShmPrefix) && path.Clean(target) == target
 }

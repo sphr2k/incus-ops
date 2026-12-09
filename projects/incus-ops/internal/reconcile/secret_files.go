@@ -35,6 +35,13 @@ func launchDevices(volumes *LaunchVolumes, launch journal.Launch, instance *api.
 		return nil, err
 	}
 	for _, rootDir := range roots {
+		if policy.IsShmSecretRoot(rootDir) {
+			// Private subdirectories under the container's native /dev/shm tmpfs
+			// do not need a pool-less Incus tmpfs: disk device (which restricted
+			// Incus projects forbid). incus-ops-init verifies /dev/shm is tmpfs
+			// and creates the 0700 workload-private root before materializing.
+			continue
+		}
 		devices[secretMountDeviceName(rootDir)] = map[string]string{
 			"type": "disk", "source": "tmpfs:", "path": rootDir, "size": "1MiB",
 			"initial.uid": strconv.FormatUint(uint64(uid), 10), "initial.gid": strconv.FormatUint(uint64(gid), 10), "initial.mode": "0700",

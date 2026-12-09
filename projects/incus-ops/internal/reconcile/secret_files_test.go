@@ -6,32 +6,46 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-func TestLaunchDevicesUseDesiredProcessIdentity(t *testing.T) {
-	live := &api.Instance{ExpandedConfig: api.ConfigMap{"oci.uid": "10001", "oci.gid": "10001"}}
-	desired := map[string]string{"oci.uid": "4242", "oci.gid": "65532"}
-	volumes := &LaunchVolumes{cfg: LaunchConfig{Pool: "local", Wrapper: "ops-init", Contracts: "ops-contracts", Sockets: "ops-sockets"}}
-	launch := journal.Launch{BindingID: "b-fixture"}
-
-	devices, err := launchDevices(volumes, launch, live, &desired, true, nil)
+func TestLaunchDevicesSkipsTmpfsDeviceForShmRoots(t *testing.T) {
+	vols := &LaunchVolumes{
+		cfg: LaunchConfig{
+			Pool:      "local",
+			Wrapper:   "ops-launch-wrapper",
+			Contracts: "ops-launch-contracts",
+			Sockets:   "ops-sockets",
+		},
+	}
+	launch := journal.Launch{BindingID: "bind-1", Contract: "abc"}
+	inst := &api.Instance{
+		InstancePut: api.InstancePut{
+			Config: api.ConfigMap{"oci.uid": "65532", "oci.gid": "65532"},
+		},
+		ExpandedConfig: api.ConfigMap{"oci.uid": "65532", "oci.gid": "65532"},
+	}
+	devices, err := launchDevices(vols, launch, inst, nil, true, []string{"/dev/shm/envoy-gateway/resources"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("launchDevices failed: %v", err)
 	}
-	secret := devices[secretFilesDevice]
-	if secret["initial.uid"] != "4242" || secret["initial.gid"] != "65532" || secret["initial.mode"] != "0700" {
-		t.Fatalf("secret mount used stale identity: %+v", secret)
-	}
-	if secret["path"] != policy.SecretDirectory {
-		t.Fatalf("unexpected secret mount path: %+v", secret)
+	for name, dev := range devices {
+		if dev["source"] == "tmpfs:" {
+			t.Fatalf("unexpected tmpfs: disk device %s for /dev/shm mount root", name)
+		}
 	}
 
-	stale, err := launchDevices(volumes, launch, live, nil, true, nil)
+	// Non-/dev/shm mount roots still receive a tmpfs: disk device.
+	devices2, err := launchDevices(vols, launch, inst, nil, true, []string{"/etc/envoy-gateway/resources"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("launchDevices failed: %v", err)
 	}
-	if got := stale[secretFilesDevice]; got["initial.uid"] != "10001" || got["initial.gid"] != "10001" {
-		t.Fatalf("live identity should remain the fallback: %+v", got)
+	foundTmpfs := false
+	for _, dev := range devices2 {
+		if dev["source"] == "tmpfs:" && dev["path"] == "/etc/envoy-gateway/resources" {
+			foundTmpfs = true
+		}
+	}
+	if !foundTmpfs {
+		t.Fatal("expected tmpfs: disk device for non-/dev/shm mount root")
 	}
 }

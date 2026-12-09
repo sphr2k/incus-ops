@@ -50,6 +50,12 @@ func writeMaterializedFiles(mountRoots []string, staticFiles, secretFiles map[st
 		}
 	}
 	for _, dir := range roots {
+		if policy.IsShmSecretRoot(dir) {
+			if err := ensureShmRoot(dir); err != nil {
+				closeRoots()
+				return nil, ErrSecretFiles
+			}
+		}
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 			closeRoots()
@@ -168,4 +174,24 @@ func writeAtomicRoot(root *os.Root, rel, value string, perm os.FileMode) error {
 		return ErrSecretFiles
 	}
 	return root.Rename(tmpRel, rel)
+}
+
+func ensureShmRoot(dir string) error {
+	rel, ok := strings.CutPrefix(dir, policy.ShmPrefix)
+	if !ok || rel == "" {
+		return ErrSecretFiles
+	}
+	shmInfo, err := os.Lstat(policy.ShmDirectory)
+	if err != nil || !shmInfo.IsDir() {
+		return ErrSecretFiles
+	}
+	shmRoot, err := os.OpenRoot(policy.ShmDirectory)
+	if err != nil {
+		return ErrSecretFiles
+	}
+	defer func() { _ = shmRoot.Close() }()
+	if !isTmpfsMount(shmRoot, shmInfo) {
+		return ErrSecretFiles
+	}
+	return mkdirAllRoot(shmRoot, rel, 0o700)
 }

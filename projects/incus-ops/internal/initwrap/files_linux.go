@@ -26,3 +26,17 @@ func privateTmpfs(root *os.Root, expected os.FileInfo) bool {
 	var fs unix.Statfs_t
 	return unix.Fstatfs(int(dir.Fd()), &fs) == nil && fs.Type == unix.TMPFS_MAGIC
 }
+
+func isTmpfsMount(root *os.Root, expected os.FileInfo) bool {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil || !os.SameFile(info, expected) {
+		return false
+	}
+	var fs unix.Statfs_t
+	return unix.Fstatfs(int(dir.Fd()), &fs) == nil && fs.Type == unix.TMPFS_MAGIC
+}
