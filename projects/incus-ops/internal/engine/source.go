@@ -161,7 +161,7 @@ func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
 	if len(data) == 0 {
 		return active, nil
 	}
-	set, err := manifest.DecodeSnapshot(data)
+	set, err := s.store.DecodeSnapshot(data)
 	if err != nil {
 		return sourceSpec{}, journal.ErrWrongJournal
 	}

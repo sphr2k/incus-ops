@@ -80,3 +80,27 @@ func TestRestoredSnapshotRemainsUnverified(t *testing.T) {
 		t.Fatalf("stored snapshot bypassed current pool scope: %+v, %v", outOfScope, err)
 	}
 }
+
+func TestClusterRestoreDoesNotPublishUnscopedGraph(t *testing.T) {
+	ctx := t.Context()
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}}
+	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
+	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), binding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	set, err := manifest.DecodeCluster("lab", []string{"node-a"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: node-a}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sourceController{store: store, project: "lab", pools: []string{"local"}}
+	restored, err := s.restore(ctx)
+	if err != nil || restored.Revision != rev || restored.Fresh || restored.graph != nil || restored.Reason != "stored_snapshot_out_of_scope" {
+		t.Fatalf("unexpected cluster restore: %+v, %v", restored, err)
+	}
+}
