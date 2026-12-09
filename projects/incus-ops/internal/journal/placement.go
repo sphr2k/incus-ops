@@ -142,3 +142,16 @@ func (j *Journal) checkOperationPlacement(h *header, req Request) error {
 	}
 	return ErrUnsafe
 }
+
+// EnrolledMember resolves a durable operation's member ID against the exact
+// enrollment this journal opened with. It does not attest live membership.
+func (j *Journal) EnrolledMember(id uuid.UUID) (manifest.MemberEnrollment, bool) {
+	if id != uuid.Nil {
+		for name, enrolled := range j.enrollment {
+			if id == enrolled {
+				return manifest.MemberEnrollment{Name: name, ID: id}, true
+			}
+		}
+	}
+	return manifest.MemberEnrollment{}, false
+}

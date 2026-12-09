@@ -133,7 +133,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			}
 		}
 		setDescription("out-of-band drift")
-		if err := RecoverClusterCreate(ctx, c, j, members[0], key); !errors.Is(err, ErrRecovery) {
+		if err := RecoverRecordedClusterCreate(ctx, c, j, key); !errors.Is(err, ErrRecovery) {
 			t.Fatalf("drift recovery: %v", err)
 		}
 		entry, err = j.Get(ctx, key)
@@ -141,7 +141,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			t.Fatalf("drift changed durable recovery state: %v", err)
 		}
 		setDescription(description)
-		if err := RecoverClusterCreate(ctx, c, j, members[0], key); err != nil {
+		if err := RecoverRecordedClusterCreate(ctx, c, j, key); err != nil {
 			t.Fatal(err)
 		}
 		entry, err = j.Get(ctx, key)

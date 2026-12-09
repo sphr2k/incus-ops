@@ -15,6 +15,27 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
+// RecoverRecordedClusterCreate derives the target exclusively from the
+// operation journal, not from current desired placement or a caller's target.
+func RecoverRecordedClusterCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, key manifest.Identity) error {
+	if native == nil || store == nil || key.Kind != manifest.InstanceKind || key.Project != native.Project() {
+		return ErrGuard
+	}
+	entry, err := store.Get(ctx, key)
+	if err != nil || entry.Pending == nil {
+		return err
+	}
+	id, err := uuid.Parse(entry.Pending.Member)
+	if err != nil {
+		return ErrRecovery
+	}
+	member, ok := store.EnrolledMember(id)
+	if !ok {
+		return ErrRecovery
+	}
+	return recoverClusterCreate(ctx, native, store, member, entry)
+}
+
 // RecoverClusterCreate settles an instance create by observing the original
 // member. It cannot dispatch a replacement create. Other operation types
 // intentionally remain unsupported by this recovery path.
@@ -26,6 +47,11 @@ func RecoverClusterCreate(ctx context.Context, native *incusapi.Client, store *j
 	if err != nil {
 		return err
 	}
+	return recoverClusterCreate(ctx, native, store, member, entry)
+}
+
+func recoverClusterCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, member manifest.MemberEnrollment, entry journal.Entry) error {
+	key := entry.Key
 	pending := entry.Pending
 	if pending == nil {
 		return nil
