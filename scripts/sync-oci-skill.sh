@@ -14,7 +14,9 @@ digest=$(sed -n 's/^digest=//p' "$pin")
 [[ $(oras resolve "$image:$version") == "$digest" ]]
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-curl -fsSL "https://api.github.com/repos/sphr2k/skills/releases/tags/$version" > "$work/release-api.json"
+auth=()
+if [[ -n "${GH_TOKEN:-}" ]]; then auth=(-H "Authorization: Bearer $GH_TOKEN"); fi
+curl -fsSL "${auth[@]}" "https://api.github.com/repos/sphr2k/skills/releases/tags/$version" > "$work/release-api.json"
 jq -e --arg version "$version" '.tag_name == $version and .draft == false and .prerelease == false and .immutable == true' "$work/release-api.json" > /dev/null
 source_revision=$(jq -er '.target_commitish | select(test("^[a-f0-9]{40}$"))' "$work/release-api.json")
 url=$(jq -er '[.assets[] | select(.name == "release.json") | .browser_download_url] | if length == 1 then .[0] else error("expected one release record") end' "$work/release-api.json")
