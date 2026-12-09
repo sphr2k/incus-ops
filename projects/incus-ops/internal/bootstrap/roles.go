@@ -110,9 +110,10 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 	}
 	for _, name := range controlVolumes {
 		uid, gid, mode := d.uid, d.gid, 0700
-		if name == wrapper {
+		switch name {
+		case wrapper:
 			uid, gid, mode = 0, 0, 0755
-		} else if name == certExportVolume {
+		case certExportVolume:
 			mode = 0750
 		}
 		if _, err := openVolume(name, uid, gid, mode); err != nil {
