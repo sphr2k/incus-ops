@@ -75,10 +75,13 @@ type Config struct {
 	Now            func() time.Time
 }
 
-type cachedSnapshot struct {
-	values    map[string]string
+type cachedEntry struct {
+	value     string
 	fetchedAt time.Time
-	expiresAt time.Time
+}
+
+type cachedSnapshot struct {
+	entries map[string]cachedEntry
 }
 
 type bindingState struct {
@@ -381,7 +384,7 @@ func (a *Authority) InvalidateCache() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for k, snap := range a.snapshots {
-		clear(snap.values)
+		clear(snap.entries)
 		delete(a.snapshots, k)
 	}
 }
@@ -573,8 +576,16 @@ func (a *Authority) ResolveBinding(
 	defer a.mu.Unlock()
 	prev := a.bindings[binding.ID]
 	if prev != nil && prev.incarnation == binding.ResourceID && prev.digest == digest {
-		// No-op refresh: keep the existing opaque generation and revision unchanged
-		// so downstream consumers do not trigger unnecessary restarts/activations.
+		// No-op refresh: effective outputs are unchanged (Changed stays false so
+		// consumers do not restart/reactivate). If a fresh source read advanced
+		// the freshness deadline, issue a fresh delivery revision/generation so
+		// the broker can accept the renewed freshness window.
+		if freshUntil.After(prev.freshUntil) {
+			prev.revision++
+			prev.generation = "mat-" + uuid.NewString()
+			prev.issuedAt = now
+			prev.freshUntil = freshUntil
+		}
 		return ResolveResult{
 			Bundle: brokercontrol.MaterialBundle{
 				Revision:           policyRev,
@@ -702,18 +713,33 @@ func (a *Authority) readProviderSource(
 			return nil, time.Time{}, ErrSourceUnavailable
 		}
 		cacheKey := fmt.Sprintf("doppler:%s/%s:%s:%s:%s", cfg.Project, cfg.Config, cfg.Token.Volume, cfg.Token.Directory, cfg.TokenKey)
+		var missing []string
+		result := make(map[string]string, len(keys))
+		var earliestExp time.Time
 		if cfg.MaxAge > 0 {
 			a.mu.Lock()
 			snap := a.snapshots[cacheKey]
-			if snap != nil && now.Before(snap.expiresAt) && (freshSince.IsZero() || !snap.fetchedAt.Before(freshSince)) {
-				if hasAllKeys(snap.values, keys) {
-					vals := selectKeys(snap.values, keys)
-					exp := snap.expiresAt
-					a.mu.Unlock()
-					return vals, exp, nil
+			for _, k := range keys {
+				if snap != nil {
+					if entry, ok := snap.entries[k]; ok {
+						keyExp := entry.fetchedAt.Add(cfg.MaxAge)
+						if now.Before(keyExp) && (freshSince.IsZero() || !entry.fetchedAt.Before(freshSince)) {
+							result[k] = entry.value
+							if earliestExp.IsZero() || keyExp.Before(earliestExp) {
+								earliestExp = keyExp
+							}
+							continue
+						}
+					}
 				}
+				missing = append(missing, k)
 			}
 			a.mu.Unlock()
+			if len(missing) == 0 {
+				return result, earliestExp, nil
+			}
+		} else {
+			missing = keys
 		}
 		tokenRaw, err := readLocalFile(a.credentialsDir, cfg.Token, cfg.TokenKey, maxTokenBytes)
 		if err != nil {
@@ -724,36 +750,36 @@ func (a *Authority) readProviderSource(
 		if token == "" {
 			return nil, time.Time{}, ErrSourceDenied
 		}
-		resolved, err := a.doppler.Resolve(ctx, cfg.Project, cfg.Config, token, keys)
+		resolved, err := a.doppler.Resolve(ctx, cfg.Project, cfg.Config, token, missing)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
-		for _, k := range keys {
-			if _, ok := resolved[k]; !ok {
+		for _, k := range missing {
+			val, ok := resolved[k]
+			if !ok {
 				return nil, time.Time{}, ErrSourceMissing
 			}
+			result[k] = val
 		}
 		exp := now.Add(defaultRefreshInterval)
 		if cfg.MaxAge > 0 {
-			exp = now.Add(cfg.MaxAge)
-			a.mu.Lock()
-			existing := a.snapshots[cacheKey]
-			merged := maps.Clone(resolved)
-			if existing != nil && now.Before(existing.expiresAt) && (freshSince.IsZero() || !existing.fetchedAt.Before(freshSince)) {
-				for k, v := range existing.values {
-					if _, present := merged[k]; !present {
-						merged[k] = v
-					}
-				}
+			fetchedExp := now.Add(cfg.MaxAge)
+			if earliestExp.IsZero() || fetchedExp.Before(earliestExp) {
+				earliestExp = fetchedExp
 			}
-			a.snapshots[cacheKey] = &cachedSnapshot{
-				values:    merged,
-				fetchedAt: now,
-				expiresAt: exp,
+			exp = earliestExp
+			a.mu.Lock()
+			snap := a.snapshots[cacheKey]
+			if snap == nil {
+				snap = &cachedSnapshot{entries: make(map[string]cachedEntry, len(resolved))}
+				a.snapshots[cacheKey] = snap
+			}
+			for _, k := range missing {
+				snap.entries[k] = cachedEntry{value: resolved[k], fetchedAt: now}
 			}
 			a.mu.Unlock()
 		}
-		return selectKeys(resolved, keys), exp, nil
+		return result, exp, nil
 
 	default:
 		return nil, time.Time{}, ErrInvalidProjection
@@ -776,23 +802,6 @@ func collectBindingKeys(b policy.Binding) []string {
 		}
 	}
 	slices.Sort(out)
-	return out
-}
-
-func hasAllKeys(m map[string]string, keys []string) bool {
-	for _, k := range keys {
-		if _, ok := m[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func selectKeys(m map[string]string, keys []string) map[string]string {
-	out := make(map[string]string, len(keys))
-	for _, k := range keys {
-		out[k] = m[k]
-	}
 	return out
 }
 

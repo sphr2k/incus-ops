@@ -151,7 +151,14 @@ func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 		t.Fatal("opaque generation leaked secret value")
 	}
 
-	// Advance past maxAge -> fresh read returns unchanged value -> no-op preserves generation and revision.
+	// Repeat within existing freshness -> exact same generation/revision, Changed=false.
+	resAWithin, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, sessionA, bindingA, time.Time{})
+	if err != nil || resAWithin.Changed || resAWithin.Bundle.MaterialGeneration != resA.Bundle.MaterialGeneration || resAWithin.Bundle.MaterialRevision != resA.Bundle.MaterialRevision {
+		t.Fatalf("in-window cache hit altered generation/revision: before=%+v after=%+v err=%v", resA.Bundle, resAWithin.Bundle, err)
+	}
+
+	// Advance past maxAge -> fresh read returns unchanged value -> Changed stays false (no app restart),
+	// while delivery freshness and revision/generation advance so the broker accepts the renewed deadline.
 	clockMu.Lock()
 	clock = now.Add(6 * time.Minute)
 	clockMu.Unlock()
@@ -159,11 +166,11 @@ func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no-op refresh failed: %v", err)
 	}
-	if resA2.Changed || resA2.Bundle.MaterialGeneration != resA.Bundle.MaterialGeneration || resA2.Bundle.MaterialRevision != resA.Bundle.MaterialRevision {
-		t.Fatalf("no-op refresh changed generation/revision: before=%+v after=%+v", resA.Bundle, resA2.Bundle)
+	if resA2.Changed || !resA2.Bundle.FreshUntil.After(clock) || resA2.Bundle.MaterialRevision != 2 || resA2.Bundle.MaterialGeneration == resA.Bundle.MaterialGeneration {
+		t.Fatalf("no-op refresh did not renew delivery freshness cleanly: before=%+v after=%+v", resA.Bundle, resA2.Bundle)
 	}
 
-	// Rotate value -> new opaque generation and incremented MaterialRevision.
+	// Rotate value -> Changed=true, new opaque generation and incremented MaterialRevision.
 	mu.Lock()
 	currentVal = "secret-v2"
 	mu.Unlock()
@@ -174,7 +181,7 @@ func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 	if err != nil || !resA3.Changed {
 		t.Fatalf("rotation resolve failed: res=%+v err=%v", resA3, err)
 	}
-	if resA3.Bundle.MaterialGeneration == resA.Bundle.MaterialGeneration || resA3.Bundle.MaterialRevision != 2 || resA3.Bundle.Env["APP_KEY"] != "secret-v2" {
+	if resA3.Bundle.MaterialGeneration == resA2.Bundle.MaterialGeneration || resA3.Bundle.MaterialRevision != 3 || resA3.Bundle.Env["APP_KEY"] != "secret-v2" {
 		t.Fatalf("rotation did not advance generation/value: %+v", resA3.Bundle)
 	}
 
@@ -390,5 +397,74 @@ func TestAuthorityCoherentCertMagicProjectionWithoutExportDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(acmeAccountDir, "account.key")); err != nil {
 		t.Fatalf("Revoke unexpectedly deleted private ACME account key: %v", err)
+	}
+}
+
+func TestAuthorityPerCallerMaxAgeAndPerKeyDeadlines(t *testing.T) {
+	credDir := t.TempDir()
+	writeCredFile(t, credDir, "ops-creds", "doppler", "tok", "dp.st.synthetic")
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	clock := now
+	var calls atomic.Int32
+	auth, err := NewAuthority(Config{
+		CredentialsDir: credDir,
+		Now:            func() time.Time { return clock },
+		Doppler: DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
+			calls.Add(1)
+			out := make(map[string]string, len(keys))
+			for _, k := range keys {
+				out[k] = "val-" + k
+			}
+			return out, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("d", 64)}
+	session := uuid.New()
+	longSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
+		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: time.Hour,
+	}}
+	shortSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
+		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: time.Minute,
+	}}
+
+	// Minute 0: fetch KEY_A under 1h maxAge.
+	bA := policy.Binding{ID: "b-11111111111111111111111111111111", ResourceID: uuid.New(), Env: map[string]string{"A": "A"}, Outputs: map[string]policy.Projection{"A": {Source: longSrc, Key: "KEY_A"}}}
+	if _, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, session, bA, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Minute 2: shortSrc (1m maxAge) MUST NOT reuse the 2-minute-old KEY_A snapshot.
+	clock = now.Add(2 * time.Minute)
+	bShort := policy.Binding{ID: "b-22222222222222222222222222222222", ResourceID: uuid.New(), Env: map[string]string{"A": "A"}, Outputs: map[string]policy.Projection{"A": {Source: shortSrc, Key: "KEY_A"}}}
+	resShort, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, session, bShort, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || !resShort.Bundle.FreshUntil.Equal(clock.Add(time.Minute)) {
+		t.Fatalf("short maxAge caller reused stale snapshot or wrong deadline: calls=%d freshUntil=%v", calls.Load(), resShort.Bundle.FreshUntil)
+	}
+
+	// Minute 3: fetch KEY_B under 5m maxAge; fetching KEY_B must NOT extend KEY_A's original fetchedAt (minute 2).
+	fiveMinSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
+		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: 5 * time.Minute,
+	}}
+	clock = now.Add(3 * time.Minute)
+	bB := policy.Binding{ID: "b-33333333333333333333333333333333", ResourceID: uuid.New(), Env: map[string]string{"B": "B"}, Outputs: map[string]policy.Projection{"B": {Source: fiveMinSrc, Key: "KEY_B"}}}
+	if _, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, session, bB, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	// Minute 7: KEY_A was last fetched at minute 2 (expires at minute 7 under 5m maxAge), so it MUST be refetched.
+	clock = now.Add(7 * time.Minute)
+	bA5 := policy.Binding{ID: "b-44444444444444444444444444444444", ResourceID: uuid.New(), Env: map[string]string{"A": "A"}, Outputs: map[string]policy.Projection{"A": {Source: fiveMinSrc, Key: "KEY_A"}}}
+	beforeCalls := calls.Load()
+	if _, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, session, bA5, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != beforeCalls+1 {
+		t.Fatal("fetching KEY_B improperly extended KEY_A's cached deadline")
 	}
 }
