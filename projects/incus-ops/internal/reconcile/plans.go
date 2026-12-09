@@ -26,7 +26,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
-	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
+	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry), a.options.AllowPower); err != nil {
 		return err
 	}
 	if entry.Applied != nil && entry.Applied.Retained {
@@ -136,8 +136,10 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if instance.Spec.RootLifecycle == "Disposable" {
 		lifecycle = journal.Disposable
 	}
-	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
-		return err
+	if !wrapped {
+		if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry), a.options.AllowPower); err != nil {
+			return err
+		}
 	}
 	spec := instance.Spec.Incus
 	if err := a.checkFileTargets(ctx, live.instance, spec, appliedFields(entry)); err != nil {
@@ -218,9 +220,14 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if err != nil {
 			return err
 		}
-		if live.instance.StatusCode == api.Running && fileDevicesChanged(live.instance, spec, appliedFields(entry)) {
+		filesChanged := fileDevicesChanged(live.instance, spec, appliedFields(entry))
+		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
+		if live.instance.StatusCode == api.Running && (filesChanged || netChanged) {
 			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
 				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
+				if netChanged {
+					return ErrNetworkChange
+				}
 				return ErrFileUpdatePending
 			}
 			if _, _, _, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry)); err != nil {
@@ -232,7 +239,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 				return err
 			}
-			restart = nil // The explicit file update authorizes this restart.
+			restart = nil // The explicit file or network update authorizes this restart.
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
