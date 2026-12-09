@@ -101,3 +101,32 @@ func TestTCPPeerEnrollment(t *testing.T) {
 		})
 	}
 }
+
+func TestMemberClientsDoNotSharePeerPinsOrFallback(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	first, second := PeerPin{1}, PeerPin{2}
+	// Construction does not dial; the TLS handshake tests above use real certs.
+	identity := tls.Certificate{Certificate: [][]byte{{1}}, PrivateKey: ed25519.PrivateKey{1}}
+	roots := x509.NewCertPool()
+	peers := []MemberPeer{{Enrollment: a, Origin: "https://node-a.example", Pins: []PeerPin{first}}, {Enrollment: b, Origin: "https://node-b.example", Pins: []PeerPin{first}}}
+	if _, err := NewMemberClients(identity, roots, peers); err == nil {
+		t.Fatal("accepted a shared broker pin")
+	}
+	peers[1].Pins = []PeerPin{second}
+	clients, err := NewMemberClients(identity, roots, peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clients.Close)
+	one, err := clients.ForMember(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := clients.ForMember(b)
+	if err != nil || one == two {
+		t.Fatalf("member transport not isolated: %v", err)
+	}
+	if client, err := clients.ForMember(uuid.New()); err == nil || client != nil {
+		t.Fatal("unknown member fell back to a broker")
+	}
+}
