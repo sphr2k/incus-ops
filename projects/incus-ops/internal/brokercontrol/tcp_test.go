@@ -7,9 +7,12 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"math/big"
 	"net"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,7 +111,7 @@ func TestMemberClientsDoNotSharePeerPinsOrFallback(t *testing.T) {
 	// Construction does not dial; the TLS handshake tests above use real certs.
 	identity := tls.Certificate{Certificate: [][]byte{{1}}, PrivateKey: ed25519.PrivateKey{1}}
 	roots := x509.NewCertPool()
-	peers := []MemberPeer{{Enrollment: a, Origin: "https://node-a.example", Pins: []PeerPin{first}}, {Enrollment: b, Origin: "https://node-b.example", Pins: []PeerPin{first}}}
+	peers := []MemberPeer{{Enrollment: a, Epoch: uuid.New(), Origin: "https://node-a.example", Pins: []PeerPin{first}}, {Enrollment: b, Epoch: uuid.New(), Origin: "https://node-b.example", Pins: []PeerPin{first}}}
 	if _, err := NewMemberClients(identity, roots, peers); err == nil {
 		t.Fatal("accepted a shared broker pin")
 	}
@@ -129,4 +132,13 @@ func TestMemberClientsDoNotSharePeerPinsOrFallback(t *testing.T) {
 	if client, err := clients.ForMember(uuid.New()); err == nil || client != nil {
 		t.Fatal("unknown member fell back to a broker")
 	}
+	foreign := policy.Revision{Epoch: peers[1].Epoch, Generation: 1, Hash: strings.Repeat("a", 64)}
+	if _, err := clients.ReadAck(t.Context(), a, foreign, time.Second); !errors.Is(err, ErrInvalidStatus) {
+		t.Fatalf("cross-member epoch: %v", err)
+	}
+	peers[1].Epoch = peers[0].Epoch
+	if _, err := NewMemberClients(identity, roots, peers); err == nil {
+		t.Fatal("accepted shared broker epoch")
+	}
+
 }
