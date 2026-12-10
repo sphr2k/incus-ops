@@ -109,7 +109,7 @@ func TestBoundInstancePreDispatchUpdateDenialAbortsPendingIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mark the instance as an OCI container without boot.autostart set,
-	// so disableBindingBoot (part of the bound lifecycle) invokes UpdateInstance.
+	// so disableNativeBoot (part of the bound lifecycle) invokes UpdateInstance.
 	f.change(func(s *fixture) {
 		s.workload.Config["image.type"] = "oci"
 		s.workload.ExpandedConfig = s.workload.Config
@@ -131,9 +131,9 @@ func TestBoundInstancePreDispatchUpdateDenialAbortsPendingIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = a.disableBindingBoot(ctx, instanceKey, rev, entry, live)
+	err = a.disableNativeBoot(ctx, instanceKey, rev, entry, live)
 	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("disableBindingBoot: got %v, want ErrUnsupported", err)
+		t.Fatalf("disableNativeBoot: got %v, want ErrUnsupported", err)
 	}
 	after, err := store.Get(ctx, instanceKey)
 	if err != nil {

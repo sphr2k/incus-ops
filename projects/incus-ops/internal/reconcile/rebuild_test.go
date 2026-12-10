@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"errors"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -23,6 +24,13 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	desired.Spec.RootLifecycle = "Disposable"
 	desired.Spec.UpdatePolicy = "RecreateRoot"
 	desired.Spec.AllowRestart = &allow
+	// Running unbound workloads carry the derived native autostart (ADR-037).
+	config := map[string]string{"boot.autostart": "true"}
+	if desired.Spec.Incus.Config != nil {
+		config = maps.Clone(*desired.Spec.Incus.Config)
+		config["boot.autostart"] = "true"
+	}
+	desired.Spec.Incus.Config = &config
 	devices := map[string]map[string]string{
 		"root": {"type": "disk", "path": "/", "pool": pool},
 		"data": {"type": "disk", "path": "/data", "pool": pool, "source": volumeName},
@@ -151,6 +159,9 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "modified after plan" ||
 			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName {
 			t.Fatal("controlled replacement did not preserve the instance identity and retained attachments")
+		}
+		if f.workload.Config["boot.autostart"] != "true" {
+			t.Fatalf("derived boot.autostart was not restored after the replacement: %v", f.workload.Config)
 		}
 	})
 }

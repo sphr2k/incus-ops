@@ -64,5 +64,4 @@ spec:
     profiles:
       - monitoring-private
     config:
-      boot.autostart: 'false'
       oci.entrypoint: /victoria-metrics-prod -promscrape.config=/vm-config/scrape.yaml -storageDataPath=/vm-data -retentionPeriod=90d

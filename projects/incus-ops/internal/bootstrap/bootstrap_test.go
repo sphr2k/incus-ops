@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -375,5 +376,23 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 		if _, err := makeLayout(colliding, plan2, cfg); err == nil {
 			t.Fatalf("expected collision with reserved volume %s to fail", reserved)
 		}
+	}
+}
+
+func TestBootstrapRoleMatchesIgnoresManagedBootDrift(t *testing.T) {
+	expected := api.InstancesPost{Name: "incus-ops-reconcile", Type: api.InstanceTypeContainer,
+		Source: api.InstanceSource{Type: "image", Fingerprint: "image"},
+		InstancePut: api.InstancePut{Architecture: "x86_64", Profiles: []string{}, Devices: api.DevicesMap{},
+			Config: api.ConfigMap{"boot.autostart": "true", "boot.autorestart": "true", "oci.entrypoint": "/ko-app/incus-ops reconcile run"}}}
+	live := &api.Instance{Name: "incus-ops-reconcile", Type: string(api.InstanceTypeContainer),
+		InstancePut: api.InstancePut{Architecture: "x86_64", Profiles: []string{}, Devices: api.DevicesMap{},
+			Config: api.ConfigMap{"volatile.base_image": "image", "boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops reconcile run"}}}
+	// The reconciler repairs derived boot settings on a handed-off role.
+	if !bootstrapRoleMatches(live, expected, "") {
+		t.Fatal("derived boot drift must not change the handed-off role identity")
+	}
+	live.Config["oci.entrypoint"] = "/bin/other"
+	if bootstrapRoleMatches(live, expected, "") {
+		t.Fatal("a changed entrypoint still matched the bootstrap role")
 	}
 }

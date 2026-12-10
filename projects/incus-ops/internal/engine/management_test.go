@@ -185,7 +185,6 @@ spec:
     type: container
     architecture: x86_64
     config:
-      boot.autostart: "false"
       oci.entrypoint: /ko-app/incus-ops reconcile run
 ---
 apiVersion: incus-ops.io/v1alpha1
@@ -206,7 +205,6 @@ spec:
     type: container
     architecture: x86_64
     config:
-      boot.autostart: "false"
       oci.entrypoint: /ko-app/incus-ops broker run
 ---
 apiVersion: incus-ops.io/v1alpha1

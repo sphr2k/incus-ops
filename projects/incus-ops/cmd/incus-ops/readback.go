@@ -131,14 +131,14 @@ func (f *readbackFlags) load(ctx context.Context, needLive bool) (deploymentstat
 				}
 			}
 		}
-		return markStaleIfNeeded(report), client, nil
+		return summarizeEvidence(report), client, nil
 	}
 
 	report, err := f.readReport(ctx, nil)
 	if err != nil {
 		return deploymentstatus.Deployment{}, nil, err
 	}
-	return markStaleIfNeeded(report), nil, nil
+	return summarizeEvidence(report), nil, nil
 }
 
 func (f *readbackFlags) readReport(ctx context.Context, client *incusapi.Client) (deploymentstatus.Deployment, error) {
@@ -156,8 +156,11 @@ func (f *readbackFlags) readReport(ctx context.Context, client *incusapi.Client)
 	return report, nil
 }
 
-func markStaleIfNeeded(report deploymentstatus.Deployment) deploymentstatus.Deployment {
-	if time.Since(report.PublishedAt) > deploymentstatus.MaxAge || time.Now().Before(report.PublishedAt) {
+func summarizeEvidence(report deploymentstatus.Deployment) deploymentstatus.Deployment {
+	now := time.Now()
+	overall := report.Summarize(now)
+	report.Overall = &overall
+	if report.Stale(now) {
 		report.Conditions = append(report.Conditions, deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_stale"})
 		for i := range report.Resources {
 			report.Resources[i].Observed.State = "Stale"
@@ -212,7 +215,9 @@ func newStatusCommand(state *cliState) *cobra.Command {
 				if check.State == deploymentstatus.Verified {
 					check = verifyNativeStatus(ctx, client, report, expectedRevision, expectedDigest)
 				}
-				report.Verification = &check
+				// The strict result replaces the weaker overall summary so
+				// one report never carries two verdicts.
+				report.Verification, report.Overall = &check, nil
 			}
 			if err := output.Write(cmd.OutOrStdout(), format, report, output.Renderers[deploymentstatus.Deployment]{
 				Human: func(w io.Writer, d deploymentstatus.Deployment) error {
@@ -764,15 +769,14 @@ func dashIfEmpty(value string) string {
 
 func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, width int) error {
 	r := render.New(w)
-	overallState := "Healthy"
-	overallReason := ""
-	if report.Verification != nil {
-		overallState = string(report.Verification.State)
-		overallReason = report.Verification.Reason
-	} else if len(report.Conditions) > 0 {
-		overallState = string(report.Conditions[0].State)
-		overallReason = report.Conditions[0].Reason
+	overall := deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_unevaluated"}
+	switch {
+	case report.Verification != nil:
+		overall = *report.Verification
+	case report.Overall != nil:
+		overall = *report.Overall
 	}
+	overallState, overallReason := overall.State, overall.Reason
 	meta := []string{"release " + dashIfEmpty(report.Release.Version)}
 	if overallReason != "" {
 		meta = append(meta, overallReason)

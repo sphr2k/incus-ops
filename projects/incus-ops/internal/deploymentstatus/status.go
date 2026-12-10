@@ -22,6 +22,10 @@ const (
 )
 
 const (
+	// Healthy is an overall state only: the published evidence is current and
+	// self-consistently converged. It is weaker than Verified, which requires
+	// an exact expectation and independent live checks.
+	Healthy       = "Healthy"
 	Verified      = "Verified"
 	Unhealthy     = "Unhealthy"
 	Pending       = "Pending"
@@ -82,6 +86,7 @@ type Deployment struct {
 	Broker            Broker             `json:"broker"`
 	Resources         []Resource         `json:"resources"`
 	Conditions        []Condition        `json:"conditions"`
+	Overall           *Condition         `json:"overall,omitempty"`
 	Verification      *Condition         `json:"verification,omitempty"`
 }
 
@@ -188,8 +193,60 @@ func Decode(reader io.Reader) (Deployment, error) {
 		result.Project == "" || result.PublishedAt.IsZero() {
 		return Deployment{}, errors.New("deployment status schema or identity is invalid")
 	}
+	result.Overall = nil
 	result.Verification = nil
 	return result, nil
+}
+
+// Stale reports whether the evidence is too old, or dated in the future, to
+// describe the current deployment.
+func (d Deployment) Stale(now time.Time) bool { return !recent(d.PublishedAt, now, MaxAge) }
+
+// Summarize derives the overall state from all current evidence. Stale
+// evidence is Unknown regardless of its content. Otherwise the most severe of
+// the published conditions and a fresh evaluation against the report's own
+// active revision and pinned digest wins. Evidence that cannot be evaluated,
+// or that carries a condition state this version does not know, is never
+// Healthy.
+func (d Deployment) Summarize(now time.Time) Condition {
+	if d.Stale(now) {
+		return Condition{Unknown, "status_stale"}
+	}
+	evaluable := ValidCommit(d.ActiveRevision) && ValidDigest(d.Release.PinnedDigest)
+	worst := Condition{Unknown, "status_unevaluated"}
+	if evaluable {
+		worst = d.Evaluate(now, d.ActiveRevision, d.Release.PinnedDigest)
+	}
+	for _, condition := range d.Conditions {
+		rank, known := severity(condition.State)
+		if !known {
+			condition = Condition{Unknown, "status_condition_invalid"}
+		}
+		if current, _ := severity(worst.State); rank > current {
+			worst = condition
+		}
+	}
+	if worst.State == Verified {
+		return Condition{Healthy, worst.Reason}
+	}
+	return worst
+}
+
+// severity ranks a condition state from converged to failed. A state this
+// version does not know ranks as Unknown and is reported as not known.
+func severity(state string) (rank int, known bool) {
+	switch state {
+	case Verified, NotApplicable:
+		return 0, true
+	case Pending:
+		return 1, true
+	case Unknown:
+		return 2, true
+	case Unhealthy:
+		return 3, true
+	default:
+		return 2, false
+	}
 }
 
 func recent(timestamp, now time.Time, age time.Duration) bool {

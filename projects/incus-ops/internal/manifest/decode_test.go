@@ -194,8 +194,10 @@ func TestRejectInvalidManifest(t *testing.T) {
 		{"literal environment", instanceFixture(`config: {environment.API_KEY: "`+sentinel+`"}`, ""), "unsupported instance config"},
 		{"secret on source", instanceFixture(`source: {type: "image", secret: "`+sentinel+`"}`, ""), "unknown or duplicate"},
 		{"credential URL", instanceFixture(`source: {type: "image", protocol: "oci", alias: "demo", server: "https://test:`+sentinel+`@registry.example"}`, ""), "without credentials"},
-		{"power conflict", instanceFixture(`config: {boot.autostart: "true"}`, `powerState: "Stopped"`), "conflicts"},
-		{"invalid boot.autostart", instanceFixture(`config: {boot.autostart: "yes"}`, ""), "boot.autostart must be the string true or false"},
+		{"authored boot.autostart", instanceFixture(`config: {boot.autostart: "true"}`, `powerState: "Stopped"`), "boot.autostart is derived from powerState"},
+		{"authored boot.autostart opt-out", instanceFixture(`config: {boot.autostart: "false"}`, ""), "boot.autostart is derived from powerState"},
+		{"authored boot.autorestart", instanceFixture(`config: {boot.autorestart: "true"}`, ""), "boot.autorestart is derived from powerState"},
+		{"authored boot.autostart.priority", instanceFixture(`config: {boot.autostart.priority: "10"}`, ""), "boot.autostart.priority is derived from powerState"},
 		{"unsafe recreation", instanceFixture("", `updatePolicy: "RecreateRoot"`), "requires Disposable"},
 		{"volume reference missing pool", instanceFixture("", `dependsOn: [{kind: "StorageVolume", name: "data"}]`), "valid pool"},
 		{"self cycle", instanceFixture("", `dependsOn: [{kind: "Instance", name: "demo"}]`), "dependency cycle"},
@@ -317,11 +319,10 @@ spec:
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
-metadata: {name: opt-out}
+metadata: {name: no-restart}
 spec:
-  incus:
-    type: container
-    config: {boot.autostart: "false"}
+  restartOnCrash: false
+  incus: {type: container}
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
@@ -377,7 +378,7 @@ spec:
 	want := map[string]string{
 		"unbound-v2":   "true",
 		"running-v1":   "true",
-		"opt-out":      "false",
+		"no-restart":   "false",
 		"stopped-v2":   "",
 		"unmanaged-v1": "",
 		"static-bound": "true",
@@ -392,6 +393,13 @@ spec:
 			}
 			if got != want[inst.Metadata.Name] {
 				t.Fatalf("%s: boot.autostart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name])
+			}
+			var restart string
+			if inst.Spec.Incus.Config != nil {
+				restart = (*inst.Spec.Incus.Config)["boot.autorestart"]
+			}
+			if wantRestart := map[string]string{"secret-bound": "false"}[inst.Metadata.Name]; restart != wantRestart {
+				t.Fatalf("%s: boot.autorestart = %q, want %q", inst.Metadata.Name, restart, wantRestart)
 			}
 		}
 	}
@@ -414,18 +422,6 @@ spec:
 		}
 	}
 
-	explicitUnbound, err := Decode("project", strings.NewReader(`
-apiVersion: incus-ops.io/v1alpha2
-kind: Instance
-metadata: {name: unbound-v2}
-spec:
-  incus:
-    type: container
-    config: {boot.autostart: "true"}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
 	implicitUnbound, err := Decode("project", strings.NewReader(`
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
@@ -436,16 +432,29 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	explicitSnapshot, err := EncodeSnapshot(explicitUnbound)
-	if err != nil {
-		t.Fatal(err)
-	}
 	implicitSnapshot, err := EncodeSnapshot(implicitUnbound)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(implicitSnapshot, explicitSnapshot) {
-		t.Fatalf("implicit boot.autostart snapshot differs from explicit true:\nimplicit: %s\nexplicit: %s", implicitSnapshot, explicitSnapshot)
+	// A journal snapshot written before ADR-037 may still carry an authored
+	// opt-out. Journal decoding drops it and derives the value again.
+	legacy := bytes.Replace(implicitSnapshot, []byte(`"boot.autostart":"true"`), []byte(`"boot.autostart":"false","boot.autostart.priority":"5"`), 1)
+	if bytes.Equal(legacy, implicitSnapshot) {
+		t.Fatalf("snapshot does not carry the derived boot.autostart: %s", implicitSnapshot)
+	}
+	restoredLegacy, err := DecodeSnapshot(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := *restoredLegacy.Instances[0].Spec.Incus.Config; cfg["boot.autostart"] != "true" || cfg["boot.autostart.priority"] != "" {
+		t.Fatalf("legacy snapshot config = %v, want derived boot.autostart only", cfg)
+	}
+	reencoded, err := EncodeSnapshot(restoredLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(reencoded, implicitSnapshot) {
+		t.Fatalf("legacy snapshot does not normalize to the derived snapshot:\nlegacy: %s\nwant: %s", reencoded, implicitSnapshot)
 	}
 }
 
@@ -547,8 +556,9 @@ spec:
 		t.Fatal(err)
 	}
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
-		if role.Spec.Incus.Config == nil || (*role.Spec.Incus.Config)["boot.autostart"] != "true" {
-			t.Fatalf("%s: boot.autostart = %v, want true", role.Metadata.Name, role.Spec.Incus.Config)
+		if role.Spec.Incus.Config == nil || (*role.Spec.Incus.Config)["boot.autostart"] != "true" ||
+			(*role.Spec.Incus.Config)["boot.autorestart"] != "true" {
+			t.Fatalf("%s: config = %v, want boot.autostart and boot.autorestart true", role.Metadata.Name, role.Spec.Incus.Config)
 		}
 	}
 }

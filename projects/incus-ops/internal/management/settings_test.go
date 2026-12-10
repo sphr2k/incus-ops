@@ -19,19 +19,21 @@ import (
 )
 
 // settingsFixture builds a staged settings-only handoff of both roles from
-// network "bridge" with autostart disabled to "overlay" with autostart enabled.
+// network "bridge" to "overlay" with a CPU limit. Both roles carry the
+// ADR-037 derived boot settings; the live roles still hold a legacy opt-out.
 func settingsFixture(t *testing.T) (Plan, *fakeNative) {
 	t.Helper()
 	image := strings.Repeat("c", 64)
-	previous := decodeSet(t, managementYAML("bridge", `      boot.autostart: "false"`+"\n"))
+	previous := decodeSet(t, managementYAML("bridge", ""))
 	desired := decodeSet(t, managementYAML("overlay", `      limits.cpu: "2"`+"\n"))
 	transition, err := desired.ManagementTransition(previous)
 	if err != nil {
 		t.Fatal(err)
 	}
 	from, to := transition.From["controller"], transition.To["controller"]
-	if from.Network != "bridge" || from.Config["boot.autostart"] != "false" || to.Network != "overlay" ||
-		to.Config["boot.autostart"] != "true" || to.Config["limits.cpu"] != "2" || transition.ImageChanged {
+	if from.Network != "bridge" || from.Config["boot.autostart"] != "true" || to.Network != "overlay" ||
+		to.Config["boot.autostart"] != "true" || to.Config["boot.autorestart"] != "true" ||
+		to.Config["limits.cpu"] != "2" || transition.ImageChanged {
 		t.Fatalf("unexpected transition %+v", transition)
 	}
 	identity, err := desired.ManagementIdentity()
@@ -233,7 +235,7 @@ func TestSettingsHandoffAppliesNetworkAndConfigWithoutRebuild(t *testing.T) {
 			t.Fatalf("role %s was rebuilt for a settings-only handoff", r.name)
 		}
 		if live.Devices["eth0"]["network"] != "overlay" || live.Config["boot.autostart"] != "true" ||
-			live.Config["limits.cpu"] != "2" || live.Config[incusapi.BootstrapIdentityKey] != p.To ||
+			live.Config["boot.autorestart"] != "true" || live.Config["limits.cpu"] != "2" || live.Config[incusapi.BootstrapIdentityKey] != p.To ||
 			live.StatusCode != api.Running || live.Devices["state"]["source"] != "ops-"+r.mode {
 			t.Fatalf("role %s did not converge: %+v", r.name, live.InstancePut)
 		}

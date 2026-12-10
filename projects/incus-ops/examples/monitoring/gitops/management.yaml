@@ -29,7 +29,6 @@ spec:
     type: container
     architecture: x86_64
     config:
-      boot.autostart: "false"
       # Both all-in-one and split management releases support this path.
       oci.entrypoint: /ko-app/incus-ops reconcile run
 ---
@@ -51,6 +50,5 @@ spec:
     type: container
     architecture: x86_64
     config:
-      boot.autostart: "false"
       # Both all-in-one and split management releases support this path.
       oci.entrypoint: /ko-app/incus-ops broker run
