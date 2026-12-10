@@ -93,6 +93,9 @@ type IngressOIDC struct {
 	PostLogoutRedirect    string                   `json:"postLogoutRedirect,omitempty"`
 	DenyRedirect          *IngressOIDCDenyRedirect `json:"denyRedirect,omitempty"`
 	ForwardTo             []IngressTokenBinding    `json:"forwardTo,omitempty"`
+	// BackendRef sends token requests to a local Backend instead of resolving
+	// the public token endpoint. The endpoint URLs remain the provider's.
+	BackendRef *IngressBackendRef `json:"backendRef,omitempty"`
 }
 
 type IngressOIDCDenyRedirect struct {
@@ -118,6 +121,9 @@ type IngressJWT struct {
 	TokenHeader    string                         `json:"tokenHeader"`
 	ClaimRuleName  string                         `json:"claimRuleName,omitempty"`
 	RequiredClaims map[string][]IngressClaimValue `json:"requiredClaims,omitempty"`
+	// BackendRef fetches the JWKS from a local Backend instead of resolving
+	// the public JWKS URI.
+	BackendRef *IngressBackendRef `json:"backendRef,omitempty"`
 }
 
 type IngressClaimValue struct {
@@ -567,9 +573,16 @@ func (oidc IngressOIDC) nativeSpec(host string, targets []map[string]any, rules 
 	if !localURLPath(callback) || (oidc.LogoutPath != "" && (!localURLPath(oidc.LogoutPath) || oidc.LogoutPath == callback)) {
 		return nil, errors.New("Ingress OIDC callback and logout require distinct local URL paths")
 	}
+	provider := map[string]any{"issuer": oidc.Issuer, "authorizationEndpoint": oidc.AuthorizationEndpoint,
+		"tokenEndpoint": oidc.TokenEndpoint}
+	if oidc.BackendRef != nil {
+		if !oidc.BackendRef.valid() {
+			return nil, errors.New("Ingress OIDC backendRef is invalid")
+		}
+		provider["backendRefs"] = []any{oidc.BackendRef.nativeRef()}
+	}
 	body := map[string]any{
-		"provider": map[string]any{"issuer": oidc.Issuer, "authorizationEndpoint": oidc.AuthorizationEndpoint,
-			"tokenEndpoint": oidc.TokenEndpoint},
+		"provider": provider,
 		"clientID": oidc.ClientID, "clientSecret": oidc.ClientSecretRef, "redirectURL": "https://" + host + callback,
 	}
 	if len(oidc.Scopes) > 0 {
@@ -759,9 +772,16 @@ func (jwt IngressJWT) addNativeSpec(name string, body map[string]any) (bool, err
 			return false, errors.New("Ingress JWT audiences must be nonempty")
 		}
 	}
+	remote := map[string]any{"uri": jwt.JWKSURI}
+	if jwt.BackendRef != nil {
+		if !jwt.BackendRef.valid() {
+			return false, errors.New("Ingress JWT backendRef is invalid")
+		}
+		remote["backendRefs"] = []any{jwt.BackendRef.nativeRef()}
+	}
 	body["jwt"] = map[string]any{"providers": []map[string]any{{
 		"name": provider, "issuer": jwt.Issuer, "audiences": jwt.Audiences,
-		"remoteJWKS":  map[string]any{"uri": jwt.JWKSURI},
+		"remoteJWKS":  remote,
 		"extractFrom": map[string]any{"headers": []map[string]any{{"name": jwt.TokenHeader}}},
 	}}}
 	if len(jwt.RequiredClaims) == 0 {
