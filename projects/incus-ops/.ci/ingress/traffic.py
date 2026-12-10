@@ -19,6 +19,7 @@ ISSUER = "https://login.example.test:8443"
 CALLBACKS = {
     "mail-client": "https://mail.example.test/oauth2/callback",
     "console-client": "https://console.example.test/oauth2/callback",
+    "shared-client": "https://shared.example.test/oauth2/callback",
 }
 
 
@@ -65,10 +66,10 @@ def prepare(root):
         "kty": "RSA", "alg": "RS256", "kid": "fixture",
         "n": b64(bytes.fromhex(modulus)), "e": "AQAB",
     }]}))
-    for label, email in [("allow", "allowed@example.test"), ("deny", "denied@example.test")]:
+    for label, email, tier in [("allow", "allowed@example.test", "admin"), ("deny", "denied@example.test", "guest")]:
         header = b64(b'{"alg":"RS256","kid":"fixture"}')
         payload = b64(json.dumps({
-            "iss": ISSUER, "aud": "metrics-reader", "email": email,
+            "iss": ISSUER, "aud": "metrics-reader", "email": email, "tier": tier,
             "exp": int(time.time()) + 600,
         }).encode())
         data = (header + "." + payload).encode()
@@ -184,10 +185,13 @@ def check_browser(host, path, tls, token):
     origin_headers = json.loads(body)
     assert origin_headers["Authorization"] == token, origin_headers
     assert origin_headers["Cookie"] is None, origin_headers
-    if host == "mail.example.test":
+    if host in ("mail.example.test", "shared.example.test"):
         _, _, body = expect(200, browser("/api"))
         headers = json.loads(body)
         assert headers["Cookie"] is None and headers["Authorization"] is None, headers
+    if host == "shared.example.test":
+        _, headers, _ = expect(302, browser("/"))
+        assert urllib.parse.urlsplit(headers["Location"]).path == "/app", headers["Location"]
     print(f"{host} OIDC callback and origin credential scope passed", flush=True)
 
 
@@ -229,6 +233,19 @@ def probe(root):
     assert urllib.parse.urlsplit(headers["Location"]).path == "/ui"
     check_browser("mail.example.test", "/ui", tls, "Bearer fixture-origin-credential")
     check_browser("console.example.test", "/", tls, "Bearer fixture-console-client")
+    check_browser("shared.example.test", "/app", tls, "Bearer fixture-shared-client")
+    print("Shared-session token scope: only the granted route receives the access token", flush=True)
+
+    expect(200, request("scoped.example.test", 18442, "/open", tls=tls))
+    expect(403, request("scoped.example.test", 18442, "/closed", tls=tls))
+    expect(401, request("scoped.example.test", 18442, "/open", tls=tls, headers={"X-Id-Token": "not-a-jwt"}))
+    expect(403, request("scoped.example.test", 18442, "/closed", tls=tls, headers={
+        "X-Id-Token": (root / "deny.jwt").read_text(),
+    }))
+    expect(200, request("scoped.example.test", 18442, "/closed", tls=tls, headers={
+        "X-Id-Token": (root / "allow.jwt").read_text(),
+    }))
+    print("Referenced native SecurityPolicy enforced optional JWT with CEL", flush=True)
 
     expect(401, request("metrics.example.test", 18442, "/metrics", tls=tls))
     expect(403, request("metrics.example.test", 18442, "/metrics", tls=tls, headers={
