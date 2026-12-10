@@ -61,7 +61,9 @@ func TestRemovedCertificateKeepsStatusUntilRevocationSucceeds(t *testing.T) {
 	go func() { finished <- loop.Run(ctx) }()
 	defer func() {
 		cancel()
-		<-finished
+		if err := <-finished; err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
 	}()
 
 	certificate := func(name string) manifest.Certificate {
@@ -190,7 +192,9 @@ func TestRestartStillRevokesHeldMaterialOfRemovedCertificate(t *testing.T) {
 	go func() { finished <- loop.Run(ctx) }()
 	defer func() {
 		cancel()
-		<-finished
+		if err := <-finished; err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
 	}()
 	source := func(generation uint64) *sourceResource {
 		return typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), sourceSpec{
