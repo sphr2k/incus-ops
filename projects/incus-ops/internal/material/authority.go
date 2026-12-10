@@ -294,6 +294,22 @@ func (a *Authority) ResolveRegistryGrant(ctx context.Context, grant policy.Regis
 	return policy.RegistryCredentials{Username: username, Password: password}, nil
 }
 
+// VerifyDoppler proves that the token of a declared Doppler provider reads
+// exactly the declared project and config. Bootstrap uses it so a deployment
+// never starts with a token for another configuration.
+func (a *Authority) VerifyDoppler(ctx context.Context, source policy.DopplerSource) error {
+	const projectKey, configKey = "DOPPLER_PROJECT", "DOPPLER_CONFIG"
+	now := a.now()
+	values, _, err := a.readProviderSource(ctx, policy.ProviderSource{Doppler: &source}, []string{configKey, projectKey}, now, now)
+	if err != nil {
+		return err
+	}
+	if values[projectKey] != source.Project || values[configKey] != source.Config {
+		return ErrSourceDenied
+	}
+	return nil
+}
+
 // resolveManagementProjection renders one scalar management credential from
 // its provider source. Management credentials are purpose-bound by their
 // compiled grant and never reach a workload.

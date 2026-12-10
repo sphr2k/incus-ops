@@ -196,3 +196,28 @@ func compileDirectProjection(project string, ref DirectSecretRef, encoding strin
 	}
 	return projection, nil
 }
+
+// DopplerSources lists every declared Doppler provider whose token comes from
+// a declared localFile provider of the same project.
+func (set Set) DopplerSources() []policy.DopplerSource {
+	local := make(map[MetadataKey]LocalFileSpec)
+	for _, provider := range set.Providers {
+		if provider.Spec.LocalFile != nil {
+			local[MetadataKey{provider.Metadata.Project, provider.Metadata.Name}] = *provider.Spec.LocalFile
+		}
+	}
+	var sources []policy.DopplerSource
+	for _, provider := range set.Providers {
+		doppler := provider.Spec.Doppler
+		if doppler == nil {
+			continue
+		}
+		token, ok := local[MetadataKey{provider.Metadata.Project, doppler.TokenRef.Provider}]
+		if !ok {
+			continue
+		}
+		sources = append(sources, policy.DopplerSource{Project: doppler.Project, Config: doppler.Config,
+			Token: policy.LocalSource(token), TokenKey: doppler.TokenRef.Key})
+	}
+	return sources
+}

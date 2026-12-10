@@ -109,10 +109,6 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		if err != nil {
 			return nil, errors.New("cannot listen on broker TCP control address")
 		}
-		if err := s.startDNSListener(s.controlRoot); err != nil {
-			_ = listener.Close()
-			return nil, err
-		}
 		return s.serveControl(ctx, brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, trust), tls.NewListener(listener, cfg), func() {}), nil
 	}
 
@@ -150,12 +146,6 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		_ = l.Close()
 		remove()
 		return nil, errVolumes
-	}
-	// DNS credential delivery retains its own socket and protocol.
-	if err := s.startDNSListener(root); err != nil {
-		_ = l.Close()
-		remove()
-		return nil, err
 	}
 	return s.serveControl(ctx, brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), l, remove), nil
 }

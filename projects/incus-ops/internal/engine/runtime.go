@@ -73,6 +73,8 @@ type Runtime struct {
 	launch     *reconcile.LaunchVolumes
 	metrics    *telemetry.Reconcile
 	status     *statusPublisher
+	// authority resolves every provider credential inside the reconciler.
+	authority *material.Authority
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
@@ -192,6 +194,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 		delivery = newMaterialDelivery(authority)
+		r.authority = authority
 	}
 	if cfg.PrivateRegistry.enabled() {
 		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, w, cfg.ControllerID, cfg.BrokerPolicy.Epoch, authority)
@@ -337,6 +340,21 @@ func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
 	accepted, _ := r.source.accept(ctx, current, result.Snapshot)
 	if !accepted.Fresh {
 		return errors.New("reconciler could not journal the authorized bootstrap revision")
+	}
+	return r.verifyProviders(ctx, accepted)
+}
+
+// verifyProviders proves at bootstrap that the reconciler's own credentials
+// read every declared Doppler provider. The broker holds no provider
+// credential and verifies none.
+func (r *Runtime) verifyProviders(ctx context.Context, accepted sourceSpec) error {
+	if accepted.graph == nil {
+		return nil
+	}
+	for _, source := range accepted.graph.dopplerProviders {
+		if r.authority == nil || r.authority.VerifyDoppler(ctx, source) != nil {
+			return errors.New("reconciler could not verify its provider credentials")
+		}
 	}
 	return nil
 }
