@@ -478,8 +478,8 @@ func (ing Ingress) checkNativeAttachments(docs []nativeObject, listener map[stri
 		gateway, route := ing.policyTargets(doc, gatewayDoc.doc.Labels)
 		switch id.Kind {
 		case "SecurityPolicy":
-			if (gateway || route) && !(nativeNamespace(doc.doc.Namespace) == ing.Spec.ListenerRef.Namespace &&
-				slices.Contains(slices.Collect(maps.Values(policyRefs)), id.Name)) {
+			if (gateway || route) && (nativeNamespace(doc.doc.Namespace) != ing.Spec.ListenerRef.Namespace ||
+				!slices.Contains(slices.Collect(maps.Values(policyRefs)), id.Name)) {
 				return errors.New("native SecurityPolicy conflicts with an Ingress auth binding")
 			}
 		case "ClientTrafficPolicy":
