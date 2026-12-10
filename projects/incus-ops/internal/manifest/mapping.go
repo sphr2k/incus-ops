@@ -393,7 +393,7 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 				YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
 			}
 			if file.Activation == policy.ActivationLive && treeContainsMappingRef(entry) {
-				return nil, errors.New("Live activation cannot project a ManifestMapping")
+				return nil, errors.New("live activation cannot project a ManifestMapping")
 			}
 		}
 		if err := walkTreeEntries(cfg.Spec, func(e TreeEntry) error {
