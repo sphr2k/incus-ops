@@ -141,6 +141,51 @@ type Resource struct {
 	Health           Condition `json:"health"`
 	Diff             Diff      `json:"diff"`
 	LastAction       *Action   `json:"lastAction,omitempty"`
+	// Configuration is the delivery evidence of a running Instance whose
+	// configuration comes through the broker.
+	Configuration *ConfigurationDelivery `json:"configuration,omitempty"`
+}
+
+// Scope states of ConfigurationDelivery.
+const (
+	// ScopeApplied: the workload has the published configuration of this
+	// scope, confirmed by its startup receipt or a confirmed Live update.
+	ScopeApplied = "Applied"
+	// ScopePublished: a newer generation is published and its activation is
+	// due: a restart for the Restart scope, materialization for Live.
+	ScopePublished = "Published"
+	// ScopeRestartPending: a newer generation is published, and the restart
+	// that would apply it is not authorized.
+	ScopeRestartPending = "RestartPending"
+	// ScopeUnconfirmed: the workload has not confirmed what it started with.
+	ScopeUnconfirmed = "Unconfirmed"
+	// ScopeUnavailable: the applied generation is known, but the broker could
+	// not check for a newer one.
+	ScopeUnavailable = "Unavailable"
+	// ScopeNotDeclared: the Instance has no configuration in this scope.
+	ScopeNotDeclared = "NotDeclared"
+)
+
+// ConfigurationDelivery separates what is published from what the workload
+// has applied, per activation scope.
+type ConfigurationDelivery struct {
+	Restart   ScopeDelivery `json:"restart"`
+	Live      ScopeDelivery `json:"live"`
+	CheckedAt time.Time     `json:"checkedAt,omitzero"`
+}
+
+// ScopeDelivery carries generation counters of the current broker session. A
+// scope's published generation advances whenever its outputs change; they
+// are plain counters, never derived from configuration content, and restart
+// with the broker.
+type ScopeDelivery struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	// AppliedGeneration is the generation the workload has.
+	AppliedGeneration uint64 `json:"appliedGeneration,omitempty"`
+	// PublishedGeneration is the newest generation published. It exceeds
+	// AppliedGeneration while an activation is outstanding.
+	PublishedGeneration uint64 `json:"publishedGeneration,omitempty"`
 }
 
 type Desired struct {

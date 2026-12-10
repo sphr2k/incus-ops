@@ -121,10 +121,20 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if b.claimRefresh(startup, change.Event, uuid.New(), true, time.Now()) {
 			t.Fatal("another claim confirmed the application")
 		}
+		// Published but not applied: the Live generation is ahead by one.
+		generations := func(want policy.RefreshGenerations) {
+			t.Helper()
+			if got, _ := b.refreshRound(time.Now()); got.Generations != want {
+				t.Fatalf("generations = %+v, want %+v", got.Generations, want)
+			}
+		}
+		generations(policy.RefreshGenerations{RestartApplied: 1, RestartPublished: 1, LiveApplied: 1, LivePublished: 2})
 		if !b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
 			t.Fatal("the claim holder could not confirm the application")
 		}
+		// Confirmed: the workload has generation 2 of the Live scope.
 		expect(round(), policy.RefreshUnchanged, false, false)
+		generations(policy.RefreshGenerations{RestartApplied: 1, RestartPublished: 1, LiveApplied: 2, LivePublished: 2})
 		expect(round(), policy.RefreshUnchanged, false, false)
 
 		// Materialization without a claim, such as one started by the workload
@@ -180,9 +190,14 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		time.Sleep(policy.StartupWindow)
 		expect(round(), policy.RefreshChanged, true, true)
 
-		// An authorized startup confirms both scopes.
+		// An authorized startup confirms both scopes at their published
+		// generations.
 		start()
 		expect(round(), policy.RefreshUnchanged, false, false)
+		settled, _ := b.refreshRound(time.Now())
+		if g := settled.Generations; g.RestartApplied != g.RestartPublished || g.LiveApplied != g.LivePublished || g.RestartApplied < 2 || g.LiveApplied < 4 {
+			t.Fatalf("startup did not apply the published generations: %+v", g)
+		}
 		values["ENV"] = "env-2"
 		expect(round(), policy.RefreshChanged, true, false)
 	})

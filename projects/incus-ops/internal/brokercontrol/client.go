@@ -204,6 +204,14 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
 		}
+		result.Generations = policy.RefreshGenerations{
+			RestartApplied: r.RestartAppliedGeneration, RestartPublished: r.RestartPublishedGeneration,
+			LiveApplied: r.LiveAppliedGeneration, LivePublished: r.LivePublishedGeneration,
+		}
+		if g := result.Generations; g.RestartPublished < g.RestartApplied || g.LivePublished < g.LiveApplied ||
+			(g != (policy.RefreshGenerations{}) && result.Startup == uuid.Nil) {
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
 		if r.CheckedAtUnixNano != 0 {
 			result.CheckedAt = time.Unix(0, r.CheckedAtUnixNano)
 		}

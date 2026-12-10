@@ -16,6 +16,7 @@ import (
 	"github.com/siderolabs/gen/optional"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -54,6 +55,9 @@ type actionStatus struct {
 	JournalRecoverable      int
 	Recovery                reconcile.RecoveryStatus
 	Collection              fileCollectionStatus
+	// Configuration is the delivery evidence of a running bound instance.
+	// It is replaced as a whole and never mutated.
+	Configuration *deploymentstatus.ConfigurationDelivery
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }

@@ -279,8 +279,14 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 		err = q.applier.Volume(ctx, *n.volume, active.Revision)
 	}
 	result.Ready = err == nil
-	if err == nil && n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 {
-		result.Reason = q.refreshReason(ctx, n, active.Revision)
+	if n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 && q.stager != nil {
+		// Delivery evidence is independent of this pass: an instance blocked
+		// for another reason still reports what its workload has applied.
+		reason, delivery := q.refreshEvidence(ctx, n, active.Revision)
+		result.Configuration = delivery
+		if err == nil {
+			result.Reason = reason
+		}
 	}
 	return handlerResult{status: result, attempted: true, err: err}
 }

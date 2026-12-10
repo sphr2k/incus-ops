@@ -49,6 +49,13 @@ message RefreshResult {
   // state is REFRESH_STATE_CHANGED.
   bool restart_changed = 6;
   bool live_changed = 7;
+  // Per-scope generation counters of this broker session. A scope's published
+  // generation advances whenever its outputs change; its applied generation is
+  // the one the workload confirmed. Counters carry no content.
+  uint64 restart_applied_generation = 8;
+  uint64 restart_published_generation = 9;
+  uint64 live_applied_generation = 10;
+  uint64 live_published_generation = 11;
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.

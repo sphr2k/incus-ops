@@ -29,9 +29,23 @@ type RefreshResult struct {
 	State   string    `json:"state"`
 	// Restart and Live name the activation scopes whose outputs differ from
 	// the confirmed baseline. They are set only for RefreshChanged.
-	Restart   bool      `json:"restartChanged,omitempty"`
-	Live      bool      `json:"liveChanged,omitempty"`
-	CheckedAt time.Time `json:"checkedAt,omitempty"`
+	Restart bool `json:"restartChanged,omitempty"`
+	Live    bool `json:"liveChanged,omitempty"`
+	// Generations counts, per scope, what is published and what the workload
+	// confirmed as applied.
+	Generations RefreshGenerations `json:"generations,omitzero"`
+	CheckedAt   time.Time          `json:"checkedAt,omitempty"`
+}
+
+// RefreshGenerations are per-scope counters of one broker session. A scope's
+// published generation advances whenever its outputs change; its applied
+// generation is the one the workload confirmed by a startup or a confirmed
+// Live update. They are plain counters and carry nothing of the content.
+type RefreshGenerations struct {
+	RestartApplied   uint64 `json:"restartApplied,omitempty"`
+	RestartPublished uint64 `json:"restartPublished,omitempty"`
+	LiveApplied      uint64 `json:"liveApplied,omitempty"`
+	LivePublished    uint64 `json:"livePublished,omitempty"`
 }
 
 func (result RefreshResult) Fresh(now time.Time) bool {

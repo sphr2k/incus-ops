@@ -166,6 +166,8 @@ func summarizeEvidence(report deploymentstatus.Deployment) deploymentstatus.Depl
 			report.Resources[i].Observed.State = "Stale"
 			report.Resources[i].Reconciliation = deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_stale"}
 			report.Resources[i].Diff = deploymentstatus.Diff{State: "Stale", Reason: "status_stale"}
+			// Stale delivery evidence says nothing about the workload now.
+			report.Resources[i].Configuration = nil
 		}
 	}
 	return report
@@ -760,6 +762,26 @@ func conditionTone(state string) render.Tone {
 	}
 }
 
+func generationText(generation uint64) string {
+	if generation == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("generation %d", generation)
+}
+
+func deliveryTone(state string) render.Tone {
+	switch state {
+	case deploymentstatus.ScopeApplied:
+		return render.ToneSuccess
+	case deploymentstatus.ScopePublished, deploymentstatus.ScopeUnavailable:
+		return render.ToneWarning
+	case deploymentstatus.ScopeRestartPending, deploymentstatus.ScopeUnconfirmed:
+		return render.ToneError
+	default:
+		return render.ToneMuted
+	}
+}
+
 func dashIfEmpty(value string) string {
 	if value == "" {
 		return "—"
@@ -1006,6 +1028,27 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	}
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)
+	}
+
+	if delivery := res.Configuration; delivery != nil {
+		scope := func(name string, d deploymentstatus.ScopeDelivery) []render.Detail {
+			return []render.Detail{
+				{Key: name, Value: strings.TrimSpace(d.State + " " + d.Reason), Tone: deliveryTone(d.State)},
+				{Key: name + " applied", Value: generationText(d.AppliedGeneration)},
+				{Key: name + " published", Value: generationText(d.PublishedGeneration)},
+			}
+		}
+		rows := append(scope("Restart scope", delivery.Restart), scope("Live scope", delivery.Live)...)
+		if !delivery.CheckedAt.IsZero() {
+			rows = append(rows, render.Detail{Key: "Checked", Value: delivery.CheckedAt.UTC().Format(time.RFC3339)})
+		}
+		_, _ = fmt.Fprintln(w)
+		for _, line := range r.SectionLines("CONFIGURATION DELIVERY", width) {
+			_, _ = fmt.Fprintln(w, line)
+		}
+		for _, line := range r.DetailGridForWidth(rows, width) {
+			_, _ = fmt.Fprintln(w, line)
+		}
 	}
 
 	if res.Desired != nil {

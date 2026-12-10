@@ -183,6 +183,19 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 		t.Fatalf("a live claim authorized a restart: %t, %v", ok, err)
 	}
 
+	// Generation counters cross the control RPC unchanged, and a report that
+	// claims more applied than published is rejected as a whole.
+	counted := policy.RefreshGenerations{RestartApplied: 3, RestartPublished: 4, LiveApplied: 5, LivePublished: 5}
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Restart: true, Startup: startup, Event: uuid.New(), CheckedAt: now, Generations: counted})
+	if report, current := control().report(ctx); !current || report.Results[binding].Generations != counted {
+		t.Fatalf("generations over the control RPC = %+v (current %t), want %+v", report.Results[binding].Generations, current, counted)
+	}
+	publish(policy.RefreshResult{State: policy.RefreshUnchanged, Startup: startup, CheckedAt: now,
+		Generations: policy.RefreshGenerations{RestartApplied: 4, RestartPublished: 3}})
+	if _, current := control().report(ctx); current {
+		t.Fatal("a report with more applied than published was accepted")
+	}
+
 	// A broker that does not name scopes yet: a binding with any
 	// Restart-scoped output needs a restart, a Live-only binding does not.
 	publish(policy.RefreshResult{State: policy.RefreshChanged, Startup: startup, Event: uuid.New(), CheckedAt: now})

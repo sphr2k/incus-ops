@@ -26,6 +26,11 @@ type bindingRefresh struct {
 	result    policy.RefreshResult
 	candidate policy.Resolution
 	delivered *liveDelivery
+	// observed is the last output fingerprint seen, by a startup or a check.
+	// published counts its changes per scope; applied is what the workload
+	// confirmed.
+	observed           scopeDigest
+	published, applied scopeGeneration
 }
 
 type startupReceipt struct {
@@ -101,6 +106,8 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.startup, f.baseline = f.pending.startup, f.pending.digest
+	f.observe(f.pending.digest)
+	f.applied = f.published
 	f.pending = nil
 	f.candidate = policy.Resolution{}
 	f.next = now.Add(f.interval)
@@ -160,6 +167,8 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 		return false
 	}
 	f.baseline.live = f.delivered.digest
+	f.observe(scopeDigest{restart: f.observed.restart, live: f.delivered.digest})
+	f.applied.live = f.published.live
 	f.delivered = nil
 	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
@@ -173,6 +182,44 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	}
 	f.result = settled
 	return true
+}
+
+// scopeGeneration counts output changes per activation scope.
+type scopeGeneration struct {
+	restart, live uint64
+}
+
+// observe advances the published generation of each scope whose outputs
+// differ from the last ones seen.
+func (f *bindingRefresh) observe(current scopeDigest) {
+	if f.published.restart == 0 || current.restart != f.observed.restart {
+		f.published.restart++
+	}
+	if f.published.live == 0 || current.live != f.observed.live {
+		f.published.live++
+	}
+	f.observed = current
+}
+
+// reported is the current result with the generations behind it. A scope that
+// does not differ from the baseline has its applied generation published,
+// also when its outputs changed and changed back.
+func (f *bindingRefresh) reported() policy.RefreshResult {
+	result := f.result
+	if result.Startup == uuid.Nil {
+		return result
+	}
+	result.Generations = policy.RefreshGenerations{
+		RestartApplied: f.applied.restart, RestartPublished: f.applied.restart,
+		LiveApplied: f.applied.live, LivePublished: f.applied.live,
+	}
+	if result.State == policy.RefreshChanged && result.Restart {
+		result.Generations.RestartPublished = f.published.restart
+	}
+	if result.State == policy.RefreshChanged && result.Live {
+		result.Generations.LivePublished = f.published.live
+	}
+	return result
 }
 
 func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
@@ -190,7 +237,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 		return policy.RefreshResult{State: policy.RefreshUnconfirmed}, true
 	}
 	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
-		return f.result, true
+		return f.reported(), true
 	}
 	if !round.Before(f.next) && !f.fetching && acquire(b.resolver.slots) {
 		if b.resolver.limiter.Allow() {
@@ -201,7 +248,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 			<-b.resolver.slots
 		}
 	}
-	return f.result, true
+	return f.reported(), true
 }
 
 func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round time.Time) {
@@ -234,6 +281,7 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 		result.State = policy.RefreshUnavailable
 	default:
 		current := b.scopeDigest(values)
+		f.observe(current)
 		result.Restart, result.Live = current.restart != f.baseline.restart, current.live != f.baseline.live
 		if result.Restart || result.Live {
 			result.State, result.Event = policy.RefreshChanged, uuid.New()

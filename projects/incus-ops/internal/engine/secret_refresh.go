@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -112,26 +113,32 @@ func (m secretRefreshControl) liveApplied(ctx context.Context) error {
 	return err
 }
 
-// refreshReason reports the refresh state of a running bound instance. A
-// changed Restart scope whose restart is not authorized is named explicitly:
-// the instance keeps running with the configuration of its last start.
-func (q *workQueue) refreshReason(ctx context.Context, n node, rev journal.Revision) string {
-	if q.launch != nil && n.instance.Spec.PowerState == "Running" {
-		grant, publication, err := q.readyGrant(ctx, n, rev)
-		if err == nil {
-			manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
-			// The reason describes the last known change even after its
-			// claim window has passed: a pending restart stays pending.
-			if report, current := manager.report(ctx); current {
-				result := manager.named(report.Results[grant.ID])
-				if result.State == policy.RefreshChanged {
-					return changedReason(result, reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower))
-				}
-				return result.State
-			}
-		}
+// refreshEvidence reports the refresh state of a running bound instance and
+// its configuration delivery. A changed Restart scope whose restart is not
+// authorized is named explicitly: the instance keeps running with the
+// configuration of its last start.
+func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Revision) (string, *deploymentstatus.ConfigurationDelivery) {
+	if q.launch == nil || n.instance.Spec.PowerState != "Running" {
+		return "", nil
 	}
-	return ""
+	grant, publication, err := q.readyGrant(ctx, n, rev)
+	if err != nil {
+		return "", nil
+	}
+	manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+	report, current := manager.report(ctx)
+	if !current {
+		return "", nil
+	}
+	// The evidence describes the last known change even after its claim
+	// window has passed: a pending restart stays pending.
+	result := manager.named(report.Results[grant.ID])
+	authorized := reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower)
+	delivery := configurationDelivery(result, scopesOf(grant), authorized)
+	if result.State == policy.RefreshChanged {
+		return changedReason(result, authorized), &delivery
+	}
+	return result.State, &delivery
 }
 
 // changedReason names a fresh change on a running instance. A pending restart
