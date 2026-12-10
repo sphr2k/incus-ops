@@ -1,6 +1,6 @@
 # Operator control API and CLI remote contract
 
-Target specification for [ADR-033](../adr/033-operator-control-api.md) and [#350](https://github.com/sphr2k/incus-ops/issues/350), not a description of released behavior. This API supersedes the legacy file-based `status.json` readback (`--status-file`, `--reconciler` Incus File API and `IncusOps.spec.statusConsumerRef`, [OPERATIONS.md](OPERATIONS.md#read-only-deployment-status)), which becomes deprecated upon implementation and is removed after coordinated CI and deployment cutover.
+Target specification for [ADR-038](../adr/038-operator-control-api.md) and [#350](https://github.com/sphr2k/incus-ops/issues/350), not a description of released behavior. This API supersedes the legacy file-based `status.json` readback (`--status-file`, `--reconciler` Incus File API and `IncusOps.spec.statusConsumerRef`, [OPERATIONS.md](OPERATIONS.md#read-only-deployment-status)), which becomes deprecated upon implementation and is removed after coordinated CI and deployment cutover.
 
 This contract defines a narrow, authenticated operator and CI interface on `reconcile` for live inspection, sanitized activity streaming, federated rollout verification, and explicit reconcile triggers. It does not introduce a generic CRUD API, out-of-band manifest apply, browser UI or additional runtime role.
 

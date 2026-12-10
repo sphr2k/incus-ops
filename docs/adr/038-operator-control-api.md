@@ -1,4 +1,4 @@
-# ADR-033 — Operator control API over ConnectRPC with OIDC and mTLS
+# ADR-038 — Operator control API over ConnectRPC with OIDC and mTLS
 
 **Status:** Proposed design direction (2026-12-09). [#350](https://github.com/sphr2k/incus-ops/issues/350) owns implementation and acceptance. Supersedes the file-based `status.json` readback (`--status-file`, `--reconciler` Incus File API, and `IncusOps.spec.statusConsumerRef`) once migration completes; released deployments retain the legacy path only through the coordinated cutover window.
 
