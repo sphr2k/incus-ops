@@ -3,7 +3,6 @@ package material
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -74,7 +73,7 @@ func (d *dopplerAPI) Resolve(ctx context.Context, project, config, token string,
 	}
 	response, err := client.GetSecrets(ctx, dopplerclient.SecretsRequest{Project: project, Config: config, Format: "json", Keys: selection})
 	if err != nil {
-		return nil, dopplerFailure(ctx, err)
+		return nil, dopplerFailure(err)
 	}
 	if !response.Modified {
 		return nil, ErrSourceUnavailable
@@ -99,19 +98,14 @@ func (d *dopplerAPI) Resolve(ctx context.Context, project, config, token string,
 }
 
 // dopplerFailure separates an explicit denial, which fences the binding, from
-// an outage, which keeps the last generation usable within its freshness.
-func dopplerFailure(ctx context.Context, err error) error {
+// everything else, which keeps the last generation usable within its
+// freshness: outages, rate limiting, timeouts and oversized responses.
+func dopplerFailure(err error) error {
 	var apiError *dopplerclient.APIError
-	if !errors.As(err, &apiError) {
-		return ErrSourceUnavailable
-	}
-	switch apiError.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return ErrSourceDenied
-	case 0:
-		var networkError net.Error
-		if ctx.Err() == nil && errors.As(err, &networkError) && networkError.Timeout() {
-			return ErrSourceUnavailable
+	if errors.As(err, &apiError) {
+		switch apiError.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return ErrSourceDenied
 		}
 	}
 	return ErrSourceUnavailable

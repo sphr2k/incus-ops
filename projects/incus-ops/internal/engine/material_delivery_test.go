@@ -68,6 +68,12 @@ func (b *materialBroker) PushMaterial(_ context.Context, req *pb.PushMaterialReq
 	if b.reject || req.GetSession() != b.session.String() {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "synthetic rejection")
 	}
+	// Like the broker, keep the resident revision for the whole session and
+	// refuse anything that is not newer.
+	if held, ok := b.resident[req.GetBinding()]; ok && held.Incarnation.String() == req.GetIncarnation() &&
+		req.GetMaterialRevision() <= held.MaterialRevision {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "stale material revision")
+	}
 	b.pushes = append(b.pushes, req)
 	incarnation, _ := uuid.Parse(req.GetIncarnation())
 	b.resident[req.GetBinding()] = brokercontrol.MaterialReadiness{
@@ -222,6 +228,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 
 	// A push the broker refuses is reported and admits nothing.
 	write("API_KEY", "api-secret-3")
+	advance(deliveryRetryBase)
 	broker.mu.Lock()
 	broker.reject = true
 	broker.mu.Unlock()
@@ -232,10 +239,49 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 		t.Fatal("a refused push admitted a start")
 	}
 
-	// A binding that left the policy is forgotten.
+	// The refused binding is held off, not retried every round.
 	broker.mu.Lock()
 	broker.reject = false
 	broker.mu.Unlock()
+	before := len(broker.pushed())
+	if reason := deliver(db, api); reason != materialPushBlocked || len(broker.pushed()) != before {
+		t.Fatalf("a failed delivery was retried immediately: %s, %d new pushes", reason, len(broker.pushed())-before)
+	}
+	advance(2 * deliveryRetryBase)
+	if reason := deliver(db, api); reason != materialDelivered {
+		t.Fatalf("delivery after the retry delay: %s", reason)
+	}
+	if err := delivery.confirm(ctx, client, revision, api); err != nil {
+		t.Fatalf("recovered binding does not admit a start: %v", err)
+	}
+
+	// A restarted reconciler has lost its counters. It continues above the
+	// revision the broker still holds for this session and is not refused.
+	restartedAuthority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := newMaterialDelivery(restartedAuthority)
+	restarted.now = func() time.Time { return clock }
+	if err := restarted.confirm(ctx, client, revision, db); err == nil {
+		t.Fatal("a restarted reconciler admitted a start before delivering")
+	}
+	if _, reason := restarted.deliver(ctx, client, material.ProtectedIndex{}, revision, []policy.Binding{db, api}); reason != materialDelivered {
+		t.Fatalf("delivery by a restarted reconciler: %s", reason)
+	}
+	if err := restarted.confirm(ctx, client, revision, db); err != nil {
+		t.Fatalf("restarted reconciler does not admit a start after delivering: %v", err)
+	}
+
+	// While a newer policy is held back, the material of the last delivered
+	// one is still renewed.
+	advance(6 * time.Minute)
+	before = len(broker.pushed())
+	if _, reason := restarted.renew(ctx, client); reason != materialDelivered || len(broker.pushed()) != before+2 {
+		t.Fatalf("renewal without a newer acknowledged policy: %s, %d new pushes", reason, len(broker.pushed())-before)
+	}
+
+	// A binding that left the policy is forgotten.
 	if reason := deliver(api); reason != materialDelivered {
 		t.Fatalf("delivery after the policy shrank: %s", reason)
 	}
@@ -289,5 +335,75 @@ func protectedGitTokenSet(t *testing.T) manifest.Set {
 		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: manifest.ManagementCredentials{
 			GitToken: &manifest.DirectSecretRef{Provider: "management", Key: "token"},
 		}}},
+	}
+}
+
+// A renewal reads the provider again even when the provider's own maximum
+// age would still allow the cached snapshot; otherwise material would expire
+// before any outage could be noticed.
+func TestRenewalReadsTheProviderAgain(t *testing.T) {
+	ctx := t.Context()
+	const token = "dp.st.fixture." + "0123456789abcdefghijABCDEFGHIJ0123456789ab"
+	credentials := t.TempDir()
+	tokenDir := filepath.Join(credentials, "ops-credentials", "doppler")
+	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tokenDir, "service-token"), []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now()
+	reads, value := 0, "secret-1"
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock },
+		Doppler: material.DopplerReaderFunc(func(_ context.Context, _, _, got string, keys []string) (map[string]string, error) {
+			if got != token {
+				t.Errorf("provider read used an unexpected token")
+			}
+			reads++
+			out := map[string]string{}
+			for _, key := range keys {
+				out[key] = value
+			}
+			return out, nil
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery := newMaterialDelivery(authority)
+	delivery.now = func() time.Time { return clock }
+	projection := policy.Projection{Key: "APP_KEY", Source: policy.ProviderSource{Doppler: &policy.DopplerSource{
+		Project: "fixture", Config: "test", Token: policy.LocalSource{Volume: "ops-credentials", Directory: "doppler"},
+		TokenKey: "service-token", MaxAge: 10 * time.Minute,
+	}}}
+	binding := policy.Binding{ID: "b-dddddddddddddddddddddddddddddddd", ResourceID: uuid.New(),
+		Env: map[string]string{"VALUE": projection.Selector()}, Outputs: map[string]policy.Projection{projection.Selector(): projection},
+		RefreshInterval: 10 * time.Minute}
+	revision := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("a", 64)}
+	broker := &materialBroker{revision: revision, bindings: []string{binding.ID}, now: func() time.Time { return clock }}
+	broker.restart()
+	client := startTestBrokerControl(t, testControlDir(t), broker)
+	deliver := func() string {
+		_, reason := delivery.deliver(ctx, client, material.ProtectedIndex{}, revision, []policy.Binding{binding})
+		return reason
+	}
+
+	if reason := deliver(); reason != materialDelivered || reads != 1 {
+		t.Fatalf("first delivery: %s after %d provider reads", reason, reads)
+	}
+	if reason := deliver(); reason != materialDelivered || reads != 1 || len(broker.pushed()) != 1 {
+		t.Fatalf("idle round: %s, %d reads, %d pushes", reason, reads, len(broker.pushed()))
+	}
+	value = "secret-2"
+	clock = clock.Add(6 * time.Minute)
+	broker.refresh()
+	if reason := deliver(); reason != materialDelivered || reads != 2 {
+		t.Fatalf("renewal within the provider's maximum age: %s after %d provider reads, want 2", reason, reads)
+	}
+	pushes := broker.pushed()
+	if len(pushes) != 2 || pushes[1].GetEnv()["VALUE"] != "secret-2" {
+		t.Fatalf("renewal did not deliver the current value in one push: %d pushes", len(pushes))
+	}
+	if reason := deliver(); reason != materialDelivered || reads != 2 || len(broker.pushed()) != 2 {
+		t.Fatalf("round after the renewal: %s, %d reads, %d pushes", reason, reads, len(broker.pushed()))
 	}
 }
