@@ -179,7 +179,7 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 	}
 	id := snapshot.Bundle.Bindings[0].ID
 	session, startup, event := uuid.New(), uuid.New(), uuid.New()
-	claim, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	claim, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event, policy.ActivationRestart)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	retry, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	retry, err := j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event, policy.ActivationRestart)
 	if err != nil || retry != claim {
 		t.Fatalf("claim not recovered: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = j.Close() }()
-	retry, err = j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event)
+	retry, err = j.PrepareRefreshClaim(ctx, source, id, pub.Revision, session, startup, event, policy.ActivationRestart)
 	if err != nil || !retry.Consumed || retry.ID != claim.ID {
 		t.Fatalf("consumption not recovered: %v", err)
 	}

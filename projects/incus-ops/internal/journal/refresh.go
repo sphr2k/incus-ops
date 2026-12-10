@@ -16,7 +16,10 @@ type RefreshClaim struct {
 	Startup  uuid.UUID
 	Event    uuid.UUID
 	ID       uuid.UUID
-	Consumed bool
+	// Activation records what the claim was admitted for:
+	// policy.ActivationRestart or policy.ActivationLive.
+	Activation string
+	Consumed   bool
 }
 
 func (c RefreshClaim) valid() bool {
@@ -40,9 +43,9 @@ func checkRefreshBinding(h *header, source Revision, expected policy.Revision, b
 }
 
 // PrepareRefreshClaim durably reserves the same ID for retries of one event.
-func (j *Journal) PrepareRefreshClaim(ctx context.Context, source Revision, binding string, expected policy.Revision, session, startup, event uuid.UUID) (RefreshClaim, error) {
-	claim := RefreshClaim{Revision: expected, Session: session, Startup: startup, Event: event, ID: uuid.New()}
-	if !claim.valid() || !policy.ValidBindingID(binding) {
+func (j *Journal) PrepareRefreshClaim(ctx context.Context, source Revision, binding string, expected policy.Revision, session, startup, event uuid.UUID, activation string) (RefreshClaim, error) {
+	claim := RefreshClaim{Revision: expected, Session: session, Startup: startup, Event: event, ID: uuid.New(), Activation: activation}
+	if !claim.valid() || (activation != policy.ActivationRestart && activation != policy.ActivationLive) || !policy.ValidBindingID(binding) {
 		return RefreshClaim{}, ErrUnsafe
 	}
 	j.mu.Lock()

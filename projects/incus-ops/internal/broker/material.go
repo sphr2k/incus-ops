@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"crypto/sha256"
 	"errors"
 	"maps"
 	"strings"
@@ -32,7 +31,7 @@ type residentMaterial struct {
 	freshUntil  time.Time
 	env         map[string]string
 	files       map[string]string
-	digest      [sha256.Size]byte
+	digest      scopeDigest
 }
 
 func (b *Binding) nowTime() time.Time {
@@ -114,7 +113,7 @@ func (b *Binding) installMaterial(req *pb.PushMaterialRequest, now time.Time) er
 	} else {
 		clear(body)
 	}
-	digest := refreshDigest(candidate)
+	digest := b.scopeDigest(candidate)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

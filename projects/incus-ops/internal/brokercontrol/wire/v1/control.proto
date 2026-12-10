@@ -45,6 +45,10 @@ message RefreshResult {
   RefreshState state = 3;
   int64 checked_at_unix_nano = 4;
   string armed_startup = 5;
+  // Which activation scopes differ from the confirmed baseline. Set only when
+  // state is REFRESH_STATE_CHANGED.
+  bool restart_changed = 6;
+  bool live_changed = 7;
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -87,6 +91,9 @@ message ClaimRequest {
   string event = 5;
   string claim = 6;
   Scope scope = 7;
+  // Reports that the materializer applied the Live outputs delivered for this
+  // already claimed event. The broker then advances its Live baseline.
+  bool applied = 8;
 }
 message ClaimReceipt {
   bool claimed = 1;

@@ -24,9 +24,13 @@ func (intent StartupIntent) Active(session uuid.UUID, now time.Time) bool {
 }
 
 type RefreshResult struct {
-	Startup   uuid.UUID `json:"startup"`
-	Event     uuid.UUID `json:"event,omitempty"`
-	State     string    `json:"state"`
+	Startup uuid.UUID `json:"startup"`
+	Event   uuid.UUID `json:"event,omitempty"`
+	State   string    `json:"state"`
+	// Restart and Live name the activation scopes whose outputs differ from
+	// the confirmed baseline. They are set only for RefreshChanged.
+	Restart   bool      `json:"restartChanged,omitempty"`
+	Live      bool      `json:"liveChanged,omitempty"`
 	CheckedAt time.Time `json:"checkedAt,omitempty"`
 }
 

@@ -239,8 +239,12 @@ type RefreshResult struct {
 	State             RefreshState           `protobuf:"varint,3,opt,name=state,proto3,enum=incusops.brokercontrol.v1.RefreshState" json:"state,omitempty"`
 	CheckedAtUnixNano int64                  `protobuf:"varint,4,opt,name=checked_at_unix_nano,json=checkedAtUnixNano,proto3" json:"checked_at_unix_nano,omitempty"`
 	ArmedStartup      string                 `protobuf:"bytes,5,opt,name=armed_startup,json=armedStartup,proto3" json:"armed_startup,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Which activation scopes differ from the confirmed baseline. Set only when
+	// state is REFRESH_STATE_CHANGED.
+	RestartChanged bool `protobuf:"varint,6,opt,name=restart_changed,json=restartChanged,proto3" json:"restart_changed,omitempty"`
+	LiveChanged    bool `protobuf:"varint,7,opt,name=live_changed,json=liveChanged,proto3" json:"live_changed,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RefreshResult) Reset() {
@@ -306,6 +310,20 @@ func (x *RefreshResult) GetArmedStartup() string {
 		return x.ArmedStartup
 	}
 	return ""
+}
+
+func (x *RefreshResult) GetRestartChanged() bool {
+	if x != nil {
+		return x.RestartChanged
+	}
+	return false
+}
+
+func (x *RefreshResult) GetLiveChanged() bool {
+	if x != nil {
+		return x.LiveChanged
+	}
+	return false
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -608,14 +626,17 @@ func (x *PolicyReceipt) GetAccepted() *Revision {
 }
 
 type ClaimRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      *Revision              `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	Session       string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
-	Binding       string                 `protobuf:"bytes,3,opt,name=binding,proto3" json:"binding,omitempty"`
-	Startup       string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
-	Event         string                 `protobuf:"bytes,5,opt,name=event,proto3" json:"event,omitempty"`
-	Claim         string                 `protobuf:"bytes,6,opt,name=claim,proto3" json:"claim,omitempty"`
-	Scope         *Scope                 `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Revision *Revision              `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	Session  string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	Binding  string                 `protobuf:"bytes,3,opt,name=binding,proto3" json:"binding,omitempty"`
+	Startup  string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
+	Event    string                 `protobuf:"bytes,5,opt,name=event,proto3" json:"event,omitempty"`
+	Claim    string                 `protobuf:"bytes,6,opt,name=claim,proto3" json:"claim,omitempty"`
+	Scope    *Scope                 `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Reports that the materializer applied the Live outputs delivered for this
+	// already claimed event. The broker then advances its Live baseline.
+	Applied       bool `protobuf:"varint,8,opt,name=applied,proto3" json:"applied,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -697,6 +718,13 @@ func (x *ClaimRequest) GetScope() *Scope {
 		return x.Scope
 	}
 	return nil
+}
+
+func (x *ClaimRequest) GetApplied() bool {
+	if x != nil {
+		return x.Applied
+	}
+	return false
 }
 
 type ClaimReceipt struct {
@@ -1114,13 +1142,15 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
-	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xd4\x01\n" +
+	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xa0\x02\n" +
 	"\rRefreshResult\x12\x18\n" +
 	"\astartup\x18\x01 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12=\n" +
 	"\x05state\x18\x03 \x01(\x0e2'.incusops.brokercontrol.v1.RefreshStateR\x05state\x12/\n" +
 	"\x14checked_at_unix_nano\x18\x04 \x01(\x03R\x11checkedAtUnixNano\x12#\n" +
-	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\"\x88\x02\n" +
+	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\x12'\n" +
+	"\x0frestart_changed\x18\x06 \x01(\bR\x0erestartChanged\x12!\n" +
+	"\flive_changed\x18\a \x01(\bR\vliveChanged\"\x88\x02\n" +
 	"\x0eMaterialStatus\x12 \n" +
 	"\vincarnation\x18\x01 \x01(\tR\vincarnation\x12+\n" +
 	"\x11material_revision\x18\x02 \x01(\x04R\x10materialRevision\x12/\n" +
@@ -1149,7 +1179,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x10canonical_bundle\x18\x02 \x01(\fR\x0fcanonicalBundle\x126\n" +
 	"\x05scope\x18\x03 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"P\n" +
 	"\rPolicyReceipt\x12?\n" +
-	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\x81\x02\n" +
+	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\x9b\x02\n" +
 	"\fClaimRequest\x12?\n" +
 	"\brevision\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
 	"\asession\x18\x02 \x01(\tR\asession\x12\x18\n" +
@@ -1157,7 +1187,8 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\astartup\x18\x04 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x05 \x01(\tR\x05event\x12\x14\n" +
 	"\x05claim\x18\x06 \x01(\tR\x05claim\x126\n" +
-	"\x05scope\x18\a \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"(\n" +
+	"\x05scope\x18\a \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\x12\x18\n" +
+	"\aapplied\x18\b \x01(\bR\aapplied\"(\n" +
 	"\fClaimReceipt\x12\x18\n" +
 	"\aclaimed\x18\x01 \x01(\bR\aclaimed\"\x82\x02\n" +
 	"\x0eStartupRequest\x12?\n" +

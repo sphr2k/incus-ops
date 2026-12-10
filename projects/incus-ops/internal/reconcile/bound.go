@@ -91,18 +91,58 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 	}})
 }
 
-// BoundRefresh supplies broker-side startup authorization and a one-time
-// restart decision. Native writes still run through the journal and guard.
+// ChangedScopes names the activation scopes whose configuration changed.
+type ChangedScopes struct {
+	Restart, Live bool
+}
+
+// BoundRefresh supplies broker-side startup authorization and the activation
+// of changed configuration. Native writes still run through the journal and
+// guard.
 type BoundRefresh struct {
-	BeforeStart     func(context.Context) error
-	ConsumeRestart  func(context.Context) (bool, error)
-	ConsumeLive     func(context.Context) (bool, error)
+	BeforeStart func(context.Context) error
+	// Changed reports the scopes of a fresh configuration change without
+	// claiming it.
+	Changed func(context.Context) ChangedScopes
+	// Consume claims the change for the given activation
+	// (policy.ActivationRestart or policy.ActivationLive). It reports whether
+	// that activation must now be performed.
+	Consume func(ctx context.Context, activation string) (bool, error)
+	// LiveApplied confirms that the materializer applied the claimed Live
+	// change.
+	LiveApplied     func(context.Context) error
 	StaticTreeFiles map[string]string
 }
 
-func (refresh *BoundRefresh) restartAllowed(spec manifest.InstanceSpec, running, allowPower bool) bool {
-	return refresh != nil && refresh.ConsumeRestart != nil && running && allowPower &&
-		spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart
+// RestartAuthorized reports whether the reconciler may restart a running
+// instance to activate changed Restart-scoped configuration.
+func RestartAuthorized(spec manifest.InstanceSpec, allowPower bool) bool {
+	return allowPower && spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart
+}
+
+// activation is what a running instance does about changed configuration.
+type activation struct {
+	// restart: a Restart scope changed and one restart is authorized. It
+	// delivers every scope, so nothing is materialized separately.
+	restart bool
+	// live: Live scopes changed and are materialized without restart, also
+	// while a changed Restart scope waits for authorization.
+	live bool
+}
+
+// plan decides the activation from the scopes that actually changed, never
+// from what the binding merely contains. An instance that is stopped, or about
+// to be stopped, reads the current configuration at its next start.
+func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpec, running, allowPower bool) activation {
+	if refresh == nil || refresh.Changed == nil || refresh.Consume == nil || refresh.LiveApplied == nil ||
+		!running || spec.PowerState == "Stopped" {
+		return activation{}
+	}
+	changed := refresh.Changed(ctx)
+	if changed.Restart && RestartAuthorized(spec, allowPower) {
+		return activation{restart: true}
+	}
+	return activation{live: changed.Live}
 }
 
 // BoundInstance applies the rendered OCI configuration after broker ACK. Its
@@ -183,8 +223,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 		isRunning = false
 	}
-	if isRunning && refresh != nil && refresh.ConsumeLive != nil {
-		changed, err := refresh.ConsumeLive(ctx)
+	switch act := refresh.plan(ctx, desired.Spec, isRunning, a.options.AllowPower); {
+	case act.live:
+		changed, err := refresh.Consume(ctx, policy.ActivationLive)
 		if err != nil {
 			return err
 		}
@@ -197,13 +238,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			if err := a.native.MaterializeInstance(ctx, key.Name, uint32(uid), uint32(gid), contractTarget+"/"+contractFile); err != nil {
 				return err
 			}
+			if err := refresh.LiveApplied(ctx); err != nil {
+				return err
+			}
 		}
-	}
-	if refresh.restartAllowed(desired.Spec, isRunning, a.options.AllowPower) {
+	case act.restart:
 		if err := a.authorize(ctx, key, rev); err != nil {
 			return err
 		}
-		restart, err := refresh.ConsumeRestart(ctx)
+		restart, err := refresh.Consume(ctx, policy.ActivationRestart)
 		if err != nil {
 			return err
 		}

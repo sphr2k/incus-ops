@@ -260,7 +260,7 @@ spec:
 	if gw.StaticEnv["LOG_LEVEL"] != "info" || gw.StaticEnv["SETTINGS"] != `{"mode":"fast"}` {
 		t.Fatalf("unexpected static env: %+v", gw.StaticEnv)
 	}
-	if gw.Binding == nil || gw.Binding.RefreshInterval != 5*time.Minute || !gw.Binding.HasLive || !gw.Binding.HasRestart {
+	if gw.Binding == nil || gw.Binding.RefreshInterval != 5*time.Minute {
 		t.Fatalf("unexpected binding summary: %+v", gw.Binding)
 	}
 	if gw.Binding.FileActivations["/etc/envoy-gateway/resources/oidc-secret.yaml"] != policy.ActivationLive {

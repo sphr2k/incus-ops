@@ -9,6 +9,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type secretRefreshControl struct {
@@ -17,6 +18,8 @@ type secretRefreshControl struct {
 	rpc      *brokercontrol.Client
 	store    *journal.Journal
 	source   journal.Revision
+	// liveOnly: the binding has no Restart-scoped output at all.
+	liveOnly bool
 }
 
 func (m secretRefreshControl) report(ctx context.Context) (policy.RefreshReport, bool) {
@@ -35,19 +38,56 @@ func (m secretRefreshControl) prepare(ctx context.Context) error {
 	return m.rpc.PrepareStartup(ctx, m.revision, report.Session, m.binding, uuid.New())
 }
 
-func (m secretRefreshControl) consume(ctx context.Context) (bool, error) {
+// changeOf returns the fresh changed result of this binding, if any.
+func (m secretRefreshControl) changeOf(ctx context.Context) (policy.RefreshReport, policy.RefreshResult, bool) {
 	report, current := m.report(ctx)
-	now := time.Now()
 	result := report.Results[m.binding]
-	if !current || result.State != policy.RefreshChanged || !result.Fresh(now) {
+	if !current || result.State != policy.RefreshChanged || !result.Fresh(time.Now()) {
+		return report, policy.RefreshResult{}, false
+	}
+	return report, m.named(result), true
+}
+
+// named fills in the scopes of a change from a broker that does not name
+// them yet: only a binding without any Restart-scoped output can have changed
+// live.
+func (m secretRefreshControl) named(result policy.RefreshResult) policy.RefreshResult {
+	if result.State == policy.RefreshChanged && !result.Restart && !result.Live {
+		result.Restart, result.Live = !m.liveOnly, m.liveOnly
+	}
+	return result
+}
+
+// changed reports the scopes of a fresh change without claiming it.
+func (m secretRefreshControl) changed(ctx context.Context) reconcile.ChangedScopes {
+	_, result, _ := m.changeOf(ctx)
+	return reconcile.ChangedScopes{Restart: result.Restart, Live: result.Live}
+}
+
+// consume claims the current change for the given activation and reports
+// whether that activation must now be performed. A restart is performed once
+// per change. A Live change stays due until the broker has settled it, so a
+// materialization that failed after the claim is repeated; it is idempotent
+// and delivers Live scopes only.
+func (m secretRefreshControl) consume(ctx context.Context, activation string) (bool, error) {
+	report, result, changed := m.changeOf(ctx)
+	if !changed || (activation == policy.ActivationLive && !result.Live) || (activation == policy.ActivationRestart && !result.Restart) {
 		return false, nil
 	}
 	if m.rpc == nil || m.store == nil {
 		return false, errBinding
 	}
-	claim, err := m.store.PrepareRefreshClaim(ctx, m.source, m.binding, m.revision, report.Session, result.Startup, result.Event)
-	if err != nil || claim.Consumed {
+	claim, err := m.store.PrepareRefreshClaim(ctx, m.source, m.binding, m.revision, report.Session, result.Startup, result.Event, activation)
+	if err != nil {
 		return false, err
+	}
+	if claim.Consumed {
+		// Never repeat a restart, and never let a claim admitted under
+		// another revision or for a restart turn into a Live activation.
+		return activation == policy.ActivationLive && claim.Activation == activation && claim.Revision == m.revision, nil
+	}
+	if claim.Activation != activation {
+		return false, nil
 	}
 	accepted, err := m.rpc.ClaimRefresh(ctx, m.revision, report.Session, m.binding, result.Startup, result.Event, claim.ID)
 	if err != nil || !accepted {
@@ -56,15 +96,66 @@ func (m secretRefreshControl) consume(ctx context.Context) (bool, error) {
 	return m.store.ConsumeRefreshClaim(ctx, m.source, m.binding, claim)
 }
 
+// liveApplied tells the broker that the materializer applied the Live outputs
+// of the change this reconciler claimed. A broker that cannot settle it keeps
+// reporting the change, and the idempotent materialization repeats.
+func (m secretRefreshControl) liveApplied(ctx context.Context) error {
+	report, result, changed := m.changeOf(ctx)
+	if !changed || !result.Live {
+		return nil
+	}
+	claim, err := m.store.PrepareRefreshClaim(ctx, m.source, m.binding, m.revision, report.Session, result.Startup, result.Event, policy.ActivationLive)
+	if err != nil || !claim.Consumed || claim.Activation != policy.ActivationLive || claim.Revision != m.revision {
+		return err
+	}
+	_, err = m.rpc.ConfirmLiveApplied(ctx, m.revision, report.Session, m.binding, result.Startup, result.Event, claim.ID)
+	return err
+}
+
+// refreshReason reports the refresh state of a running bound instance. A
+// changed Restart scope whose restart is not authorized is named explicitly:
+// the instance keeps running with the configuration of its last start.
 func (q *workQueue) refreshReason(ctx context.Context, n node, rev journal.Revision) string {
 	if q.launch != nil && n.instance.Spec.PowerState == "Running" {
 		grant, publication, err := q.readyGrant(ctx, n, rev)
 		if err == nil {
-			manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication}
+			manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+			// The reason describes the last known change even after its
+			// claim window has passed: a pending restart stays pending.
 			if report, current := manager.report(ctx); current {
-				return report.Results[grant.ID].State
+				result := manager.named(report.Results[grant.ID])
+				if result.State == policy.RefreshChanged {
+					return changedReason(result, reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower))
+				}
+				return result.State
 			}
 		}
 	}
 	return ""
+}
+
+// changedReason names a fresh change on a running instance. A pending restart
+// that is not authorized is the one case nothing will resolve on its own.
+func changedReason(result policy.RefreshResult, restartAuthorized bool) string {
+	if result.Restart && !restartAuthorized {
+		return configurationRestartPending
+	}
+	return policy.RefreshChanged
+}
+
+// configurationRestartPending: Restart-scoped configuration changed, and the
+// running instance may not be restarted to activate it.
+const configurationRestartPending = "configuration_restart_pending"
+
+// liveOnly reports whether every output of the binding is a Live file.
+func liveOnly(grant policy.Binding) bool {
+	if len(grant.Env) > 0 || len(grant.Files) == 0 {
+		return false
+	}
+	for target := range grant.Files {
+		if grant.FileActivations[target] != policy.ActivationLive {
+			return false
+		}
+	}
+	return true
 }

@@ -105,13 +105,9 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			refresh.StaticTreeFiles = n.binding.StaticTreeFiles
 		}
 		if grant.RefreshInterval > 0 {
-			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
+			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 			refresh.BeforeStart = manager.prepare
-			if n.binding != nil && n.binding.HasRestart {
-				refresh.ConsumeRestart = manager.consume
-			} else if n.binding != nil && n.binding.HasLive {
-				refresh.ConsumeLive = manager.consume
-			}
+			refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
 		}
 	}
 	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)

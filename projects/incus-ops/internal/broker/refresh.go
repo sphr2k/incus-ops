@@ -20,16 +20,17 @@ type bindingRefresh struct {
 	created   time.Time
 	pending   *startupReceipt
 	startup   uuid.UUID
-	baseline  [sha256.Size]byte
+	baseline  scopeDigest
 	next      time.Time
 	fetching  bool
 	result    policy.RefreshResult
 	candidate policy.Resolution
+	delivered *liveDelivery
 }
 
 type startupReceipt struct {
 	startup, receipt uuid.UUID
-	digest           [sha256.Size]byte
+	digest           scopeDigest
 }
 
 func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID) {
@@ -60,7 +61,7 @@ func (b *Binding) startupReceipt(values policy.Resolution) *startupReceipt {
 	if !intent.Active(f.session, time.Now()) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup {
 		return nil
 	}
-	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: refreshDigest(values)}
+	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: b.scopeDigest(values)}
 }
 
 // A journaled restart can reuse the freshly verified outputs for its
@@ -107,11 +108,71 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func refreshDigest(values policy.Resolution) [sha256.Size]byte {
-	// Compare exactly the rendered workload outputs, independent of wire metadata.
-	data, _ := json.Marshal([2]map[string]string{values.Env, values.Files})
-	defer clear(data)
-	return sha256.Sum256(data)
+// scopeDigest fingerprints the rendered workload outputs per activation
+// scope, independent of wire metadata. Environment and every file that is not
+// explicitly Live form the Restart scope.
+type scopeDigest struct {
+	restart, live [sha256.Size]byte
+}
+
+func (b *Binding) scopeDigest(values policy.Resolution) scopeDigest {
+	restart, live := map[string]string{}, map[string]string{}
+	for target, value := range values.Files {
+		if b.fileActivations[target] == policy.ActivationLive {
+			live[target] = value
+		} else {
+			restart[target] = value
+		}
+	}
+	sum := func(parts ...map[string]string) [sha256.Size]byte {
+		data, _ := json.Marshal(parts)
+		defer clear(data)
+		return sha256.Sum256(data)
+	}
+	return scopeDigest{restart: sum(values.Env, restart), live: sum(live)}
+}
+
+// liveDelivery remembers the Live outputs handed to the materializer for a
+// claimed change until the reconciler reports them applied.
+type liveDelivery struct {
+	event  uuid.UUID
+	digest [sha256.Size]byte
+}
+
+// liveDelivered notes what the materializer received for a claimed Live
+// change. Delivery is not application: the baseline moves only when the
+// reconciler confirms the materializer succeeded. Materialization without a
+// claimed Live change proves nothing. The binding lock must be held.
+func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
+	f := b.refresh
+	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Live || !f.result.Fresh(now) ||
+		f.intent.Session != f.session || f.intent.Consumed != f.result.Event {
+		return
+	}
+	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live}
+}
+
+// liveApplied settles the Live scope of the claimed change. A Restart scope
+// that still differs stays pending as a new, unclaimed change. The binding
+// lock must be held.
+func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
+	if f.delivered == nil || f.delivered.event != event {
+		return false
+	}
+	f.baseline.live = f.delivered.digest
+	f.delivered = nil
+	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
+	if f.result.Restart {
+		settled.State, settled.Restart, settled.Event = policy.RefreshChanged, true, uuid.New()
+		// The candidate for the restart predates the Live outputs just
+		// applied. Check again at the next round so the restart starts with
+		// current values and fresh evidence.
+		f.next = now
+	} else {
+		f.candidate = policy.Resolution{}
+	}
+	f.result = settled
+	return true
 }
 
 func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
@@ -171,10 +232,15 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 	switch {
 	case err != nil || ctx.Err() != nil || !b.canStartWith(values):
 		result.State = policy.RefreshUnavailable
-	case refreshDigest(values) != f.baseline:
-		result.State, result.Event = policy.RefreshChanged, uuid.New()
-		f.candidate = values
+	default:
+		current := b.scopeDigest(values)
+		result.Restart, result.Live = current.restart != f.baseline.restart, current.live != f.baseline.live
+		if result.Restart || result.Live {
+			result.State, result.Event = policy.RefreshChanged, uuid.New()
+			f.candidate = values
+		}
 	}
+	f.delivered = nil
 	f.result = result
 }
 
@@ -194,7 +260,9 @@ func (b *Binding) canStartWith(values policy.Resolution) bool {
 	return err == nil
 }
 
-func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) bool {
+// claimRefresh admits one claim per changed event. With applied set, the
+// holder of that claim reports that the delivered Live outputs were applied.
+func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.refresh
@@ -202,6 +270,9 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) b
 		f.intent.Session != f.session || f.intent.ID != startup || f.startup != startup ||
 		f.result.Startup != startup || f.result.State != policy.RefreshChanged || f.result.Event != event || !f.result.Fresh(now) {
 		return false
+	}
+	if applied {
+		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event, now)
 	}
 	if f.intent.Consumed == event {
 		return f.claim == claim

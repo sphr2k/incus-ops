@@ -682,8 +682,6 @@ type InstanceBinding struct {
 	StaticTreeFiles map[string]string            // abs path -> non-secret sibling content inside sensitive trees
 	Outputs         map[string]policy.Projection // selector -> projection
 	RefreshInterval time.Duration
-	HasRestart      bool
-	HasLive         bool
 }
 
 // CompiledInstanceConfig is the complete effective configuration for one Instance
@@ -889,7 +887,6 @@ func (set Set) compileOneInstance(
 				sel := p.Selector()
 				binding.Env[envName] = sel
 				binding.Outputs[sel] = p
-				binding.HasRestart = true
 			case vf.CertificateRef != nil:
 				p, err := resolveCertRef(*vf.CertificateRef, vf.Encoding)
 				if err != nil {
@@ -898,7 +895,6 @@ func (set Set) compileOneInstance(
 				sel := p.Selector()
 				binding.Env[envName] = sel
 				binding.Outputs[sel] = p
-				binding.HasRestart = true
 			}
 		}
 
@@ -929,11 +925,6 @@ func (set Set) compileOneInstance(
 					binding.Files[target] = sel
 					binding.FileActivations[target] = activation
 					binding.Outputs[sel] = *secretProj
-					if activation == policy.ActivationLive {
-						binding.HasLive = true
-					} else {
-						binding.HasRestart = true
-					}
 					result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 						Target:      target,
 						Activation:  activation,
@@ -970,11 +961,6 @@ func (set Set) compileOneInstance(
 					binding.Files[absPath] = sel
 					binding.FileActivations[absPath] = activation
 					binding.Outputs[sel] = proj
-				}
-				if activation == policy.ActivationLive {
-					binding.HasLive = true
-				} else {
-					binding.HasRestart = true
 				}
 				result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 					Target:      target,

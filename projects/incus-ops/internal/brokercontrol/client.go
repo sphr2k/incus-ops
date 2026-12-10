@@ -104,7 +104,18 @@ func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.R
 	return nil
 }
 
+// ClaimRefresh claims one changed event for activation.
 func (c *Client) ClaimRefresh(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
+	return c.claim(ctx, revision, session, binding, startup, event, claim, false)
+}
+
+// ConfirmLiveApplied reports that the materializer applied the Live outputs
+// delivered for an event this claim already holds.
+func (c *Client) ConfirmLiveApplied(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
+	return c.claim(ctx, revision, session, binding, startup, event, claim, true)
+}
+
+func (c *Client) claim(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID, applied bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{
@@ -115,6 +126,7 @@ func (c *Client) ClaimRefresh(ctx context.Context, revision policy.Revision, ses
 		Event:    event.String(),
 		Claim:    claim.String(),
 		Scope:    c.scope.Proto(),
+		Applied:  applied,
 	})
 	if err != nil {
 		return false, err
@@ -214,6 +226,7 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 			if result.Startup == uuid.Nil || result.Event == uuid.Nil {
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
+			result.Restart, result.Live = r.RestartChanged, r.LiveChanged
 		default:
 			return policy.RefreshReport{}, ErrInvalidStatus
 		}

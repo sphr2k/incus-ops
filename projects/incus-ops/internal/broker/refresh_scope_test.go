@@ -1,0 +1,189 @@
+//go:build linux || darwin
+
+package broker
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+const (
+	scopeRestartFile = "/run/app/restart"
+	scopeLiveFile    = "/run/app/live"
+)
+
+// A mixed binding reports which activation scopes actually changed, and a
+// Live change is settled only once its claim holder confirms the application.
+func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		values := map[string]string{"ENV": "env-1", "RESTART": "restart-1", "LIVE": "live-1"}
+		resolver := NewResolver(providerFunc(func(_ context.Context, keys []string) (map[string]string, error) {
+			out := make(map[string]string, len(keys))
+			for _, key := range keys {
+				out[key] = values[key]
+			}
+			return out, nil
+		}))
+		env, restart, live := policy.Projection{Key: "ENV"}, policy.Projection{Key: "RESTART"}, policy.Projection{Key: "LIVE"}
+		b, err := resolver.bindOutputs(bindingA, 42,
+			map[string]string{"VALUE": env.Selector()},
+			map[string]string{scopeRestartFile: restart.Selector(), scopeLiveFile: live.Selector()},
+			map[string]policy.Projection{env.Selector(): env, restart.Selector(): restart, live.Selector(): live})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Revoke)
+		b.fileActivations = map[string]string{scopeRestartFile: policy.ActivationRestart, scopeLiveFile: policy.ActivationLive}
+		const interval = time.Minute
+		b.configureRefresh(interval, uuid.New())
+
+		request := func(path, receipt string) *httptest.ResponseRecorder {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+			req.Header.Set(policy.StartupHeader, receipt)
+			response := httptest.NewRecorder()
+			b.ServeHTTP(response, req)
+			return response
+		}
+		// start performs an authorized workload startup and confirms its baseline.
+		start := func() uuid.UUID {
+			t.Helper()
+			startup := uuid.New()
+			if !b.armStartup(b.armedStartup(), startup, time.Now()) {
+				t.Fatal("startup could not be armed")
+			}
+			receipt := request(policy.ResolvePath, "").Header().Get(policy.StartupHeader)
+			if request(policy.ConfirmPath, receipt).Code != http.StatusNoContent {
+				t.Fatal("startup could not be confirmed")
+			}
+			return startup
+		}
+		round := func() policy.RefreshResult {
+			t.Helper()
+			time.Sleep(interval)
+			_, _ = b.refreshRound(time.Now())
+			synctest.Wait()
+			result, _ := b.refreshRound(time.Now())
+			return result
+		}
+		expect := func(result policy.RefreshResult, state string, restart, live bool) {
+			t.Helper()
+			if result.State != state || result.Restart != restart || result.Live != live {
+				t.Fatalf("refresh = %s restart=%t live=%t, want %s restart=%t live=%t",
+					result.State, result.Restart, result.Live, state, restart, live)
+			}
+		}
+		materialize := func(want string) {
+			t.Helper()
+			response := request(policy.MaterializePath, "")
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, want) ||
+				strings.Contains(body, values["RESTART"]) || strings.Contains(body, values["ENV"]) {
+				t.Fatalf("materialization did not deliver exactly the Live scope: %d", response.Code)
+			}
+		}
+
+		startup := start()
+		expect(round(), policy.RefreshUnchanged, false, false)
+
+		// Only the Live file changed while Restart env and file are unchanged.
+		values["LIVE"] = "live-2"
+		change := round()
+		expect(change, policy.RefreshChanged, false, true)
+
+		// Delivery to the materializer is not application. Without a
+		// confirmation, as after a failed write, the change stays due and can
+		// be delivered again under the same claim.
+		claim := uuid.New()
+		if b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
+			t.Fatal("an unclaimed change was confirmed as applied")
+		}
+		if !b.claimRefresh(startup, change.Event, claim, false, time.Now()) {
+			t.Fatal("live change could not be claimed")
+		}
+		if b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
+			t.Fatal("a change that was never delivered was confirmed as applied")
+		}
+		materialize("live-2")
+		if still, _ := b.refreshRound(time.Now()); still.State != policy.RefreshChanged || still.Event != change.Event {
+			t.Fatal("delivery alone settled the live change")
+		}
+		materialize("live-2")
+		if b.claimRefresh(startup, change.Event, uuid.New(), true, time.Now()) {
+			t.Fatal("another claim confirmed the application")
+		}
+		if !b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
+			t.Fatal("the claim holder could not confirm the application")
+		}
+		expect(round(), policy.RefreshUnchanged, false, false)
+		expect(round(), policy.RefreshUnchanged, false, false)
+
+		// Materialization without a claim, such as one started by the workload
+		// itself, is not application evidence.
+		values["LIVE"] = "live-3"
+		change = round()
+		expect(change, policy.RefreshChanged, false, true)
+		materialize("live-3")
+		if b.claimRefresh(startup, change.Event, uuid.New(), true, time.Now()) {
+			t.Fatal("an unclaimed materialization was confirmed as applied")
+		}
+		time.Sleep(policy.StartupWindow)
+		change = round()
+		expect(change, policy.RefreshChanged, false, true)
+
+		// A Restart scope that also changed is named separately. Applying the
+		// Live scope settles only that scope: the restart stays pending as a
+		// new change that the Live claim does not cover.
+		values["RESTART"] = "restart-2"
+		time.Sleep(policy.StartupWindow)
+		change = round()
+		expect(change, policy.RefreshChanged, true, true)
+		claim = uuid.New()
+		if !b.claimRefresh(startup, change.Event, claim, false, time.Now()) {
+			t.Fatal("mixed change could not be claimed")
+		}
+		values["RESTART"] = "restart-1"
+		materialize("live-3")
+		values["RESTART"] = "restart-2"
+		if !b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
+			t.Fatal("live part of a mixed change could not be confirmed")
+		}
+		pending, _ := b.refreshRound(time.Now())
+		expect(pending, policy.RefreshChanged, true, false)
+		if pending.Event == change.Event || b.claimRefresh(startup, pending.Event, claim, true, time.Now()) {
+			t.Fatal("the pending restart is still covered by the live claim")
+		}
+		if _, prepared := b.restartValues(); prepared {
+			t.Fatal("a live claim authorized restart values")
+		}
+		// Reading the pending restart also schedules a prompt recheck, without
+		// waiting for the interval, so the restart gets current values and
+		// fresh evidence under a new event.
+		synctest.Wait()
+		rechecked, _ := b.refreshRound(time.Now())
+		expect(rechecked, policy.RefreshChanged, true, false)
+		if rechecked.Event == pending.Event || !rechecked.Fresh(time.Now()) {
+			t.Fatalf("pending restart was not rechecked promptly: %+v after %+v", rechecked, pending)
+		}
+
+		// A later Live change is still reported while the restart is pending.
+		values["LIVE"] = "live-4"
+		time.Sleep(policy.StartupWindow)
+		expect(round(), policy.RefreshChanged, true, true)
+
+		// An authorized startup confirms both scopes.
+		start()
+		expect(round(), policy.RefreshUnchanged, false, false)
+		values["ENV"] = "env-2"
+		expect(round(), policy.RefreshChanged, true, false)
+	})
+}
