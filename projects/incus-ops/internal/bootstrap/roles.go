@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -166,13 +165,6 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 			}
 		}
 	}
-	providers, err := json.Marshal(d.layout.providers)
-	if err != nil {
-		return err
-	}
-	if err := publish(d.volumes[brokerState], "/private/"+ProvidersFile, providers); err != nil {
-		return fmt.Errorf("stage broker provider selectors: %w", err)
-	}
 	if err := publish(d.volumes[inputs], "/server.crt", pin); err != nil {
 		return fmt.Errorf("stage Incus server pin: %w", err)
 	}
@@ -257,6 +249,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 			args = append(args, "-control-broker-pin", pin)
 		}
 	}
+	// Last, where an upgrade of an earlier deployment appends it as well.
+	args = append(args, "-credentials-dir", credentialTarget)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
@@ -265,6 +259,9 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(broker, sockets, "/ops-socket", "false")
 	d.mount(broker, certExportVolume, "/ops-cert-export", "true")
 	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
+	// The broker holds no credential and ignores -credentials-dir and
+	// -cert-export-dir. They and the export mounts stay so that a new
+	// deployment has the same role layout as an upgraded one.
 	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-cert-export-dir", "/ops-cert-export", "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
 	if cfg.BrokerControl != nil {
 		brokerArgs = append(brokerArgs,

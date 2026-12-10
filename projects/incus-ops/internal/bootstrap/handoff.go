@@ -15,7 +15,6 @@ import (
 const (
 	ReadyFile     = "bootstrap-ready"
 	HandoffFile   = "bootstrap-handoff"
-	ProvidersFile = "bootstrap-providers.json"
 )
 
 var gitRevision = regexp.MustCompile(`^[a-f0-9]{40}$`)
