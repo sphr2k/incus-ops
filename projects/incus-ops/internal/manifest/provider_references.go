@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -220,4 +222,38 @@ func (set Set) DopplerSources() []policy.DopplerSource {
 			Token: policy.LocalSource(token), TokenKey: doppler.TokenRef.Key})
 	}
 	return sources
+}
+
+// ProviderCredentialVolumes lists the volumes that hold the credentials of
+// the management's declared providers: a localFile provider's own volume, or
+// the volume of a Doppler provider's token. They are mounted in the
+// reconciler, which alone resolves provider material.
+func (set Set) ProviderCredentialVolumes() []string {
+	if set.IncusOps == nil {
+		return nil
+	}
+	local := func(project, name string) *LocalFileSpec {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Name == name && provider.Metadata.Project == project {
+				return provider.Spec.LocalFile
+			}
+		}
+		return nil
+	}
+	volumes := map[string]bool{}
+	for _, name := range set.IncusOps.Spec.BrokerProviders {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Name != name {
+				continue
+			}
+			source := provider.Spec.LocalFile
+			if provider.Spec.Doppler != nil {
+				source = local(provider.Metadata.Project, provider.Spec.Doppler.TokenRef.Provider)
+			}
+			if source != nil {
+				volumes[source.Volume] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(volumes))
 }

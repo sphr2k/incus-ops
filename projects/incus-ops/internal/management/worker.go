@@ -283,9 +283,6 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 				return nil, errUpgrade
 			}
 		}
-		if err := mountTargets(ctx, w.Writer, live); err != nil {
-			return nil, err
-		}
 		config := live.Writable()
 		config.Config[incusapi.BootstrapIdentityKey] = p.To
 		if change, ok := p.Settings[r.name]; ok {
@@ -294,25 +291,44 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 				return nil, err
 			}
 		}
+		argv, err := roleArgs(live, r.mode)
+		if err != nil {
+			return nil, err
+		}
 		if r.mode == "reconcile" {
-			argv, err := roleArgs(live, r.mode)
-			if err != nil {
-				return nil, err
-			}
 			argv, err = replaceArg(argv, "-management-identity", p.From, p.To)
 			if err != nil {
 				return nil, err
 			}
-			config.Config["oci.entrypoint"] = shellquote.Join(argv...)
 		}
-		// Broker keeps the original startup marker. Its epoch and high-water
-		// state remain read by the same arguments on the original volume.
+		// The reconciler holds every provider credential and the broker none.
+		// The broker otherwise keeps its original startup marker: its epoch
+		// and high-water state remain read by the same arguments on the
+		// original volume.
+		volumes, err := credentialVolumes(p)
+		if err != nil {
+			return nil, err
+		}
+		argv, config.Devices, err = moveCredentials(r.mode, argv, config.Devices, volumes)
+		if err != nil {
+			return nil, err
+		}
+		config.Config["oci.entrypoint"] = shellquote.Join(argv...)
+		target := *live
+		target.Devices = config.Devices
+		if verifyVolumes(ctx, w.Writer, p, &target) != nil {
+			return nil, errUpgrade
+		}
+		if err := mountTargets(ctx, w.Writer, &target); err != nil {
+			return nil, err
+		}
 		id, err := w.Writer.UpdateInstance(ctx, r.name, etag, config)
 		if err := wait(ctx, w.Writer, id, err); err != nil {
 			return nil, err
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
-		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) {
+		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) ||
+			!credentialsMoved(live, r.mode, volumes) {
 			return nil, errUpgrade
 		}
 	}
