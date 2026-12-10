@@ -925,6 +925,7 @@ spec:
 			}
 			s.workload.Config["boot.autostart"] = "false"
 			s.workload.Config["boot.autorestart"] = "true"
+			s.workload.Config["boot.autostart.priority"] = "10"
 			s.etag++
 		})
 		if err := a.Instance(ctx, instance, rev); err != nil {
@@ -935,8 +936,10 @@ spec:
 				t.Fatalf("boot.autostart drift was not repaired to true: %+v", s.workload.Config)
 			}
 			// Crash recovery belongs to restartOnCrash, not native autorestart.
-			if _, exists := s.workload.Config["boot.autorestart"]; exists {
-				t.Fatalf("live boot.autorestart override survived: %+v", s.workload.Config)
+			for _, key := range []string{"boot.autorestart", "boot.autostart.priority"} {
+				if _, exists := s.workload.Config[key]; exists {
+					t.Fatalf("live %s override survived: %+v", key, s.workload.Config)
+				}
 			}
 		})
 	})

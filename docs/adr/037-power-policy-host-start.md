@@ -21,7 +21,7 @@ incus-ops derives the native boot keys from the power state and the role:
 | Management role (broker, reconciler), `Running` | `"true"` | `"true"` | Incus |
 | `Stopped` / `Unmanaged` | unset | unset | nobody / unmanaged |
 
-`boot.autostart`, `boot.autostart.priority`, `boot.autostart.delay` and `boot.autorestart` are rejected in `incus.config` of managed instances, including management-role manifests applied through the external admin client. The derived values are owned fields; live drift is repaired under the existing ownership rules.
+`boot.autostart`, `boot.autostart.priority`, `boot.autostart.delay` and `boot.autorestart` are rejected in `incus.config` of managed instances, including management-role manifests applied through the external admin client. The derived values are owned fields; live drift is repaired under the existing ownership rules, and hand-set `boot.autostart.priority` or `boot.autostart.delay` overrides are removed.
 
 Start order carries no correctness. Broker and reconciler run as peers on the same node and must converge from any start order: the reconciler retries an unavailable broker with backoff and does not fail its loop, and the broker waits for the first policy. No `boot.autostart.priority` ordering is used.
 
