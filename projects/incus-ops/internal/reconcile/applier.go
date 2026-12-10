@@ -45,18 +45,22 @@ type Options struct {
 }
 
 type Applier struct {
-	diskMu  sync.Mutex
+	// diskMu is shared by every per-instance copy made with WithLiveFiles.
+	diskMu  *sync.Mutex
 	native  *incusapi.Writer
 	journal *journal.Journal
 	guard   Guard
 	options Options
+	// liveFiles names the projected file devices declared Live for the
+	// instance this applier is scoped to.
+	liveFiles []string
 }
 
 func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
 	if native == nil || operations == nil || guard == nil {
 		return nil, ErrGuard
 	}
-	return &Applier{native: native, journal: operations, guard: guard, options: options}, nil
+	return &Applier{diskMu: new(sync.Mutex), native: native, journal: operations, guard: guard, options: options}, nil
 }
 
 type resourceState struct {

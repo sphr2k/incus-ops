@@ -103,6 +103,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		refresh = &reconcile.BoundRefresh{}
 		if n.binding != nil && len(n.binding.StaticTreeFiles) > 0 {
 			refresh.StaticTreeFiles = n.binding.StaticTreeFiles
+			refresh.LiveTreeRoots = n.binding.LiveTreeRoots
 		}
 		if grant.RefreshInterval > 0 {
 			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
@@ -110,7 +111,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
 		}
 	}
-	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)
+	return applier.WithLiveFiles(n.liveFileDevices()).BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)
 }
 
 func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {

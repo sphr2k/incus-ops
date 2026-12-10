@@ -480,6 +480,8 @@ func statusReason(err error) string {
 		return "managed_pool_unavailable"
 	case errors.Is(err, reconcile.ErrFileUpdatePending):
 		return "file_update_pending"
+	case errors.Is(err, reconcile.ErrLiveFileUpdate):
+		return "live_file_update_unsupported"
 	case errors.Is(err, reconcile.ErrFileMountConflict):
 		return "file_mount_conflict"
 	case errors.Is(err, incusapi.ErrFileProjection):
