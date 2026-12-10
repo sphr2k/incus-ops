@@ -157,6 +157,8 @@ func (f *readbackFlags) readReport(ctx context.Context, client *incusapi.Client)
 }
 
 func markStaleIfNeeded(report deploymentstatus.Deployment) deploymentstatus.Deployment {
+	overall := report.Summarize(time.Now())
+	report.Overall = &overall
 	if time.Since(report.PublishedAt) > deploymentstatus.MaxAge || time.Now().Before(report.PublishedAt) {
 		report.Conditions = append(report.Conditions, deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_stale"})
 		for i := range report.Resources {
@@ -764,15 +766,14 @@ func dashIfEmpty(value string) string {
 
 func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, width int) error {
 	r := render.New(w)
-	overallState := "Healthy"
-	overallReason := ""
-	if report.Verification != nil {
-		overallState = string(report.Verification.State)
-		overallReason = report.Verification.Reason
-	} else if len(report.Conditions) > 0 {
-		overallState = string(report.Conditions[0].State)
-		overallReason = report.Conditions[0].Reason
+	overall := deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_unevaluated"}
+	switch {
+	case report.Verification != nil:
+		overall = *report.Verification
+	case report.Overall != nil:
+		overall = *report.Overall
 	}
+	overallState, overallReason := overall.State, overall.Reason
 	meta := []string{"release " + dashIfEmpty(report.Release.Version)}
 	if overallReason != "" {
 		meta = append(meta, overallReason)

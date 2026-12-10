@@ -22,6 +22,10 @@ const (
 )
 
 const (
+	// Healthy is an overall state only: the published evidence is current and
+	// self-consistently converged. It is weaker than Verified, which requires
+	// an exact expectation and independent live checks.
+	Healthy       = "Healthy"
 	Verified      = "Verified"
 	Unhealthy     = "Unhealthy"
 	Pending       = "Pending"
@@ -82,6 +86,7 @@ type Deployment struct {
 	Broker            Broker             `json:"broker"`
 	Resources         []Resource         `json:"resources"`
 	Conditions        []Condition        `json:"conditions"`
+	Overall           *Condition         `json:"overall,omitempty"`
 	Verification      *Condition         `json:"verification,omitempty"`
 }
 
@@ -188,8 +193,53 @@ func Decode(reader io.Reader) (Deployment, error) {
 		result.Project == "" || result.PublishedAt.IsZero() {
 		return Deployment{}, errors.New("deployment status schema or identity is invalid")
 	}
+	result.Overall = nil
 	result.Verification = nil
 	return result, nil
+}
+
+// Summarize derives the overall state from all current evidence. Stale
+// evidence is Unknown regardless of its content. Otherwise the most severe of
+// the published conditions and a fresh evaluation against the report's own
+// active revision and pinned digest wins. Evidence that cannot be evaluated is
+// never Healthy.
+func (d Deployment) Summarize(now time.Time) Condition {
+	if !recent(d.PublishedAt, now, MaxAge) {
+		return Condition{Unknown, "status_stale"}
+	}
+	evaluation := d.Evaluate(now, d.ActiveRevision, d.Release.PinnedDigest)
+	evaluated := evaluation.Reason != "invalid_expectation"
+	worst := Condition{Verified, ""}
+	if evaluated {
+		worst = evaluation
+	}
+	for _, condition := range d.Conditions {
+		if severity(condition.State) > severity(worst.State) {
+			worst = condition
+		}
+	}
+	switch {
+	case severity(worst.State) > 0:
+		return worst
+	case !evaluated:
+		return Condition{Unknown, "status_unevaluated"}
+	default:
+		return Condition{Healthy, evaluation.Reason}
+	}
+}
+
+// severity ranks condition states; unrecognized states rank as Unknown.
+func severity(state string) int {
+	switch state {
+	case Verified, NotApplicable:
+		return 0
+	case Pending:
+		return 1
+	case Unhealthy:
+		return 3
+	default:
+		return 2
+	}
 }
 
 func recent(timestamp, now time.Time, age time.Duration) bool {
