@@ -91,72 +91,64 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 	}})
 }
 
-// ErrRestartPending reports changed Restart-scoped configuration on a running
-// instance whose restart is not authorized. Nothing was claimed or activated.
-var ErrRestartPending = errors.New("changed restart-scoped configuration needs an authorized restart")
+// ChangedScopes names the activation scopes whose configuration changed.
+type ChangedScopes struct {
+	Restart, Live bool
+}
 
 // BoundRefresh supplies broker-side startup authorization and the activation
 // of changed configuration. Native writes still run through the journal and
 // guard.
 type BoundRefresh struct {
 	BeforeStart func(context.Context) error
-	// Changed reports the activation scope of a fresh configuration change
-	// without claiming it: policy.ActivationRestart, policy.ActivationLive or
-	// empty when nothing changed.
-	Changed func(context.Context) string
-	// Consume claims the change for the given activation exactly once. It
-	// reports whether that activation must now be performed.
-	Consume         func(ctx context.Context, activation string) (bool, error)
+	// Changed reports the scopes of a fresh configuration change without
+	// claiming it.
+	Changed func(context.Context) ChangedScopes
+	// Consume claims the change for the given activation
+	// (policy.ActivationRestart or policy.ActivationLive). It reports whether
+	// that activation must now be performed.
+	Consume func(ctx context.Context, activation string) (bool, error)
+	// LiveApplied confirms that the materializer applied the claimed Live
+	// change.
+	LiveApplied     func(context.Context) error
 	StaticTreeFiles map[string]string
 }
 
-type refreshAction int
+// RestartAuthorized reports whether the reconciler may restart a running
+// instance to activate changed Restart-scoped configuration.
+func RestartAuthorized(spec manifest.InstanceSpec, allowPower bool) bool {
+	return allowPower && spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart
+}
 
-const (
-	// refreshNone: nothing changed, or the instance is stopped and reads the
-	// current configuration at its next start.
-	refreshNone refreshAction = iota
-	// refreshLive: only Live scopes changed; materialize without restart.
-	refreshLive
-	// refreshRestart: a Restart scope changed and one restart is authorized.
-	refreshRestart
-	// refreshBlocked: a Restart scope changed and restart is not authorized.
-	refreshBlocked
-)
+// activation is what a running instance does about changed configuration.
+type activation struct {
+	// restart: a Restart scope changed and one restart is authorized. It
+	// delivers every scope, so nothing is materialized separately.
+	restart bool
+	// live: Live scopes changed and are materialized without restart, also
+	// while a changed Restart scope waits for authorization.
+	live bool
+}
 
-// plan decides how a running instance activates changed configuration. Only
-// the scope that actually changed counts: Live-only changes never restart,
-// and a changed Restart scope coalesces everything into one restart.
-func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpec, running, allowPower bool) refreshAction {
-	if refresh == nil || refresh.Changed == nil || refresh.Consume == nil || !running {
-		return refreshNone
+// plan decides the activation from the scopes that actually changed, never
+// from what the binding merely contains. A stopped instance stays stopped and
+// reads the current configuration at its next start.
+func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpec, running, allowPower bool) activation {
+	if refresh == nil || refresh.Changed == nil || refresh.Consume == nil || refresh.LiveApplied == nil || !running {
+		return activation{}
 	}
-	switch refresh.Changed(ctx) {
-	case policy.ActivationLive:
-		return refreshLive
-	case policy.ActivationRestart:
-		if allowPower && spec.PowerState == "Running" && spec.AllowRestart != nil && *spec.AllowRestart {
-			return refreshRestart
-		}
-		return refreshBlocked
-	default:
-		return refreshNone
+	changed := refresh.Changed(ctx)
+	if changed.Restart && RestartAuthorized(spec, allowPower) {
+		return activation{restart: true}
 	}
+	return activation{live: changed.Live}
 }
 
 // BoundInstance applies the rendered OCI configuration after broker ACK. Its
 // applier guard is specific to the ready binding and runs again at submission.
 func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, rev journal.Revision, volumes *LaunchVolumes,
 	grant policy.Binding, publication policy.Revision, refresh *BoundRefresh,
-) (err error) {
-	// A blocked restart must not hide other work: the instance is still
-	// reconciled, and the block is reported once everything else succeeded.
-	restartPending := false
-	defer func() {
-		if err == nil && restartPending {
-			err = ErrRestartPending
-		}
-	}()
+) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: desired.Metadata.Project, Name: desired.Metadata.Name}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -230,8 +222,8 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 		isRunning = false
 	}
-	switch refresh.plan(ctx, desired.Spec, isRunning, a.options.AllowPower) {
-	case refreshLive:
+	switch act := refresh.plan(ctx, desired.Spec, isRunning, a.options.AllowPower); {
+	case act.live:
 		changed, err := refresh.Consume(ctx, policy.ActivationLive)
 		if err != nil {
 			return err
@@ -245,8 +237,11 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			if err := a.native.MaterializeInstance(ctx, key.Name, uint32(uid), uint32(gid), contractTarget+"/"+contractFile); err != nil {
 				return err
 			}
+			if err := refresh.LiveApplied(ctx); err != nil {
+				return err
+			}
 		}
-	case refreshRestart:
+	case act.restart:
 		if err := a.authorize(ctx, key, rev); err != nil {
 			return err
 		}
@@ -262,8 +257,6 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			}
 			isRunning = false
 		}
-	case refreshBlocked:
-		restartPending = true
 	}
 	if !isRunning {
 		for _, target := range []string{wrapperTarget, contractTarget, socketTarget} {

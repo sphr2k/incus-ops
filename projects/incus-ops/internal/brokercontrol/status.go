@@ -72,7 +72,8 @@ func (h *StatusHub) PublishWithMaterial(session uuid.UUID, accepted policy.Revis
 				next.Refresh[id] = &pb.RefreshResult{
 					Startup: optionalUUID(result.Startup), Event: optionalUUID(result.Event),
 					State: refreshState(result.State), CheckedAtUnixNano: optionalTime(result.CheckedAt), ArmedStartup: optionalUUID(armed[id]),
-					Activation: refreshActivation(result),
+					RestartChanged: result.State == policy.RefreshChanged && result.Restart,
+					LiveChanged:    result.State == policy.RefreshChanged && result.Live,
 				}
 			}
 		}
@@ -125,17 +126,6 @@ func refreshState(state string) pb.RefreshState {
 		return pb.RefreshState_REFRESH_STATE_CHANGED
 	default:
 		return pb.RefreshState_REFRESH_STATE_UNSPECIFIED
-	}
-}
-
-func refreshActivation(result policy.RefreshResult) pb.RefreshActivation {
-	switch {
-	case result.State != policy.RefreshChanged:
-		return pb.RefreshActivation_REFRESH_ACTIVATION_UNSPECIFIED
-	case result.Activation == policy.ActivationLive:
-		return pb.RefreshActivation_REFRESH_ACTIVATION_LIVE
-	default:
-		return pb.RefreshActivation_REFRESH_ACTIVATION_RESTART
 	}
 }
 

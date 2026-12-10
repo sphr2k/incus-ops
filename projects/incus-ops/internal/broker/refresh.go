@@ -25,6 +25,7 @@ type bindingRefresh struct {
 	fetching  bool
 	result    policy.RefreshResult
 	candidate policy.Resolution
+	delivered *liveDelivery
 }
 
 type startupReceipt struct {
@@ -131,19 +132,43 @@ func (b *Binding) scopeDigest(values policy.Resolution) scopeDigest {
 	return scopeDigest{restart: sum(values.Env, restart), live: sum(live)}
 }
 
-// liveApplied records that a claimed Live change was delivered to the
-// materializer: the Live baseline advances to the delivered outputs and the
-// change is settled. Materialization without a claimed Live change proves
-// nothing and leaves the evidence untouched. The binding lock must be held.
-func (b *Binding) liveApplied(delivered policy.Resolution, now time.Time) {
+// liveDelivery remembers the Live outputs handed to the materializer for a
+// claimed change until the reconciler reports them applied.
+type liveDelivery struct {
+	event  uuid.UUID
+	digest [sha256.Size]byte
+}
+
+// liveDelivered notes what the materializer received for a claimed Live
+// change. Delivery is not application: the baseline moves only when the
+// reconciler confirms the materializer succeeded. Materialization without a
+// claimed Live change proves nothing. The binding lock must be held.
+func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
 	f := b.refresh
-	if f == nil || f.result.State != policy.RefreshChanged || f.result.Activation != policy.ActivationLive ||
-		!f.result.Fresh(now) || f.intent.Session != f.session || f.intent.Consumed != f.result.Event {
+	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Live || !f.result.Fresh(now) ||
+		f.intent.Session != f.session || f.intent.Consumed != f.result.Event {
 		return
 	}
-	f.baseline.live = b.scopeDigest(delivered).live
-	f.candidate = policy.Resolution{}
-	f.result = policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: now.UTC()}
+	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live}
+}
+
+// liveApplied settles the Live scope of the claimed change. A Restart scope
+// that still differs stays pending as a new, unclaimed change. The binding
+// lock must be held.
+func (f *bindingRefresh) liveApplied(event uuid.UUID) bool {
+	if f.delivered == nil || f.delivered.event != event {
+		return false
+	}
+	f.baseline.live = f.delivered.digest
+	f.delivered = nil
+	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
+	if f.result.Restart {
+		settled.State, settled.Restart, settled.Event = policy.RefreshChanged, true, uuid.New()
+	} else {
+		f.candidate = policy.Resolution{}
+	}
+	f.result = settled
+	return true
 }
 
 func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
@@ -205,17 +230,13 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round tim
 		result.State = policy.RefreshUnavailable
 	default:
 		current := b.scopeDigest(values)
-		switch {
-		case current.restart != f.baseline.restart:
-			result.Activation = policy.ActivationRestart
-		case current.live != f.baseline.live:
-			result.Activation = policy.ActivationLive
-		}
-		if result.Activation != "" {
+		result.Restart, result.Live = current.restart != f.baseline.restart, current.live != f.baseline.live
+		if result.Restart || result.Live {
 			result.State, result.Event = policy.RefreshChanged, uuid.New()
 			f.candidate = values
 		}
 	}
+	f.delivered = nil
 	f.result = result
 }
 
@@ -235,7 +256,9 @@ func (b *Binding) canStartWith(values policy.Resolution) bool {
 	return err == nil
 }
 
-func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) bool {
+// claimRefresh admits one claim per changed event. With applied set, the
+// holder of that claim reports that the delivered Live outputs were applied.
+func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.refresh
@@ -243,6 +266,9 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, now time.Time) b
 		f.intent.Session != f.session || f.intent.ID != startup || f.startup != startup ||
 		f.result.Startup != startup || f.result.State != policy.RefreshChanged || f.result.Event != event || !f.result.Fresh(now) {
 		return false
+	}
+	if applied {
+		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event)
 	}
 	if f.intent.Consumed == event {
 		return f.claim == claim

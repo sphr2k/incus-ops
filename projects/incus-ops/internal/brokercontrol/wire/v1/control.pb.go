@@ -76,57 +76,6 @@ func (RefreshState) EnumDescriptor() ([]byte, []int) {
 	return file_wire_v1_control_proto_rawDescGZIP(), []int{0}
 }
 
-// The activation scope a changed refresh result changed. Restart dominates:
-// it is reported whenever any Restart-scoped output differs.
-type RefreshActivation int32
-
-const (
-	RefreshActivation_REFRESH_ACTIVATION_UNSPECIFIED RefreshActivation = 0
-	RefreshActivation_REFRESH_ACTIVATION_RESTART     RefreshActivation = 1
-	RefreshActivation_REFRESH_ACTIVATION_LIVE        RefreshActivation = 2
-)
-
-// Enum value maps for RefreshActivation.
-var (
-	RefreshActivation_name = map[int32]string{
-		0: "REFRESH_ACTIVATION_UNSPECIFIED",
-		1: "REFRESH_ACTIVATION_RESTART",
-		2: "REFRESH_ACTIVATION_LIVE",
-	}
-	RefreshActivation_value = map[string]int32{
-		"REFRESH_ACTIVATION_UNSPECIFIED": 0,
-		"REFRESH_ACTIVATION_RESTART":     1,
-		"REFRESH_ACTIVATION_LIVE":        2,
-	}
-)
-
-func (x RefreshActivation) Enum() *RefreshActivation {
-	p := new(RefreshActivation)
-	*p = x
-	return p
-}
-
-func (x RefreshActivation) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (RefreshActivation) Descriptor() protoreflect.EnumDescriptor {
-	return file_wire_v1_control_proto_enumTypes[1].Descriptor()
-}
-
-func (RefreshActivation) Type() protoreflect.EnumType {
-	return &file_wire_v1_control_proto_enumTypes[1]
-}
-
-func (x RefreshActivation) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use RefreshActivation.Descriptor instead.
-func (RefreshActivation) EnumDescriptor() ([]byte, []int) {
-	return file_wire_v1_control_proto_rawDescGZIP(), []int{1}
-}
-
 type Scope struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Deployment    string                 `protobuf:"bytes,1,opt,name=deployment,proto3" json:"deployment,omitempty"`
@@ -290,10 +239,12 @@ type RefreshResult struct {
 	State             RefreshState           `protobuf:"varint,3,opt,name=state,proto3,enum=incusops.brokercontrol.v1.RefreshState" json:"state,omitempty"`
 	CheckedAtUnixNano int64                  `protobuf:"varint,4,opt,name=checked_at_unix_nano,json=checkedAtUnixNano,proto3" json:"checked_at_unix_nano,omitempty"`
 	ArmedStartup      string                 `protobuf:"bytes,5,opt,name=armed_startup,json=armedStartup,proto3" json:"armed_startup,omitempty"`
-	// Set only when state is REFRESH_STATE_CHANGED.
-	Activation    RefreshActivation `protobuf:"varint,6,opt,name=activation,proto3,enum=incusops.brokercontrol.v1.RefreshActivation" json:"activation,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Which activation scopes differ from the confirmed baseline. Set only when
+	// state is REFRESH_STATE_CHANGED.
+	RestartChanged bool `protobuf:"varint,6,opt,name=restart_changed,json=restartChanged,proto3" json:"restart_changed,omitempty"`
+	LiveChanged    bool `protobuf:"varint,7,opt,name=live_changed,json=liveChanged,proto3" json:"live_changed,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RefreshResult) Reset() {
@@ -361,11 +312,18 @@ func (x *RefreshResult) GetArmedStartup() string {
 	return ""
 }
 
-func (x *RefreshResult) GetActivation() RefreshActivation {
+func (x *RefreshResult) GetRestartChanged() bool {
 	if x != nil {
-		return x.Activation
+		return x.RestartChanged
 	}
-	return RefreshActivation_REFRESH_ACTIVATION_UNSPECIFIED
+	return false
+}
+
+func (x *RefreshResult) GetLiveChanged() bool {
+	if x != nil {
+		return x.LiveChanged
+	}
+	return false
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -668,14 +626,17 @@ func (x *PolicyReceipt) GetAccepted() *Revision {
 }
 
 type ClaimRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      *Revision              `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	Session       string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
-	Binding       string                 `protobuf:"bytes,3,opt,name=binding,proto3" json:"binding,omitempty"`
-	Startup       string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
-	Event         string                 `protobuf:"bytes,5,opt,name=event,proto3" json:"event,omitempty"`
-	Claim         string                 `protobuf:"bytes,6,opt,name=claim,proto3" json:"claim,omitempty"`
-	Scope         *Scope                 `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Revision *Revision              `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	Session  string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	Binding  string                 `protobuf:"bytes,3,opt,name=binding,proto3" json:"binding,omitempty"`
+	Startup  string                 `protobuf:"bytes,4,opt,name=startup,proto3" json:"startup,omitempty"`
+	Event    string                 `protobuf:"bytes,5,opt,name=event,proto3" json:"event,omitempty"`
+	Claim    string                 `protobuf:"bytes,6,opt,name=claim,proto3" json:"claim,omitempty"`
+	Scope    *Scope                 `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Reports that the materializer applied the Live outputs delivered for this
+	// already claimed event. The broker then advances its Live baseline.
+	Applied       bool `protobuf:"varint,8,opt,name=applied,proto3" json:"applied,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -757,6 +718,13 @@ func (x *ClaimRequest) GetScope() *Scope {
 		return x.Scope
 	}
 	return nil
+}
+
+func (x *ClaimRequest) GetApplied() bool {
+	if x != nil {
+		return x.Applied
+	}
+	return false
 }
 
 type ClaimReceipt struct {
@@ -1174,16 +1142,15 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
-	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xa2\x02\n" +
+	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xa0\x02\n" +
 	"\rRefreshResult\x12\x18\n" +
 	"\astartup\x18\x01 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12=\n" +
 	"\x05state\x18\x03 \x01(\x0e2'.incusops.brokercontrol.v1.RefreshStateR\x05state\x12/\n" +
 	"\x14checked_at_unix_nano\x18\x04 \x01(\x03R\x11checkedAtUnixNano\x12#\n" +
-	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\x12L\n" +
-	"\n" +
-	"activation\x18\x06 \x01(\x0e2,.incusops.brokercontrol.v1.RefreshActivationR\n" +
-	"activation\"\x88\x02\n" +
+	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\x12'\n" +
+	"\x0frestart_changed\x18\x06 \x01(\bR\x0erestartChanged\x12!\n" +
+	"\flive_changed\x18\a \x01(\bR\vliveChanged\"\x88\x02\n" +
 	"\x0eMaterialStatus\x12 \n" +
 	"\vincarnation\x18\x01 \x01(\tR\vincarnation\x12+\n" +
 	"\x11material_revision\x18\x02 \x01(\x04R\x10materialRevision\x12/\n" +
@@ -1212,7 +1179,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x10canonical_bundle\x18\x02 \x01(\fR\x0fcanonicalBundle\x126\n" +
 	"\x05scope\x18\x03 \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"P\n" +
 	"\rPolicyReceipt\x12?\n" +
-	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\x81\x02\n" +
+	"\baccepted\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\baccepted\"\x9b\x02\n" +
 	"\fClaimRequest\x12?\n" +
 	"\brevision\x18\x01 \x01(\v2#.incusops.brokercontrol.v1.RevisionR\brevision\x12\x18\n" +
 	"\asession\x18\x02 \x01(\tR\asession\x12\x18\n" +
@@ -1220,7 +1187,8 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\astartup\x18\x04 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x05 \x01(\tR\x05event\x12\x14\n" +
 	"\x05claim\x18\x06 \x01(\tR\x05claim\x126\n" +
-	"\x05scope\x18\a \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\"(\n" +
+	"\x05scope\x18\a \x01(\v2 .incusops.brokercontrol.v1.ScopeR\x05scope\x12\x18\n" +
+	"\aapplied\x18\b \x01(\bR\aapplied\"(\n" +
 	"\fClaimReceipt\x12\x18\n" +
 	"\aclaimed\x18\x01 \x01(\bR\aclaimed\"\x82\x02\n" +
 	"\x0eStartupRequest\x12?\n" +
@@ -1266,11 +1234,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x19REFRESH_STATE_UNCONFIRMED\x10\x01\x12\x1d\n" +
 	"\x19REFRESH_STATE_UNAVAILABLE\x10\x02\x12\x1b\n" +
 	"\x17REFRESH_STATE_UNCHANGED\x10\x03\x12\x19\n" +
-	"\x15REFRESH_STATE_CHANGED\x10\x04*t\n" +
-	"\x11RefreshActivation\x12\"\n" +
-	"\x1eREFRESH_ACTIVATION_UNSPECIFIED\x10\x00\x12\x1e\n" +
-	"\x1aREFRESH_ACTIVATION_RESTART\x10\x01\x12\x1b\n" +
-	"\x17REFRESH_ACTIVATION_LIVE\x10\x022\xf0\x04\n" +
+	"\x15REFRESH_STATE_CHANGED\x10\x042\xf0\x04\n" +
 	"\rBrokerControl\x12a\n" +
 	"\vApplyPolicy\x12(.incusops.brokercontrol.v1.PolicyRequest\x1a(.incusops.brokercontrol.v1.PolicyReceipt\x12`\n" +
 	"\fClaimRefresh\x12'.incusops.brokercontrol.v1.ClaimRequest\x1a'.incusops.brokercontrol.v1.ClaimReceipt\x12f\n" +
@@ -1291,71 +1255,69 @@ func file_wire_v1_control_proto_rawDescGZIP() []byte {
 	return file_wire_v1_control_proto_rawDescData
 }
 
-var file_wire_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_wire_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_wire_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_wire_v1_control_proto_goTypes = []any{
 	(RefreshState)(0),           // 0: incusops.brokercontrol.v1.RefreshState
-	(RefreshActivation)(0),      // 1: incusops.brokercontrol.v1.RefreshActivation
-	(*Scope)(nil),               // 2: incusops.brokercontrol.v1.Scope
-	(*StatusRequest)(nil),       // 3: incusops.brokercontrol.v1.StatusRequest
-	(*Revision)(nil),            // 4: incusops.brokercontrol.v1.Revision
-	(*RefreshResult)(nil),       // 5: incusops.brokercontrol.v1.RefreshResult
-	(*MaterialStatus)(nil),      // 6: incusops.brokercontrol.v1.MaterialStatus
-	(*BrokerStatus)(nil),        // 7: incusops.brokercontrol.v1.BrokerStatus
-	(*PolicyRequest)(nil),       // 8: incusops.brokercontrol.v1.PolicyRequest
-	(*PolicyReceipt)(nil),       // 9: incusops.brokercontrol.v1.PolicyReceipt
-	(*ClaimRequest)(nil),        // 10: incusops.brokercontrol.v1.ClaimRequest
-	(*ClaimReceipt)(nil),        // 11: incusops.brokercontrol.v1.ClaimReceipt
-	(*StartupRequest)(nil),      // 12: incusops.brokercontrol.v1.StartupRequest
-	(*StartupReceipt)(nil),      // 13: incusops.brokercontrol.v1.StartupReceipt
-	(*PushMaterialRequest)(nil), // 14: incusops.brokercontrol.v1.PushMaterialRequest
-	(*PushMaterialReceipt)(nil), // 15: incusops.brokercontrol.v1.PushMaterialReceipt
-	nil,                         // 16: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
-	nil,                         // 17: incusops.brokercontrol.v1.BrokerStatus.MaterialEntry
-	nil,                         // 18: incusops.brokercontrol.v1.PushMaterialRequest.EnvEntry
-	nil,                         // 19: incusops.brokercontrol.v1.PushMaterialRequest.FilesEntry
+	(*Scope)(nil),               // 1: incusops.brokercontrol.v1.Scope
+	(*StatusRequest)(nil),       // 2: incusops.brokercontrol.v1.StatusRequest
+	(*Revision)(nil),            // 3: incusops.brokercontrol.v1.Revision
+	(*RefreshResult)(nil),       // 4: incusops.brokercontrol.v1.RefreshResult
+	(*MaterialStatus)(nil),      // 5: incusops.brokercontrol.v1.MaterialStatus
+	(*BrokerStatus)(nil),        // 6: incusops.brokercontrol.v1.BrokerStatus
+	(*PolicyRequest)(nil),       // 7: incusops.brokercontrol.v1.PolicyRequest
+	(*PolicyReceipt)(nil),       // 8: incusops.brokercontrol.v1.PolicyReceipt
+	(*ClaimRequest)(nil),        // 9: incusops.brokercontrol.v1.ClaimRequest
+	(*ClaimReceipt)(nil),        // 10: incusops.brokercontrol.v1.ClaimReceipt
+	(*StartupRequest)(nil),      // 11: incusops.brokercontrol.v1.StartupRequest
+	(*StartupReceipt)(nil),      // 12: incusops.brokercontrol.v1.StartupReceipt
+	(*PushMaterialRequest)(nil), // 13: incusops.brokercontrol.v1.PushMaterialRequest
+	(*PushMaterialReceipt)(nil), // 14: incusops.brokercontrol.v1.PushMaterialReceipt
+	nil,                         // 15: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
+	nil,                         // 16: incusops.brokercontrol.v1.BrokerStatus.MaterialEntry
+	nil,                         // 17: incusops.brokercontrol.v1.PushMaterialRequest.EnvEntry
+	nil,                         // 18: incusops.brokercontrol.v1.PushMaterialRequest.FilesEntry
 }
 var file_wire_v1_control_proto_depIdxs = []int32{
-	2,  // 0: incusops.brokercontrol.v1.StatusRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	1,  // 0: incusops.brokercontrol.v1.StatusRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
 	0,  // 1: incusops.brokercontrol.v1.RefreshResult.state:type_name -> incusops.brokercontrol.v1.RefreshState
-	1,  // 2: incusops.brokercontrol.v1.RefreshResult.activation:type_name -> incusops.brokercontrol.v1.RefreshActivation
-	4,  // 3: incusops.brokercontrol.v1.BrokerStatus.accepted:type_name -> incusops.brokercontrol.v1.Revision
-	4,  // 4: incusops.brokercontrol.v1.BrokerStatus.active:type_name -> incusops.brokercontrol.v1.Revision
-	16, // 5: incusops.brokercontrol.v1.BrokerStatus.refresh:type_name -> incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
-	2,  // 6: incusops.brokercontrol.v1.BrokerStatus.scope:type_name -> incusops.brokercontrol.v1.Scope
-	17, // 7: incusops.brokercontrol.v1.BrokerStatus.material:type_name -> incusops.brokercontrol.v1.BrokerStatus.MaterialEntry
-	4,  // 8: incusops.brokercontrol.v1.PolicyRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 9: incusops.brokercontrol.v1.PolicyRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
-	4,  // 10: incusops.brokercontrol.v1.PolicyReceipt.accepted:type_name -> incusops.brokercontrol.v1.Revision
-	4,  // 11: incusops.brokercontrol.v1.ClaimRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 12: incusops.brokercontrol.v1.ClaimRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
-	4,  // 13: incusops.brokercontrol.v1.StartupRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	2,  // 14: incusops.brokercontrol.v1.StartupRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
-	2,  // 15: incusops.brokercontrol.v1.PushMaterialRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
-	4,  // 16: incusops.brokercontrol.v1.PushMaterialRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
-	18, // 17: incusops.brokercontrol.v1.PushMaterialRequest.env:type_name -> incusops.brokercontrol.v1.PushMaterialRequest.EnvEntry
-	19, // 18: incusops.brokercontrol.v1.PushMaterialRequest.files:type_name -> incusops.brokercontrol.v1.PushMaterialRequest.FilesEntry
-	2,  // 19: incusops.brokercontrol.v1.PushMaterialReceipt.scope:type_name -> incusops.brokercontrol.v1.Scope
-	4,  // 20: incusops.brokercontrol.v1.PushMaterialReceipt.revision:type_name -> incusops.brokercontrol.v1.Revision
-	5,  // 21: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry.value:type_name -> incusops.brokercontrol.v1.RefreshResult
-	6,  // 22: incusops.brokercontrol.v1.BrokerStatus.MaterialEntry.value:type_name -> incusops.brokercontrol.v1.MaterialStatus
-	8,  // 23: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:input_type -> incusops.brokercontrol.v1.PolicyRequest
-	10, // 24: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:input_type -> incusops.brokercontrol.v1.ClaimRequest
-	12, // 25: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:input_type -> incusops.brokercontrol.v1.StartupRequest
-	3,  // 26: incusops.brokercontrol.v1.BrokerControl.GetStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
-	3,  // 27: incusops.brokercontrol.v1.BrokerControl.WatchStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
-	14, // 28: incusops.brokercontrol.v1.BrokerControl.PushMaterial:input_type -> incusops.brokercontrol.v1.PushMaterialRequest
-	9,  // 29: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:output_type -> incusops.brokercontrol.v1.PolicyReceipt
-	11, // 30: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:output_type -> incusops.brokercontrol.v1.ClaimReceipt
-	13, // 31: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:output_type -> incusops.brokercontrol.v1.StartupReceipt
-	7,  // 32: incusops.brokercontrol.v1.BrokerControl.GetStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
-	7,  // 33: incusops.brokercontrol.v1.BrokerControl.WatchStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
-	15, // 34: incusops.brokercontrol.v1.BrokerControl.PushMaterial:output_type -> incusops.brokercontrol.v1.PushMaterialReceipt
-	29, // [29:35] is the sub-list for method output_type
-	23, // [23:29] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	3,  // 2: incusops.brokercontrol.v1.BrokerStatus.accepted:type_name -> incusops.brokercontrol.v1.Revision
+	3,  // 3: incusops.brokercontrol.v1.BrokerStatus.active:type_name -> incusops.brokercontrol.v1.Revision
+	15, // 4: incusops.brokercontrol.v1.BrokerStatus.refresh:type_name -> incusops.brokercontrol.v1.BrokerStatus.RefreshEntry
+	1,  // 5: incusops.brokercontrol.v1.BrokerStatus.scope:type_name -> incusops.brokercontrol.v1.Scope
+	16, // 6: incusops.brokercontrol.v1.BrokerStatus.material:type_name -> incusops.brokercontrol.v1.BrokerStatus.MaterialEntry
+	3,  // 7: incusops.brokercontrol.v1.PolicyRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 8: incusops.brokercontrol.v1.PolicyRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 9: incusops.brokercontrol.v1.PolicyReceipt.accepted:type_name -> incusops.brokercontrol.v1.Revision
+	3,  // 10: incusops.brokercontrol.v1.ClaimRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 11: incusops.brokercontrol.v1.ClaimRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 12: incusops.brokercontrol.v1.StartupRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	1,  // 13: incusops.brokercontrol.v1.StartupRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	1,  // 14: incusops.brokercontrol.v1.PushMaterialRequest.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 15: incusops.brokercontrol.v1.PushMaterialRequest.revision:type_name -> incusops.brokercontrol.v1.Revision
+	17, // 16: incusops.brokercontrol.v1.PushMaterialRequest.env:type_name -> incusops.brokercontrol.v1.PushMaterialRequest.EnvEntry
+	18, // 17: incusops.brokercontrol.v1.PushMaterialRequest.files:type_name -> incusops.brokercontrol.v1.PushMaterialRequest.FilesEntry
+	1,  // 18: incusops.brokercontrol.v1.PushMaterialReceipt.scope:type_name -> incusops.brokercontrol.v1.Scope
+	3,  // 19: incusops.brokercontrol.v1.PushMaterialReceipt.revision:type_name -> incusops.brokercontrol.v1.Revision
+	4,  // 20: incusops.brokercontrol.v1.BrokerStatus.RefreshEntry.value:type_name -> incusops.brokercontrol.v1.RefreshResult
+	5,  // 21: incusops.brokercontrol.v1.BrokerStatus.MaterialEntry.value:type_name -> incusops.brokercontrol.v1.MaterialStatus
+	7,  // 22: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:input_type -> incusops.brokercontrol.v1.PolicyRequest
+	9,  // 23: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:input_type -> incusops.brokercontrol.v1.ClaimRequest
+	11, // 24: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:input_type -> incusops.brokercontrol.v1.StartupRequest
+	2,  // 25: incusops.brokercontrol.v1.BrokerControl.GetStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
+	2,  // 26: incusops.brokercontrol.v1.BrokerControl.WatchStatus:input_type -> incusops.brokercontrol.v1.StatusRequest
+	13, // 27: incusops.brokercontrol.v1.BrokerControl.PushMaterial:input_type -> incusops.brokercontrol.v1.PushMaterialRequest
+	8,  // 28: incusops.brokercontrol.v1.BrokerControl.ApplyPolicy:output_type -> incusops.brokercontrol.v1.PolicyReceipt
+	10, // 29: incusops.brokercontrol.v1.BrokerControl.ClaimRefresh:output_type -> incusops.brokercontrol.v1.ClaimReceipt
+	12, // 30: incusops.brokercontrol.v1.BrokerControl.PrepareStartup:output_type -> incusops.brokercontrol.v1.StartupReceipt
+	6,  // 31: incusops.brokercontrol.v1.BrokerControl.GetStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
+	6,  // 32: incusops.brokercontrol.v1.BrokerControl.WatchStatus:output_type -> incusops.brokercontrol.v1.BrokerStatus
+	14, // 33: incusops.brokercontrol.v1.BrokerControl.PushMaterial:output_type -> incusops.brokercontrol.v1.PushMaterialReceipt
+	28, // [28:34] is the sub-list for method output_type
+	22, // [22:28] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_wire_v1_control_proto_init() }
@@ -1368,7 +1330,7 @@ func file_wire_v1_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wire_v1_control_proto_rawDesc), len(file_wire_v1_control_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      1,
 			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,

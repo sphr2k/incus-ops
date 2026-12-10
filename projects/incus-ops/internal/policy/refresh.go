@@ -27,11 +27,11 @@ type RefreshResult struct {
 	Startup uuid.UUID `json:"startup"`
 	Event   uuid.UUID `json:"event,omitempty"`
 	State   string    `json:"state"`
-	// Activation names the scope a RefreshChanged result changed:
-	// ActivationRestart when any Restart-scoped output differs, otherwise
-	// ActivationLive. It is empty for every other state.
-	Activation string    `json:"activation,omitempty"`
-	CheckedAt  time.Time `json:"checkedAt,omitempty"`
+	// Restart and Live name the activation scopes whose outputs differ from
+	// the confirmed baseline. They are set only for RefreshChanged.
+	Restart   bool      `json:"restartChanged,omitempty"`
+	Live      bool      `json:"liveChanged,omitempty"`
+	CheckedAt time.Time `json:"checkedAt,omitempty"`
 }
 
 func (result RefreshResult) Fresh(now time.Time) bool {

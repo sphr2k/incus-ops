@@ -35,7 +35,7 @@ type powerCrashConfig struct {
 }
 
 func (c powerCrashConfig) claim(ctx context.Context, store *journal.Journal) (journal.RefreshClaim, error) {
-	return store.PrepareRefreshClaim(ctx, c.Source, c.BindingID, c.Policy, c.Session, c.Startup, c.Event)
+	return store.PrepareRefreshClaim(ctx, c.Source, c.BindingID, c.Policy, c.Session, c.Startup, c.Event, policy.ActivationRestart)
 }
 
 func TestRefreshPowerCrashRecovery(t *testing.T) {

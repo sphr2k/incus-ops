@@ -170,7 +170,7 @@ func (h *rpcControl) ClaimRefresh(ctx context.Context, req *pb.ClaimRequest) (*p
 	if b == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "binding not ready")
 	}
-	claimed := b.claimRefresh(parseID(req.Startup), parseID(req.Event), parseID(req.Claim), time.Now())
+	claimed := b.claimRefresh(parseID(req.Startup), parseID(req.Event), parseID(req.Claim), req.Applied, time.Now())
 	return &pb.ClaimReceipt{Claimed: claimed}, nil
 }
 

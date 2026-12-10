@@ -90,7 +90,7 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 
 		// Once the owner has consumed this event and armed a new startup, the
 		// already verified values can be transferred without a second fetch.
-		if !b.claimRefresh(startup, change.Event, uuid.New(), time.Now()) || !b.armStartup(startup, uuid.New(), time.Now()) {
+		if !b.claimRefresh(startup, change.Event, uuid.New(), false, time.Now()) || !b.armStartup(startup, uuid.New(), time.Now()) {
 			t.Fatal("fresh output did not authorize the next startup")
 		}
 		failure = errors.New("synthetic outage after the verified change")
@@ -142,13 +142,13 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 			t.Fatalf("unexpected state: %s", change.State)
 		}
 		claim := uuid.New()
-		if !b.claimRefresh(startup, change.Event, claim, time.Now()) {
+		if !b.claimRefresh(startup, change.Event, claim, false, time.Now()) {
 			t.Fatal("initial claim rejected")
 		}
-		if !b.claimRefresh(startup, change.Event, claim, time.Now()) {
+		if !b.claimRefresh(startup, change.Event, claim, false, time.Now()) {
 			t.Fatal("claim retry rejected")
 		}
-		if b.claimRefresh(startup, change.Event, uuid.New(), time.Now()) {
+		if b.claimRefresh(startup, change.Event, uuid.New(), false, time.Now()) {
 			t.Fatal("conflicting claim accepted")
 		}
 		next := uuid.New()

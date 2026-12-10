@@ -17,6 +17,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T) {
@@ -62,7 +63,7 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	session, startup, event := uuid.New(), uuid.New(), uuid.New()
 	now := time.Now()
 	fixture := &refreshClaimFixture{
-		hub: brokercontrol.NewStatusHub(session), calls: make(chan string, 3),
+		hub: brokercontrol.NewStatusHub(session), calls: make(chan string, 8),
 	}
 	publish := func(result policy.RefreshResult) {
 		fixture.hub.Publish(session, publication.Revision,
@@ -85,13 +86,13 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 		if ok, err := consume(); ok || err != nil || len(fixture.calls) != 0 {
 			t.Fatalf("unready refresh reached claim: %t, %v", ok, err)
 		}
-		if scope := control().changed(ctx); scope != "" {
-			t.Fatalf("unready refresh reported a changed scope: %q", scope)
+		if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{}) {
+			t.Fatalf("unready refresh reported changed scopes: %+v", scopes)
 		}
 	}
-	publish(policy.RefreshResult{State: policy.RefreshChanged, Activation: policy.ActivationRestart, Startup: startup, Event: event, CheckedAt: now})
-	if scope := control().changed(ctx); scope != policy.ActivationRestart || len(fixture.calls) != 0 {
-		t.Fatalf("changed scope = %q, claims = %d; want Restart without a claim", scope, len(fixture.calls))
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Restart: true, Startup: startup, Event: event, CheckedAt: now})
+	if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{Restart: true}) || len(fixture.calls) != 0 {
+		t.Fatalf("changed scopes = %+v, claims = %d; want Restart without a claim", scopes, len(fixture.calls))
 	}
 	// A change of another scope is never claimed for this activation.
 	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err != nil || len(fixture.calls) != 0 {
@@ -123,22 +124,25 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	default:
 	}
 
-	// A Live change stays due after its claim until the broker has seen it
-	// applied, so a materialization that failed after the claim is repeated
+	// A Live change stays due after its claim until the broker has settled
+	// it, so a materialization that failed after the claim is repeated
 	// without another claim.
 	live := uuid.New()
-	publish(policy.RefreshResult{State: policy.RefreshChanged, Activation: policy.ActivationLive, Startup: startup, Event: live, CheckedAt: now})
-	if scope := control().changed(ctx); scope != policy.ActivationLive {
-		t.Fatalf("changed scope = %q, want Live", scope)
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Live: true, Startup: startup, Event: live, CheckedAt: now})
+	if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{Live: true}) {
+		t.Fatalf("changed scopes = %+v, want Live", scopes)
 	}
 	if ok, err := control().consume(ctx, policy.ActivationRestart); ok || err != nil || len(fixture.calls) != 0 {
 		t.Fatalf("live-scoped change authorized a restart: %t, %v", ok, err)
+	}
+	if err := control().liveApplied(ctx); err != nil || len(fixture.calls) != 0 {
+		t.Fatalf("an unclaimed change was confirmed as applied: %v, calls %d", err, len(fixture.calls))
 	}
 	fixture.reset()
 	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err == nil {
 		t.Fatalf("lost response authorized materialization: %t, %v", ok, err)
 	}
-	<-fixture.calls
+	first = <-fixture.calls
 	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil {
 		t.Fatalf("live change was not claimed: %t, %v", ok, err)
 	}
@@ -147,9 +151,48 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil || len(fixture.calls) != 0 {
 		t.Fatalf("unapplied live change is no longer due: %t, %v, claims %d", ok, err, len(fixture.calls))
 	}
+	// The same claim confirms the application to the broker.
+	if err := control().liveApplied(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed := <-fixture.calls; confirmed != first+" applied" {
+		t.Fatalf("application was confirmed as %q, want claim %s", confirmed, first)
+	}
 	publish(policy.RefreshResult{State: policy.RefreshUnchanged, Startup: startup, CheckedAt: now})
 	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err != nil {
 		t.Fatalf("applied live change is still due: %t, %v", ok, err)
+	}
+
+	// With both scopes changed and the restart not taken, Live is claimed on
+	// its own; that claim never authorizes the restart.
+	both := uuid.New()
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Restart: true, Live: true, Startup: startup, Event: both, CheckedAt: now})
+	if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{Restart: true, Live: true}) {
+		t.Fatalf("changed scopes = %+v, want both", scopes)
+	}
+	fixture.reset()
+	if _, err := control().consume(ctx, policy.ActivationLive); err == nil {
+		t.Fatal("fixture did not lose the first claim response")
+	}
+	<-fixture.calls
+	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil {
+		t.Fatalf("live part of a mixed change was not claimed: %t, %v", ok, err)
+	}
+	<-fixture.calls
+	if ok, err := control().consume(ctx, policy.ActivationRestart); ok || err != nil || len(fixture.calls) != 0 {
+		t.Fatalf("a live claim authorized a restart: %t, %v", ok, err)
+	}
+
+	// A broker that does not name scopes yet: a binding with any
+	// Restart-scoped output needs a restart, a Live-only binding does not.
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Startup: startup, Event: uuid.New(), CheckedAt: now})
+	if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{Restart: true}) {
+		t.Fatalf("unnamed change on a mixed binding = %+v, want Restart", scopes)
+	}
+	onlyLive := control()
+	onlyLive.liveOnly = true
+	if scopes := onlyLive.changed(ctx); scopes != (reconcile.ChangedScopes{Live: true}) {
+		t.Fatalf("unnamed change on a Live-only binding = %+v, want Live", scopes)
 	}
 }
 
@@ -174,6 +217,10 @@ func (f *refreshClaimFixture) GetStatus(ctx context.Context, req *pb.StatusReque
 func (f *refreshClaimFixture) ClaimRefresh(_ context.Context, req *pb.ClaimRequest) (*pb.ClaimReceipt, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if req.Applied {
+		f.calls <- req.Claim + " applied"
+		return &pb.ClaimReceipt{Claimed: req.Claim == f.claim}, nil
+	}
 	f.calls <- req.Claim
 	if f.claim == "" {
 		f.claim = req.Claim
