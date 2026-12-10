@@ -256,22 +256,63 @@ func (p ProtectedIndex) IsProtected(src policy.ProviderSource, key string) bool 
 	return canon != "" && p.keys[protectedKey{source: canon, key: key}]
 }
 
-// ResolveDNSGrant resolves a compiled policy.DNSGrant token directly from
-// reconcile's private credentials directory without crossing a broker socket.
-func (a *Authority) ResolveDNSGrant(_ context.Context, grant policy.DNSGrant) (string, error) {
-	if grant.ZoneID == "" || grant.Token.Source.LocalFile == nil || grant.Token.Key == "" {
+// ResolveDNSGrant resolves the token of a compiled policy.DNSGrant inside
+// reconcile, from a local file or a Doppler config. It always reads the
+// provider: a DNS write must not use a token that was revoked meanwhile.
+func (a *Authority) ResolveDNSGrant(ctx context.Context, grant policy.DNSGrant) (string, error) {
+	if grant.ZoneID == "" {
 		return "", ErrPurposeDenied
 	}
-	raw, err := readLocalFile(a.credentialsDir, *grant.Token.Source.LocalFile, grant.Token.Key, maxTokenBytes)
+	token, err := a.resolveManagementProjection(ctx, grant.Token)
 	if err != nil {
 		return "", err
 	}
-	val := strings.TrimSpace(string(raw))
-	clear(raw)
-	if val == "" {
+	if len(token) > policy.DNSCredentialMaxBytes || strings.ContainsFunc(token, func(r rune) bool { return r < '!' || r > '~' }) {
 		return "", ErrSourceMissing
 	}
-	return val, nil
+	return token, nil
+}
+
+// ResolveRegistryGrant resolves the pull credentials of a compiled
+// policy.RegistryGrant inside reconcile. Both values come from one read of
+// their source.
+func (a *Authority) ResolveRegistryGrant(ctx context.Context, grant policy.RegistryGrant) (policy.RegistryCredentials, error) {
+	if grant.AuthorizeOnly || grant.Username.Source != grant.Password.Source {
+		return policy.RegistryCredentials{}, ErrPurposeDenied
+	}
+	username, err := a.resolveManagementProjection(ctx, grant.Username)
+	if err != nil {
+		return policy.RegistryCredentials{}, err
+	}
+	password, err := a.resolveManagementProjection(ctx, grant.Password)
+	if err != nil {
+		return policy.RegistryCredentials{}, err
+	}
+	if len(username)+len(password) > maxSecretBytes {
+		return policy.RegistryCredentials{}, ErrMaterialOversized
+	}
+	return policy.RegistryCredentials{Username: username, Password: password}, nil
+}
+
+// resolveManagementProjection renders one scalar management credential from
+// its provider source. Management credentials are purpose-bound by their
+// compiled grant and never reach a workload.
+func (a *Authority) resolveManagementProjection(ctx context.Context, projection policy.Projection) (string, error) {
+	plan, err := projection.Plan()
+	if err != nil || projection.Structured != nil || projection.Certificate != nil || len(plan.Keys) != 1 {
+		return "", ErrPurposeDenied
+	}
+	now := a.now()
+	values, _, err := a.readProviderSource(ctx, projection.Source, plan.Keys, now, now)
+	if err != nil {
+		return "", err
+	}
+	rendered, err := plan.Render(values)
+	rendered = strings.TrimSpace(rendered)
+	if err != nil || rendered == "" {
+		return "", ErrSourceMissing
+	}
+	return rendered, nil
 }
 
 // ResolveDNS resolves the purpose-bound Cloudflare API token directly inside
