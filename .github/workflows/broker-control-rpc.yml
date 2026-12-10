@@ -84,6 +84,19 @@ jobs:
       - name: Build the all-in-one management baseline
         working-directory: .legacy-management/projects/incus-ops
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
+      # The last source before the reconciler took over provider credentials.
+      # Its CLI bootstraps the deployment that the upgrade fixture then moves.
+      - name: Check out the bootstrap CLI from before the credential cutover
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: bbeb649c7774dcbf09c8371694fe482940697320
+          path: .pre-cutover
+          persist-credentials: false
+      - name: Build the bootstrap CLI from before the credential cutover
+        working-directory: .pre-cutover/projects/incus-ops
+        env:
+          CGO_ENABLED: '0'
+        run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-pre-cutover"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
         with:
@@ -123,7 +136,7 @@ jobs:
           fi
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" "${receipt[@]}" \
             incus-ops incus-ops-runtime incus-ops-init apply-policy probe-broker \
-            lifecycle-services fixture-workload incus-ops-legacy incus-ops-before
+            lifecycle-services fixture-workload incus-ops-legacy incus-ops-before incus-ops-pre-cutover
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: broker-rpc-fixtures

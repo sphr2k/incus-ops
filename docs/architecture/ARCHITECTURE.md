@@ -11,7 +11,7 @@ Der Zielhost betreibt Incus direkt auf Debian mit Kairos. `incus-ops` verwaltet 
 ```mermaid
 flowchart TD
   G[Git repository] -->|pull HTTPS/SSH| R[reconcile / COSI]
-  D[Doppler] -->|TLS, scoped token| B[broker]
+  D[Doppler] -->|TLS, scoped token| R[reconcile]
   R -->|pinned TLS + Incus API| I[Incus daemon]
   I -->|lifecycle WebSocket + REST reads| R
   R -->|atomic policy bundle + ack| B
@@ -32,7 +32,7 @@ Im vereinbarten Zielvertrag übernimmt ein laufender Reconciler genau ein deklar
 | Rolle | Eintrittspunkt | Eingaben | Ausgaben / Rechte |
 |---|---|---|---|
 | Reconciler | `incus-ops reconcile --config /config/reconcile.yaml` | Git, Incus API, eigenes Journal | Native Ressourcen, Policy-Bundles; Git-Credential, Incus-TLS-Identität |
-| Broker | `incus-ops broker --config /config/broker.yaml` | Policy-Bundles, Doppler-Credential | Pro Workload ein UDS, Ack, Secret-Antworten; kein Git/Incus-Credential |
+| Broker | `incus-ops broker --config /config/broker.yaml` | Policy-Bundles, vom Reconciler gepushtes Material | Pro Workload ein UDS, Ack, Secret-Antworten; kein Git-, Incus- oder Provider-Credential |
 | Init | `/ops-init/incus-ops-init init -contract /ops-launch/contract.json` | Launch Contract, eigener Socket | Environment und `exec` im ursprünglichen USER/CWD; kein Git/Doppler/Incus-Credential |
 
 CLI-Flags in Entwurfsform. Hilfsbefehle `validate`, `plan`, `status`, `version` und `render` als nicht dauerhaft laufende Subcommands; keine zusätzlichen Rollen oder Services. `plan` ausschließlich lesend; keine impliziten Mutationen beim Validieren. Ein Containerimage mit festem Binary-Pfad und Standardentrypoint; Rollen als Argument. Ein statisches Binary pro Architektur mit reproduzierbarer Version, SBOM, signiertem Release-Image und Digest. Init-Verteilung separat als versioniertes Read-only-Artefakt, siehe Secrets. Keine Shell als Voraussetzung. Broker und Reconciler getrennte Fehler-/Restart-Domänen.

@@ -76,7 +76,8 @@ if incus exec reconciler --user 65531 --group 65531 -- incus-ops broker ready -c
   exit 1
 fi
 incus exec workload -- test ! -e /ops-broker-control
-incus exec broker -- sh -c 'test "$(stat -c %a /ops-broker-control/control.sock)" = 660; test "$(stat -c %a /ops-broker-control/dns-credential.sock)" = 600'
+# The broker serves no management credential: it holds no provider token.
+incus exec broker -- sh -c 'test "$(stat -c %a /ops-broker-control/control.sock)" = 660; test ! -e /ops-broker-control/dns-credential.sock'
 incus exec broker -- sh -c 'for f in /proc/net/tcp /proc/net/tcp6; do if test -r "$f"; then awk '"'"'$4 == "0A" {exit 1}'"'"' "$f" || exit $?; fi; done'
 echo 'Verified broker RPC, read-only shifted mount, different user namespaces, unrelated UID denial, workload isolation and absence of a TCP listener.'
 

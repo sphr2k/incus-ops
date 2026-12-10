@@ -75,7 +75,7 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Beide benötigen dieselbe gepinnte, öffentlich abrufbare OCI-Quelle in `spec.source.oci`. Die Pins lassen sich gemeinsam durch Renovate oder einen Renderer wie Helmfile pflegen. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
 
-`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die Provider des Brokers und deren Credential-Abhängigkeiten. Bootstrap stellt diese Zugänge in der jeweiligen Rolle bereit. Secret-Env und Secret-Dateien für Workloads nutzen den Broker-Pfad, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die deklarierten Provider und deren Credential-Abhängigkeiten. Bootstrap stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
 
 ### Zielvertrag für Mounts und Dateien
 
