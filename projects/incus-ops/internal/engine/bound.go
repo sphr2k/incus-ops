@@ -30,6 +30,9 @@ type boundLauncher struct {
 	epoch           uuid.UUID
 	options         reconcile.Options
 	instanceMissing func(context.Context, string) (bool, error)
+	// material is set when the reconciler delivers workload material itself;
+	// a start is then fenced on the broker holding the issued generation.
+	material *materialDelivery
 }
 
 func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revision) error {
@@ -135,6 +138,11 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 			slices.Equal(n.binding.MountRoots, binding.MountRoots) &&
 			sameOutputSelectors(binding.Outputs, n.binding.Outputs) &&
 			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
+			if q.launch.material != nil {
+				if err := q.launch.material.confirm(ctx, q.launch.rpc, prepared.Revision, binding); err != nil {
+					return policy.Binding{}, policy.Revision{}, err
+				}
+			}
 			return binding, prepared.Revision, nil
 		}
 	}

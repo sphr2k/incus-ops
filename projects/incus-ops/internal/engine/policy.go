@@ -49,6 +49,11 @@ type policyStatus struct {
 	Revision policy.Revision
 	Reason   string
 	Refresh  journal.Digest
+	// Material is a digest of the delivered material generations, and
+	// MaterialReason the worst outstanding delivery reason. Both are empty
+	// while the reconciler does not act as the material authority.
+	Material       journal.Digest
+	MaterialReason string
 }
 
 func (s policyStatus) DeepCopy() policyStatus { return s }
@@ -67,6 +72,9 @@ type policyController struct {
 	rpc    *brokercontrol.Client
 	st     state.State
 	epoch  uuid.UUID
+	// material is set when the reconciler holds the provider credentials and
+	// delivers workload material itself.
+	material *materialDelivery
 }
 
 type policyInstanceReader interface {
@@ -173,6 +181,11 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		report.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 		data, _ := json.Marshal(report.Results)
 		status.Refresh = journal.Hash(data)
+	}
+	// Material is resolved against the protected sources of the same accepted
+	// snapshot the acknowledged policy was prepared from.
+	if c.material != nil && sourceErr == nil && active.graph != nil && prepared.Source == active.Revision {
+		status.Material, status.MaterialReason = c.material.deliver(ctx, c.rpc, active.graph.protected, prepared.Revision, snapshot.Bundle.Bindings)
 	}
 	status.Reason = "policy_acknowledged"
 	if blockedReason != "" {

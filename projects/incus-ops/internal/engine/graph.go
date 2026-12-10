@@ -10,6 +10,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -48,6 +49,8 @@ type graph struct {
 	project       *manifest.Project
 	incusOps      *manifest.IncusOps
 	handedOff     bool
+	// protected lists the credential sources no workload may project.
+	protected material.ProtectedIndex
 }
 
 func (g *graph) managementPending() bool {
@@ -84,7 +87,8 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		}
 	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
-		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps}
+		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps,
+		protected: material.BuildProtectedIndex(set)}
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}

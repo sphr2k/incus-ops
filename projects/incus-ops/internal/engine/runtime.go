@@ -224,6 +224,35 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err := r.engine.RegisterController(&healthController{st: r.st, client: r.client, owner: cfg.ControllerID}); err != nil {
 		return err
 	}
+	// The reconciler is the material authority when it holds the provider
+	// credentials. The certificate manager joins it below, once it exists.
+	var (
+		certMgr   *certs.Manager
+		authority *material.Authority
+		delivery  *materialDelivery
+	)
+	if cfg.Certificates.Enabled() && cfg.Apply {
+		certMgr, err = certs.NewManager(certs.Config{
+			StorageDir: cfg.Certificates.StorageDir,
+			ExportDir:  cfg.Certificates.ExportDir,
+			ACMECA:     cfg.Certificates.ACMECA,
+			ACMEEmail:  cfg.Certificates.ACMEEmail,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if cfg.CredentialsDir != "" && cfg.Apply {
+		authorityConfig := material.Config{CredentialsDir: cfg.CredentialsDir, Doppler: material.NewDopplerReader()}
+		if certMgr != nil {
+			authorityConfig.Certs = certMgr
+		}
+		authority, err = material.NewAuthority(authorityConfig)
+		if err != nil {
+			return err
+		}
+		delivery = newMaterialDelivery(authority)
+	}
 	if cfg.BrokerPolicy.enabled() && cfg.Apply {
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
@@ -245,9 +274,9 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 				return err
 			}
 			q.launch = &boundLauncher{native: w, volumes: r.launch, rpc: r.broker,
-				epoch: cfg.BrokerPolicy.Epoch, options: options}
+				epoch: cfg.BrokerPolicy.Epoch, options: options, material: delivery}
 		}
-		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch}
+		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch, material: delivery}
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
@@ -257,26 +286,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 	}
-	if cfg.Certificates.Enabled() && cfg.Apply {
-		certMgr, err := certs.NewManager(certs.Config{
-			StorageDir: cfg.Certificates.StorageDir,
-			ExportDir:  cfg.Certificates.ExportDir,
-			ACMECA:     cfg.Certificates.ACMECA,
-			ACMEEmail:  cfg.Certificates.ACMEEmail,
-		})
-		if err != nil {
-			return err
-		}
-		var authority *material.Authority
-		if cfg.CredentialsDir != "" {
-			authority, err = material.NewAuthority(material.Config{
-				CredentialsDir: cfg.CredentialsDir,
-				Certs:          certMgr,
-			})
-			if err != nil {
-				return err
-			}
-		}
+	if certMgr != nil {
 		if err := r.engine.RegisterController(&certificateController{
 			store:      r.store,
 			st:         r.st,
