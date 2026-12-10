@@ -505,7 +505,7 @@ data: { token: YQ== }
 			mutate: func(s string) string {
 				return strings.Replace(s, "activation: Restart", "activation: Live", 1)
 			},
-			want: "Live activation",
+			want: "live activation",
 		},
 		"mapping referenced twice": {
 			mutate: func(s string) string {

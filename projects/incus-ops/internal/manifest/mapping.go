@@ -73,7 +73,7 @@ func splitAPIVersion(version string) (group, ver string, err error) {
 
 func (spec *ManifestMappingSpec) normalize() error {
 	if len(spec.Match) == 0 {
-		return errors.New("ManifestMapping requires a nonempty match list")
+		return errors.New("manifestMapping requires a nonempty match list")
 	}
 	for i := range spec.Match {
 		if err := spec.Match[i].normalize(); err != nil {
@@ -393,7 +393,7 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 				YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
 			}
 			if file.Activation == policy.ActivationLive && treeContainsMappingRef(entry) {
-				return nil, errors.New("Live activation cannot project a ManifestMapping")
+				return nil, errors.New("live activation cannot project a ManifestMapping")
 			}
 		}
 		if err := walkTreeEntries(cfg.Spec, func(e TreeEntry) error {
@@ -416,10 +416,10 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 	for key := range mappings {
 		switch refCounts[key] {
 		case 0:
-			return nil, errors.New("ManifestMapping must be referenced by exactly one tree entry")
+			return nil, errors.New("manifestMapping must be referenced by exactly one tree entry")
 		case 1:
 		default:
-			return nil, errors.New("ManifestMapping must be referenced by exactly one tree entry")
+			return nil, errors.New("manifestMapping must be referenced by exactly one tree entry")
 		}
 	}
 	return assigned, nil
