@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 )
@@ -71,6 +72,12 @@ func TestStatusOverallFollowsWorstCurrentEvidence(t *testing.T) {
 		{"stale evidence", func(d *deploymentstatus.Deployment) {
 			d.PublishedAt = d.PublishedAt.Add(-deploymentstatus.MaxAge - time.Minute)
 		}, "Unknown", "status_stale"},
+		{"condition state this version does not know", func(d *deploymentstatus.Deployment) {
+			d.Conditions = append(d.Conditions, deploymentstatus.Condition{State: "Healthy", Reason: "claimed"})
+		}, "Unknown", "status_condition_invalid"},
+		{"condition without a state", func(d *deploymentstatus.Deployment) {
+			d.Conditions = append(d.Conditions, deploymentstatus.Condition{})
+		}, "Unknown", "status_condition_invalid"},
 		{"file claims its own overall state", func(d *deploymentstatus.Deployment) {
 			d.Observation = deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "observation_incomplete"}
 			d.Overall = &deploymentstatus.Condition{State: deploymentstatus.Healthy, Reason: "rollout_converged"}
@@ -92,21 +99,18 @@ func TestStatusOverallFollowsWorstCurrentEvidence(t *testing.T) {
 				if got := run([]string{"status", "--status-file", file, "-o", format}, &out, &diagnostics); got != 0 {
 					t.Fatalf("%s exit %d: %s", format, got, diagnostics.String())
 				}
-				text := out.String()
-				if format == "json" {
-					var payload struct {
-						Overall deploymentstatus.Condition `json:"overall"`
-					}
-					if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
-						t.Fatal(err)
-					}
-					if payload.Overall.State != test.state || payload.Overall.Reason != test.reason {
-						t.Fatalf("json overall = %+v, want %s/%s", payload.Overall, test.state, test.reason)
-					}
-					continue
+				var payload struct {
+					Overall deploymentstatus.Condition `json:"overall" yaml:"overall"`
 				}
-				if !strings.Contains(text, "overall:") || !strings.Contains(text, "state: "+test.state) || !strings.Contains(text, "reason: "+test.reason) {
-					t.Fatalf("yaml lacks overall %s/%s:\n%s", test.state, test.reason, text)
+				decode := json.Unmarshal
+				if format == "yaml" {
+					decode = yaml.Unmarshal
+				}
+				if err := decode(out.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Overall.State != test.state || payload.Overall.Reason != test.reason {
+					t.Fatalf("%s overall = %+v, want %s/%s", format, payload.Overall, test.state, test.reason)
 				}
 			}
 			var out, diagnostics bytes.Buffer

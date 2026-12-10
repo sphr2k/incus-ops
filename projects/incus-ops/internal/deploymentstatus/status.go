@@ -198,47 +198,54 @@ func Decode(reader io.Reader) (Deployment, error) {
 	return result, nil
 }
 
+// Stale reports whether the evidence is too old, or dated in the future, to
+// describe the current deployment.
+func (d Deployment) Stale(now time.Time) bool { return !recent(d.PublishedAt, now, MaxAge) }
+
 // Summarize derives the overall state from all current evidence. Stale
 // evidence is Unknown regardless of its content. Otherwise the most severe of
 // the published conditions and a fresh evaluation against the report's own
-// active revision and pinned digest wins. Evidence that cannot be evaluated is
-// never Healthy.
+// active revision and pinned digest wins. Evidence that cannot be evaluated,
+// or that carries a condition state this version does not know, is never
+// Healthy.
 func (d Deployment) Summarize(now time.Time) Condition {
-	if !recent(d.PublishedAt, now, MaxAge) {
+	if d.Stale(now) {
 		return Condition{Unknown, "status_stale"}
 	}
-	evaluation := d.Evaluate(now, d.ActiveRevision, d.Release.PinnedDigest)
-	evaluated := evaluation.Reason != "invalid_expectation"
-	worst := Condition{Verified, ""}
-	if evaluated {
-		worst = evaluation
+	evaluable := ValidCommit(d.ActiveRevision) && ValidDigest(d.Release.PinnedDigest)
+	worst := Condition{Unknown, "status_unevaluated"}
+	if evaluable {
+		worst = d.Evaluate(now, d.ActiveRevision, d.Release.PinnedDigest)
 	}
 	for _, condition := range d.Conditions {
-		if severity(condition.State) > severity(worst.State) {
+		rank, known := severity(condition.State)
+		if !known {
+			condition = Condition{Unknown, "status_condition_invalid"}
+		}
+		if current, _ := severity(worst.State); rank > current {
 			worst = condition
 		}
 	}
-	switch {
-	case severity(worst.State) > 0:
-		return worst
-	case !evaluated:
-		return Condition{Unknown, "status_unevaluated"}
-	default:
-		return Condition{Healthy, evaluation.Reason}
+	if worst.State == Verified {
+		return Condition{Healthy, worst.Reason}
 	}
+	return worst
 }
 
-// severity ranks condition states; unrecognized states rank as Unknown.
-func severity(state string) int {
+// severity ranks a condition state from converged to failed. A state this
+// version does not know ranks as Unknown and is reported as not known.
+func severity(state string) (rank int, known bool) {
 	switch state {
 	case Verified, NotApplicable:
-		return 0
+		return 0, true
 	case Pending:
-		return 1
+		return 1, true
+	case Unknown:
+		return 2, true
 	case Unhealthy:
-		return 3
+		return 3, true
 	default:
-		return 2
+		return 2, false
 	}
 }
 
