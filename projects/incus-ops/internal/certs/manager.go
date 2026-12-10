@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -334,7 +335,10 @@ func (m *Manager) ReadProjection(ctx context.Context, name string) (Projection, 
 }
 
 // Revoke removes certificate material for a removed or revoked Certificate
-// while preserving CertMagic's private ACME account key.
+// while preserving CertMagic's private ACME account key. Exported material is
+// removed first so the broker stops serving it even if private storage cannot
+// be cleaned. Every step is attempted; any failure is returned so the caller
+// keeps its retry evidence. Revoking already absent material succeeds.
 func (m *Manager) Revoke(name string) error {
 	if !policy.ValidFileKey(name) {
 		return ErrInvalidExport
@@ -342,13 +346,16 @@ func (m *Manager) Revoke(name string) error {
 	unlock := m.lockFor(name)
 	defer unlock()
 	ctx := context.Background()
-	_ = m.storage.Delete(ctx, storageCertKey(name))
-	_ = m.storage.Delete(ctx, storagePrivKey(name))
-	_ = m.storage.Delete(ctx, storageGenKey(name))
+	var errs []error
 	if m.exporter != nil {
-		return m.exporter.Revoke(name)
+		errs = append(errs, m.exporter.Revoke(name))
 	}
-	return nil
+	for _, key := range []string{storageCertKey(name), storagePrivKey(name), storageGenKey(name)} {
+		if err := m.storage.Delete(ctx, key); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) newACMEIssuer(provider certmagic.DNSProvider) *certmagic.ACMEIssuer {

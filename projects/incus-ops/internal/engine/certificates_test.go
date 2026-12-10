@@ -33,6 +33,7 @@ func (noopDNSProvider) DeleteRecords(context.Context, string, []libdns.Record) (
 type stubCertManager struct {
 	mu       sync.Mutex
 	ensureFn func(ctx context.Context, req certs.EnsureRequest) (certs.EnsureResult, error)
+	revokeFn func(name string) error
 	revoked  []string
 }
 
@@ -44,10 +45,13 @@ func (s *stubCertManager) Revoke(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.revoked = append(s.revoked, name)
+	if s.revokeFn != nil {
+		return s.revokeFn(name)
+	}
 	return nil
 }
 
-func TestCertificateControllerParallelProgressFencingAndRevocation(t *testing.T) {
+func TestCertificateControllerParallelProgressAndFencing(t *testing.T) {
 	ctx := t.Context()
 	st := state.WrapCore(inmem.NewState())
 	metrics := telemetry.NewReconcile()

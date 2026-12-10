@@ -102,11 +102,11 @@ func (c *certificateController) Outputs() []controller.Output {
 	}
 }
 
-func (c *certificateController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
+func (c *certificateController) Run(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
 	ticker := time.NewTicker(certSyncInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		if err := c.syncAll(ctx, r); err != nil {
+		if err := c.syncAll(ctx, r, logger); err != nil {
 			return err
 		}
 		r.ResetRestartBackoff()
@@ -120,7 +120,7 @@ func (c *certificateController) Run(ctx context.Context, r controller.Runtime, _
 	return nil
 }
 
-func (c *certificateController) syncAll(ctx context.Context, r controller.Runtime) error {
+func (c *certificateController) syncAll(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
 	active, err := readSource(ctx, c.st)
 	if state.IsNotFoundError(err) || (err == nil && active.graph == nil) {
 		return nil
@@ -129,16 +129,9 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 		return err
 	}
 
-	// Revoke exported material for Certificates removed from the active snapshot.
 	if active.Fresh && !active.graph.managementPending() {
-		if list, err := c.st.List(ctx, resource.NewMetadata(observer.Namespace, certStatusType, "", resource.VersionUndefined)); err == nil {
-			for _, item := range list.Items {
-				name := item.Metadata().ID()
-				if _, desired := active.graph.certificates[name]; !desired {
-					_ = c.manager.Revoke(name)
-					_ = r.Destroy(ctx, item.Metadata())
-				}
-			}
+		if err := c.revokeRemoved(ctx, r, logger, active); err != nil {
+			return err
 		}
 	}
 
@@ -188,6 +181,40 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 			*val.(*certStatusResource).TypedSpec() = status
 			return nil
 		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// revokeRemoved revokes material for Certificates removed from the active
+// snapshot. The status of a removed Certificate is the retry evidence: it is
+// destroyed only after revocation succeeded, and a failed revocation is
+// recorded on it and retried on the next sync.
+func (c *certificateController) revokeRemoved(ctx context.Context, r controller.Runtime, logger *zap.Logger, active sourceSpec) error {
+	list, err := c.st.List(ctx, resource.NewMetadata(observer.Namespace, certStatusType, "", resource.VersionUndefined))
+	if err != nil {
+		return err
+	}
+	for _, item := range list.Items {
+		name := item.Metadata().ID()
+		if _, desired := active.graph.certificates[name]; desired {
+			continue
+		}
+		if err := c.manager.Revoke(name); err != nil {
+			logger.Warn("certificate revocation failed; will retry", zap.String("certificate", name), zap.Error(err))
+			if err := r.Modify(ctx, item, func(val resource.Resource) error {
+				status := val.(*certStatusResource).TypedSpec()
+				status.Ready = false
+				status.Reason = "certificate_revocation_failed"
+				status.ObservedAt = time.Now().UTC()
+				return nil
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := r.Destroy(ctx, item.Metadata()); err != nil && !state.IsNotFoundError(err) {
 			return err
 		}
 	}
