@@ -168,6 +168,7 @@ func summarizeEvidence(report deploymentstatus.Deployment) deploymentstatus.Depl
 			report.Resources[i].Diff = deploymentstatus.Diff{State: "Stale", Reason: "status_stale"}
 			// Stale delivery evidence says nothing about the workload now.
 			report.Resources[i].Configuration = nil
+			report.Resources[i].Certificate = nil
 		}
 	}
 	return report
@@ -1018,6 +1019,9 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	)
 	if len(res.Diff.Fields) > 0 {
 		details = append(details, render.Detail{Key: "Drifted fields", Value: strings.Join(res.Diff.Fields, ", "), Tone: render.ToneWarning})
+	}
+	if res.Certificate != nil && !res.Certificate.NotAfter.IsZero() {
+		details = append(details, render.Detail{Key: "Certificate valid until", Value: res.Certificate.NotAfter.UTC().Format(time.RFC3339)})
 	}
 	if res.LastAction != nil {
 		actionSummary := strings.TrimSpace(fmt.Sprintf("%s (%s) %s", res.LastAction.Name, res.LastAction.Phase, res.LastAction.Revision))
