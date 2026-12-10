@@ -144,6 +144,8 @@ type Resource struct {
 	// Configuration is the delivery evidence of a running Instance whose
 	// configuration comes through the broker.
 	Configuration *ConfigurationDelivery `json:"configuration,omitempty"`
+	// Certificate is the public lifecycle evidence of an issued Certificate.
+	Certificate *CertificateLifecycle `json:"certificate,omitempty"`
 }
 
 // Scope states of ConfigurationDelivery.
@@ -186,6 +188,13 @@ type ScopeDelivery struct {
 	// PublishedGeneration is the newest generation published. It exceeds
 	// AppliedGeneration while an activation is outstanding.
 	PublishedGeneration uint64 `json:"publishedGeneration,omitempty"`
+}
+
+// CertificateLifecycle carries public facts about an issued certificate. It
+// never carries key material or anything derived from it.
+type CertificateLifecycle struct {
+	NotAfter   time.Time `json:"notAfter,omitzero"`
+	ObservedAt time.Time `json:"observedAt,omitzero"`
 }
 
 type Desired struct {

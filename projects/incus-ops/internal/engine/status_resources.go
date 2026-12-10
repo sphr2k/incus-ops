@@ -94,7 +94,9 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		result = append(result, configurationStatus(manifest.ConfigurationKind, declaration.Metadata))
 	}
 	for _, declaration := range set.Certificates {
-		result = append(result, configurationStatus(manifest.CertificateKind, declaration.Metadata))
+		item := configurationStatus(manifest.CertificateKind, declaration.Metadata)
+		p.certificate(ctx, &item, active.Revision, time.Now())
+		result = append(result, item)
 	}
 	for _, declaration := range set.Providers {
 		result = append(result, configurationStatus(manifest.SecretProviderKind, declaration.Metadata))
@@ -158,6 +160,33 @@ func configurationStatus(kind manifest.Kind, metadata manifest.Metadata) deploym
 	item.Reconciliation = condition(deploymentstatus.Verified, "configuration_accepted")
 	item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "no_direct_native_resource"}
 	return item
+}
+
+// certificate replaces the acceptance of a Certificate declaration with its
+// issuance evidence: converged only for a successful issuance observed
+// recently for the active revision and not yet expired.
+func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatus.Resource, rev journal.Revision, now time.Time) {
+	observed, err := p.runtime.st.Get(ctx, metadata(certStatusType, item.Name))
+	if err != nil {
+		item.Reconciliation = condition(deploymentstatus.Pending, "certificate_unobserved")
+		return
+	}
+	status := observed.(*certStatusResource).TypedSpec()
+	switch {
+	case status.Revision != rev || status.ObservedAt.IsZero() || now.Sub(status.ObservedAt) > 2*certSyncInterval:
+		item.Reconciliation = condition(deploymentstatus.Pending, "certificate_status_stale")
+	case status.Reason == "certificate_issuance_failed" || status.Reason == certRevocationFailed:
+		item.Reconciliation = condition(deploymentstatus.Unhealthy, status.Reason)
+	case !status.Ready:
+		item.Reconciliation = condition(deploymentstatus.Pending, status.Reason)
+	case !now.Before(status.NotAfter):
+		item.Certificate = &deploymentstatus.CertificateLifecycle{NotAfter: status.NotAfter, ObservedAt: status.ObservedAt}
+		item.Reconciliation = condition(deploymentstatus.Unhealthy, "certificate_expired")
+	default:
+		item.Certificate = &deploymentstatus.CertificateLifecycle{NotAfter: status.NotAfter, ObservedAt: status.ObservedAt}
+		item.Reconciliation = condition(deploymentstatus.Verified, status.Reason)
+		item.AppliedRevision = rev.Commit
+	}
 }
 
 func (p *statusPublisher) infrastructure(item *deploymentstatus.Resource, ctx context.Context, rev journal.Revision, id resource.ID, ok bool) {
