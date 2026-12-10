@@ -72,9 +72,10 @@ func (h *StatusHub) PublishWithMaterial(session uuid.UUID, accepted policy.Revis
 				next.Refresh[id] = &pb.RefreshResult{
 					Startup: optionalUUID(result.Startup), Event: optionalUUID(result.Event),
 					State: refreshState(result.State), CheckedAtUnixNano: optionalTime(result.CheckedAt), ArmedStartup: optionalUUID(armed[id]),
-					RestartChanged: result.State == policy.RefreshChanged && result.Restart,
-					LiveChanged:    result.State == policy.RefreshChanged && result.Live,
-					LiveApplied:    optionalUUID(result.LiveApplied),
+					RestartChanged:           result.State == policy.RefreshChanged && result.Restart,
+					LiveChanged:              result.State == policy.RefreshChanged && result.Live,
+					RestartAppliedGeneration: result.Generations.RestartApplied, RestartPublishedGeneration: result.Generations.RestartPublished,
+					LiveAppliedGeneration: result.Generations.LiveApplied, LivePublishedGeneration: result.Generations.LivePublished,
 				}
 			}
 		}

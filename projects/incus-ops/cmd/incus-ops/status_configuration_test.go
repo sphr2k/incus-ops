@@ -15,7 +15,6 @@ import (
 // Readback shows, per activation scope, what the workload has applied and
 // what is published beyond that, with the blocker that keeps them apart.
 func TestDescribeShowsConfigurationDeliveryPerScope(t *testing.T) {
-	const applied, published = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	write := func(age time.Duration) string {
 		t.Helper()
 		status := convergedStatus(time.Now().Add(-age))
@@ -24,8 +23,8 @@ func TestDescribeShowsConfigurationDeliveryPerScope(t *testing.T) {
 			Reconciliation: deploymentstatus.Condition{State: deploymentstatus.Verified, Reason: "configuration_restart_pending"},
 			Health:         deploymentstatus.Condition{State: deploymentstatus.NotApplicable, Reason: "service_not_declared"},
 			Configuration: &deploymentstatus.ConfigurationDelivery{
-				Restart:   deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeRestartPending, Reason: "configuration_restart_pending", Applied: applied, Published: published},
-				Live:      deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeApplied, Reason: "configuration_applied", Applied: applied},
+				Restart:   deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeRestartPending, Reason: "configuration_restart_pending", AppliedGeneration: 3, PublishedGeneration: 4},
+				Live:      deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeApplied, Reason: "configuration_applied", AppliedGeneration: 7, PublishedGeneration: 7},
 				CheckedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 			},
 		})
@@ -51,7 +50,7 @@ func TestDescribeShowsConfigurationDeliveryPerScope(t *testing.T) {
 
 	file := write(time.Second)
 	human := describe(file)
-	for _, want := range []string{"CONFIGURATION DELIVERY", "RestartPending configuration_restart_pending", "Applied configuration_applied", applied, published, "2026-01-02T03:04:05Z"} {
+	for _, want := range []string{"CONFIGURATION DELIVERY", "RestartPending configuration_restart_pending", "Applied configuration_applied", "generation 3", "generation 4", "generation 7", "2026-01-02T03:04:05Z"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("describe lacks %q:\n%s", want, human)
 		}
@@ -63,14 +62,14 @@ func TestDescribeShowsConfigurationDeliveryPerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if payload.Configuration == nil || payload.Configuration.Restart.State != deploymentstatus.ScopeRestartPending ||
-		payload.Configuration.Restart.Applied != applied || payload.Configuration.Restart.Published != published ||
-		payload.Configuration.Live.State != deploymentstatus.ScopeApplied || payload.Configuration.Live.Published != "" {
+		payload.Configuration.Restart.AppliedGeneration != 3 || payload.Configuration.Restart.PublishedGeneration != 4 ||
+		payload.Configuration.Live.State != deploymentstatus.ScopeApplied || payload.Configuration.Live.AppliedGeneration != 7 {
 		t.Fatalf("json delivery = %+v", payload.Configuration)
 	}
 
 	// Stale evidence says nothing about the workload now.
 	stale := write(deploymentstatus.MaxAge + time.Minute)
-	if human := describe(stale); strings.Contains(human, "CONFIGURATION DELIVERY") || strings.Contains(human, applied) {
+	if human := describe(stale); strings.Contains(human, "CONFIGURATION DELIVERY") || strings.Contains(human, "generation 3") {
 		t.Fatalf("stale report still shows delivery evidence:\n%s", human)
 	}
 	payload.Configuration = nil

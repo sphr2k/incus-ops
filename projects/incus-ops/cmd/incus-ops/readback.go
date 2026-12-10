@@ -762,6 +762,13 @@ func conditionTone(state string) render.Tone {
 	}
 }
 
+func generationText(generation uint64) string {
+	if generation == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("generation %d", generation)
+}
+
 func deliveryTone(state string) render.Tone {
 	switch state {
 	case deploymentstatus.ScopeApplied:
@@ -1027,8 +1034,8 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 		scope := func(name string, d deploymentstatus.ScopeDelivery) []render.Detail {
 			return []render.Detail{
 				{Key: name, Value: strings.TrimSpace(d.State + " " + d.Reason), Tone: deliveryTone(d.State)},
-				{Key: name + " applied", Value: dashIfEmpty(d.Applied)},
-				{Key: name + " published", Value: dashIfEmpty(d.Published)},
+				{Key: name + " applied", Value: generationText(d.AppliedGeneration)},
+				{Key: name + " published", Value: generationText(d.PublishedGeneration)},
 			}
 		}
 		rows := append(scope("Restart scope", delivery.Restart), scope("Live scope", delivery.Live)...)

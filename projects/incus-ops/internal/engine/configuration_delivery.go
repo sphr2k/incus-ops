@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"github.com/google/uuid"
-
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -30,17 +28,9 @@ func scopesOf(grant policy.Binding) declaredScopes {
 // means the workload confirmed a startup or the reconciler confirmed a Live
 // update.
 func configurationDelivery(result policy.RefreshResult, declared declaredScopes, restartAuthorized bool) deploymentstatus.ConfigurationDelivery {
-	id := func(value uuid.UUID) string {
-		if value == uuid.Nil {
-			return ""
-		}
-		return value.String()
-	}
-	restart := deploymentstatus.ScopeDelivery{Applied: id(result.Startup)}
-	live := deploymentstatus.ScopeDelivery{Applied: id(result.Startup)}
-	if result.LiveApplied != uuid.Nil {
-		live.Applied = id(result.LiveApplied)
-	}
+	generations := result.Generations
+	restart := deploymentstatus.ScopeDelivery{AppliedGeneration: generations.RestartApplied, PublishedGeneration: generations.RestartPublished}
+	live := deploymentstatus.ScopeDelivery{AppliedGeneration: generations.LiveApplied, PublishedGeneration: generations.LivePublished}
 	both := func(state, reason string) {
 		restart.State, restart.Reason = state, reason
 		live.State, live.Reason = state, reason
@@ -53,13 +43,13 @@ func configurationDelivery(result policy.RefreshResult, declared declaredScopes,
 	case policy.RefreshChanged:
 		both(deploymentstatus.ScopeApplied, "configuration_applied")
 		if result.Restart {
-			restart.State, restart.Reason, restart.Published = deploymentstatus.ScopePublished, "restart_due", id(result.Event)
+			restart.State, restart.Reason = deploymentstatus.ScopePublished, "restart_due"
 			if !restartAuthorized {
 				restart.State, restart.Reason = deploymentstatus.ScopeRestartPending, configurationRestartPending
 			}
 		}
 		if result.Live {
-			live.State, live.Reason, live.Published = deploymentstatus.ScopePublished, "live_update_due", id(result.Event)
+			live.State, live.Reason = deploymentstatus.ScopePublished, "live_update_due"
 		}
 	default:
 		reason := result.State

@@ -167,21 +167,25 @@ const (
 )
 
 // ConfigurationDelivery separates what is published from what the workload
-// has applied, per activation scope. Identifiers are opaque: they name a
-// startup or a change and are never derived from configuration content.
+// has applied, per activation scope.
 type ConfigurationDelivery struct {
 	Restart   ScopeDelivery `json:"restart"`
 	Live      ScopeDelivery `json:"live"`
 	CheckedAt time.Time     `json:"checkedAt,omitzero"`
 }
 
+// ScopeDelivery carries generation counters of the current broker session. A
+// scope's published generation advances whenever its outputs change; they
+// are plain counters, never derived from configuration content, and restart
+// with the broker.
 type ScopeDelivery struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
-	// Applied identifies the generation the workload has.
-	Applied string `json:"applied,omitempty"`
-	// Published identifies a newer generation the workload does not have yet.
-	Published string `json:"published,omitempty"`
+	// AppliedGeneration is the generation the workload has.
+	AppliedGeneration uint64 `json:"appliedGeneration,omitempty"`
+	// PublishedGeneration is the newest generation published. It exceeds
+	// AppliedGeneration while an activation is outstanding.
+	PublishedGeneration uint64 `json:"publishedGeneration,omitempty"`
 }
 
 type Desired struct {
