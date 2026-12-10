@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. Each ADR records its design status and implementation scope. GitHub Issues own actionable work and acceptance.
+Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. Each ADR records its design status and implementation scope. GitHub Issues own actionable work and acceptance. ADR numbers are unique and assigned at merge; take the next free number above the highest listed here.
 
 - [ADR-001 — incusos](001-incusos.md)
 - [ADR-002 — runtime-roles](002-runtime-roles.md)

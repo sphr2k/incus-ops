@@ -1,6 +1,6 @@
 # ADR-031 — Member-scoped placement and broker delivery on Incus clusters
 
-**Status:** Proposed target architecture. [Epic #327](https://github.com/sphr2k/incus-ops/issues/327) owns implementation and acceptance. The single-member recovery mode in [#325](https://github.com/sphr2k/incus-ops/issues/325) is not multi-member support. This ADR does not authorize a live migration.
+**Status:** Proposed target architecture. [Epic #327](https://github.com/sphr2k/incus-ops/issues/327) owns implementation and acceptance. The single-member recovery mode in [#325](https://github.com/sphr2k/incus-ops/issues/325) is not multi-member support. This ADR does not authorize a live migration. Epic #327 is closed, but multi-member placement still fails closed in the runtime for lack of a member-aware dispatcher; [#440](https://github.com/sphr2k/incus-ops/issues/440) owns that wiring (verified against source on 2026-12-10).
 
 ## Context
 

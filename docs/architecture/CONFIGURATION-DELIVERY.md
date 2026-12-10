@@ -1,6 +1,6 @@
 # Configuration and material delivery
 
-The configuration API and certificate lifecycle were delivered under [ADR-030](../adr/030-modular-control-plane.md) in #309 and #310. [ADR-032](../adr/032-central-material-delivery.md) defines the next material delivery contract under #327. Envoy integration remains tracked in #282.
+The configuration API and certificate lifecycle were delivered under [ADR-030](../adr/030-modular-control-plane.md) in #309 and #310. [ADR-032](../adr/032-central-material-delivery.md) defines the material delivery contract; its runtime wiring is not complete (#439, #440). Sections 4 and 5 describe the target contract. ADR-030 lists [where the implementation differs](../adr/030-modular-control-plane.md#implemented-ownership-versus-this-target), and [#401](https://github.com/sphr2k/incus-ops/issues/401) owns closing those gaps. Envoy integration remains tracked in #282.
 
 The [ManifestMapping source](MANIFEST-MAPPING.md) extends Configuration trees without changing secret delivery or `gitPath` (ADR-034, #388).
 
