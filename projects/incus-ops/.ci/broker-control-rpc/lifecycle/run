@@ -509,6 +509,79 @@ test "$(app_pid legacy-app)" != "$old_app_pid"
 incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
 wait_app split-app >/dev/null
 verify_split_init split-app
+# ADR-037: powerState owns host start. Management roles and unbound workloads
+# start natively; bound workloads start through the reconciler after a fresh
+# broker ACK. No start ordering between broker and reconciler is configured.
+cat > boot-unbound.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: boot-unbound}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "${digests[2]}"}
+  storagePool: rpc-lifecycle-pool
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /fixture-workload allow-unbound
+YAML
+git add boot-unbound.yaml
+git commit -qm "add an unbound workload for host-start acceptance"
+git push -q "$fixture/repos/desired.git" main
+for _ in $(seq 1 90); do
+  [[ $(incus_project file pull boot-unbound/fixture-ready/unbound - 2>/dev/null) == ready ]] && break
+  sleep 2
+done
+test "$(incus_project file pull boot-unbound/fixture-ready/unbound -)" = ready
+expect_boot() {
+  local name=$1 autostart=$2 autorestart=$3
+  for _ in $(seq 1 60); do
+    if [[ $(incus_project config get "$name" boot.autostart) == "$autostart" &&
+      $(incus_project config get "$name" boot.autorestart) == "$autorestart" ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Unexpected derived boot settings on $name" >&2
+  incus_project config show "$name" | grep -E '^  boot\.' >&2 || true
+  return 1
+}
+expect_boot "$reconciler" true true
+expect_boot "$broker" true true
+expect_boot boot-unbound true ""
+expect_boot legacy-app false false
+expect_boot split-app false false
+for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+  test -z "$(incus_project config get "$name" boot.autostart.priority)"
+done
+declare -A before_host_start
+for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+  before_host_start[$name]=$(app_pid "$name")
+done
+# Simulate a host shutdown and start on the disposable fixture daemon.
+incus_project stop --all --force
+sudo systemctl restart incus
+incus admin waitready --timeout 60
+host_started() {
+  local name pid
+  for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+    pid=$(app_pid "$name" 2>/dev/null) || return 1
+    [[ "$pid" != "${before_host_start[$name]}" ]] || return 1
+  done
+}
+for _ in $(seq 1 120); do
+  host_started && break
+  sleep 2
+done
+if ! host_started; then
+  echo "Host start did not bring back every Running instance under ADR-037." >&2
+  incus_project list >&2 || true
+  exit 1
+fi
+wait_app legacy-app >/dev/null
+wait_app split-app >/dev/null
+echo "Verified ADR-037 host start: both management roles and an unbound workload started natively, bound workloads restarted through the reconciler."
 split_pid=$(app_pid split-app)
 legacy_pid=$(app_pid legacy-app)
 broker_pid=$(app_pid "$broker")

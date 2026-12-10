@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,11 +241,10 @@ spec:
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
-metadata: {name: opt-out}
+metadata: {name: no-restart}
 spec:
-  incus:
-    type: container
-    config: {boot.autostart: "false"}
+  restartOnCrash: false
+  incus: {type: container}
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
@@ -305,7 +305,7 @@ spec:
 		"incus-ops-reconcile": "true",
 		"incus-ops-broker":    "true",
 		"unbound-v2":          "true",
-		"opt-out":             "false",
+		"no-restart":          "false",
 		"stopped-v2":          "",
 		"unmanaged-v1":        "",
 		"secret-bound":        "false",
@@ -343,12 +343,12 @@ spec:
 		}},
 	}
 	diff := publisher.instanceDiff(reconcilerNode, journal.Entry{}, live, true)
-	if diff.State != "Drifted" || len(diff.Fields) != 1 || diff.Fields[0] != "config.boot.autostart" {
-		t.Fatalf("expected management drift on boot.autostart, got %+v", diff)
+	if diff.State != "Drifted" || !slices.Equal(diff.Fields, []string{"config.boot.autostart", "config.boot.autorestart"}) {
+		t.Fatalf("expected management drift on boot.autostart and boot.autorestart, got %+v", diff)
 	}
-	live.Config["boot.autostart"] = "true"
+	live.Config["boot.autostart"], live.Config["boot.autorestart"] = "true", "true"
 	diff = publisher.instanceDiff(reconcilerNode, journal.Entry{}, live, true)
 	if diff.State != "InSync" {
-		t.Fatalf("expected management InSync when boot.autostart=true, got %+v", diff)
+		t.Fatalf("expected management InSync with derived boot keys, got %+v", diff)
 	}
 }

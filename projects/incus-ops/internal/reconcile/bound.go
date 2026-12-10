@@ -32,7 +32,7 @@ func (a *Applier) holdForBinding(ctx context.Context, spec manifest.InstanceSpec
 		(spec.PowerState != "Stopped" && (spec.AllowRestart == nil || !*spec.AllowRestart))) {
 		return ErrBindingRestartDisabled
 	}
-	if err := a.disableBindingBoot(ctx, key, rev, entry, live); err != nil {
+	if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
 		return err
 	}
 	if !running {
@@ -42,19 +42,24 @@ func (a *Applier) holdForBinding(ctx context.Context, spec manifest.InstanceSpec
 	// loses the stop response before the broker grants the binding.
 	restart := false
 	return a.powerWithPolicy(ctx, key, rev, "Stopped", func(current resourceState) bool {
-		return OwnedOCIInstance(current.instance) && bindingBootDisabled(current.instance)
+		return OwnedOCIInstance(current.instance) && nativeBootDisabled(current.instance)
 	}, nil, &restart)
 }
 
-func bindingBootDisabled(live *api.Instance) bool {
+// nativeBootDisabled reports that neither a daemon start nor an unexpected exit
+// can start the instance outside the reconciler's guarded paths.
+func nativeBootDisabled(live *api.Instance) bool {
 	return live.Config["boot.autostart"] == "false" && live.ExpandedConfig["boot.autostart"] == "false" &&
 		!util.IsTrue(live.ExpandedConfig["boot.autorestart"])
 }
 
-func (a *Applier) disableBindingBoot(ctx context.Context, key manifest.Identity, rev journal.Revision,
+// disableNativeBoot journals an owned boot.autostart/boot.autorestart=false
+// override before a guarded launch, root replacement or prune. The normal
+// update path restores the derived values afterwards.
+func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, rev journal.Revision,
 	entry journal.Entry, live resourceState,
 ) error {
-	if bindingBootDisabled(live.instance) {
+	if nativeBootDisabled(live.instance) {
 		return nil
 	}
 	payload := live.instance.Writable()

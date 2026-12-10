@@ -39,6 +39,17 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if err != nil {
 		return err
 	}
+	// Running workloads carry the derived boot.autostart=true. Disable native
+	// boot first so a daemon start cannot revive the instance being removed.
+	if OwnedOCIInstance(live.instance) && entry.Applied != nil && !nativeBootDisabled(live.instance) &&
+		live.nativeUUID() == target.NativeUUID && live.marker.Resource == target.Resource {
+		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
+			return err
+		}
+		if entry, live, err = a.entryAndRead(ctx, key, rev); err != nil {
+			return err
+		}
+	}
 	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
 		return err
 	}

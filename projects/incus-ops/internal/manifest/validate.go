@@ -145,13 +145,6 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 				if spec.Incus.Type != api.InstanceTypeVM || !slices.Contains([]string{"true", "false"}, value) {
 					return errors.New("security.secureboot requires a VM and string true or false")
 				}
-			case "boot.autostart":
-				if !slices.Contains([]string{"true", "false"}, value) {
-					return errors.New("boot.autostart must be the string true or false")
-				}
-				if spec.PowerState == "Stopped" && value == "true" {
-					return errors.New("stopped powerState conflicts with boot.autostart")
-				}
 			case "oci.entrypoint", "oci.cwd":
 				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) {
 					return errors.New("OCI launch fields require an OCI container")
@@ -256,29 +249,76 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
-func (set Set) applyBootAutostartDefaults(compiled map[Identity]CompiledInstanceConfig) {
+// derivedBootKey reports native host-start and crash-restart keys. ADR-037
+// derives them from powerState and role; authored manifests cannot set them.
+func derivedBootKey(key string) bool {
+	return strings.HasPrefix(key, "boot.autostart") || key == "boot.autorestart"
+}
+
+// takeDerivedBootConfig rejects authored boot keys. Journal snapshots carry the
+// previously derived values, which are dropped and derived again.
+func (spec *InstanceSpec) takeDerivedBootConfig(journal bool) error {
+	if spec.Incus.Config == nil {
+		return nil
+	}
+	cfg := *spec.Incus.Config
+	removed := false
+	for key := range cfg {
+		if !derivedBootKey(key) {
+			continue
+		}
+		if !journal {
+			return fmt.Errorf("%s is derived from powerState and cannot be set in incus.config", key)
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	cfg = maps.Clone(cfg)
+	maps.DeleteFunc(cfg, func(key, _ string) bool { return derivedBootKey(key) })
+	if len(cfg) == 0 {
+		spec.Incus.Config = nil
+	} else {
+		spec.Incus.Config = &cfg
+	}
+	return nil
+}
+
+// applyBootDefaults derives native boot keys for Running instances (ADR-037).
+// Management roles restart through Incus because no controller supervises
+// them. Secret-bound workloads start only through the reconciler after a
+// fresh broker ACK. Other workloads start on host start unless restartOnCrash
+// is disabled; crash recovery stays with the reconciler's restartOnCrash.
+func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
+	management := make(map[Identity]bool, 2)
+	if plan, err := set.managementInstances(); err == nil {
+		for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+			management[Identity{Kind: InstanceKind, Project: role.Metadata.Project, Name: role.Metadata.Name}] = true
+		}
+	}
 	for i := range set.Instances {
 		inst := &set.Instances[i]
 		if inst.Spec.PowerState != "Running" {
 			continue
 		}
-		if inst.Spec.Incus.Config != nil {
-			if _, explicit := (*inst.Spec.Incus.Config)["boot.autostart"]; explicit {
-				continue
-			}
-		}
 		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
-		value := "true"
-		if compiled[id].Binding != nil {
-			value = "false"
-		}
 		var cfg map[string]string
 		if inst.Spec.Incus.Config != nil {
 			cfg = maps.Clone(*inst.Spec.Incus.Config)
 		} else {
-			cfg = make(map[string]string, 1)
+			cfg = make(map[string]string, 2)
 		}
-		cfg["boot.autostart"] = value
+		switch {
+		case management[id]:
+			cfg["boot.autostart"], cfg["boot.autorestart"] = "true", "true"
+		case compiled[id].Binding != nil:
+			cfg["boot.autostart"], cfg["boot.autorestart"] = "false", "false"
+		case inst.Spec.RestartOnCrash != nil && !*inst.Spec.RestartOnCrash:
+			cfg["boot.autostart"] = "false"
+		default:
+			cfg["boot.autostart"] = "true"
+		}
 		inst.Spec.Incus.Config = &cfg
 	}
 }
@@ -320,7 +360,7 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	if err != nil {
 		return err
 	}
-	set.applyBootAutostartDefaults(compiled)
+	set.applyBootDefaults(compiled)
 	graph := make(map[Identity][]Identity)
 	var order []Identity
 	add := func(id Identity, member string, refs []Reference) error {

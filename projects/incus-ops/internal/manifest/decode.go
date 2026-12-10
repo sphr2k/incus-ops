@@ -243,6 +243,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			if err := decodeStrict(env.Spec, &candidate); err != nil {
 				return fmt.Errorf("invalid Instance spec: %w", err)
 			}
+			if err := candidate.takeDerivedBootConfig(mode == decodeJournal); err != nil {
+				return err
+			}
 			if candidate.ImageRef != nil {
 				preview.refs[len(set.Instances)] = *candidate.ImageRef
 			}
@@ -250,6 +253,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		} else {
 			if err := decodeStrict(env.Spec, &spec); err != nil {
 				return fmt.Errorf("invalid Instance spec: %w", err)
+			}
+			if err := spec.takeDerivedBootConfig(mode == decodeJournal); err != nil {
+				return err
 			}
 			if err := spec.normalizeInstancePolicy(env.APIVersion); err != nil {
 				return err

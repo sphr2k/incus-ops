@@ -40,7 +40,10 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if !a.options.AllowPower || spec.UpdatePolicy != "RecreateRoot" || spec.RootLifecycle != "Disposable" ||
 		spec.AllowRestart == nil || !*spec.AllowRestart || (spec.PowerState != "Running" && spec.PowerState != "Stopped") ||
 		entry.Applied.Lifecycle != journal.Disposable || entry.Applied.Retained || !validSource ||
-		payload.Source.Protocol != "oci" || !immutableImage(payload.Source) || !canRebuild(live.instance) {
+		payload.Source.Protocol != "oci" || !immutableImage(payload.Source) || !OwnedOCIInstance(live.instance) {
+		return entry, live, ErrImageChanged
+	}
+	if !rebuildable(live.instance) {
 		return entry, live, ErrImageChanged
 	}
 	if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
@@ -63,6 +66,17 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	confirmation := journal.RebuildConfirmation(p.request)
 	if desired.APIVersion != manifest.LifecycleVersion && !slices.Contains(a.options.RebuildApprovals, confirmation) {
 		return entry, live, &RebuildApprovalRequired{Confirmation: confirmation, From: live.instance.Config["volatile.base_image"], To: fingerprint}
+	}
+	// A daemon start during the replacement must not start the old or a
+	// half-replaced root. Hold native boot off after approval; the update path
+	// restores the derived values once the new root is in place.
+	if !nativeBootDisabled(live.instance) {
+		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
+			return entry, live, err
+		}
+		if entry, live, err = a.entryAndRead(ctx, key, rev); err != nil {
+			return entry, live, err
+		}
 	}
 	if live.instance.StatusCode == api.Running {
 		before := rebuildSubject(live.instance)
@@ -93,13 +107,19 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	return a.entryAndRead(ctx, key, rev)
 }
 
-func canRebuild(instance *api.Instance) bool {
+// rebuildable checks the replacement subject without native boot settings,
+// which the controller holds off itself before stopping the instance.
+func rebuildable(instance *api.Instance) bool {
 	return OwnedOCIInstance(instance) && !instance.Stateful && hexDigest(instance.Config["volatile.base_image"]) &&
-		!util.IsTrue(instance.ExpandedConfig["boot.autostart"]) && !util.IsTrue(instance.ExpandedConfig["security.protection.delete"])
+		!util.IsTrue(instance.ExpandedConfig["security.protection.delete"])
+}
+
+func canRebuild(instance *api.Instance) bool {
+	return rebuildable(instance) && nativeBootDisabled(instance)
 }
 
 func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, instance *api.Instance, bound bool) error {
-	if !canRebuild(instance) || a.native.CheckVolumeProject(ctx) != nil {
+	if !rebuildable(instance) || a.native.CheckVolumeProject(ctx) != nil {
 		return ErrUnsupported
 	}
 	if err := a.native.CheckRebuild(ctx, instance.Name); err != nil {
@@ -268,7 +288,10 @@ func rebuildStateHash(instance *api.Instance) journal.Digest {
 func stableRebuildConfig(config api.ConfigMap) api.ConfigMap {
 	stable := make(api.ConfigMap)
 	for name, value := range config {
-		if !strings.HasPrefix(name, "volatile.") && !strings.HasPrefix(name, "image.") {
+		// Boot settings are controller-derived and held off during replacement;
+		// they do not identify the approved root.
+		if !strings.HasPrefix(name, "volatile.") && !strings.HasPrefix(name, "image.") &&
+			name != "boot.autostart" && name != "boot.autorestart" {
 			stable[name] = value
 		}
 	}

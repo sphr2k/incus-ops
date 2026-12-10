@@ -100,7 +100,6 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 apiVersion: "incus-ops.io/v1alpha3", kind: "Instance", metadata: {name: "prune-fixture"},
 spec: {incus: {
   type: "container", profiles: [],
-  config: {boot.autostart: "false"},
   source: {type: "image", protocol: "oci", server: %q, alias: %q},
   devices: {
     root: {type: "disk", path: "/", pool: "prune-lifecycle-fixture"},

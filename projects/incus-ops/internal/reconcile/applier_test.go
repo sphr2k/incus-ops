@@ -924,6 +924,7 @@ spec:
 				t.Fatalf("unexpected initial workload state: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 			s.workload.Config["boot.autostart"] = "false"
+			s.workload.Config["boot.autorestart"] = "true"
 			s.etag++
 		})
 		if err := a.Instance(ctx, instance, rev); err != nil {
@@ -933,10 +934,14 @@ spec:
 			if s.workload.Config["boot.autostart"] != "true" {
 				t.Fatalf("boot.autostart drift was not repaired to true: %+v", s.workload.Config)
 			}
+			// Crash recovery belongs to restartOnCrash, not native autorestart.
+			if _, exists := s.workload.Config["boot.autorestart"]; exists {
+				t.Fatalf("live boot.autorestart override survived: %+v", s.workload.Config)
+			}
 		})
 	})
 
-	t.Run("explicit false opt-out preserved", func(t *testing.T) {
+	t.Run("restartOnCrash false disables host start", func(t *testing.T) {
 		a, daemon, _, rev, _ := testApplier(t)
 		ctx := t.Context()
 		instance := decodeOne(t, `
@@ -944,9 +949,9 @@ apiVersion: incus-ops.io/v1alpha2
 kind: Instance
 metadata: {name: `+name+`}
 spec:
+  restartOnCrash: false
   incus:
     type: container
-    config: {boot.autostart: "false"}
     source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:`+digest+`"}
 `)
 		if err := a.Instance(ctx, instance, rev); err != nil {
@@ -954,7 +959,7 @@ spec:
 		}
 		daemon.change(func(s *fixture) {
 			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Running {
-				t.Fatalf("explicit false opt-out lost: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
+				t.Fatalf("restartOnCrash false did not disable host start: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 		})
 	})

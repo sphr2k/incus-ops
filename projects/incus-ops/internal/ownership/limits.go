@@ -20,6 +20,7 @@ var instanceLimitKeys = [...]string{
 	"limits.cpu",
 	"limits.memory",
 	"boot.autostart",
+	"boot.autorestart",
 	"security.protection.delete",
 }
 
