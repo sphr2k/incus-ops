@@ -18,7 +18,10 @@ cleanup() {
 trap cleanup EXIT
 
 # Derive the signer from the release's protected workflow, not its release record.
-trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/incus-ops-build.yml?ref=$source" --jq .content |
+workflow=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows?ref=$source" --jq '
+  if any(.[]; .name == "incus-ops-release.yml") then "incus-ops-release.yml"
+  else "incus-ops-build.yml" end')
+trusted_revision=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/$workflow?ref=$source" --jq .content |
   base64 --decode |
   sed -nE 's#^ +uses: sphr2k/ci/\.github/workflows/go-(cli|product)\.yml@([0-9a-f]{40})[[:space:]]*$#\2#p')
 [[ "$trusted_revision" =~ ^[a-f0-9]{40}$ ]]
@@ -38,12 +41,9 @@ oras manifest fetch "$repo@$index" |
     [.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest]
     == [$digest]' >/dev/null
 
-archive=incus-ops_linux_amd64.tar.gz
-gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" --pattern "$archive"
-gh release verify-asset "$version" "$work/$archive" --repo "$GITHUB_REPOSITORY"
-member=$(tar -tzf "$work/$archive")
-[[ "$member" == incus-ops || "$member" == ./incus-ops ]]
-tar -xOzf "$work/$archive" "$member" > "$work/incus-ops"
+binary=$(bash "$(dirname "$0")/../install-release-cli" "$work/verified.json" \
+  "$version" "$source" "$trusted_revision" "$work/install" "$GITHUB_WORKSPACE/.mise-oci")
+cp "$binary" "$work/incus-ops"
 
 docker pull --platform linux/amd64 "$repo@$platform"
 container=$(docker create --platform linux/amd64 "$repo@$platform")

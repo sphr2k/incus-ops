@@ -4,19 +4,13 @@ set -euo pipefail
 version=${VERSION:?}
 source=${SOURCE:?}
 [[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ && "$source" =~ ^[a-f0-9]{40}$ ]]
-repo="ghcr.io/${GITHUB_REPOSITORY,,}-cli"
-signer=sphr2k/ci/.github/workflows/go-cli.yml
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-archive=incus-ops_linux_amd64.tar.gz
 plugin="$PWD/.mise-oci"
 
 gh release verify "$version" --repo "$GITHUB_REPOSITORY"
-gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" \
-  --pattern release.json --pattern "$archive"
-for asset in release.json "$archive"; do
-  gh release verify-asset "$version" "$work/$asset" --repo "$GITHUB_REPOSITORY"
-done
+gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" --pattern release.json
+gh release verify-asset "$version" "$work/release.json" --repo "$GITHUB_REPOSITORY"
 # Recover the reviewed workflow pin from the exact published source, including
 # when the proof is retried after main has adopted a different shared CI pin.
 workflows=".github/workflows"
@@ -31,30 +25,9 @@ if [[ ! "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
-digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" \
-  --arg signer "$signer" --arg trusted "$trusted_revision" '
-  select(.schemaVersion == 1 and .version == $version and .sourceRevision == $source)
-  | .artifacts.cli | select(.repository == $repo and .signer.workflow == $signer and .signer.revision == $trusted)
-  | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$work/release.json")
-
-# Keep the plugin and installed CLI isolated. The workflow already puts its
-# lock-verified oras and cosign executables on PATH for the plugin to use.
-command -v oras >/dev/null
-command -v cosign >/dev/null
-export MISE_DATA_DIR="$work/mise-data" MISE_YES=1
-mise --cd "$work" plugins link oci "$plugin"
-cat > "$work/mise.toml" <<CONFIG
-[tools]
-"oci:incus-ops" = { version = "${version#v}", repository = "$repo", tag_prefix = "v", digest = "$digest", issuer = "https://token.actions.githubusercontent.com", subject = "https://github.com/$signer@$trusted_revision" }
-CONFIG
-mise --cd "$work" trust
-mise --cd "$work" install
-mise --cd "$work" exec -- incus-ops --build-info | jq -e --arg version "$version" --arg source "$source" \
-  '.name == "incus-ops" and .version == $version and .sourceRevision == $source'
-member=$(tar -tzf "$work/$archive")
-[[ "$member" == incus-ops || "$member" == ./incus-ops ]]
-tar -xOzf "$work/$archive" "$member" > "$work/archive-executable"
-cmp "$work/archive-executable" "$(mise --cd "$work" which incus-ops)"
+bash "$(dirname "$0")/install-release-cli" "$work/release.json" "$version" "$source" \
+  "$trusted_revision" "$work/install" "$plugin" >/dev/null
+digest=$(jq -er '.artifacts.cli.digest' "$work/release.json")
 
 evidence=${INSTALLER_EVIDENCE_DIRECTORY:?Expected the qualification output directory}
 mkdir -p "$evidence"
