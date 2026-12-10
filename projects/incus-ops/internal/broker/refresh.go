@@ -155,7 +155,7 @@ func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
 // liveApplied settles the Live scope of the claimed change. A Restart scope
 // that still differs stays pending as a new, unclaimed change. The binding
 // lock must be held.
-func (f *bindingRefresh) liveApplied(event uuid.UUID) bool {
+func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	if f.delivered == nil || f.delivered.event != event {
 		return false
 	}
@@ -164,6 +164,10 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID) bool {
 	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
 		settled.State, settled.Restart, settled.Event = policy.RefreshChanged, true, uuid.New()
+		// The candidate for the restart predates the Live outputs just
+		// applied. Check again at the next round so the restart starts with
+		// current values and fresh evidence.
+		f.next = now
 	} else {
 		f.candidate = policy.Resolution{}
 	}
@@ -268,7 +272,7 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, no
 		return false
 	}
 	if applied {
-		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event)
+		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event, now)
 	}
 	if f.intent.Consumed == event {
 		return f.claim == claim

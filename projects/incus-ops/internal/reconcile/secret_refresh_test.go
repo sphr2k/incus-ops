@@ -39,6 +39,7 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 		{"restart scope changed, instance stopped", restart, running(&allowed), false, true, activation{}},
 		{"live scope changed, instance stopped", live, running(&allowed), false, true, activation{}},
 		{"both scopes changed, instance stopped", both, running(&allowed), false, true, activation{}},
+		{"live scope changed, instance about to be stopped", live, manifest.InstanceSpec{PowerState: "Stopped"}, true, true, activation{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refresh := &BoundRefresh{

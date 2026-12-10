@@ -131,10 +131,11 @@ type activation struct {
 }
 
 // plan decides the activation from the scopes that actually changed, never
-// from what the binding merely contains. A stopped instance stays stopped and
-// reads the current configuration at its next start.
+// from what the binding merely contains. An instance that is stopped, or about
+// to be stopped, reads the current configuration at its next start.
 func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpec, running, allowPower bool) activation {
-	if refresh == nil || refresh.Changed == nil || refresh.Consume == nil || refresh.LiveApplied == nil || !running {
+	if refresh == nil || refresh.Changed == nil || refresh.Consume == nil || refresh.LiveApplied == nil ||
+		!running || spec.PowerState == "Stopped" {
 		return activation{}
 	}
 	changed := refresh.Changed(ctx)

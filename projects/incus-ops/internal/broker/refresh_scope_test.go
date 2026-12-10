@@ -165,6 +165,15 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if _, prepared := b.restartValues(); prepared {
 			t.Fatal("a live claim authorized restart values")
 		}
+		// Reading the pending restart also schedules a prompt recheck, without
+		// waiting for the interval, so the restart gets current values and
+		// fresh evidence under a new event.
+		synctest.Wait()
+		rechecked, _ := b.refreshRound(time.Now())
+		expect(rechecked, policy.RefreshChanged, true, false)
+		if rechecked.Event == pending.Event || !rechecked.Fresh(time.Now()) {
+			t.Fatalf("pending restart was not rechecked promptly: %+v after %+v", rechecked, pending)
+		}
 
 		// A later Live change is still reported while the restart is pending.
 		values["LIVE"] = "live-4"

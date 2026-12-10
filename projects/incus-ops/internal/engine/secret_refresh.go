@@ -45,12 +45,17 @@ func (m secretRefreshControl) changeOf(ctx context.Context) (policy.RefreshRepor
 	if !current || result.State != policy.RefreshChanged || !result.Fresh(time.Now()) {
 		return report, policy.RefreshResult{}, false
 	}
-	if !result.Restart && !result.Live {
-		// A broker that does not name scopes yet: only a binding without
-		// any Restart-scoped output can have changed live.
+	return report, m.named(result), true
+}
+
+// named fills in the scopes of a change from a broker that does not name
+// them yet: only a binding without any Restart-scoped output can have changed
+// live.
+func (m secretRefreshControl) named(result policy.RefreshResult) policy.RefreshResult {
+	if result.State == policy.RefreshChanged && !result.Restart && !result.Live {
 		result.Restart, result.Live = !m.liveOnly, m.liveOnly
 	}
-	return report, result, true
+	return result
 }
 
 // changed reports the scopes of a fresh change without claiming it.
@@ -115,10 +120,14 @@ func (q *workQueue) refreshReason(ctx context.Context, n node, rev journal.Revis
 		grant, publication, err := q.readyGrant(ctx, n, rev)
 		if err == nil {
 			manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
-			if report, result, changed := manager.changeOf(ctx); changed {
-				return changedReason(result, reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower))
-			} else if report.Current(publication, time.Now(), brokerAckMaxAge) {
-				return report.Results[grant.ID].State
+			// The reason describes the last known change even after its
+			// claim window has passed: a pending restart stays pending.
+			if report, current := manager.report(ctx); current {
+				result := manager.named(report.Results[grant.ID])
+				if result.State == policy.RefreshChanged {
+					return changedReason(result, reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower))
+				}
+				return result.State
 			}
 		}
 	}
