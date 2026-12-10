@@ -4,6 +4,8 @@
 
 Der lokale v1alpha1-Decoder prüft die Ressourcen der veröffentlichten Version. Die als Zielvertrag oder Entwurf gekennzeichneten Abschnitte beschreiben die Erweiterungen aus [#75](https://github.com/sphr2k/incus-ops/issues/75) und [#77](https://github.com/sphr2k/incus-ops/issues/77).
 
+[Incus-Ops `Ingress`](../adr/036-unified-ingress.md) beschreibt HTTP-, TCP-, UDP- und TLS-Passthrough-Routing an einem vorhandenen Gateway-Listener. Die daraus erzeugten Routen und Policies werden über [ManifestMapping](MANIFEST-MAPPING.md) und `Configuration` zugestellt. Die [Authoring-Beispiele](../adr/examples/036-ingress-authoring.md) zeigen öffentliche und geschützte HTTP-Routen, getrennte Upstream-Credentials und Transport-Routen.
+
 ## 1. Designprinzipien
 
 Keine eigene abstrahierende Ressourcen-DSL. Fachliche Felder möglichst in nativen Namen, Werten und Typen der Incus-API halten. Eigener Envelope und eigene Semantik sind nur für Identität, deklarativen Lifecycle, Secret-Referenzen und Ownership notwendig. Native Felder liegen unter `spec.incus`, damit native snake_case-Felder nicht mit eigenen camelCase-Feldern kollidieren. Das ist eine bewusste Änderung gegenüber den flachen historischen Beispielen; Benutzer können native Felder aus `incus config show` übernehmen, ein Importbefehl entfernt Runtime-Felder. Native API als Code-Dependency, aber keine blinde Freigabe sämtlicher Felder einer neuen Modulversion.

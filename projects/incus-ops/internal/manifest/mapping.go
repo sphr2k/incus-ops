@@ -375,14 +375,7 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 				return nil, err
 			}
 		}
-		slices.SortFunc(assigned[key], func(a, b ForeignDocument) int {
-			ia, _ := a.Identity()
-			ib, _ := b.Identity()
-			return strings.Compare(
-				ia.Group+"/"+ia.Kind+"/"+ia.Namespace+"/"+ia.Name,
-				ib.Group+"/"+ib.Kind+"/"+ib.Namespace+"/"+ib.Name,
-			)
-		})
+		sortMappedDocuments(assigned[key])
 	}
 
 	refCounts := make(map[MetadataKey]int, len(mappings))
@@ -423,6 +416,17 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 		}
 	}
 	return assigned, nil
+}
+
+func sortMappedDocuments(docs []ForeignDocument) {
+	slices.SortFunc(docs, func(a, b ForeignDocument) int {
+		ia, _ := a.Identity()
+		ib, _ := b.Identity()
+		return strings.Compare(
+			ia.Group+"/"+ia.Kind+"/"+ia.Namespace+"/"+ia.Name,
+			ib.Group+"/"+ib.Kind+"/"+ib.Namespace+"/"+ib.Name,
+		)
+	})
 }
 
 // PeekAPIVersion reads apiVersion without strict decoding.

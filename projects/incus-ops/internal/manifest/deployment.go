@@ -255,6 +255,9 @@ func (set *Set) bindProject(configured string) error {
 	metadata = appendMetadata(metadata, set.DNSProviders)
 	metadata = appendMetadata(metadata, set.ScrapeTargets)
 	metadata = appendMetadata(metadata, set.ManifestMappings)
+	for i := range set.Ingresses {
+		metadata = append(metadata, &set.Ingresses[i].Metadata)
+	}
 	for _, target := range set.ScrapeTargets {
 		if configured != "" && target.Metadata.Project != "" && target.Metadata.Project != configured {
 			return errors.New("ScrapeTarget must belong to the configured project")

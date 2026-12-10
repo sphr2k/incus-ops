@@ -246,8 +246,14 @@ func (e *TreeEntry) normalize(depth int) error {
 	if e.ManifestMappingRef != nil {
 		count++
 	}
+	if e.IngressPolicyRef != nil {
+		count++
+		if !validName(e.IngressPolicyRef.Name) || !validName(e.IngressPolicyRef.Policy) {
+			return errors.New("invalid ingressPolicyRef")
+		}
+	}
 	if count != 1 {
-		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, tree, or manifestMappingRef")
+		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, tree, manifestMappingRef or ingressPolicyRef")
 	}
 	if e.Value != nil && !validFileContent(*e.Value) {
 		return errors.New("file literal value must be bounded valid UTF-8 without NUL")
@@ -490,9 +496,13 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 			}
 		}
 	}
+	candidate := *set
+	candidate.Assets = bound
+	if _, err := candidate.CompileInstanceConfigurations(); err != nil {
+		return err
+	}
 	set.Assets = bound
-	_, err := set.CompileInstanceConfigurations()
-	return err
+	return nil
 }
 
 // LoadLocalAssets loads referenced gitPath files/directories from a local repository
@@ -688,7 +698,15 @@ type CompiledInstanceConfig struct {
 // CompileInstanceConfigurations validates all Configuration resources and compiles
 // effective per-instance configuration intent, static projections, and broker grants.
 func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceConfig, error) {
+	return set.compileInstanceConfigurations(false)
+}
+
+func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Identity]CompiledInstanceConfig, error) {
 	mapped, err := set.validateManifestMappings()
+	if err != nil {
+		return nil, err
+	}
+	configurations, err := set.compileIngressBundles(mapped, allowUnboundAssets)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +715,7 @@ func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceCon
 		return nil, err
 	}
 	configs := make(map[MetadataKey]ConfigurationSpec, len(set.Configurations))
-	for _, item := range set.Configurations {
+	for _, item := range configurations {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
 		if _, exists := configs[key]; exists || ManagementName(key.Name) {
 			return nil, errors.New("duplicate or reserved Configuration identity")

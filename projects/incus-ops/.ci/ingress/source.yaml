@@ -1,0 +1,304 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: ManifestMapping
+metadata: {name: edge, project: fixture}
+spec:
+  match:
+    - apiVersion: gateway.networking.k8s.io/v1
+    - apiVersion: gateway.envoyproxy.io/v1alpha1
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: fixture-values, project: fixture}
+spec:
+  type: localFile
+  localFile: {volume: ops-fixture-secrets, directory: keys}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: {name: gateway, project: fixture}
+spec:
+  files:
+    /fixture/resources:
+      tree:
+        native:
+          manifestMappingRef: {name: edge}
+        jwt-policy.yaml:
+          ingressPolicyRef: {name: metrics, policy: metrics-jwt}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: gateway, project: fixture}
+spec:
+  powerState: Running
+  rootLifecycle: Persistent
+  updatePolicy: Manual
+  deletionPolicy: Retain
+  configurationRefs: [{name: gateway}]
+  incus:
+    type: container
+    source:
+      type: image
+      protocol: oci
+      server: https://registry-1.docker.io
+      alias: envoyproxy/gateway@sha256:c2243d43518bed91d3ed8c2db849a4b7a14ac9b96eb019f2ab104bb1ca8572b1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: eg}
+spec: {controllerName: gateway.envoyproxy.io/gatewayclass-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: edge, namespace: default}
+spec:
+  gatewayClassName: eg
+  listeners:
+    - {name: http, protocol: HTTP, port: 18079}
+    - {name: tcp, protocol: TCP, port: 18080}
+    - {name: udp, protocol: UDP, port: 18081}
+    - name: https
+      protocol: HTTPS
+      port: 18442
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: server-tls}]
+    - {name: tls, protocol: TLS, port: 18443, tls: {mode: Passthrough}}
+    - name: device
+      protocol: HTTPS
+      port: 18444
+      hostname: device.example.test
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: server-tls}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata: {name: verify-device-ca, namespace: default}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: edge, sectionName: device}
+  tls:
+    clientValidation:
+      caCertificateRefs: [{group: "", kind: Secret, name: device-ca}]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: http-origin, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: origin, port: 8080}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: udp-origin, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: origin, port: 8081}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: tls-origin, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: origin, port: 8443}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: passthrough-origin, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: origin, port: 8443}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata: {name: blocked, namespace: default}
+spec:
+  directResponse: {statusCode: 404}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata: {name: inject-mail-credential, namespace: default}
+spec:
+  credentialInjection:
+    header: Authorization
+    overwrite: true
+    credential:
+      valueRef: {name: mail-origin-credential}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata: {name: console-origin-tls, namespace: default}
+spec:
+  targetRefs:
+    - {group: gateway.envoyproxy.io, kind: Backend, name: tls-origin}
+  validation:
+    hostname: origin.example.test
+    caCertificateRefs:
+      - {group: "", kind: ConfigMap, name: origin-ca}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: tcp}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: tcp}
+  tcp:
+    backendRef: {name: http-origin}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: datagram}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: udp}
+  udp:
+    backendRef: {name: udp-origin}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: passthrough}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: tls}
+  tlsPassthrough:
+    hostname: passthrough.example.test
+    backendRef: {name: passthrough-origin}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: proxy}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: http}
+  http:
+    hostname: proxy.example.test
+    routes:
+      proxy-blocked:
+        auth: "None"
+        rules:
+          - matches: [{path: {type: PathPrefix, value: /admin}}]
+            filters:
+              - type: ExtensionRef
+                extensionRef: {group: gateway.envoyproxy.io, kind: HTTPRouteFilter, name: blocked}
+      proxy-api:
+        auth: api-keys
+        backendRef: {name: http-origin}
+        requestTimeout: "15m"
+    authProfiles:
+      api-keys:
+        apiKey:
+          credentialRefs: [{name: proxy-api-keys}]
+          headers: [Authorization, X-Api-Key, X-Goog-Api-Key]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: mail}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: https}
+  http:
+    hostname: mail.example.test
+    routes:
+      mail-ui:
+        auth: mail-oidc
+        rules:
+          - matches:
+              - path: {type: Exact, value: /oauth2/callback}
+              - path: {type: PathPrefix, value: /ui}
+            filters:
+              - type: ExtensionRef
+                extensionRef: {group: gateway.envoyproxy.io, kind: HTTPRouteFilter, name: inject-mail-credential}
+            backendRefs:
+              - {group: gateway.envoyproxy.io, kind: Backend, name: http-origin}
+      mail-api:
+        auth: "None"
+        backendRef: {name: http-origin}
+      mail-redirect:
+        auth: "None"
+        rules:
+          - matches: [{path: {type: Exact, value: /old}}]
+            filters:
+              - type: RequestRedirect
+                requestRedirect:
+                  statusCode: 302
+                  path: {type: ReplaceFullPath, replaceFullPath: /ui}
+    authProfiles:
+      mail-oidc:
+        oidc:
+          issuer: https://login.example.test:8443
+          authorizationEndpoint: https://login.example.test:8443/auth
+          tokenEndpoint: https://login.example.test:8443/token
+          clientID: mail-client
+          clientSecretRef: {name: browser-secrets}
+          callbackPath: /oauth2/callback
+          scopes: [openid, email, offline_access]
+          refreshToken: true
+          sameSite: Lax
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: console}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: https}
+  http:
+    hostname: console.example.test
+    routes:
+      console-ui:
+        auth: console-oidc
+        backendRef: {name: tls-origin}
+    authProfiles:
+      console-oidc:
+        oidc:
+          issuer: https://login.example.test:8443
+          authorizationEndpoint: https://login.example.test:8443/auth
+          tokenEndpoint: https://login.example.test:8443/token
+          clientID: console-client
+          clientSecretRef: {name: browser-secrets}
+          forwardTo: [{route: console-ui, backendRef: {name: tls-origin}}]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: metrics}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: https}
+  http:
+    hostname: metrics.example.test
+    routes:
+      metrics-http:
+        auth: metrics-jwt
+        rules:
+          - matches: [{method: GET, path: {type: Exact, value: /metrics}}]
+            filters:
+              - type: RequestHeaderModifier
+                requestHeaderModifier: {remove: [X-Id-Token, Cookie]}
+            backendRefs:
+              - {group: gateway.envoyproxy.io, kind: Backend, name: http-origin}
+    authProfiles:
+      metrics-jwt:
+        jwt:
+          issuer: https://login.example.test:8443
+          audiences: [metrics-reader]
+          jwksURI: https://login.example.test:8443/jwks
+          tokenHeader: X-Id-Token
+          requiredClaims:
+            email:
+              - valueFrom:
+                  secretRef: {provider: fixture-values, key: jwt-audience, pointer: /allowedEmail}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: device}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: device}
+  http:
+    hostname: device.example.test
+    routes:
+      device-http:
+        auth: device-auth
+        backendRef: {name: http-origin}
+    authProfiles:
+      device-auth:
+        mtls: {}

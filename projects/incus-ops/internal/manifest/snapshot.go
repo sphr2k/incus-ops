@@ -69,6 +69,10 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	for _, item := range set.Ingresses {
+		item.Metadata.Annotations = nil
+		resources = append(resources, item)
+	}
 	for _, item := range set.ScrapeTargets {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
@@ -146,18 +150,10 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 	for _, item := range resources {
 		inputs = append(inputs, bytes.NewReader(item))
 	}
-	set, err := decodeWithPlacement("", maxSnapshotBytes, decodeJournal, members, inputs...)
+	source := Set{ForeignDocuments: env.ForeignDocuments, Assets: env.Assets}
+	set, err := decodeWithSource("", maxSnapshotBytes, decodeJournal, members, source, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot
-	}
-	if len(env.ForeignDocuments) > 0 {
-		set.ForeignDocuments = env.ForeignDocuments
-	}
-	if len(env.Assets) > 0 || len(env.ForeignDocuments) > 0 {
-		set.Assets = env.Assets
-		if _, err := set.CompileInstanceConfigurations(); err != nil {
-			return Set{}, errInvalidSnapshot
-		}
 	}
 	return set, nil
 }
