@@ -88,7 +88,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
         with:
           repository: sphr2k/ci
-          ref: 504633e721b35e1c8900e3b964b77b565a67a96e
+          ref: 4fb18dabc02ff332c93954419ee903a1601711b7
           path: .release-ci
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
