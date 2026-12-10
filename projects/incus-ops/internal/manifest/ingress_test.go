@@ -323,3 +323,29 @@ func TestIngressPrivatePolicyRequiresAnExactProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestIngressIsolatesOIDCCookiesAcrossListeners(t *testing.T) {
+	public := strings.Replace(ingressHeader, "name: app,", "name: public,", 1)
+	public = strings.Replace(public, "sectionName: https", "sectionName: other", 1)
+	input := ingressFixture(ingressHeader + ingressOIDC + public + `  http:
+    hostname: app.example.test
+    routes:
+      public:
+        auth: "None"
+        backendRef: { name: origin }
+`)
+	input = strings.Replace(input, "    - { name: http,", "    - { name: other, protocol: HTTPS, port: 9443 }\n    - { name: http,", 1)
+	set, err := Decode("prod", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := set.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := configs[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}]
+	route := gateway.StaticFiles[0].Files["native/gateway.networking.k8s.io__HTTPRoute__default__public.yaml"]
+	if !strings.Contains(route, `"Cookie"`) {
+		t.Fatal("public route on the second listener does not remove shared hostname cookies")
+	}
+}

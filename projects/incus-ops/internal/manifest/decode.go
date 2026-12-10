@@ -134,7 +134,7 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := sources.normalize(set, defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := set.validate(members); err != nil {
+	if err := set.validate(members, mode == decodeLive); err != nil {
 		return Set{}, err
 	}
 	if err := set.validateIncusOps(); err != nil {

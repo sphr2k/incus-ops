@@ -15,9 +15,10 @@ import (
 )
 
 type ingressBundle struct {
-	mappings  map[MetadataKey]bool
-	native    []nativeObject
-	ingresses []Ingress
+	pendingAssets bool
+	mappings      map[MetadataKey]bool
+	native        []nativeObject
+	ingresses     []Ingress
 }
 
 type ingressBundleKey struct {
@@ -30,7 +31,7 @@ type ingressPolicyKey struct {
 	policy  string
 }
 
-func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument) ([]Configuration, error) {
+func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, allowUnboundAssets bool) ([]Configuration, error) {
 	if len(set.Ingresses) == 0 {
 		for _, config := range set.Configurations {
 			if err := walkTreeEntries(config.Spec, func(entry TreeEntry) error {
@@ -48,6 +49,17 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument) (
 	for _, mapping := range set.ManifestMappings {
 		mappings[MetadataKey{mapping.Metadata.Project, mapping.Metadata.Name}] = mapping.Spec
 	}
+	// The browser uses the same cookie scope across listener ports and gateways.
+	oidcHosts := make(map[string]bool)
+	for _, ingress := range set.Ingresses {
+		if http := ingress.Spec.HTTP; http != nil {
+			for _, profile := range http.AuthProfiles {
+				if profile.OIDC != nil {
+					oidcHosts[http.Hostname] = true
+				}
+			}
+		}
+	}
 	compiled := make(map[MetadataKey]compiledIngress, len(set.Ingresses))
 	for _, ingress := range set.Ingresses {
 		if _, exists := compiled[ingress.id()]; exists || ManagementName(ingress.Metadata.Name) {
@@ -56,7 +68,8 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument) (
 		if _, exists := mappings[ingress.mapping()]; !exists {
 			return nil, ingress.error(errors.New("manifestMappingRef must select a same-project ManifestMapping"))
 		}
-		output, err := ingress.compile()
+		isolateCookies := ingress.Spec.HTTP != nil && oidcHosts[ingress.Spec.HTTP.Hostname]
+		output, err := ingress.compile(isolateCookies)
 		if err != nil {
 			return nil, ingress.error(err)
 		}
@@ -85,6 +98,10 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument) (
 			bundles[key] = bundle
 			for _, entry := range file.Tree {
 				visitIngressTree(entry, func(entry TreeEntry) {
+					if allowUnboundAssets && entry.ValueFrom != nil && entry.ValueFrom.GitPath != "" {
+						_, bound := set.Assets[entry.ValueFrom.GitPath]
+						bundle.pendingAssets = bundle.pendingAssets || !bound
+					}
 					if entry.ManifestMappingRef != nil {
 						mapping := MetadataKey{project, entry.ManifestMappingRef.Name}
 						locations[mapping] = key
@@ -125,8 +142,12 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument) (
 			if len(bundle.ingresses) == 0 {
 				continue
 			}
-			if err := bundle.check(compiled); err != nil {
-				return nil, err
+			// A Git file or directory can supply infrastructure or conflicting
+			// attachments. BindAssets repeats the full check with those inputs.
+			if !bundle.pendingAssets {
+				if err := bundle.check(compiled); err != nil {
+					return nil, err
+				}
 			}
 			for _, ingress := range bundle.ingresses {
 				for name := range compiled[ingress.id()].private {
@@ -236,7 +257,10 @@ func (set Set) addIngressLeafDocuments(bundle *ingressBundle, entry TreeEntry) e
 	case len(entry.JSON) > 0:
 		contents = append(contents, entry.JSON)
 	case entry.ValueFrom != nil && entry.ValueFrom.GitPath != "":
-		asset := set.Assets[entry.ValueFrom.GitPath]
+		asset, ok := set.Assets[entry.ValueFrom.GitPath]
+		if !ok && !bundle.pendingAssets {
+			return errors.New("Ingress Configuration tree requires bound Git assets")
+		}
 		if asset.IsDir {
 			for _, name := range slices.Sorted(maps.Keys(asset.Files)) {
 				contents = append(contents, asset.Files[name])

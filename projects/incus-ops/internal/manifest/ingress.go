@@ -186,7 +186,7 @@ func (ing Ingress) native(version, kind, name string, spec map[string]any) (nati
 	return nativeObject{doc: doc, spec: spec}, err
 }
 
-func (ing Ingress) compile() (compiledIngress, error) {
+func (ing Ingress) compile(isolateCookies bool) (compiledIngress, error) {
 	spec := ing.Spec
 	ref := spec.ListenerRef
 	if !validName(spec.ManifestMappingRef.Name) || !dnsLabel.MatchString(ref.Namespace) ||
@@ -215,10 +215,6 @@ func (ing Ingress) compile() (compiledIngress, error) {
 	if !exactHostname(http.Hostname) || len(http.Routes) == 0 {
 		return out, errors.New("Ingress HTTP requires an exact hostname and at least one route")
 	}
-	oidcHost := false
-	for _, profile := range http.AuthProfiles {
-		oidcHost = oidcHost || profile.OIDC != nil
-	}
 	targets := make(map[string][]map[string]any)
 	routeRules := make(map[string][]map[string]any)
 	for _, name := range slices.Sorted(maps.Keys(http.Routes)) {
@@ -236,7 +232,7 @@ func (ing Ingress) compile() (compiledIngress, error) {
 		if err != nil {
 			return out, err
 		}
-		if oidcHost {
+		if isolateCookies {
 			rules, err = stripIngressCookies(rules)
 			if err != nil {
 				return out, err

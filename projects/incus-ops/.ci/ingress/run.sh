@@ -15,13 +15,14 @@ cleanup() {
   fi
   docker rm -f "$network-gateway" "$network-origin" "$network-binary" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
+  docker volume rm "$network-certs" >/dev/null 2>&1 || true
   rm -rf "$fixture"
 }
 trap cleanup EXIT
 
 # All keys and tokens are created for this disposable network.
 chmod 777 "$fixture"
-mkdir "$fixture/resources"
+mkdir "$fixture/resources" "$fixture/certs"
 cp .ci/ingress/{standalone.yaml,traffic.py} "$fixture/"
 INCUS_OPS_INGRESS_FIXTURE_DIR="$fixture/resources" go test ./internal/manifest -run '^TestIngressStandaloneFixture$' -count=1
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=Ingress fixture CA' \
@@ -43,12 +44,15 @@ docker network create "$network" >/dev/null
 docker run -d --name "$network-origin" --network "$network" \
   --network-alias origin --network-alias login.example.test -v "$fixture:/fixture:ro" \
   "$python" python /fixture/traffic.py origin /fixture >/dev/null
-docker run --rm -v "$fixture:/fixture" "$gateway" certgen --local --config-home /fixture
+# Keep container-owned certificate subdirectories on a disposable volume.
+docker volume create "$network-certs" >/dev/null
+docker run --rm -v "$network-certs:/certs" "$python" chmod 777 /certs
+docker run --rm -v "$fixture:/fixture" -v "$network-certs:/fixture/certs" "$gateway" certgen --local --config-home /fixture
 docker create --name "$network-binary" "$envoy" >/dev/null
 mkdir -p "$fixture/envoy-versions/1.40.2/bin"
 docker cp "$network-binary:/usr/local/bin/envoy" "$fixture/envoy-versions/1.40.2/bin/envoy"
 docker run -d --name "$network-gateway" --network "$network" --network-alias edge \
-  -v "$fixture:/fixture" -v "$fixture/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro" \
+  -v "$fixture:/fixture" -v "$network-certs:/fixture/certs" -v "$fixture/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro" \
   "$gateway" server --config-path /fixture/standalone.yaml >/dev/null
 docker run --rm --network "$network" -v "$fixture:/fixture:ro" "$python" \
   python /fixture/traffic.py probe /fixture

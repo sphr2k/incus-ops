@@ -496,9 +496,13 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 			}
 		}
 	}
+	candidate := *set
+	candidate.Assets = bound
+	if _, err := candidate.CompileInstanceConfigurations(); err != nil {
+		return err
+	}
 	set.Assets = bound
-	_, err := set.CompileInstanceConfigurations()
-	return err
+	return nil
 }
 
 // LoadLocalAssets loads referenced gitPath files/directories from a local repository
@@ -694,11 +698,15 @@ type CompiledInstanceConfig struct {
 // CompileInstanceConfigurations validates all Configuration resources and compiles
 // effective per-instance configuration intent, static projections, and broker grants.
 func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceConfig, error) {
+	return set.compileInstanceConfigurations(false)
+}
+
+func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Identity]CompiledInstanceConfig, error) {
 	mapped, err := set.validateManifestMappings()
 	if err != nil {
 		return nil, err
 	}
-	configurations, err := set.compileIngressBundles(mapped)
+	configurations, err := set.compileIngressBundles(mapped, allowUnboundAssets)
 	if err != nil {
 		return nil, err
 	}

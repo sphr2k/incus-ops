@@ -82,7 +82,7 @@ func validatePreStartSet(set *Set) error {
 			return err
 		}
 	}
-	return set.validate(nil)
+	return set.validate(nil, false)
 }
 
 func TestPreStartNormalizationAndDefaults(t *testing.T) {

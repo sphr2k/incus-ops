@@ -276,7 +276,7 @@ func (ref Reference) identity(project string) (Identity, error) {
 	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name, Member: ref.Member}, nil
 }
 
-func (set Set) validate(members []string) error {
+func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	if err := set.validatePlacement(members); err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (set Set) validate(members []string) error {
 	if err := set.validateNetworks(); err != nil {
 		return err
 	}
-	if _, err := set.CompileInstanceConfigurations(); err != nil {
+	if _, err := set.compileInstanceConfigurations(allowUnboundAssets); err != nil {
 		return err
 	}
 	graph := make(map[Identity][]Identity)
