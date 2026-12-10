@@ -417,8 +417,9 @@ func findIngressListener(gateway nativeObject, ref IngressListenerRef, kind, pro
 		}
 		selected = listener
 	}
-	if selected == nil ||
-		(selected["protocol"] != protocol && !(protocol == "HTTP" && selected["protocol"] == "HTTPS")) {
+	compatible := selected["protocol"] == protocol ||
+		(protocol == "HTTP" && selected["protocol"] == "HTTPS")
+	if selected == nil || !compatible {
 		return nil, errors.New("Ingress requires an existing Gateway listener with a compatible protocol in the same Configuration tree")
 	}
 	if protocol == "TLS" {
@@ -434,7 +435,7 @@ func findIngressListener(gateway nativeObject, ref IngressListenerRef, kind, pro
 	if kinds := nativeMaps(allowed["kinds"]); len(kinds) > 0 && !slices.ContainsFunc(kinds, func(allowed map[string]any) bool {
 		return allowed["kind"] == kind && defaultString(nativeString(allowed, "group"), gatewayGroup) == gatewayGroup
 	}) {
-		return nil, errors.New("Gateway listener does not allow the generated route kind")
+		return nil, errors.New("listener does not allow the generated route kind")
 	}
 	return selected, nil
 }
