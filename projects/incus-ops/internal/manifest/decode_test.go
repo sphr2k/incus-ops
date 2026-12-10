@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -460,7 +461,60 @@ spec:
 
 func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
 	digest := strings.Repeat("a", 64)
-	manifests := `
+	manifests := managementRoleManifests(digest)
+	set, err := Decode("project", strings.NewReader(manifests))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := restored.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+		if role.Spec.Incus.Config == nil || (*role.Spec.Incus.Config)["boot.autostart"] != "true" ||
+			(*role.Spec.Incus.Config)["boot.autorestart"] != "true" {
+			t.Fatalf("%s: config = %v, want boot.autostart and boot.autorestart true", role.Metadata.Name, role.Spec.Incus.Config)
+		}
+	}
+}
+
+func TestManagementIdentityIgnoresReleaseDerivedRestart(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	set, err := Decode("project", strings.NewReader(managementRoleManifests(digest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := set.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A release before ADR-037 derived only boot.autostart for the roles.
+	for i := range set.Instances {
+		if cfg := set.Instances[i].Spec.Incus.Config; cfg != nil && (*cfg)["boot.autorestart"] != "" {
+			clone := maps.Clone(*cfg)
+			delete(clone, "boot.autorestart")
+			set.Instances[i].Spec.Incus.Config = &clone
+		}
+	}
+	previous, err := set.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if derived != previous {
+		t.Fatal("derived boot.autorestart changed the management identity")
+	}
+}
+
+func managementRoleManifests(digest string) string {
+	return `
 apiVersion: incus-ops.io/v1alpha1
 kind: Project
 metadata: {name: project}
@@ -539,26 +593,4 @@ spec:
     config:
       oci.entrypoint: /ko-app/incus-ops broker run
 `
-	set, err := Decode("project", strings.NewReader(manifests))
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := EncodeSnapshot(set)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := DecodeSnapshot(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := restored.PlanBootstrap(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
-		if role.Spec.Incus.Config == nil || (*role.Spec.Incus.Config)["boot.autostart"] != "true" ||
-			(*role.Spec.Incus.Config)["boot.autorestart"] != "true" {
-			t.Fatalf("%s: config = %v, want boot.autostart and boot.autorestart true", role.Metadata.Name, role.Spec.Incus.Config)
-		}
-	}
 }
