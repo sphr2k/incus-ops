@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -135,9 +137,11 @@ func (m *Manager) lockFor(name string) func() {
 	return mu.Unlock
 }
 
-func storageCertKey(name string) string { return "incus-ops-certs/" + name + "/chain.pem" }
-func storagePrivKey(name string) string { return "incus-ops-certs/" + name + "/key.pem" }
-func storageGenKey(name string) string  { return "incus-ops-certs/" + name + "/generation" }
+const storagePrefix = "incus-ops-certs"
+
+func storageCertKey(name string) string { return storagePrefix + "/" + name + "/chain.pem" }
+func storagePrivKey(name string) string { return storagePrefix + "/" + name + "/key.pem" }
+func storageGenKey(name string) string  { return storagePrefix + "/" + name + "/generation" }
 
 // Ensure issues or renews one multi-SAN certificate containing the exact declared
 // DNSNames set using CertMagic DNS-01 only, persists it in private StorageDir,
@@ -334,7 +338,10 @@ func (m *Manager) ReadProjection(ctx context.Context, name string) (Projection, 
 }
 
 // Revoke removes certificate material for a removed or revoked Certificate
-// while preserving CertMagic's private ACME account key.
+// while preserving CertMagic's private ACME account key. Exported material is
+// removed first so the broker stops serving it even if private storage cannot
+// be cleaned. Every step is attempted; any failure is returned so the caller
+// keeps its retry evidence. Revoking already absent material succeeds.
 func (m *Manager) Revoke(name string) error {
 	if !policy.ValidFileKey(name) {
 		return ErrInvalidExport
@@ -342,13 +349,45 @@ func (m *Manager) Revoke(name string) error {
 	unlock := m.lockFor(name)
 	defer unlock()
 	ctx := context.Background()
-	_ = m.storage.Delete(ctx, storageCertKey(name))
-	_ = m.storage.Delete(ctx, storagePrivKey(name))
-	_ = m.storage.Delete(ctx, storageGenKey(name))
+	var errs []error
 	if m.exporter != nil {
-		return m.exporter.Revoke(name)
+		errs = append(errs, m.exporter.Revoke(name))
 	}
-	return nil
+	for _, key := range []string{storageCertKey(name), storagePrivKey(name), storageGenKey(name), storagePrefix + "/" + name} {
+		errs = append(errs, m.storage.Delete(ctx, key))
+	}
+	return errors.Join(errs...)
+}
+
+// Held lists every certificate name that still has private or exported
+// material, whether or not it is declared. Material is the durable evidence
+// that a removed Certificate still needs revocation; it survives a restart.
+func (m *Manager) Held(ctx context.Context) ([]string, error) {
+	names := map[string]struct{}{}
+	keys, err := m.storage.List(ctx, storagePrefix, false)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, key := range keys {
+		names[path.Base(key)] = struct{}{}
+	}
+	if m.exporter != nil {
+		exported, err := m.exporter.names()
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range exported {
+			names[name] = struct{}{}
+		}
+	}
+	held := make([]string, 0, len(names))
+	for name := range names {
+		if policy.ValidFileKey(name) {
+			held = append(held, name)
+		}
+	}
+	slices.Sort(held)
+	return held, nil
 }
 
 func (m *Manager) newACMEIssuer(provider certmagic.DNSProvider) *certmagic.ACMEIssuer {

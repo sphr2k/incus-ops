@@ -114,6 +114,19 @@ func (e *Exporter) Revoke(name string) error {
 	return nil
 }
 
+// names lists the certificates that have exported material.
+func (e *Exporter) names() ([]string, error) {
+	entries, err := os.ReadDir(e.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, nil
+}
+
 // ReadMetadata returns the current exported generation, expiry, and SANs without
 // reading or returning any private key bytes.
 func (e *Exporter) ReadMetadata(name string) (generation string, notAfter time.Time, sans []string, err error) {
