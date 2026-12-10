@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install from an already verified release record and an independently trusted signer pin.
+record=${1:?Expected verified release record}
+version=${2:?Expected release version}
+source=${3:?Expected source revision}
+trusted_revision=${4:?Expected trusted signer revision}
+work=${5:?Expected isolated installation directory}
+plugin=${6:?Expected pinned mise-oci checkout}
+[[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ && "$source" =~ ^[a-f0-9]{40}$ && "$trusted_revision" =~ ^[a-f0-9]{40}$ ]]
+repo=ghcr.io/sphr2k/incus-ops-cli
+signer=sphr2k/ci/.github/workflows/go-cli.yml
+mkdir -p "$work"
+
+digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$repo" \
+  --arg signer "$signer" --arg trusted "$trusted_revision" '
+  select(.schemaVersion == 1 and .version == $version and .sourceRevision == $source)
+  | .artifacts.cli | select(.repository == $repo and .signer.workflow == $signer and .signer.revision == $trusted)
+  | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$record")
+
+# Keep the plugin and installed CLI isolated. The workflow already puts its
+# lock-verified oras and cosign executables on PATH for the plugin to use.
+command -v oras >/dev/null
+command -v cosign >/dev/null
+export MISE_DATA_DIR="$work/mise-data" MISE_CONFIG_DIR="$work/mise-config" \
+       MISE_CACHE_DIR="$work/mise-cache" MISE_STATE_DIR="$work/mise-state" MISE_YES=1
+export DOCKER_CONFIG="$work/docker"
+mkdir -p "$DOCKER_CONFIG"
+mise --cd "$work" plugins link oci "$plugin" >&2
+cat > "$work/mise.toml" <<CONFIG
+[tools]
+"oci:incus-ops" = { version = "${version#v}", repository = "$repo", tag_prefix = "v", digest = "$digest", issuer = "https://token.actions.githubusercontent.com", subject = "https://github.com/$signer@$trusted_revision" }
+CONFIG
+mise --cd "$work" trust "$work/mise.toml" >&2
+mise --cd "$work" install >&2
+binary=$(mise --cd "$work" which incus-ops)
+"$binary" --build-info | jq -e --arg version "$version" --arg source "$source" \
+  '.name == "incus-ops" and .version == $version and .sourceRevision == $source' >/dev/null
+
+printf '%s\n' "$binary"

@@ -91,6 +91,13 @@ jobs:
           ref: f97d10210f74d8a658722c5aac591b246a105bc2
           path: .release-ci
           persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
+        with:
+          repository: sphr2k/mise-oci
+          ref: 735443a22ac705ed9fd0d7ab8d979a041086dc47
+          path: .mise-oci
+          persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
         with:

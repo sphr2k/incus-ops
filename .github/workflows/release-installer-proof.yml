@@ -49,7 +49,7 @@ jobs:
           install: false
           cache: false
       - run: .ci/scripts/install-tools.sh oras cosign gh
-      - name: Verify the native release archive and mise-oci installation
+      - name: Verify the mise-oci installation from the signed CLI index
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
