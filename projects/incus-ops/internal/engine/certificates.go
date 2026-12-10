@@ -39,7 +39,6 @@ const (
 
 type CertificateConfig struct {
 	StorageDir string
-	ExportDir  string
 	ACMECA     string
 	ACMEEmail  string
 }
@@ -86,7 +85,6 @@ type certificateController struct {
 	st          state.State
 	rpc         *brokercontrol.Client
 	epoch       uuid.UUID
-	controlDir  string
 	manager     certificateManager
 	authority   *material.Authority
 	metrics     *telemetry.Reconcile
@@ -299,14 +297,10 @@ func (c *certificateController) dnsProvider(grant policy.DNSGrant, providerName 
 		Zone:           cf.Zone,
 		AllowedDomains: spec.AllowedDomains,
 		Token: func(ctx context.Context) (string, error) {
-			if c.authority != nil {
-				return c.authority.ResolveDNSGrant(ctx, grant)
+			if c.authority == nil {
+				return "", instancedns.ErrCredentialUnavailable
 			}
-			return instancedns.BrokerToken(ctx, c.controlDir, policy.DNSCredentialRequest{
-				Revision: rev,
-				Provider: providerName,
-				ZoneID:   cf.ZoneID,
-			})
+			return c.authority.ResolveDNSGrant(ctx, grant)
 		},
 	}
 }

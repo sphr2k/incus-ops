@@ -17,6 +17,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -52,7 +53,7 @@ type dnsController struct {
 	st          state.State
 	rpc         *brokercontrol.Client
 	epoch       uuid.UUID
-	controlDir  string
+	authority   *material.Authority
 	newProvider func(string, string, string) dnsProviderClient
 }
 
@@ -121,7 +122,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 				reason = "dns_idle"
 			} else if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
 				ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
-				reason = c.reconcileProvider(ctx, provider, plan, prepared)
+				reason = c.reconcileProvider(ctx, active.graph.dns[provider], plan, prepared)
 			}
 		}
 		statuses[provider] = dnsStatus{Revision: active.Revision.Commit, Reason: reason, ObservedAt: time.Now().UTC()}
@@ -129,13 +130,17 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 	return statuses
 }
 
-func (c *dnsController) reconcileProvider(ctx context.Context, name string, plan dnsPlan, prepared journal.PolicyPublication) string {
+// reconcileProvider publishes the records of one DNS provider. The token is
+// resolved by the reconciler's own authority from the grant compiled into the
+// accepted snapshot the acknowledged policy was prepared from.
+func (c *dnsController) reconcileProvider(ctx context.Context, grant policy.DNSGrant, plan dnsPlan, prepared journal.PolicyPublication) string {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cfg := plan.config.Cloudflare
-	token, err := instancedns.BrokerToken(ctx, c.controlDir, policy.DNSCredentialRequest{
-		Revision: prepared.Revision, Provider: name, ZoneID: cfg.ZoneID,
-	})
+	if c.authority == nil || grant.ZoneID != cfg.ZoneID {
+		return "dns_credential_unavailable"
+	}
+	token, err := c.authority.ResolveDNSGrant(ctx, grant)
 	if err != nil {
 		return "dns_credential_unavailable"
 	}

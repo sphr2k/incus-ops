@@ -56,7 +56,12 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.DiskWorker.Origins = append(cfg.DiskWorker.Origins, value)
 		return nil
 	})
-	flags.StringVar(&cfg.PrivateRegistry.SocketDir, "registry-socket-dir", "", "Read-only management socket volume for private registry credentials")
+	// Roles started before the credential cutover still carry these
+	// arguments. They are accepted and ignored: the reconciler resolves
+	// registry credentials and certificate material itself.
+	var retired string
+	flags.StringVar(&retired, "registry-socket-dir", "", "Ignored; registry credentials are resolved by the reconciler")
+	flags.StringVar(&retired, "cert-export-dir", "", "Ignored; certificate material is pushed to the broker")
 	flags.StringVar(&cfg.PrivateRegistry.Fingerprint, "oci-worker-fingerprint", "", "Native fingerprint of the pinned local release OCI image")
 	flags.StringVar(&cfg.PrivateRegistry.Pool, "oci-worker-pool", "", "Observed pool for the OCI conversion worker's temporary root volume")
 	flags.Func("registry-token-endpoint", "Exact HTTPS token endpoint allowed for registry auth (repeatable)", func(value string) error {
@@ -75,9 +80,8 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
 	flags.StringVar(&cfg.BrokerPolicy.ControlDir, "control-dir", "", "Read-only broker management socket volume")
-	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for localFile and Doppler tokens")
+	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for every provider credential; required with a broker")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")
-	flags.StringVar(&cfg.Certificates.ExportDir, "cert-export-dir", "", "Narrow certificate export directory mounted read-only by broker")
 	flags.StringVar(&cfg.Certificates.ACMECA, "acme-ca", "", "Optional ACME directory URL override (defaults to Let's Encrypt)")
 	flags.StringVar(&cfg.Certificates.ACMEEmail, "acme-email", "", "Optional ACME account contact email")
 	flags.StringVar(&cfg.Launch.Pool, "launch-pool", "", "Pool with bootstrap-managed launch volumes")

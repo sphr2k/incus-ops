@@ -3,51 +3,61 @@ package engine
 import (
 	"context"
 	"os"
-	"path/filepath"
 
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/ocipull"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type PrivateRegistryConfig struct {
-	SocketDir   string
 	Fingerprint string
 	Pool        string
 	Network     ocipull.NetworkPolicy
 }
 
 func (cfg PrivateRegistryConfig) enabled() bool {
-	return cfg.SocketDir != "" || cfg.Fingerprint != "" || cfg.Pool != "" ||
+	return cfg.Fingerprint != "" || cfg.Pool != "" ||
 		len(cfg.Network.TokenEndpoints) != 0 || len(cfg.Network.BlobOrigins) != 0
 }
 
 func (cfg PrivateRegistryConfig) valid() bool {
-	return filepath.IsAbs(cfg.SocketDir) && policy.ValidDigest(cfg.Fingerprint) && cfg.Pool != ""
+	return policy.ValidDigest(cfg.Fingerprint) && cfg.Pool != ""
 }
 
-func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer *incusapi.Writer, owner, epoch uuid.UUID) reconcile.PrivateOCI {
-	requestFor := func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget) (policy.RegistryRequest, error) {
+// privateOCIOptions pulls private images with credentials the reconciler's
+// own authority resolves. The grant comes from the policy prepared for the
+// exact source revision, so a target is authorized only by accepted Git.
+func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer *incusapi.Writer, owner, epoch uuid.UUID,
+	authority *material.Authority,
+) reconcile.PrivateOCI {
+	grantFor := func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget) (policy.RegistryGrant, error) {
 		publication, err := store.PreparedPolicy(ctx, epoch)
 		if err != nil {
-			return policy.RegistryRequest{}, err
+			return policy.RegistryGrant{}, err
 		}
 		if publication.Source != rev || !publication.Revision.Valid() {
-			return policy.RegistryRequest{}, policy.ErrRegistryCredentials
+			return policy.RegistryGrant{}, policy.ErrRegistryCredentials
 		}
-		return policy.RegistryRequest{Revision: publication.Revision, Target: target}, nil
+		snapshot, err := policy.DecodeBundle(publication.Data)
+		if err != nil || snapshot.Revision != publication.Revision {
+			return policy.RegistryGrant{}, policy.ErrRegistryCredentials
+		}
+		for _, grant := range snapshot.Bundle.Registries {
+			if grant.Target == target {
+				return grant, nil
+			}
+		}
+		return policy.RegistryGrant{}, policy.ErrRegistryCredentials
 	}
 	return reconcile.PrivateOCI{
 		Check: func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget) error {
-			request, err := requestFor(ctx, rev, target)
-			if err != nil {
-				return err
-			}
-			return policy.CheckRegistryAuthorization(ctx, cfg.SocketDir, request)
+			_, err := grantFor(ctx, rev, target)
+			return err
 		},
 		Prepare: func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget, arch string, source journal.Digest,
 			guard func(context.Context) error,
@@ -58,13 +68,16 @@ func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer
 			if err := guard(ctx); err != nil {
 				return "", nil, err
 			}
-			request, err := requestFor(ctx, rev, target)
+			grant, err := grantFor(ctx, rev, target)
 			if err != nil {
 				return "", nil, err
 			}
-			credentials, err := policy.ResolveRegistryCredentials(ctx, cfg.SocketDir, request)
+			if authority == nil || grant.AuthorizeOnly {
+				return "", nil, policy.ErrRegistryCredentials
+			}
+			credentials, err := authority.ResolveRegistryGrant(ctx, grant)
 			if err != nil {
-				return "", nil, err
+				return "", nil, policy.ErrRegistryCredentials
 			}
 			layout, err := ocipull.Fetch(ctx, "", target, credentials, arch, cfg.Network)
 			if err != nil {

@@ -87,6 +87,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) &&
 			(cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0)) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
+		(cfg.BrokerPolicy.enabled() && cfg.Apply && !filepath.IsAbs(cfg.CredentialsDir)) ||
 		(cfg.PrivateRegistry.enabled() && (!cfg.Apply || !cfg.PrivateRegistry.valid() || !cfg.BrokerPolicy.enabled() ||
 			!slices.Contains(cfg.Observer.Pools, cfg.PrivateRegistry.Pool))) ||
 		(cfg.DiskWorker.Enabled() && (!cfg.Apply || !cfg.DiskWorker.Valid() || !slices.Contains(cfg.Observer.Pools, cfg.DiskWorker.Pool))) ||
@@ -163,8 +164,37 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
 	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
+	// The reconciler is the material authority: it holds every provider
+	// credential and resolves workload material, DNS tokens and registry
+	// credentials itself. The broker holds none.
+	var (
+		certMgr   *certs.Manager
+		authority *material.Authority
+		delivery  *materialDelivery
+	)
+	if cfg.Certificates.Enabled() && cfg.Apply {
+		certMgr, err = certs.NewManager(certs.Config{
+			StorageDir: cfg.Certificates.StorageDir,
+			ACMECA:     cfg.Certificates.ACMECA,
+			ACMEEmail:  cfg.Certificates.ACMEEmail,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if cfg.BrokerPolicy.enabled() && cfg.Apply {
+		authorityConfig := material.Config{CredentialsDir: cfg.CredentialsDir, Doppler: material.NewDopplerReader()}
+		if certMgr != nil {
+			authorityConfig.Certs = certMgr
+		}
+		authority, err = material.NewAuthority(authorityConfig)
+		if err != nil {
+			return err
+		}
+		delivery = newMaterialDelivery(authority)
+	}
 	if cfg.PrivateRegistry.enabled() {
-		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, w, cfg.ControllerID, cfg.BrokerPolicy.Epoch)
+		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, w, cfg.ControllerID, cfg.BrokerPolicy.Epoch, authority)
 	}
 	if cfg.DiskWorker.Enabled() {
 		options.PrepareDisk = func(ctx context.Context, image manifest.ImageSpec, authorize func(context.Context) error) (string, func(), error) {
@@ -224,35 +254,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err := r.engine.RegisterController(&healthController{st: r.st, client: r.client, owner: cfg.ControllerID}); err != nil {
 		return err
 	}
-	// The reconciler is the material authority when it holds the provider
-	// credentials. The certificate manager joins it below, once it exists.
-	var (
-		certMgr   *certs.Manager
-		authority *material.Authority
-		delivery  *materialDelivery
-	)
-	if cfg.Certificates.Enabled() && cfg.Apply {
-		certMgr, err = certs.NewManager(certs.Config{
-			StorageDir: cfg.Certificates.StorageDir,
-			ExportDir:  cfg.Certificates.ExportDir,
-			ACMECA:     cfg.Certificates.ACMECA,
-			ACMEEmail:  cfg.Certificates.ACMEEmail,
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if cfg.CredentialsDir != "" && cfg.Apply {
-		authorityConfig := material.Config{CredentialsDir: cfg.CredentialsDir, Doppler: material.NewDopplerReader()}
-		if certMgr != nil {
-			authorityConfig.Certs = certMgr
-		}
-		authority, err = material.NewAuthority(authorityConfig)
-		if err != nil {
-			return err
-		}
-		delivery = newMaterialDelivery(authority)
-	}
 	if cfg.BrokerPolicy.enabled() && cfg.Apply {
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
@@ -280,7 +281,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
-		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, rpc: r.broker, epoch: cfg.BrokerPolicy.Epoch, controlDir: cfg.BrokerPolicy.ControlDir,
+		if err := r.engine.RegisterController(&dnsController{store: r.store, st: r.st, rpc: r.broker, epoch: cfg.BrokerPolicy.Epoch, authority: authority,
 			newProvider: func(id, name, token string) dnsProviderClient { return instancedns.NewExternalDNS(id, name, token) },
 		}); err != nil {
 			return err
@@ -292,7 +293,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			st:         r.st,
 			rpc:        r.broker,
 			epoch:      cfg.BrokerPolicy.Epoch,
-			controlDir: cfg.BrokerPolicy.ControlDir,
 			manager:    certMgr,
 			authority:  authority,
 			metrics:    cfg.Metrics,
