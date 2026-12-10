@@ -210,11 +210,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		staticTreeFiles = refresh.StaticTreeFiles
 	}
 	// Checked before a new contract replaces the one the instance started
-	// with; a contract that cannot be read back proves nothing.
+	// with. Without that contract the comparison cannot be made, and nothing
+	// may be replaced.
 	if refresh != nil && len(refresh.LiveTreeRoots) > 0 && entry.Launch != nil &&
 		live.instance.StatusCode == api.Running && desired.Spec.PowerState != "Stopped" {
-		if started, err := volumes.read(ctx, a.native, *entry.Launch); err == nil &&
-			liveStaticChanged(started.StaticFiles, staticTreeFiles, refresh.LiveTreeRoots) {
+		started, err := volumes.read(ctx, a.native, *entry.Launch)
+		if err != nil {
+			return ErrLaunchFile
+		}
+		if liveStaticChanged(started.StaticFiles, staticTreeFiles, refresh.LiveTreeRoots) {
 			return ErrLiveFileUpdate
 		}
 	}
@@ -238,7 +242,8 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
-	if isRunning && desired.Spec.PowerState != "Stopped" && a.liveFileUpdatePending(live.instance, desired.Spec.Incus) {
+	if a.liveFileBlocked(live.instance, desired.Spec.Incus, appliedFields(entry), desired.Spec.PowerState,
+		netChanged || !matchesLaunch(live.instance, devices, command)) {
 		return ErrLiveFileUpdate
 	}
 	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged || netChanged) {

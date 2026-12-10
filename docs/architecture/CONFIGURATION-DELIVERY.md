@@ -88,7 +88,7 @@ Env always requires Restart, with no activation field. Files default Restart; Li
 | --- | --- |
 | Env or Restart file | stage complete effective configuration; one authorized restart |
 | Live-only file/tree | publish coherent target generation without restart if supported |
-| Static content declared Live changes on a running instance | reason `live_file_update_unsupported`; never restarts. Static files are read-only mounts and static siblings of a sensitive Live tree travel in the launch contract, so neither can be replaced live. Declare the projection Restart, or stop the instance |
+| Static content declared Live changes on a running instance | reason `live_file_update_unsupported`, and no restart for it. Static files are read-only mounts and static siblings of a sensitive Live tree travel in the launch contract, so neither can be replaced live. This also covers a newly added Live file. If a Restart-scoped file or network change needs a restart anyway, that restart mounts the new Live file under its own authorization; static siblings of a sensitive Live tree always block. Removing a file ends its declaration and follows the Restart rules. Declare the projection Restart, or stop the instance |
 | Both changed, restart authorized | coalesce; stage together and activate at one restart |
 | Stopped instance | stage intent; deliver at next authorized start, never start solely for config |
 | Restart needed but not authorized | reason `configuration_restart_pending`; Restart-scoped outputs are never applied live. Live scopes that changed are still published live |

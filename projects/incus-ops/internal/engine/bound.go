@@ -99,11 +99,12 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		return err
 	}
 	var refresh *reconcile.BoundRefresh
-	if grant.RefreshInterval > 0 || (n.binding != nil && len(n.binding.StaticTreeFiles) > 0) {
+	if grant.RefreshInterval > 0 || (n.binding != nil && len(n.binding.StaticTreeFiles)+len(n.binding.LiveTreeRoots) > 0) {
 		refresh = &reconcile.BoundRefresh{}
-		if n.binding != nil && len(n.binding.StaticTreeFiles) > 0 {
-			refresh.StaticTreeFiles = n.binding.StaticTreeFiles
-			refresh.LiveTreeRoots = n.binding.LiveTreeRoots
+		if n.binding != nil {
+			// Live roots are passed even without static siblings left, so
+			// that removing the last one is still compared.
+			refresh.StaticTreeFiles, refresh.LiveTreeRoots = n.binding.StaticTreeFiles, n.binding.LiveTreeRoots
 		}
 		if grant.RefreshInterval > 0 {
 			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}

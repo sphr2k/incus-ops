@@ -222,7 +222,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		}
 		filesChanged := fileDevicesChanged(live.instance, spec, appliedFields(entry))
 		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
-		if live.instance.StatusCode == api.Running && state != "Stopped" && a.liveFileUpdatePending(live.instance, spec) {
+		if a.liveFileBlocked(live.instance, spec, appliedFields(entry), state, netChanged) {
 			return ErrLiveFileUpdate
 		}
 		if live.instance.StatusCode == api.Running && (filesChanged || netChanged) {

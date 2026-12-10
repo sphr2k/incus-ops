@@ -8,6 +8,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 // The declared activation of a static file survives staging: only files of
@@ -38,5 +39,16 @@ func TestStaticFileActivationReachesTheApplier(t *testing.T) {
 	projectFileDevice(projected, "fast", "/etc/app/ca.pem", "source")
 	if _, ok := projected[fileDeviceName("/etc/app/ca.pem")]; !ok || len(projected) != 1 {
 		t.Fatalf("the named device is not the one that is mounted: %v", projected)
+	}
+}
+
+// A blocked Live static file is reported under its own reason, distinct from
+// a Restart file waiting for authorization.
+func TestBlockedLiveStaticFileHasItsOwnReason(t *testing.T) {
+	if got := statusReason(reconcile.ErrLiveFileUpdate); got != "live_file_update_unsupported" {
+		t.Fatalf("reason = %q", got)
+	}
+	if got := statusReason(reconcile.ErrFileUpdatePending); got != "file_update_pending" {
+		t.Fatalf("reason = %q", got)
 	}
 }

@@ -67,6 +67,32 @@ func TestChangedLiveStaticFileBlocksInsteadOfRestarting(t *testing.T) {
 		t.Fatalf("Restart file was not applied: %v %q", status, source)
 	}
 
+	// When a Restart file changes as well, that restart is due anyway and
+	// mounts the Live content with it; its own authorization decides.
+	const restartDevice = "ops-file-fedcba9876543210fedcba98"
+	mixed := func(liveSource, restartSource string, allowRestart bool) manifest.Instance {
+		instance := desired(liveSource)
+		instance.Spec.AllowRestart = &allowRestart
+		(*instance.Spec.Incus.Devices)[restartDevice] = map[string]string{
+			"type": "disk", "pool": pool, "source": restartSource, "path": "/etc/app/config.yaml", "readonly": "true", "required": "true",
+		}
+		return instance
+	}
+	if err := a.Instance(ctx, mixed("content-2", "restart-1", true), rev); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Instance(ctx, mixed("content-4", "restart-2", false), rev); !errors.Is(err, ErrFileUpdatePending) {
+		t.Fatalf("Restart file change without authorization returned %v", err)
+	}
+	if err := live.Instance(ctx, mixed("content-4", "restart-2", true), rev); err != nil {
+		t.Fatalf("authorized restart did not coalesce the Live file: %v", err)
+	}
+	f.change(func(s *fixture) {
+		if s.workload.StatusCode != api.Running || s.workload.Devices[device]["source"] != "content-4" || s.workload.Devices[restartDevice]["source"] != "restart-2" {
+			t.Fatalf("coalesced restart left devices %v", s.workload.Devices)
+		}
+	})
+
 	// A stopped instance is not running the old content: the Live file is
 	// applied without a block.
 	stopped := desired("content-3")
