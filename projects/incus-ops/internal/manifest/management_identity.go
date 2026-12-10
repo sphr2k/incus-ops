@@ -34,7 +34,7 @@ func (set Set) ManagementIdentity() (string, error) {
 	config.Spec.Prune = nil
 	config.Spec.ScrapeConsumers = nil
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
-		config.Roles[role.Metadata.Name] = role.Spec
+		config.Roles[role.Metadata.Name] = identitySpec(role.Spec)
 	}
 	for _, network := range set.managementNetworks(roles) {
 		if config.Networks == nil {
@@ -234,4 +234,21 @@ func (set Set) managementImage() (ImageSpec, error) {
 		return reconciler, nil
 	}
 	return ImageSpec{}, errors.New("management roles must use the same published public OCI image")
+}
+
+// identitySpec keeps the identity stable across releases. ADR-037 derives
+// boot.autorestart (and owns the autostart priority and delay) for management
+// roles; a release that adds a derived key must not change the identity a
+// previous release computed for the same manifests, or the handoff worker
+// rejects the staged plan.
+func identitySpec(spec InstanceSpec) InstanceSpec {
+	if spec.Incus.Config == nil {
+		return spec
+	}
+	cfg := maps.Clone(*spec.Incus.Config)
+	for _, key := range []string{"boot.autorestart", "boot.autostart.priority", "boot.autostart.delay"} {
+		delete(cfg, key)
+	}
+	spec.Incus.Config = &cfg
+	return spec
 }
