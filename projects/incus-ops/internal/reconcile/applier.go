@@ -238,6 +238,8 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 				rejection = ErrUnsupported
 			case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
 				rejection = journal.ErrStale
+			case r.Action == journal.Update && api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
+				rejection = ErrUnsupported
 			}
 			if rejection != nil {
 				return uuid.Nil, journal.ErrNotSubmitted
@@ -302,10 +304,42 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if !live.present() {
 		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
 	}
-	if live.marker != pending.Marker ||
-		(pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
+	if (pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
 		(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
 		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+	}
+	if live.marker != pending.Marker {
+		if pending.Action == journal.Update && pending.Operation == uuid.Nil &&
+			entry.Applied != nil && live.marker == entry.Applied.Marker &&
+			entry.Applied.Marker.Controller == pending.Marker.Controller &&
+			entry.Applied.Marker.Source == pending.Marker.Source &&
+			entry.Applied.Marker.Resource == pending.Marker.Resource {
+			if !a.native.NoActiveProjectOperations(ctx) {
+				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
+			}
+			// Re-read after proving no project operations are active so an
+			// operation that completed concurrently cannot be misclassified.
+			recheck, err := a.read(ctx, entry.Key)
+			if err != nil {
+				return pendingRecovery(pending, "native_read_failed", errors.Join(ErrRecovery, err))
+			}
+			if !recheck.present() {
+				return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
+			}
+			if (pending.NativeUUID != "" && pending.NativeUUID != recheck.nativeUUID()) ||
+				(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != recheck.nativeUUID()) {
+				return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+			}
+			if recheck.marker == entry.Applied.Marker {
+				return a.journal.AbortUnappliedUpdate(ctx, entry.Key, pending.ID, recheck.marker, recheck.nativeUUID())
+			}
+			if recheck.marker != pending.Marker {
+				return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+			}
+			live = recheck
+		} else {
+			return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+		}
 	}
 	if pending.BaseImage != "" && (live.instance == nil ||
 		live.instance.Config["volatile.base_image"] != string(pending.BaseImage)) {

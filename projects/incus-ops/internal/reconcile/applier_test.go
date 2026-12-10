@@ -53,6 +53,7 @@ type fixture struct {
 	beforeMutation  func(*http.Request)
 	afterPower      func(*http.Request)
 	extraRoute      func(http.ResponseWriter, *http.Request) bool
+	intercept       func(http.ResponseWriter, *http.Request) bool
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +66,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if r.Method != http.MethodGet && r.URL.Path != "/1.0/images" && f.beforeMutation != nil {
 		f.beforeMutation(r)
+	}
+	if f.intercept != nil && f.intercept(w, r) {
+		return
 	}
 	switch r.URL.Path {
 	case "/1.0":

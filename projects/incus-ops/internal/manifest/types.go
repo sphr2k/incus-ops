@@ -28,7 +28,8 @@ const (
 	IncusOpsKind       Kind = "IncusOps"
 	DNSProviderKind    Kind = "DNSProvider"
 	NetworkKind        Kind = "Network"
-	ScrapeTargetKind   Kind = "ScrapeTarget"
+	ScrapeTargetKind      Kind = "ScrapeTarget"
+	ManifestMappingKind   Kind = "ManifestMapping"
 )
 
 type Metadata struct {
@@ -124,11 +125,12 @@ type FileProjection struct {
 
 // TreeEntry projects one relative child inside a directory tree (no child activation).
 type TreeEntry struct {
-	Value     *string              `json:"value,omitempty"`
-	ValueFrom *ValueFrom           `json:"valueFrom,omitempty"`
-	YAML      json.RawMessage      `json:"yaml,omitempty"`
-	JSON      json.RawMessage      `json:"json,omitempty"`
-	Tree      map[string]TreeEntry `json:"tree,omitempty"`
+	Value              *string              `json:"value,omitempty"`
+	ValueFrom          *ValueFrom           `json:"valueFrom,omitempty"`
+	YAML               json.RawMessage      `json:"yaml,omitempty"`
+	JSON               json.RawMessage      `json:"json,omitempty"`
+	Tree               map[string]TreeEntry `json:"tree,omitempty"`
+	ManifestMappingRef *NamedReference      `json:"manifestMappingRef,omitempty"`
 }
 
 type ConfigurationSpec struct {

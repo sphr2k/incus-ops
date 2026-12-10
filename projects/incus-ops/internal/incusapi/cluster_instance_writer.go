@@ -68,7 +68,11 @@ func (w *ClusterInstanceWriter) Update(ctx context.Context, member string, enrol
 	}); err != nil {
 		return uuid.Nil, err
 	}
-	return operationID(c.server.WithContext(ctx).UseTarget(member).UpdateInstance(name, put, etag))
+	op, err := c.server.WithContext(ctx).UseTarget(member).UpdateInstance(name, put, etag)
+	if op == nil && instanceUpdateDenied(err) {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	return operationID(op, err)
 }
 
 // ChangePower rechecks the native incarnation immediately before dispatch.

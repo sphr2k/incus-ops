@@ -14,8 +14,9 @@ const maxSnapshotBytes = 8*MaxInputBytes + maxTreeBytes
 var errInvalidSnapshot = errors.New("invalid normalized manifest snapshot")
 
 type snapshotEnvelope struct {
-	Resources []json.RawMessage     `json:"resources"`
-	Assets    map[string]AssetEntry `json:"assets,omitempty"`
+	Resources        []json.RawMessage     `json:"resources"`
+	Assets           map[string]AssetEntry `json:"assets,omitempty"`
+	ForeignDocuments []ForeignDocument     `json:"foreignDocuments,omitempty"`
 }
 
 // EncodeSnapshot serializes desired resources and any bounded referenced
@@ -64,6 +65,10 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	for _, item := range set.ManifestMappings {
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
 	for _, item := range set.ScrapeTargets {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
@@ -93,8 +98,9 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		rawResources = append(rawResources, encoded)
 	}
 	env := snapshotEnvelope{
-		Resources: rawResources,
-		Assets:    set.Assets,
+		Resources:        rawResources,
+		Assets:           set.Assets,
+		ForeignDocuments: set.ForeignDocuments,
 	}
 	data, err := json.Marshal(env)
 	if err != nil || len(data) > maxSnapshotBytes {
@@ -144,7 +150,10 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}
-	if len(env.Assets) > 0 {
+	if len(env.ForeignDocuments) > 0 {
+		set.ForeignDocuments = env.ForeignDocuments
+	}
+	if len(env.Assets) > 0 || len(env.ForeignDocuments) > 0 {
 		set.Assets = env.Assets
 		if _, err := set.CompileInstanceConfigurations(); err != nil {
 			return Set{}, errInvalidSnapshot

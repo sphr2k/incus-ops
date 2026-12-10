@@ -29,7 +29,10 @@ const (
 	NotApplicable = "NotApplicable"
 )
 
-const AbsentOrphanReason = "orphaned_instance_absent"
+const (
+	AbsentOrphanReason = "orphaned_instance_absent"
+	AbsentVolumeReason = "orphaned_volume_absent"
+)
 
 var (
 	commitPattern      = regexp.MustCompile(`^[a-f0-9]{40}$`)
@@ -256,8 +259,7 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 	observedRoles := make(map[string]bool, len(d.Release.Roles))
 	for _, resource := range d.Resources {
 		if !resource.Accepted && resource.Reconciliation.State == Verified &&
-			(resource.Retained || (resource.Kind == "Instance" && resource.Observed.State == "Missing" &&
-				resource.Reconciliation.Reason == AbsentOrphanReason)) {
+			(resource.Retained || provenAbsent(resource)) {
 			continue
 		}
 		if !resource.Accepted || resource.Reconciliation.State != Verified {
@@ -281,4 +283,18 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		return Condition{Pending, "revision_not_applied"}
 	}
 	return Condition{Verified, "rollout_converged"}
+}
+
+func provenAbsent(resource Resource) bool {
+	if resource.Observed.State != "Missing" {
+		return false
+	}
+	switch resource.Kind {
+	case "Instance":
+		return resource.Reconciliation.Reason == AbsentOrphanReason
+	case "StorageVolume":
+		return resource.Reconciliation.Reason == AbsentVolumeReason
+	default:
+		return false
+	}
 }
