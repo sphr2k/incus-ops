@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sphr2k/ci
-          ref: 4fb18dabc02ff332c93954419ee903a1601711b7
+          ref: 8e3c1d27f2d69434eebe4c1ac56a6725ca29d20c
           path: .ci
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
