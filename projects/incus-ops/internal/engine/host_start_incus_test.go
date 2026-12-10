@@ -162,8 +162,10 @@ spec:
 		t.Fatalf("unexpected fixture instances %v", names)
 	}
 	// Simulate a host shutdown and start of the disposable daemon.
-	for _, name := range names {
-		run("incus", "stop", name, "--force")
+	for _, instance := range set.Instances {
+		if instance.Spec.PowerState == "Running" {
+			run("incus", "stop", instance.Metadata.Name, "--force")
+		}
 	}
 	run("systemctl", "restart", "incus")
 	run("incus", "admin", "waitready", "--timeout", "60")
