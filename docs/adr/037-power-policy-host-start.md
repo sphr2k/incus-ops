@@ -34,7 +34,7 @@ For unbound workloads and management roles, `boot.autorestart: "true"` relies on
 - Breaking for manifests that set the rejected keys; migration removes them. A deliberate "do not run after host start" becomes `Stopped` or a reconcile pause.
 - v1alpha1 documents and stored snapshots must not start unexpectedly on binary upgrade; the derivation applies only where the effective power state is `Running`.
 - The #413 explicit-override behavior and its tests are replaced.
-- Acceptance requires runtime evidence on a disposable fixture: after a host reboot, both management roles, an unbound workload and a bound workload return to `Running`, in any start order of broker and reconciler.
+- Acceptance requires runtime evidence on a disposable fixture: after a host reboot, both management roles, an unbound workload and a bound workload return to `Running`, in any start order of broker and reconciler; a killed bound workload is relaunched by the reconciler.
 
 ## Alternatives
 
