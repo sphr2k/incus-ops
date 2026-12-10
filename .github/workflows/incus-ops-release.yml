@@ -104,6 +104,18 @@ jobs:
       version: ${{ needs.finalize.outputs.version }}
       source-revision: ${{ needs.finalize.outputs.source-revision }}
 
+  announce:
+    # Informational: comment the release on its PRs and referenced issues.
+    needs: finalize
+    if: needs.finalize.outputs.version != ''
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: sphr2k/ci/.github/workflows/release-announce.yml@c8e5cde4e1ec8b9ff1ecb622b9ab1b480d8140f4
+    with:
+      version: ${{ needs.finalize.outputs.version }}
+
   notify:
     # GitOps verifies the installer attestation before its protected merge.
     needs: finalize
