@@ -16,7 +16,7 @@ The existing protected-main workflow verifies CLI and management OCI artifacts, 
 | After 1.0 | Conventional SemVer major/minor/patch |
 | Non-release changes | Docs/tests and CI-only changes that do not alter shipped artifacts; release-relevant build inputs must be classified |
 | Version identity | Immutable protected Git tag, exact source commit, matching executable versions and OCI metadata |
-| Distribution | One GitHub Release for discovery, signed CLI and management OCI indices, and one signed OCI release record binding their digests; keep the GitHub JSON copy until consumers have been verified |
+| Distribution | One GitHub Release for discovery, signed CLI and management OCI indices, and one signed OCI release record binding their digests; historical GitHub assets remain immutable |
 | Release channels | SemVer only; no candidate versions, moving main-amd64 or latest |
 | Staging | Prefer digest-only/local staging; temporary tags only when technically required for verification, never consumed, bounded cleanup |
 | Deployment | The verified promotion workflow is the sole writer of paired CLI and management runtime version-and-digest pin PRs. Renovate manages other dependencies. |

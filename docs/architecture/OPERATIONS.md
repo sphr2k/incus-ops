@@ -235,10 +235,13 @@ Retired Instance entries remain visible while the instance still exists, absence
 ## Product releases
 
 The protected-main workflow publishes one immutable GitHub release for each
-allocated product version. Each release has a `release.json` asset binding the
-source commit, CLI archives, CLI OCI index and management OCI index to that
-version. Check the GitHub release attestation and verify the relevant artifact
-digests and evidence before installation or promotion. CLI, runtime and init
+allocated product version. New releases publish their signed release record
+in `ghcr.io/sphr2k/incus-ops-release:<version>`, binding the source commit to the
+CLI and management OCI indices. GitHub provides the immutable release identity
+and changelog, but no attached JSON or binary assets. The coordinated verifier
+checks the GitHub release attestation, authenticates the exact OCI record and
+verifies the relevant artifact digests and evidence. Historical releases retain
+their attested GitHub assets. CLI, runtime and init
 expose the built version and source revision via `--build-info`.
 
 The first release is v0.1.0. Release publication can be enabled after verifying
