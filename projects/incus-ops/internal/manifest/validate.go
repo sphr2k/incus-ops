@@ -256,6 +256,33 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
+func (set Set) applyBootAutostartDefaults(compiled map[Identity]CompiledInstanceConfig) {
+	for i := range set.Instances {
+		inst := &set.Instances[i]
+		if inst.Spec.PowerState != "Running" {
+			continue
+		}
+		if inst.Spec.Incus.Config != nil {
+			if _, explicit := (*inst.Spec.Incus.Config)["boot.autostart"]; explicit {
+				continue
+			}
+		}
+		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
+		value := "true"
+		if compiled[id].Binding != nil {
+			value = "false"
+		}
+		var cfg map[string]string
+		if inst.Spec.Incus.Config != nil {
+			cfg = maps.Clone(*inst.Spec.Incus.Config)
+		} else {
+			cfg = make(map[string]string, 1)
+		}
+		cfg["boot.autostart"] = value
+		inst.Spec.Incus.Config = &cfg
+	}
+}
+
 func (ref Reference) identity(project string) (Identity, error) {
 	project = defaultString(ref.Project, project)
 	if !validName(ref.Name) || ManagementName(ref.Name) || !validName(project) {
@@ -289,9 +316,11 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	if err := set.validateNetworks(); err != nil {
 		return err
 	}
-	if _, err := set.compileInstanceConfigurations(allowUnboundAssets); err != nil {
+	compiled, err := set.compileInstanceConfigurations(allowUnboundAssets)
+	if err != nil {
 		return err
 	}
+	set.applyBootAutostartDefaults(compiled)
 	graph := make(map[Identity][]Identity)
 	var order []Identity
 	add := func(id Identity, member string, refs []Reference) error {

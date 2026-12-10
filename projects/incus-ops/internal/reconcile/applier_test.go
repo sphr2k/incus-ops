@@ -889,3 +889,166 @@ func TestInstanceRemovesNeverDeclaredProtectionOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestDecodedBootAutostartDefaultsReconcile(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	decodeOne := func(t *testing.T, yamlDoc string) manifest.Instance {
+		t.Helper()
+		set, err := manifest.Decode(project, strings.NewReader(yamlDoc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(set.Instances) != 1 {
+			t.Fatalf("expected 1 instance, got %d", len(set.Instances))
+		}
+		return set.Instances[0]
+	}
+
+	t.Run("unbound running defaults to true and repairs drift", func(t *testing.T) {
+		a, daemon, _, rev, _ := testApplier(t)
+		ctx := t.Context()
+		instance := decodeOne(t, `
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: `+name+`}
+spec:
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:`+digest+`"}
+`)
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+		daemon.change(func(s *fixture) {
+			if s.workload.Config["boot.autostart"] != "true" || s.workload.StatusCode != api.Running {
+				t.Fatalf("unexpected initial workload state: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
+			}
+			s.workload.Config["boot.autostart"] = "false"
+			s.etag++
+		})
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+		daemon.change(func(s *fixture) {
+			if s.workload.Config["boot.autostart"] != "true" {
+				t.Fatalf("boot.autostart drift was not repaired to true: %+v", s.workload.Config)
+			}
+		})
+	})
+
+	t.Run("explicit false opt-out preserved", func(t *testing.T) {
+		a, daemon, _, rev, _ := testApplier(t)
+		ctx := t.Context()
+		instance := decodeOne(t, `
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: `+name+`}
+spec:
+  incus:
+    type: container
+    config: {boot.autostart: "false"}
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:`+digest+`"}
+`)
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+		daemon.change(func(s *fixture) {
+			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Running {
+				t.Fatalf("explicit false opt-out lost: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
+			}
+		})
+	})
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "stopped keeps autostart unset",
+			yaml: `
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: ` + name + `}
+spec:
+  powerState: Stopped
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:` + digest + `"}
+`,
+		},
+		{
+			name: "unmanaged keeps autostart unset",
+			yaml: `
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: ` + name + `}
+spec:
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:` + digest + `"}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, daemon, _, rev, _ := testApplier(t)
+			ctx := t.Context()
+			instance := decodeOne(t, tc.yaml)
+			if err := a.Instance(ctx, instance, rev); err != nil {
+				t.Fatal(err)
+			}
+			daemon.change(func(s *fixture) {
+				if _, exists := s.workload.Config["boot.autostart"]; exists {
+					t.Fatalf("unexpected boot.autostart on %s: %+v", tc.name, s.workload.Config)
+				}
+				s.workload.Config["boot.autostart"] = "true"
+				s.etag++
+			})
+			if err := a.Instance(ctx, instance, rev); err != nil {
+				t.Fatal(err)
+			}
+			daemon.change(func(s *fixture) {
+				if _, exists := s.workload.Config["boot.autostart"]; exists {
+					t.Fatalf("live boot.autostart override survived on %s: %+v", tc.name, s.workload.Config)
+				}
+			})
+		})
+	}
+
+	t.Run("secret-bound running stages false", func(t *testing.T) {
+		a, daemon, _, rev, _ := testApplier(t)
+		ctx := t.Context()
+		instance := decodeOne(t, `
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: localFile
+  localFile: {volume: ops-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: {name: bound-cfg}
+spec:
+  env:
+    API_KEY: {valueFrom: {secretRef: {provider: doppler, key: API_KEY}}}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: `+name+`}
+spec:
+  configurationRefs: [{name: bound-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:`+digest+`"}
+`)
+		if err := a.StageInstance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+		daemon.change(func(s *fixture) {
+			if s.workload.Config["boot.autostart"] != "false" || s.workload.Config["boot.autorestart"] != "false" ||
+				s.workload.StatusCode != api.Stopped {
+				t.Fatalf("secret-bound staging did not enforce boot.autostart=false: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
+			}
+		})
+	})
+}
