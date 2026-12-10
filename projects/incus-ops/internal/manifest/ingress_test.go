@@ -441,3 +441,68 @@ spec:
 		})
 	}
 }
+
+func TestIngressIdentityProviderBackendRef(t *testing.T) {
+	oidc := IngressOIDC{Issuer: "https://login.example.test", AuthorizationEndpoint: "https://login.example.test/auth",
+		TokenEndpoint: "https://login.example.test/token", ClientID: "client", ClientSecretRef: NamedReference{Name: "secret"}}
+	spec, err := oidc.nativeSpec("app.example.test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spec["provider"].(map[string]any)["backendRefs"]; ok {
+		t.Fatal("OIDC provider without backendRef emitted backendRefs")
+	}
+	oidc.BackendRef = &IngressBackendRef{Name: "login", Port: 5556}
+	if spec, err = oidc.nativeSpec("app.example.test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	provider := spec["provider"].(map[string]any)
+	refs, _ := provider["backendRefs"].([]any)
+	if len(refs) != 1 || refs[0].(map[string]any)["name"] != "login" || refs[0].(map[string]any)["port"] != 5556 ||
+		refs[0].(map[string]any)["kind"] != "Backend" || provider["tokenEndpoint"] != oidc.TokenEndpoint {
+		t.Fatalf("OIDC backendRef not translated: %#v", provider)
+	}
+	oidc.BackendRef = &IngressBackendRef{Name: "Not_A_Host"}
+	if _, err := oidc.nativeSpec("app.example.test", nil, nil); err == nil {
+		t.Fatal("invalid OIDC backendRef admitted")
+	}
+
+	jwt := IngressJWT{Issuer: "https://login.example.test", Audiences: []string{"aud"},
+		JWKSURI: "https://login.example.test/keys", TokenHeader: "Authorization", BackendRef: &IngressBackendRef{Name: "login"}}
+	body := map[string]any{}
+	if _, err := jwt.addNativeSpec("metrics", body); err != nil {
+		t.Fatal(err)
+	}
+	remote := body["jwt"].(map[string]any)["providers"].([]map[string]any)[0]["remoteJWKS"].(map[string]any)
+	if refs, _ := remote["backendRefs"].([]any); len(refs) != 1 || remote["uri"] != jwt.JWKSURI ||
+		refs[0].(map[string]any)["name"] != "login" {
+		t.Fatalf("JWT backendRef not translated: %#v", remote)
+	}
+	jwt.BackendRef = &IngressBackendRef{Name: "login", Port: 70000}
+	if _, err := jwt.addNativeSpec("metrics", map[string]any{}); err == nil {
+		t.Fatal("invalid JWT backendRef admitted")
+	}
+}
+
+func TestIngressOIDCBackendRefDecodes(t *testing.T) {
+	input := ingressFixture(ingressHeader + strings.Replace(ingressOIDC,
+		"          tokenEndpoint: https://login.example.test/token\n",
+		"          tokenEndpoint: https://login.example.test/token\n          backendRef: { name: login, port: 5556 }\n", 1))
+	set, err := Decode("prod", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := set.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for name, content := range configs[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}].StaticFiles[0].Files {
+		if strings.Contains(name, "SecurityPolicy") && strings.Contains(content, `"backendRefs"`) && strings.Contains(content, `"login"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("compiled SecurityPolicy lacks the OIDC backendRef")
+	}
+}
