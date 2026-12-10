@@ -4,7 +4,7 @@ incus-ops keeps a native [Incus](https://linuxcontainers.org/incus/) project in 
 
 ## Start here
 
-Download the `incus-ops` operator CLI for Linux or macOS (amd64 or arm64) from [GitHub Releases](https://github.com/sphr2k/incus-ops/releases). Each immutable release includes `release.json`, which ties the source commit to the native archives and the CLI and management OCI images. [Release verification](docs/architecture/OPERATIONS.md#product-releases) explains what to check before you install the CLI or pin the management image by digest. Use `incus-ops --build-info` to identify a binary's version and source revision.
+Install the `incus-ops` operator CLI for Linux or macOS (amd64 or arm64) from the signed CLI OCI index in GHCR. [GitHub Releases](https://github.com/sphr2k/incus-ops/releases) lists versions and changelogs. The signed OCI release record ties the source commit to the CLI and management indices; its GitHub `release.json` copy remains during migration. [Release verification](docs/architecture/OPERATIONS.md#product-releases) explains what to check before you install or pin a digest. Use `incus-ops --build-info` to identify a binary's version and source revision.
 
 To try the CLI from a checkout, install [mise](https://mise.jdx.dev/) and run this from the repository root:
 

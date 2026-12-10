@@ -50,7 +50,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@15632fd5d0f5d115d7650b18c1c7f125bc93bc7c
+    uses: sphr2k/ci/.github/workflows/go-product.yml@4fb18dabc02ff332c93954419ee903a1601711b7
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -74,8 +74,11 @@ jobs:
       contents: write
       packages: write
       attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@15632fd5d0f5d115d7650b18c1c7f125bc93bc7c
+      id-token: write
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@4fb18dabc02ff332c93954419ee903a1601711b7
     with:
+      oci-only: true
+      oci-record: true
       native-cli-smoke: false
       binary: incus-ops
       version: ${{ needs.plan.outputs.version }}

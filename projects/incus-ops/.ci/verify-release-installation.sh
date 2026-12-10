@@ -8,9 +8,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 plugin="$PWD/.mise-oci"
 
-gh release verify "$version" --repo "$GITHUB_REPOSITORY"
-gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work" --pattern release.json
-gh release verify-asset "$version" "$work/release.json" --repo "$GITHUB_REPOSITORY"
 # Recover the reviewed workflow pin from the exact published source, including
 # when the proof is retried after main has adopted a different shared CI pin.
 workflows=".github/workflows"
@@ -25,6 +22,9 @@ if [[ ! "$trusted_revision" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
+python3 -B "$PWD/.ci/scripts/release/verify.py" --repository "$GITHUB_REPOSITORY" \
+  --version "$version" --binary incus-ops --signer-revision "$trusted_revision" \
+  --record-only --record-output "$work/release.json" >/dev/null
 bash "$(dirname "$0")/install-release-cli" "$work/release.json" "$version" "$source" \
   "$trusted_revision" "$work/install" "$plugin" >/dev/null
 digest=$(jq -er '.artifacts.cli.digest' "$work/release.json")
