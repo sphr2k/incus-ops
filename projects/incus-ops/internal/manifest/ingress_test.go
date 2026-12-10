@@ -1,0 +1,325 @@
+package manifest
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const ingressNative = `
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: edge, namespace: default }
+spec:
+  gatewayClassName: eg
+  listeners:
+    - { name: https, protocol: HTTPS, port: 8443, hostname: "*.example.test" }
+    - { name: http, protocol: HTTP, port: 8080 }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: { name: origin, namespace: default }
+spec:
+  endpoints:
+    - ip: { address: "192.0.2.1", port: 8080 }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: { name: ui, namespace: default }
+spec:
+  endpoints:
+    - ip: { address: "192.0.2.2", port: 8080 }
+`
+
+func ingressFixture(objects string) string {
+	return strings.Replace(mappingFixture(ingressNative+objects),
+		"      kinds: [HTTPRoute]\n      matchLabels: {incus-ops.io/target: public}",
+		"      kinds: [Gateway, HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute]\n    - apiVersion: gateway.envoyproxy.io/v1alpha1", 1)
+}
+
+const ingressHeader = `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: { name: app, labels: { stack: edge } }
+spec:
+  manifestMappingRef: { name: public-gateway }
+  listenerRef: { namespace: default, name: edge, sectionName: https }
+`
+
+const ingressOIDC = `  http:
+    hostname: app.example.test
+    routes:
+      api:
+        auth: "None"
+        backendRef: { name: origin }
+        requestTimeout: "15m"
+        timeoutPolicyName: api-streaming
+      ui:
+        auth: browser
+        rules:
+          - matches:
+              - path: { type: Exact, value: /oauth2/callback }
+              - path: { type: PathPrefix, value: /ui }
+            backendRefs:
+              - { group: gateway.envoyproxy.io, kind: Backend, name: ui }
+    authProfiles:
+      browser:
+        oidc:
+          issuer: https://login.example.test
+          authorizationEndpoint: https://login.example.test/auth
+          tokenEndpoint: https://login.example.test/token
+          clientID: test-client
+          clientSecretRef: { name: oidc-client }
+          sameSite: Lax
+`
+
+func TestIngressProjectionMatchesNativeAndSurvivesSnapshot(t *testing.T) {
+	set, err := Decode("prod", strings.NewReader(ingressFixture(ingressHeader+ingressOIDC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ingressFixture(`
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: api, namespace: default, labels: { stack: edge } }
+spec:
+  parentRefs: [{ name: edge, sectionName: https }]
+  hostnames: [app.example.test]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      filters: [{type: RequestHeaderModifier, requestHeaderModifier: {remove: [Cookie]}}]
+      backendRefs: [{ group: gateway.envoyproxy.io, kind: Backend, name: origin }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: ui, namespace: default, labels: { stack: edge } }
+spec:
+  parentRefs: [{ name: edge, sectionName: https }]
+  hostnames: [app.example.test]
+  rules:
+    - matches:
+        - path: { type: Exact, value: /oauth2/callback }
+        - path: { type: PathPrefix, value: /ui }
+      filters: [{type: RequestHeaderModifier, requestHeaderModifier: {remove: [Cookie]}}]
+      backendRefs: [{ group: gateway.envoyproxy.io, kind: Backend, name: ui }]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: { name: api-streaming, namespace: default, labels: { stack: edge } }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: api }]
+  timeout: { http: { requestTimeout: "15m" } }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata: { name: browser, namespace: default, labels: { stack: edge } }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ui }]
+  oidc:
+    provider:
+      issuer: https://login.example.test
+      authorizationEndpoint: https://login.example.test/auth
+      tokenEndpoint: https://login.example.test/token
+    clientID: test-client
+    clientSecret: { name: oidc-client }
+    redirectURL: https://app.example.test/oauth2/callback
+    cookieConfig: { sameSite: Lax }
+`)
+	native, err := Decode("prod", strings.NewReader(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig, err := native.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, input := range map[string]Set{"source": set, "snapshot": restored} {
+		got, err := input.CompileInstanceConfigurations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, wantConfig) {
+			t.Fatalf("%s configuration differs from the native fixture\ngot: %#v\nwant: %#v", name, got, wantConfig)
+		}
+	}
+
+	deleted, err := Decode("prod", strings.NewReader(ingressFixture("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := deleted.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := got[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}]
+	if len(cfg.StaticFiles) != 1 || len(cfg.StaticFiles[0].Files) != 3 {
+		t.Fatal("removing an Ingress should remove only its generated files")
+	}
+}
+
+func TestIngressRejectsUnsafeCandidates(t *testing.T) {
+	nativeRoute := `
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: native }
+spec:
+  parentRefs: [{ name: edge, port: 8443 }]
+  hostnames: ["*.example.test"]
+`
+	nativePolicy := `
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata: { name: inherited, namespace: default }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: edge }]
+`
+	forwardToUI := "          forwardTo: [{ route: ui, backendRef: { name: ui } }]\n"
+	input := ingressFixture(ingressHeader + ingressOIDC)
+	for _, test := range []struct{ name, input, want string }{
+		{"unknown typed field", strings.Replace(input, "sameSite: Lax", "sameSITE: Lax", 1), "unknown or duplicate"},
+		{"missing auth", strings.Replace(input, "auth: browser", "", 1), "explicit auth"},
+		{"unknown auth", strings.Replace(input, "auth: browser", "auth: missing", 1), "unknown auth"},
+		{"duplicate identity", input + ingressHeader + ingressOIDC, "duplicate or reserved Ingress"},
+		{"duplicate claim", input + strings.Replace(ingressHeader+ingressOIDC, "name: app", "name: other", 1), "duplicate Ingress hostname"},
+		{"both variants", input + "  tcp: { backendRef: { name: origin } }\n", "exactly one"},
+		{"native wildcard collision", input + nativeRoute, "overlap an authored"},
+		{"native default hostname collision", input + strings.Replace(nativeRoute, "  hostnames: [\"*.example.test\"]", "", 1), "overlap an authored"},
+		{"native policy collision", input + nativePolicy, "conflicts with an Ingress auth binding"},
+		{"missing backend", strings.Replace(input, "backendRef: { name: origin }", "backendRef: { name: missing }", 1), "must select a native Backend"},
+		{"wrong project mapping", strings.Replace(input, "name: app, labels:", "name: app, project: other, labels:", 1), "same-project ManifestMapping"},
+		{"label mismatch", strings.Replace(input, "kinds: [Gateway, HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute]", "kinds: [Gateway, GRPCRoute]\n    - apiVersion: gateway.networking.k8s.io/v1\n      kinds: [HTTPRoute]\n      matchLabels: {stack: other}", 1), "only the selected ManifestMapping"},
+		{"listener not HTTPS", strings.Replace(input, "sectionName: https", "sectionName: http", 1), "require an HTTPS listener"},
+		{"all targets must be granted", strings.Replace(input, `auth: "None"`, "auth: browser", 1) + forwardToUI, "must cover every destination"},
+		{"explicit forwarding scope", input + strings.Replace(forwardToUI, "name: ui", "name: origin", 1), "must match the policy"},
+		{"mirror destination", strings.Replace(input, "            backendRefs:", "            filters: [{type: RequestMirror, requestMirror: {backendRef: {name: origin}}}]\n            backendRefs:", 1) + forwardToUI, "cannot prove destinations"},
+		{"TCP listener mismatch", ingressFixture(ingressHeader + "  tcp: { backendRef: { name: origin } }\n"), "compatible protocol"},
+		{"UDP listener mismatch", ingressFixture(ingressHeader + "  udp: { backendRef: { name: origin } }\n"), "compatible protocol"},
+		{"TLS listener mismatch", ingressFixture(ingressHeader + "  tlsPassthrough: { hostname: app.example.test, backendRef: { name: origin } }\n"), "compatible protocol"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := Decode("prod", strings.NewReader(test.input))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("want %q, got %v", test.want, err)
+			}
+		})
+	}
+	if _, err := Decode("prod", strings.NewReader(input+forwardToUI)); err != nil {
+		t.Fatalf("exactly scoped token forwarding was rejected: %v", err)
+	}
+}
+
+func TestIngressStandaloneFixture(t *testing.T) {
+	source, err := os.ReadFile("../../.ci/ingress/source.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := Decode("fixture", bytes.NewReader(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(snapshot, []byte(fixtureEmail)) {
+		t.Fatal("snapshot contains the materialized private claim")
+	}
+	set, err = DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := set.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := configs[Identity{Kind: InstanceKind, Project: "fixture", Name: "gateway"}]
+	if config.Binding == nil || len(config.Binding.Files) != 1 || len(config.SecretFiles) != 1 {
+		t.Fatal("private claim must use one broker projection in the mapped gateway tree")
+	}
+	dir := os.Getenv("INCUS_OPS_INGRESS_FIXTURE_DIR")
+	for _, mount := range config.SecretFiles {
+		for path, content := range mount.StaticFiles {
+			if strings.Contains(content, "fixture-values") || strings.Contains(content, fixtureEmail) {
+				t.Fatalf("private claim escaped to a mapped document %q", path)
+			}
+			writeIngressFixture(t, dir, path, content)
+		}
+		for path, projection := range mount.SecretFiles {
+			plan, err := projection.Plan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := plan.RenderStructured(func(_ string, input policy.Projection) (string, error) {
+				local := input.Source.LocalFile
+				if local == nil || local.Volume != "ops-fixture-secrets" || input.Key != "jwt-audience" ||
+					input.Pointer != "/allowedEmail" {
+					t.Fatalf("unexpected JWT secret input: %+v", input)
+				}
+				return fixtureEmail, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(path, "/jwt-policy.yaml") || !strings.Contains(content, fixtureEmail) {
+				t.Fatal("the generated policy did not consume the private claim")
+			}
+			writeIngressFixture(t, dir, path, content)
+		}
+	}
+}
+
+const fixtureEmail = "allowed@example.test"
+
+func writeIngressFixture(t *testing.T, dir, path, content string) {
+	t.Helper()
+	if dir == "" {
+		return
+	}
+	target := filepath.Join(dir, strings.TrimPrefix(path, "/fixture/resources/"))
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIngressPrivatePolicyRequiresAnExactProjection(t *testing.T) {
+	source, err := os.ReadFile("../../.ci/ingress/source.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := string(source)
+	ref := "        jwt-policy.yaml:\n          ingressPolicyRef: {name: metrics, policy: metrics-jwt}\n"
+	for _, test := range []struct{ name, input, want string }{
+		{"missing projection", strings.Replace(good, ref, "", 1), "private policy requires an ingressPolicyRef"},
+		{"duplicate projection", strings.Replace(good, ref, ref+strings.Replace(ref, "jwt-policy.yaml", "duplicate.yaml", 1), 1), "exactly once"},
+		{"unknown policy", strings.Replace(good, "policy: metrics-jwt}", "policy: other}", 1), "must project a private policy"},
+		{"misplaced projection", strings.Replace(good, ref, "    /elsewhere:\n      tree:\n"+ref, 1), "same Configuration tree"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := Decode("fixture", strings.NewReader(test.input))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("want %q, got %v", test.want, err)
+			}
+		})
+	}
+}

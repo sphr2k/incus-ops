@@ -246,8 +246,14 @@ func (e *TreeEntry) normalize(depth int) error {
 	if e.ManifestMappingRef != nil {
 		count++
 	}
+	if e.IngressPolicyRef != nil {
+		count++
+		if !validName(e.IngressPolicyRef.Name) || !validName(e.IngressPolicyRef.Policy) {
+			return errors.New("invalid ingressPolicyRef")
+		}
+	}
 	if count != 1 {
-		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, tree, or manifestMappingRef")
+		return errors.New("file projection requires exactly one of value, valueFrom, yaml, json, tree, manifestMappingRef or ingressPolicyRef")
 	}
 	if e.Value != nil && !validFileContent(*e.Value) {
 		return errors.New("file literal value must be bounded valid UTF-8 without NUL")
@@ -692,12 +698,16 @@ func (set Set) CompileInstanceConfigurations() (map[Identity]CompiledInstanceCon
 	if err != nil {
 		return nil, err
 	}
+	configurations, err := set.compileIngressBundles(mapped)
+	if err != nil {
+		return nil, err
+	}
 	providers, protected, err := set.providerReferences()
 	if err != nil {
 		return nil, err
 	}
 	configs := make(map[MetadataKey]ConfigurationSpec, len(set.Configurations))
-	for _, item := range set.Configurations {
+	for _, item := range configurations {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
 		if _, exists := configs[key]; exists || ManagementName(key.Name) {
 			return nil, errors.New("duplicate or reserved Configuration identity")

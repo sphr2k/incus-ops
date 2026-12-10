@@ -38,6 +38,8 @@ jobs:
         run: |
           go build ./...
           go test -short ./...
+      - name: Verify generated Ingress traffic on pinned standalone Envoy
+        run: bash .ci/ingress/run.sh
       - name: Run a native Incus scenario for runtime changes
         run: |
           set -euo pipefail

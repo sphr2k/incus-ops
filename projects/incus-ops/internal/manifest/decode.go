@@ -29,26 +29,27 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
-	Instances         []Instance
-	StorageVolumes    []StorageVolume
-	Configurations    []Configuration
-	Certificates      []Certificate
-	StoragePools      []StoragePool
-	Project           *Project
-	IncusOps          *IncusOps
-	Providers         []SecretProvider
-	Networks          []Network
-	DNSProviders      []DNSProvider
-	ScrapeTargets     []ScrapeTarget
-	ManifestMappings  []ManifestMapping
-	ForeignDocuments  []ForeignDocument
-	Assets            map[string]AssetEntry
+	Instances        []Instance
+	StorageVolumes   []StorageVolume
+	Configurations   []Configuration
+	Certificates     []Certificate
+	StoragePools     []StoragePool
+	Project          *Project
+	IncusOps         *IncusOps
+	Providers        []SecretProvider
+	Networks         []Network
+	DNSProviders     []DNSProvider
+	ScrapeTargets    []ScrapeTarget
+	ManifestMappings []ManifestMapping
+	Ingresses        []Ingress
+	ForeignDocuments []ForeignDocument
+	Assets           map[string]AssetEntry
 }
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.Configurations) +
 		len(set.Certificates) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) +
-		len(set.DNSProviders) + len(set.ScrapeTargets) + len(set.ManifestMappings)
+		len(set.DNSProviders) + len(set.ScrapeTargets) + len(set.ManifestMappings) + len(set.Ingresses)
 	if set.Project != nil {
 		count++
 	}
@@ -85,7 +86,10 @@ func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inp
 }
 
 func decodeWithPlacement(defaultProject string, maxBytes int, mode decodeMode, members []string, inputs ...io.Reader) (Set, error) {
-	var set Set
+	return decodeWithSource(defaultProject, maxBytes, mode, members, Set{}, inputs...)
+}
+
+func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, members []string, set Set, inputs ...io.Reader) (Set, error) {
 	sources := &lifecycleSources{refs: make(map[int]NamedReference)}
 	remaining := int64(maxBytes)
 	documents := 0
@@ -214,6 +218,12 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		set.ScrapeTargets = append(set.ScrapeTargets, ScrapeTarget{env.APIVersion, env.Kind, env.Metadata, spec})
+	case IngressKind:
+		var spec IngressSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Ingress spec: %w", err)
+		}
+		set.Ingresses = append(set.Ingresses, Ingress{env.APIVersion, env.Kind, env.Metadata, spec})
 	case ManifestMappingKind:
 		var spec ManifestMappingSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
