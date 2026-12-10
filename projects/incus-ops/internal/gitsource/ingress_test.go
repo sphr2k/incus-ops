@@ -22,16 +22,22 @@ func TestPollKeepsIngressFilesWhenCandidateIsRejected(t *testing.T) {
 		t.Fatalf("Ingress revision was not accepted: %+v, %v", accepted, err)
 	}
 
-	// Adding a second proxy route to the shared policy must require its
-	// own backend grant before the policy can forward the access token.
+	// A second route on the shared policy whose destinations cannot be proven
+	// (here a mirror) must not be admitted while the policy forwards the token.
 	bad := strings.Replace(good, "      console-ui:", `
       ungranted-origin:
         auth: console-oidc
-        backendRef: {name: http-origin}
+        rules:
+          - matches: [{path: {type: PathPrefix, value: /mirror}}]
+            filters:
+              - type: RequestMirror
+                requestMirror: {backendRef: {name: http-origin}}
+            backendRefs:
+              - {group: gateway.envoyproxy.io, kind: Backend, name: http-origin}
       console-ui:`, 1)
 	fixture.commit("manifests/gateway.yaml", bad)
 	rejected, err := source.Poll(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "must cover every destination") ||
+	if err == nil || !strings.Contains(err.Error(), "cannot prove destinations") ||
 		rejected.Fresh || rejected.Snapshot.Revision != revision {
 		t.Fatalf("invalid Ingress displaced the accepted revision: %+v, %v", rejected, err)
 	}
