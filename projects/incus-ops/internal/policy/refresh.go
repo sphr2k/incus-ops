@@ -31,6 +31,9 @@ type RefreshResult struct {
 	// the confirmed baseline. They are set only for RefreshChanged.
 	Restart   bool      `json:"restartChanged,omitempty"`
 	Live      bool      `json:"liveChanged,omitempty"`
+	// LiveApplied identifies the last Live change confirmed as applied since
+	// Startup. It is an opaque event identifier, not derived from content.
+	LiveApplied uuid.UUID `json:"liveApplied,omitempty"`
 	CheckedAt time.Time `json:"checkedAt,omitempty"`
 }
 

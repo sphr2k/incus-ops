@@ -280,7 +280,7 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	}
 	result.Ready = err == nil
 	if err == nil && n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 {
-		result.Reason = q.refreshReason(ctx, n, active.Revision)
+		result.Reason, result.Configuration = q.refreshEvidence(ctx, n, active.Revision)
 	}
 	return handlerResult{status: result, attempted: true, err: err}
 }

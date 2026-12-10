@@ -183,6 +183,9 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	action := p.action(ctx, id, active.Revision)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
 	p.journalResource(&item, entry, action)
+	// Delivery evidence belongs to the action that observed it; an action of
+	// another revision carries none.
+	item.Configuration = action.Configuration
 	item.Health = p.health(ctx, active, id, n, live)
 	if n.instance != nil && inventoryOK {
 		target := n

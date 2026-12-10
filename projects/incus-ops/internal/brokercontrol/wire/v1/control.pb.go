@@ -243,8 +243,11 @@ type RefreshResult struct {
 	// state is REFRESH_STATE_CHANGED.
 	RestartChanged bool `protobuf:"varint,6,opt,name=restart_changed,json=restartChanged,proto3" json:"restart_changed,omitempty"`
 	LiveChanged    bool `protobuf:"varint,7,opt,name=live_changed,json=liveChanged,proto3" json:"live_changed,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Opaque identifier of the last Live change confirmed as applied since the
+	// startup. Empty while the Live scope still has its startup content.
+	LiveApplied   string `protobuf:"bytes,8,opt,name=live_applied,json=liveApplied,proto3" json:"live_applied,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RefreshResult) Reset() {
@@ -324,6 +327,13 @@ func (x *RefreshResult) GetLiveChanged() bool {
 		return x.LiveChanged
 	}
 	return false
+}
+
+func (x *RefreshResult) GetLiveApplied() string {
+	if x != nil {
+		return x.LiveApplied
+	}
+	return ""
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -1142,7 +1152,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
-	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xa0\x02\n" +
+	"\x04hash\x18\x03 \x01(\tR\x04hash\"\xc3\x02\n" +
 	"\rRefreshResult\x12\x18\n" +
 	"\astartup\x18\x01 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12=\n" +
@@ -1150,7 +1160,8 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x14checked_at_unix_nano\x18\x04 \x01(\x03R\x11checkedAtUnixNano\x12#\n" +
 	"\rarmed_startup\x18\x05 \x01(\tR\farmedStartup\x12'\n" +
 	"\x0frestart_changed\x18\x06 \x01(\bR\x0erestartChanged\x12!\n" +
-	"\flive_changed\x18\a \x01(\bR\vliveChanged\"\x88\x02\n" +
+	"\flive_changed\x18\a \x01(\bR\vliveChanged\x12!\n" +
+	"\flive_applied\x18\b \x01(\tR\vliveApplied\"\x88\x02\n" +
 	"\x0eMaterialStatus\x12 \n" +
 	"\vincarnation\x18\x01 \x01(\tR\vincarnation\x12+\n" +
 	"\x11material_revision\x18\x02 \x01(\x04R\x10materialRevision\x12/\n" +

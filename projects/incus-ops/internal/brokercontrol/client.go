@@ -198,6 +198,12 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
 		}
+		if r.LiveApplied != "" {
+			result.LiveApplied, err = uuid.Parse(r.LiveApplied)
+			if err != nil || result.LiveApplied == uuid.Nil || result.Startup == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+		}
 		if r.Event != "" {
 			result.Event, err = uuid.Parse(r.Event)
 			if err != nil || result.Event == uuid.Nil {

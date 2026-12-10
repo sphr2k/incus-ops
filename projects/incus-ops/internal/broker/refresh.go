@@ -26,6 +26,8 @@ type bindingRefresh struct {
 	result    policy.RefreshResult
 	candidate policy.Resolution
 	delivered *liveDelivery
+	// liveGeneration is the last Live change confirmed as applied since startup.
+	liveGeneration uuid.UUID
 }
 
 type startupReceipt struct {
@@ -101,6 +103,7 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.startup, f.baseline = f.pending.startup, f.pending.digest
+	f.liveGeneration = uuid.Nil
 	f.pending = nil
 	f.candidate = policy.Resolution{}
 	f.next = now.Add(f.interval)
@@ -160,6 +163,7 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 		return false
 	}
 	f.baseline.live = f.delivered.digest
+	f.liveGeneration = event
 	f.delivered = nil
 	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
@@ -173,6 +177,13 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	}
 	f.result = settled
 	return true
+}
+
+// reported is the current result with the Live generation the workload has.
+func (f *bindingRefresh) reported() policy.RefreshResult {
+	result := f.result
+	result.LiveApplied = f.liveGeneration
+	return result
 }
 
 func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
@@ -190,7 +201,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 		return policy.RefreshResult{State: policy.RefreshUnconfirmed}, true
 	}
 	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
-		return f.result, true
+		return f.reported(), true
 	}
 	if !round.Before(f.next) && !f.fetching && acquire(b.resolver.slots) {
 		if b.resolver.limiter.Allow() {
@@ -201,7 +212,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 			<-b.resolver.slots
 		}
 	}
-	return f.result, true
+	return f.reported(), true
 }
 
 func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round time.Time) {

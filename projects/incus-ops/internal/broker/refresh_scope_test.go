@@ -121,10 +121,16 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if b.claimRefresh(startup, change.Event, uuid.New(), true, time.Now()) {
 			t.Fatal("another claim confirmed the application")
 		}
+		if before, _ := b.refreshRound(time.Now()); before.LiveApplied != uuid.Nil {
+			t.Fatal("a live generation was reported before any confirmed application")
+		}
 		if !b.claimRefresh(startup, change.Event, claim, true, time.Now()) {
 			t.Fatal("the claim holder could not confirm the application")
 		}
-		expect(round(), policy.RefreshUnchanged, false, false)
+		// The workload now has the generation of that change, by its opaque id.
+		if settled := round(); settled.State != policy.RefreshUnchanged || settled.LiveApplied != change.Event {
+			t.Fatalf("applied live generation = %s, want %s", settled.LiveApplied, change.Event)
+		}
 		expect(round(), policy.RefreshUnchanged, false, false)
 
 		// Materialization without a claim, such as one started by the workload
@@ -180,9 +186,12 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		time.Sleep(policy.StartupWindow)
 		expect(round(), policy.RefreshChanged, true, true)
 
-		// An authorized startup confirms both scopes.
+		// An authorized startup confirms both scopes and supersedes the
+		// earlier Live generation.
 		start()
-		expect(round(), policy.RefreshUnchanged, false, false)
+		if restarted := round(); restarted.State != policy.RefreshUnchanged || restarted.LiveApplied != uuid.Nil {
+			t.Fatalf("startup did not reset the live generation: %+v", restarted)
+		}
 		values["ENV"] = "env-2"
 		expect(round(), policy.RefreshChanged, true, false)
 	})
