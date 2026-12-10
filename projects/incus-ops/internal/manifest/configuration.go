@@ -680,6 +680,7 @@ type InstanceBinding struct {
 	FileActivations map[string]string            // abs guest path -> Restart|Live
 	MountRoots      []string                     // outer private tmpfs mount roots
 	StaticTreeFiles map[string]string            // abs path -> non-secret sibling content inside sensitive trees
+	LiveTreeRoots   []string                     // outer targets of sensitive files and trees declared Live
 	Outputs         map[string]policy.Projection // selector -> projection
 	RefreshInterval time.Duration
 }
@@ -987,6 +988,9 @@ func (set Set) compileOneInstance(
 				mountRootSet[sf.Target] = true
 			} else {
 				mountRootSet[path.Dir(sf.Target)] = true
+			}
+			if sf.Activation == policy.ActivationLive {
+				binding.LiveTreeRoots = append(binding.LiveTreeRoots, sf.Target)
 			}
 			for absPath, content := range sf.StaticFiles {
 				if binding.StaticTreeFiles == nil {

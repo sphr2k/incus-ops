@@ -3,6 +3,7 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -262,6 +263,9 @@ spec:
 	}
 	if gw.Binding == nil || gw.Binding.RefreshInterval != 5*time.Minute {
 		t.Fatalf("unexpected binding summary: %+v", gw.Binding)
+	}
+	if !slices.Equal(gw.Binding.LiveTreeRoots, []string{"/etc/envoy-gateway/resources"}) {
+		t.Fatalf("Live roots of sensitive trees = %v", gw.Binding.LiveTreeRoots)
 	}
 	if gw.Binding.FileActivations["/etc/envoy-gateway/resources/oidc-secret.yaml"] != policy.ActivationLive {
 		t.Fatalf("expected Live activation on sensitive tree file: %+v", gw.Binding.FileActivations)

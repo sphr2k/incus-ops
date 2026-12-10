@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -112,6 +113,27 @@ type BoundRefresh struct {
 	// change.
 	LiveApplied     func(context.Context) error
 	StaticTreeFiles map[string]string
+	// LiveTreeRoots are the outer targets of sensitive files and trees
+	// declared Live. Their static siblings travel in the launch contract, so
+	// changing them needs a restart that Live does not authorize.
+	LiveTreeRoots []string
+}
+
+// liveStaticChanged reports whether the static files under a Live root differ
+// between the contract the instance started with and the desired one.
+func liveStaticChanged(started, desired map[string]string, roots []string) bool {
+	under := func(files map[string]string) map[string]string {
+		out := map[string]string{}
+		for target, content := range files {
+			for _, root := range roots {
+				if target == root || strings.HasPrefix(target, root+"/") {
+					out[target] = content
+				}
+			}
+		}
+		return out
+	}
+	return !maps.Equal(under(started), under(desired))
 }
 
 // RestartAuthorized reports whether the reconciler may restart a running
@@ -187,6 +209,19 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if refresh != nil {
 		staticTreeFiles = refresh.StaticTreeFiles
 	}
+	// Checked before a new contract replaces the one the instance started
+	// with. Without that contract the comparison cannot be made, and nothing
+	// may be replaced.
+	if refresh != nil && len(refresh.LiveTreeRoots) > 0 && entry.Launch != nil &&
+		live.instance.StatusCode == api.Running && desired.Spec.PowerState != "Stopped" {
+		started, err := volumes.read(ctx, a.native, *entry.Launch)
+		if err != nil {
+			return ErrLaunchFile
+		}
+		if liveStaticChanged(started.StaticFiles, staticTreeFiles, refresh.LiveTreeRoots) {
+			return ErrLiveFileUpdate
+		}
+	}
 	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles, desired.Spec.PreStart)
 	if err != nil {
 		return err
@@ -207,6 +242,10 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
+	if a.liveFileBlocked(live.instance, desired.Spec.Incus, appliedFields(entry), desired.Spec.PowerState,
+		netChanged || !matchesLaunch(live.instance, devices, command)) {
+		return ErrLiveFileUpdate
+	}
 	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged || netChanged) {
 		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
 			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {

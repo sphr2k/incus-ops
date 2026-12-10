@@ -11,11 +11,14 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 type desiredFile struct {
 	target  string
 	content string
+	// live: the file's outer projection is declared Live.
+	live bool
 }
 
 func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision, admission admission) (node, error) {
@@ -58,9 +61,25 @@ func (p *statusPublisher) readOnlyFileDevices(n node) node {
 	return n
 }
 
+func fileDeviceName(target string) string {
+	return "ops-file-" + string(journal.Hash([]byte(target)))[:24]
+}
+
+// liveFileDevices names the projected devices of static files declared Live.
+// They are read-only mounts, so the applier blocks instead of restarting when
+// one of them changes on a running instance.
+func (n node) liveFileDevices() []string {
+	var devices []string
+	for _, file := range n.files {
+		if file.live {
+			devices = append(devices, fileDeviceName(file.target))
+		}
+	}
+	return devices
+}
+
 func projectFileDevice(devices map[string]map[string]string, pool, target, source string) {
-	deviceName := "ops-file-" + string(journal.Hash([]byte(target)))[:24]
-	devices[deviceName] = map[string]string{
+	devices[fileDeviceName(target)] = map[string]string{
 		"type": "disk", "pool": pool, "source": source, "path": target, "readonly": "true", "required": "true",
 	}
 }
@@ -70,12 +89,13 @@ func (n *node) selectFiles(pools []string) error {
 		return nil
 	}
 	for _, sf := range n.config.StaticFiles {
+		live := sf.Activation == policy.ActivationLive
 		if !sf.IsTree {
-			n.files = append(n.files, desiredFile{target: sf.Target, content: sf.Content})
+			n.files = append(n.files, desiredFile{target: sf.Target, content: sf.Content, live: live})
 			continue
 		}
 		for _, rel := range slices.Sorted(maps.Keys(sf.Files)) {
-			n.files = append(n.files, desiredFile{target: sf.Target + "/" + rel, content: sf.Files[rel]})
+			n.files = append(n.files, desiredFile{target: sf.Target + "/" + rel, content: sf.Files[rel], live: live})
 		}
 	}
 	if len(n.files) == 0 {

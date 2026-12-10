@@ -18,6 +18,10 @@ const projectedFilePrefix = "ops-file-"
 var (
 	ErrFileUpdatePending = errors.New("configuration file update needs an authorized restart")
 	ErrFileMountConflict = errors.New("configuration file target conflicts with an existing mount")
+	// ErrLiveFileUpdate reports a changed static file declared Live on a
+	// running instance. Static files are mounted read-only and cannot be
+	// replaced without a restart, which Live does not authorize.
+	ErrLiveFileUpdate = errors.New("static configuration file declared Live cannot be updated without a restart")
 )
 
 func fileDevices(devices map[string]map[string]string) map[string]map[string]string {
@@ -91,4 +95,58 @@ func fileDevicesChanged(live *api.Instance, desired manifest.InstanceFields, own
 		return len(before) != 0
 	}
 	return !maps.EqualFunc(before, fileDevices(*desired.Devices), maps.Equal)
+}
+
+// WithLiveFiles returns an applier that treats the named projected file
+// devices as declared Live for this instance.
+func (a *Applier) WithLiveFiles(devices []string) *Applier {
+	scoped := *a
+	scoped.liveFiles = devices
+	return &scoped
+}
+
+// liveFileUpdatePending reports whether a file device declared Live differs
+// from the one the running instance has, or is not mounted yet.
+func (a *Applier) liveFileUpdatePending(live *api.Instance, desired manifest.InstanceFields) bool {
+	if desired.Devices == nil {
+		return false
+	}
+	for _, name := range a.liveFiles {
+		if want, declared := (*desired.Devices)[name]; declared && !maps.Equal(want, live.Devices[name]) {
+			return true
+		}
+	}
+	return false
+}
+
+// restartFilesChanged reports whether file devices other than the declared
+// Live ones changed. A file that is no longer declared has no activation any
+// more and counts here.
+func (a *Applier) restartFilesChanged(live *api.Instance, desired manifest.InstanceFields, owned []ownership.Field) bool {
+	before := fileDevices(live.Devices)
+	for name := range before {
+		if !slices.Contains(owned, ownership.Field{Kind: ownership.Device, Name: name}) {
+			delete(before, name)
+		}
+	}
+	after := map[string]map[string]string{}
+	if desired.Devices != nil {
+		after = fileDevices(*desired.Devices)
+	}
+	for _, name := range a.liveFiles {
+		if _, declared := after[name]; declared {
+			delete(before, name)
+			delete(after, name)
+		}
+	}
+	return !maps.EqualFunc(before, after, maps.Equal)
+}
+
+// liveFileBlocked reports a changed Live static file on a running instance
+// that nothing else is about to restart. When a Restart-scoped change needs a
+// restart anyway, that restart also mounts the new Live content, and its own
+// authorization decides.
+func (a *Applier) liveFileBlocked(live *api.Instance, desired manifest.InstanceFields, owned []ownership.Field, desiredPower string, restartDue bool) bool {
+	return live.StatusCode == api.Running && desiredPower != "Stopped" && !restartDue &&
+		!a.restartFilesChanged(live, desired, owned) && a.liveFileUpdatePending(live, desired)
 }

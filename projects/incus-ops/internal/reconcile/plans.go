@@ -222,6 +222,9 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		}
 		filesChanged := fileDevicesChanged(live.instance, spec, appliedFields(entry))
 		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
+		if a.liveFileBlocked(live.instance, spec, appliedFields(entry), state, netChanged) {
+			return ErrLiveFileUpdate
+		}
 		if live.instance.StatusCode == api.Running && (filesChanged || netChanged) {
 			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
 				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {

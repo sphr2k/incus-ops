@@ -301,10 +301,11 @@ func (q *workQueue) reconcileInstanceNode(ctx context.Context, n node, rev journ
 	if err != nil {
 		return "", err
 	}
+	applier := q.applier.WithLiveFiles(n.liveFileDevices())
 	if n.diskImage != nil {
-		return "", q.applier.DiskInstance(ctx, *n.instance, rev, *n.diskImage)
+		return "", applier.DiskInstance(ctx, *n.instance, rev, *n.diskImage)
 	}
-	return "", q.applier.Instance(ctx, *n.instance, rev)
+	return "", applier.Instance(ctx, *n.instance, rev)
 }
 
 func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision) error {
