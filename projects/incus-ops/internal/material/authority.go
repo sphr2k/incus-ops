@@ -122,6 +122,15 @@ type Authority struct {
 	mu        sync.Mutex
 	snapshots map[string]*cachedSnapshot
 	bindings  map[string]*bindingState
+	// resident is the highest delivery revision a broker reported for an
+	// incarnation. The authority's own counter lives in memory, so after a
+	// restart or a denial it continues above what the broker already holds.
+	resident map[string]residentRevision
+}
+
+type residentRevision struct {
+	incarnation uuid.UUID
+	revision    uint64
 }
 
 func NewAuthority(cfg Config) (*Authority, error) {
@@ -376,6 +385,35 @@ func (a *Authority) RetainBindings(active map[string]bool) {
 			delete(a.bindings, id)
 		}
 	}
+	for id := range a.resident {
+		if !active[id] {
+			delete(a.resident, id)
+		}
+	}
+}
+
+// ObserveResident records the delivery revision a broker reports as resident
+// for one incarnation, so the next issued revision is higher. A broker keeps
+// its resident revision for its whole session and rejects a lower one.
+func (a *Authority) ObserveResident(binding string, incarnation uuid.UUID, revision uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if current, ok := a.resident[binding]; ok && current.incarnation == incarnation && current.revision >= revision {
+		return
+	}
+	if a.resident == nil {
+		a.resident = make(map[string]residentRevision)
+	}
+	a.resident[binding] = residentRevision{incarnation: incarnation, revision: revision}
+}
+
+// residentFloor is the revision a broker already holds for this incarnation.
+// The authority lock must be held.
+func (a *Authority) residentFloor(binding policy.Binding) uint64 {
+	if resident, ok := a.resident[binding.ID]; ok && resident.incarnation == binding.ResourceID {
+		return resident.revision
+	}
+	return 0
 }
 
 // InvalidateCache clears cached provider snapshots (e.g., on explicit rotation
@@ -581,7 +619,7 @@ func (a *Authority) ResolveBinding(
 		// the freshness deadline, issue a fresh delivery revision/generation so
 		// the broker can accept the renewed freshness window.
 		if freshUntil.After(prev.freshUntil) {
-			prev.revision++
+			prev.revision = max(prev.revision, a.residentFloor(binding)) + 1
 			prev.generation = "mat-" + uuid.NewString()
 			prev.issuedAt = now
 			prev.freshUntil = freshUntil
@@ -603,9 +641,9 @@ func (a *Authority) ResolveBinding(
 		}, nil
 	}
 
-	var nextRev uint64 = 1
+	nextRev := a.residentFloor(binding) + 1
 	if prev != nil && prev.incarnation == binding.ResourceID {
-		nextRev = prev.revision + 1
+		nextRev = max(nextRev, prev.revision+1)
 	}
 	nextGen := "mat-" + uuid.NewString()
 	if prev != nil {
