@@ -61,7 +61,7 @@ if [[ "${SCENARIO:-}" == status || "${RUN_VOLUME_LIFECYCLE:-}" == 1 ]]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -subj /CN=incus-volume-fixture -keyout "$lifecycle_tls/client.key" -out "$lifecycle_tls/client.crt"
   incus config trust add-certificate "$lifecycle_tls/client.crt"
-  INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^TestVolumeLifecycleOnIncus$' -v ./internal/engine
+  INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^Test(VolumeLifecycle|ManifestMappingConsumer)OnIncus$' -v ./internal/engine
 fi
 if [[ "${SCENARIO:-}" == status ]]; then
   INCUS_VOLUME_FIXTURE_TLS="$lifecycle_tls" go test -count=1 -run '^TestRuntimeAddressesOnIncus$' -v ./internal/observer
