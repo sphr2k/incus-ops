@@ -41,6 +41,8 @@ func (s *stubCertManager) Ensure(ctx context.Context, req certs.EnsureRequest) (
 	return s.ensureFn(ctx, req)
 }
 
+func (s *stubCertManager) Held(context.Context) ([]string, error) { return nil, nil }
+
 func (s *stubCertManager) Revoke(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

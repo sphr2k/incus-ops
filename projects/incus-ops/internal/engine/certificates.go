@@ -31,6 +31,10 @@ const (
 	certStatusType     = "CertificateStatuses.incus-ops.io"
 	certSyncInterval   = 10 * time.Minute
 	certMaxParallelism = 4
+
+	// certRevocationFailed marks a removed Certificate whose material could
+	// not be revoked yet.
+	certRevocationFailed = "certificate_revocation_failed"
 )
 
 type CertificateConfig struct {
@@ -73,6 +77,8 @@ type certStatusResource = typed.Resource[CertificateStatus, certStatusExtension]
 type certificateManager interface {
 	Ensure(ctx context.Context, req certs.EnsureRequest) (certs.EnsureResult, error)
 	Revoke(name string) error
+	// Held lists every certificate that still has material.
+	Held(ctx context.Context) ([]string, error)
 }
 
 type certificateController struct {
@@ -102,11 +108,11 @@ func (c *certificateController) Outputs() []controller.Output {
 	}
 }
 
-func (c *certificateController) Run(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
+func (c *certificateController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
 	ticker := time.NewTicker(certSyncInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		if err := c.syncAll(ctx, r, logger); err != nil {
+		if err := c.syncAll(ctx, r); err != nil {
 			return err
 		}
 		r.ResetRestartBackoff()
@@ -120,7 +126,7 @@ func (c *certificateController) Run(ctx context.Context, r controller.Runtime, l
 	return nil
 }
 
-func (c *certificateController) syncAll(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
+func (c *certificateController) syncAll(ctx context.Context, r controller.Runtime) error {
 	active, err := readSource(ctx, c.st)
 	if state.IsNotFoundError(err) || (err == nil && active.graph == nil) {
 		return nil
@@ -130,7 +136,7 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 	}
 
 	if active.Fresh && !active.graph.managementPending() {
-		if err := c.revokeRemoved(ctx, r, logger, active); err != nil {
+		if err := c.revokeRemoved(ctx, r, active); err != nil {
 			return err
 		}
 	}
@@ -188,33 +194,44 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 }
 
 // revokeRemoved revokes material for Certificates removed from the active
-// snapshot. The status of a removed Certificate is the retry evidence: it is
-// destroyed only after revocation succeeded, and a failed revocation is
-// recorded on it and retried on the next sync.
-func (c *certificateController) revokeRemoved(ctx context.Context, r controller.Runtime, logger *zap.Logger, active sourceSpec) error {
+// snapshot. Held material is the durable evidence that revocation is still
+// owed, so a restart cannot lose it. A removed Certificate keeps a status
+// while its material remains; a failed revocation is recorded on it, counted
+// as a certificate error and retried on the next sync.
+func (c *certificateController) revokeRemoved(ctx context.Context, r controller.Runtime, active sourceSpec) error {
 	list, err := c.st.List(ctx, resource.NewMetadata(observer.Namespace, certStatusType, "", resource.VersionUndefined))
 	if err != nil {
 		return err
 	}
+	held, err := c.manager.Held(ctx)
+	if err != nil {
+		return err
+	}
+	removed := map[string]struct{}{}
 	for _, item := range list.Items {
-		name := item.Metadata().ID()
+		removed[item.Metadata().ID()] = struct{}{}
+	}
+	for _, name := range held {
+		removed[name] = struct{}{}
+	}
+	for _, name := range slices.Sorted(maps.Keys(removed)) {
 		if _, desired := active.graph.certificates[name]; desired {
 			continue
 		}
-		if err := c.manager.Revoke(name); err != nil {
-			logger.Warn("certificate revocation failed; will retry", zap.String("certificate", name), zap.Error(err))
-			if err := r.Modify(ctx, item, func(val resource.Resource) error {
-				status := val.(*certStatusResource).TypedSpec()
-				status.Ready = false
-				status.Reason = "certificate_revocation_failed"
-				status.ObservedAt = time.Now().UTC()
+		res := typed.NewResource[CertificateStatus, certStatusExtension](metadata(certStatusType, name), CertificateStatus{})
+		if c.manager.Revoke(name) != nil {
+			c.metrics.CertificateObserved(name, time.Time{}, true)
+			if err := r.Modify(ctx, res, func(val resource.Resource) error {
+				*val.(*certStatusResource).TypedSpec() = CertificateStatus{
+					Revision: active.Revision, Name: name, Reason: certRevocationFailed, ObservedAt: time.Now().UTC(),
+				}
 				return nil
 			}); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := r.Destroy(ctx, item.Metadata()); err != nil && !state.IsNotFoundError(err) {
+		if err := r.Destroy(ctx, res.Metadata()); err != nil && !state.IsNotFoundError(err) {
 			return err
 		}
 	}

@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,7 +130,7 @@ func TestRemovedCertificateKeepsStatusUntilRevocationSucceeds(t *testing.T) {
 	publish(source(2, "keep"))
 	eventually("failed revocation to be reported", func() bool {
 		gone, ok := status("gone")
-		return ok && !gone.Ready && gone.Reason == "certificate_revocation_failed"
+		return ok && !gone.Ready && gone.Reason == certRevocationFailed && gone.Generation == ""
 	})
 	if keep, ok := status("keep"); !ok || !keep.Ready {
 		t.Fatalf("a failed revocation blocked an unrelated certificate: %+v", keep)
@@ -139,5 +141,101 @@ func TestRemovedCertificateKeepsStatusUntilRevocationSucceeds(t *testing.T) {
 	eventually("status removal after successful revocation", func() bool {
 		_, ok := status("gone")
 		return !ok
+	})
+}
+
+// After a restart there is no status left. Material that is still held for an
+// undeclared Certificate is revoked anyway, and a failure is reported and
+// retried, through the real manager and its storage.
+func TestRestartStillRevokesHeldMaterialOfRemovedCertificate(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not fail deletion for root")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	storageDir, exportDir := filepath.Join(t.TempDir(), "storage"), filepath.Join(t.TempDir(), "export")
+	mgr, err := certs.NewManager(certs.Config{StorageDir: storageDir, ExportDir: exportDir, ACMEEmail: "ops@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Material left behind by a previous reconciler process.
+	private, exported := filepath.Join(storageDir, "incus-ops-certs", "gone"), filepath.Join(exportDir, "gone")
+	for _, dir := range []string{private, exported} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "key.pem"), []byte("synthetic"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Deleting from a read-only parent fails until it is writable again.
+	lock := func(mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Dir(private), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock(0o500)
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(private), 0o700) })
+
+	st := state.WrapCore(inmem.NewState())
+	loop, err := cosi.NewRuntime(st, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.RegisterController(&certificateController{st: st, manager: mgr, metrics: telemetry.NewReconcile()}); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- loop.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	source := func(generation uint64) *sourceResource {
+		return typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), sourceSpec{
+			Revision: journal.Revision{Commit: strings.Repeat("a", 40), Generation: generation}, Fresh: true,
+			graph: &graph{certificates: map[string]manifest.Certificate{}},
+		})
+	}
+	eventually := func(what string, condition func() bool) {
+		t.Helper()
+		for !condition() {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", what)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+
+	if err := st.Create(ctx, source(1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually("failed revocation to be reported", func() bool {
+		res, err := st.Get(ctx, metadata(certStatusType, "gone"))
+		return err == nil && res.(*certStatusResource).TypedSpec().Reason == certRevocationFailed
+	})
+	if exists(exported) {
+		t.Fatal("exported material is still served after a failed revocation")
+	}
+	if !exists(private) {
+		t.Fatal("fixture did not keep the private material whose deletion failed")
+	}
+
+	lock(0o700)
+	if _, err := st.UpdateWithConflicts(ctx, source(1).Metadata(), func(r resource.Resource) error {
+		*r.(*sourceResource).TypedSpec() = *source(2).TypedSpec()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eventually("private material and status removal", func() bool {
+		_, err := st.Get(ctx, metadata(certStatusType, "gone"))
+		return state.IsNotFoundError(err) && !exists(private)
 	})
 }

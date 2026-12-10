@@ -5,19 +5,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/caddyserver/certmagic"
 )
 
-// failingDeleteStorage fails deletion of one key while it is set.
+// failingDeleteStorage fails deletion of the listed keys.
 type failingDeleteStorage struct {
 	certmagic.Storage
-	failKey string
+	failKeys []string
 }
 
 func (s *failingDeleteStorage) Delete(ctx context.Context, key string) error {
-	if key == s.failKey {
+	if slices.Contains(s.failKeys, key) {
 		return errors.New("storage unavailable")
 	}
 	return s.Storage.Delete(ctx, key)
@@ -30,7 +31,7 @@ func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage := &failingDeleteStorage{Storage: mgr.storage, failKey: storagePrivKey("edge")}
+	storage := &failingDeleteStorage{Storage: mgr.storage, failKeys: []string{storagePrivKey("edge"), storagePrefix + "/edge"}}
 	mgr.storage = storage
 
 	chainPEM, keyPEM := selfSignedPair(t, []string{"edge.example.test"})
@@ -43,6 +44,10 @@ func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if held, err := mgr.Held(ctx); err != nil || len(held) != 1 || held[0] != "edge" {
+		t.Fatalf("held material = %v, %v; want [edge]", held, err)
+	}
+
 	if err := mgr.Revoke("edge"); err == nil {
 		t.Fatal("revocation hid a private storage deletion failure")
 	}
@@ -52,16 +57,19 @@ func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 	if storage.Exists(ctx, storageCertKey("edge")) || storage.Exists(ctx, storageGenKey("edge")) {
 		t.Fatal("one failed deletion stopped the remaining cleanup")
 	}
-	if !storage.Exists(ctx, storagePrivKey("edge")) {
-		t.Fatal("fixture did not retain the key whose deletion failed")
+	if held, err := mgr.Held(ctx); err != nil || len(held) != 1 || held[0] != "edge" {
+		t.Fatalf("material left by a failed revocation is not reported as held: %v, %v", held, err)
 	}
 
-	storage.failKey = ""
+	storage.failKeys = nil
 	if err := mgr.Revoke("edge"); err != nil {
 		t.Fatalf("retry after storage recovery: %v", err)
 	}
 	if storage.Exists(ctx, storagePrivKey("edge")) {
 		t.Fatal("retry left private key material behind")
+	}
+	if held, err := mgr.Held(ctx); err != nil || len(held) != 0 {
+		t.Fatalf("held material after revocation = %v, %v", held, err)
 	}
 	if err := mgr.Revoke("edge"); err != nil {
 		t.Fatalf("revoking already absent material: %v", err)
