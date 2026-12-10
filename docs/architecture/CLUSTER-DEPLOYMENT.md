@@ -1,6 +1,6 @@
 # Incus cluster placement and delivery contract
 
-Target specification for [ADR-031](../adr/031-incus-cluster-placement.md), [ADR-032](../adr/032-central-material-delivery.md) and [epic #327](https://github.com/sphr2k/incus-ops/issues/327), not a description of released behavior. The recovery-only `-cluster-member` mode remains independent. This contract covers one Incus project on an explicitly enrolled set of members, existing local `dir` pools and one active reconciler. It does not cover cluster formation, quorum administration, shared or replicated pools, cluster groups, scheduler-selected placement, native evacuation, automatic relocation or failover.
+Target specification for [ADR-031](../adr/031-incus-cluster-placement.md), [ADR-032](../adr/032-central-material-delivery.md) and [epic #327](https://github.com/sphr2k/incus-ops/issues/327), not a description of released behavior. Epic #327 is closed; the member-aware runtime dispatch it specifies is owned by [#440](https://github.com/sphr2k/incus-ops/issues/440). The recovery-only `-cluster-member` mode remains independent. This contract covers one Incus project on an explicitly enrolled set of members, existing local `dir` pools and one active reconciler. It does not cover cluster formation, quorum administration, shared or replicated pools, cluster groups, scheduler-selected placement, native evacuation, automatic relocation or failover.
 
 ## 1. Enrollment and declarative API
 

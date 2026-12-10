@@ -54,7 +54,17 @@ Packages may remain in their current locations while boundaries are established.
 
 This table specifies ownership, not a requirement for each row to become a distinct COSI registration. The current native QController remains a valid dispatch point for independent native resource handlers. Existing internal staging, binding and restart primitives can be reused; the new public API has no legacy paths. Native lifecycle owns mounts and power operations. Keep one owner of each mount, path, native field and external effect; no overlapping writers between configuration delivery, native resource lifecycle and scrape discovery. Reject overlaps before activation or explicitly transfer ownership through a reviewed migration.
 
-Current source inspection: engine/runtime.go registers source, observer, health, broker policy, DNS, scrape discovery and native QController; engine/source.go couples Git admission with management coordination; engine/queue.go dispatches native resources, bindings, retained/pruned resources and file GC. Existing broker/projection.go, policy/projection.go, initwrap/files.go, engine/files.go and engine/secret_refresh.go supply the foundation. The target must evolve these paths rather than introduce duplicates.
+#### Implemented ownership versus this target
+
+Verified against source on 2026-12-10 for [#401](https://github.com/sphr2k/incus-ops/issues/401). The runtime registers the source, observer, health, broker policy, DNS, certificate and scrape-discovery controllers and one native QController. The status publisher runs beside them. The table above stays the target; these rows differ today:
+
+| Responsibility | Implemented | Gap and owner |
+| --- | --- | --- |
+| ConfigurationController | No registered controller and no intent or status resource. The native queue stages configuration and decides activation. | Activation by changed scope [#434](https://github.com/sphr2k/incus-ops/issues/434), static-file activation [#435](https://github.com/sphr2k/incus-ops/issues/435), evidence-based status [#436](https://github.com/sphr2k/incus-ops/issues/436), single compilation path [#437](https://github.com/sphr2k/incus-ops/issues/437) |
+| Material authority (ADR-032 replaces the provider ownership stated here) | The authority is constructed only with certificates enabled and resolves DNS grants. Workload material still reaches a single broker client over the shared management Unix socket. Member-scoped publication, the readiness fence and binding resolution exist but have no production caller. | [#439](https://github.com/sphr2k/incus-ops/issues/439), [#440](https://github.com/sphr2k/incus-ops/issues/440) |
+| HealthController / StatusPublisher | Publishes native and management evidence. Certificate, Configuration and SecretProvider entries report acceptance, not lifecycle. | [#441](https://github.com/sphr2k/incus-ops/issues/441) |
+
+Git admission remains coupled with management coordination in the source controller, and the native queue dispatches native resources, bindings, retained or pruned resources and file collection. The target must evolve these paths rather than introduce duplicates.
 
 ### COSI and durable state
 

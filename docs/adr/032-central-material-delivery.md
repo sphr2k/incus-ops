@@ -2,6 +2,8 @@
 
 **Status:** Accepted for design. [#346](https://github.com/sphr2k/incus-ops/issues/346) records this decision. [#327](https://github.com/sphr2k/incus-ops/issues/327) owns implementation and acceptance. Released deployments retain their existing contract until a coordinated upgrade.
 
+**Implementation status (verified against source on 2026-12-10):** the central authority, member-scoped material and policy publication and the readiness fence are implemented and unit-tested, but the runtime does not call them. It still uses one broker client over the shared management Unix socket and constructs the authority only with certificates enabled; the broker still serves non-pushed values when no material is resident. #327 and its children are closed against that state. Runtime wiring is owned by [#439](https://github.com/sphr2k/incus-ops/issues/439) (standalone) and [#440](https://github.com/sphr2k/incus-ops/issues/440) (per member, and retiring the earlier path after approval).
+
 ## Context
 
 CertMagic runs in the reconciler and generates TLS private keys there. The broker owns Doppler and local-file resolution, while certificates reach the co-located broker through a mounted export volume. ADR-031 proposed an additional certificate pull path for remote brokers. Operating the same workload on a different member would change its certificate delivery path and the placement of provider authority.
