@@ -214,6 +214,12 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 			if result.Startup == uuid.Nil || result.Event == uuid.Nil {
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
+			// A change whose scope is not named needs the dominant
+			// activation: a restart delivers every scope.
+			result.Activation = policy.ActivationRestart
+			if r.Activation == pb.RefreshActivation_REFRESH_ACTIVATION_LIVE {
+				result.Activation = policy.ActivationLive
+			}
 		default:
 			return policy.RefreshReport{}, ErrInvalidStatus
 		}

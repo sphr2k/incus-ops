@@ -244,6 +244,9 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if receipt != nil {
 				b.refresh.pending = receipt
 			}
+			if isMaterialize {
+				b.liveApplied(result, time.Now())
+			}
 			outcome = telemetry.BrokerSuccess
 		}
 	}

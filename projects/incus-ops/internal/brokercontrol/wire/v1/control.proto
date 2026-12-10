@@ -39,12 +39,22 @@ enum RefreshState {
   REFRESH_STATE_CHANGED = 4;
 }
 
+// The activation scope a changed refresh result changed. Restart dominates:
+// it is reported whenever any Restart-scoped output differs.
+enum RefreshActivation {
+  REFRESH_ACTIVATION_UNSPECIFIED = 0;
+  REFRESH_ACTIVATION_RESTART = 1;
+  REFRESH_ACTIVATION_LIVE = 2;
+}
+
 message RefreshResult {
   string startup = 1;
   string event = 2;
   RefreshState state = 3;
   int64 checked_at_unix_nano = 4;
   string armed_startup = 5;
+  // Set only when state is REFRESH_STATE_CHANGED.
+  RefreshActivation activation = 6;
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.

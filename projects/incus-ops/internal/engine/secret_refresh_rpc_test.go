@@ -72,10 +72,10 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	}
 	client := startTestBrokerControl(t, testControlDir(t), fixture)
 
-	consume := func() (bool, error) {
-		manager := secretRefreshControl{binding: binding, revision: publication.Revision, rpc: client, store: store, source: source}
-		return manager.consume(ctx)
+	control := func() secretRefreshControl {
+		return secretRefreshControl{binding: binding, revision: publication.Revision, rpc: client, store: store, source: source}
 	}
+	consume := func() (bool, error) { return control().consume(ctx, policy.ActivationRestart) }
 	for _, result := range []policy.RefreshResult{
 		{State: policy.RefreshUnconfirmed},
 		{State: policy.RefreshUnavailable, Startup: startup, CheckedAt: now},
@@ -85,8 +85,18 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 		if ok, err := consume(); ok || err != nil || len(fixture.calls) != 0 {
 			t.Fatalf("unready refresh reached claim: %t, %v", ok, err)
 		}
+		if scope := control().changed(ctx); scope != "" {
+			t.Fatalf("unready refresh reported a changed scope: %q", scope)
+		}
 	}
-	publish(policy.RefreshResult{State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now})
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Activation: policy.ActivationRestart, Startup: startup, Event: event, CheckedAt: now})
+	if scope := control().changed(ctx); scope != policy.ActivationRestart || len(fixture.calls) != 0 {
+		t.Fatalf("changed scope = %q, claims = %d; want Restart without a claim", scope, len(fixture.calls))
+	}
+	// A change of another scope is never claimed for this activation.
+	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err != nil || len(fixture.calls) != 0 {
+		t.Fatalf("restart-scoped change was claimed as Live: %t, %v", ok, err)
+	}
 	if ok, err := consume(); ok || err == nil {
 		t.Fatalf("lost response authorized restart: %t, %v", ok, err)
 	}
@@ -112,6 +122,41 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 		t.Fatal("consumed event was sent to the broker again")
 	default:
 	}
+
+	// A Live change stays due after its claim until the broker has seen it
+	// applied, so a materialization that failed after the claim is repeated
+	// without another claim.
+	live := uuid.New()
+	publish(policy.RefreshResult{State: policy.RefreshChanged, Activation: policy.ActivationLive, Startup: startup, Event: live, CheckedAt: now})
+	if scope := control().changed(ctx); scope != policy.ActivationLive {
+		t.Fatalf("changed scope = %q, want Live", scope)
+	}
+	if ok, err := control().consume(ctx, policy.ActivationRestart); ok || err != nil || len(fixture.calls) != 0 {
+		t.Fatalf("live-scoped change authorized a restart: %t, %v", ok, err)
+	}
+	fixture.reset()
+	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err == nil {
+		t.Fatalf("lost response authorized materialization: %t, %v", ok, err)
+	}
+	<-fixture.calls
+	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil {
+		t.Fatalf("live change was not claimed: %t, %v", ok, err)
+	}
+	<-fixture.calls
+	reopen()
+	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil || len(fixture.calls) != 0 {
+		t.Fatalf("unapplied live change is no longer due: %t, %v, claims %d", ok, err, len(fixture.calls))
+	}
+	publish(policy.RefreshResult{State: policy.RefreshUnchanged, Startup: startup, CheckedAt: now})
+	if ok, err := control().consume(ctx, policy.ActivationLive); ok || err != nil {
+		t.Fatalf("applied live change is still due: %t, %v", ok, err)
+	}
+}
+
+func (f *refreshClaimFixture) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claim = ""
 }
 
 type refreshClaimFixture struct {

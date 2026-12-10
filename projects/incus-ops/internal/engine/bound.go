@@ -107,11 +107,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if grant.RefreshInterval > 0 {
 			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication}
 			refresh.BeforeStart = manager.prepare
-			if n.binding != nil && n.binding.HasRestart {
-				refresh.ConsumeRestart = manager.consume
-			} else if n.binding != nil && n.binding.HasLive {
-				refresh.ConsumeLive = manager.consume
-			}
+			refresh.Changed, refresh.Consume = manager.changed, manager.consume
 		}
 	}
 	return applier.BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)
