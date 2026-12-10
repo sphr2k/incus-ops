@@ -118,6 +118,9 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 				return p.Phase, errUpgrade
 			}
 		}
+		if err := w.checkNetworks(ctx, p); err != nil {
+			return p.Phase, err
+		}
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
 		if _, _, err := w.current(ctx); err != nil {
@@ -222,6 +225,12 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		config := live.Writable()
 		config.Config[incusapi.BootstrapIdentityKey] = p.To
+		if change, ok := p.Settings[r.name]; ok {
+			config.Devices, err = applySettings(config.Config, config.Devices, change.To, change.From)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if r.mode == "reconcile" {
 			argv, err := roleArgs(live, r.mode)
 			if err != nil {
@@ -240,11 +249,54 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 			return nil, err
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
-		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To {
+		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) {
 			return nil, errUpgrade
 		}
 	}
 	return live, nil
+}
+
+// settingsApplied verifies the role's handoff settings after the update.
+func settingsApplied(live *api.Instance, p Plan, r role) bool {
+	change, ok := p.Settings[r.name]
+	if !ok {
+		return true
+	}
+	for key := range change.From.Config {
+		if _, kept := change.To.Config[key]; !kept && live.Config[key] != "" {
+			return false
+		}
+	}
+	for key, value := range change.To.Config {
+		if live.Config[key] != value {
+			return false
+		}
+	}
+	return change.To.Network == "" || live.Devices[roleNIC]["network"] == change.To.Network
+}
+
+// checkNetworks proves before fencing that each new role network exists and
+// is usable from the project. A failed native update after both roles have
+// stopped would otherwise leave the installation without a writer.
+func (c Coordinator) checkNetworks(ctx context.Context, p Plan) error {
+	if len(p.Settings) == 0 {
+		return nil
+	}
+	set, err := p.Desired()
+	if err != nil {
+		return err
+	}
+	index := set.NetworkIndex()
+	for _, change := range p.Settings {
+		if change.To.Network == "" || change.To.Network == change.From.Network {
+			continue
+		}
+		network, ok := index[change.To.Network]
+		if !ok || !c.Writer.NetworkUsable(ctx, network, p.Owner) {
+			return fmt.Errorf("%w: role network %s is not usable", errUpgrade, change.To.Network)
+		}
+	}
+	return nil
 }
 
 func marker(p Plan, identity string) []byte {

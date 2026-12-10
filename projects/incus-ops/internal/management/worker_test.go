@@ -142,6 +142,7 @@ type fakeNative struct {
 	rebuilds  map[string]int
 	owner     uuid.UUID
 	interrupt bool
+	usable    bool
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {
