@@ -69,6 +69,14 @@ type IngressAuthProfile struct {
 	JWT    *IngressJWT    `json:"jwt,omitempty"`
 	APIKey *IngressAPIKey `json:"apiKey,omitempty"`
 	MTLS   *IngressMTLS   `json:"mtls,omitempty"`
+	// SecurityPolicyRef delegates the profile to a native SecurityPolicy in the
+	// same bundle instead of emitting one. The bundle check proves that the
+	// policy targets exactly the routes selecting this profile.
+	SecurityPolicyRef *IngressPolicyName `json:"securityPolicyRef,omitempty"`
+}
+
+type IngressPolicyName struct {
+	Name string `json:"name"`
 }
 
 type IngressOIDC struct {
@@ -143,6 +151,8 @@ type nativeObject struct {
 type compiledIngress struct {
 	docs    []nativeObject
 	private map[string]nativeObject
+	// policyRefs maps an auth profile to the native SecurityPolicy it references.
+	policyRefs map[string]string
 }
 
 var (
@@ -202,7 +212,7 @@ func (ing Ingress) compile(isolateCookies bool) (compiledIngress, error) {
 	if variants != 1 {
 		return compiledIngress{}, errors.New("Ingress requires exactly one of http, tcp, udp or tlsPassthrough")
 	}
-	out := compiledIngress{private: make(map[string]nativeObject)}
+	out := compiledIngress{private: make(map[string]nativeObject), policyRefs: make(map[string]string)}
 	if spec.HTTP == nil {
 		obj, err := ing.compileTransport()
 		if err != nil {
@@ -217,6 +227,26 @@ func (ing Ingress) compile(isolateCookies bool) (compiledIngress, error) {
 	}
 	targets := make(map[string][]map[string]any)
 	routeRules := make(map[string][]map[string]any)
+	// Envoy enables token forwarding for the whole OIDC policy. Routes that
+	// share the policy but are not granted a destination get the credential
+	// removed again before proxying.
+	forwarding := make(map[string]map[IngressBackendRef]bool)
+	for _, name := range slices.Sorted(maps.Keys(http.AuthProfiles)) {
+		profile := http.AuthProfiles[name]
+		if profile.OIDC == nil || len(profile.OIDC.ForwardTo) == 0 {
+			continue
+		}
+		for route, spec := range http.Routes {
+			if spec.Auth == name {
+				forwarding[route] = make(map[IngressBackendRef]bool)
+			}
+		}
+		for _, binding := range profile.OIDC.ForwardTo {
+			if granted, ok := forwarding[binding.Route]; ok {
+				granted[binding.BackendRef] = true
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(http.Routes)) {
 		route := http.Routes[name]
 		if !exactHostname(name) || route.Auth == "" {
@@ -233,7 +263,19 @@ func (ing Ingress) compile(isolateCookies bool) (compiledIngress, error) {
 			return out, err
 		}
 		if isolateCookies {
-			rules, err = stripIngressCookies(rules)
+			rules, err = stripIngressRequestHeader(rules, "Cookie", nil)
+			if err != nil {
+				return out, err
+			}
+		}
+		if granted, ok := forwarding[name]; ok {
+			rules, err = stripIngressRequestHeader(rules, "Authorization", func(rule map[string]any) bool {
+				local, refs, err := tokenRuleDestinations(rule)
+				if err != nil || local {
+					return false // checkTokenDestinations rejects what it cannot prove.
+				}
+				return slices.ContainsFunc(refs, func(ref IngressBackendRef) bool { return !granted[ref] })
+			})
 			if err != nil {
 				return out, err
 			}
@@ -270,6 +312,14 @@ func (ing Ingress) compile(isolateCookies bool) (compiledIngress, error) {
 		profile := http.AuthProfiles[name]
 		if !exactHostname(name) || len(targets[name]) == 0 {
 			return out, errors.New("Ingress auth profiles need a valid name and a referencing route")
+		}
+		if ref := profile.SecurityPolicyRef; ref != nil {
+			if profile.OIDC != nil || profile.JWT != nil || profile.APIKey != nil || profile.MTLS != nil ||
+				!exactHostname(ref.Name) || slices.Contains(slices.Collect(maps.Values(out.policyRefs)), ref.Name) {
+				return out, errors.New("Ingress securityPolicyRef excludes other profile kinds and needs a unique policy name")
+			}
+			out.policyRefs[name] = ref.Name
+			continue
 		}
 		if profile.OIDC != nil {
 			callback := defaultString(profile.OIDC.CallbackPath, "/oauth2/callback")
@@ -396,9 +446,14 @@ func (route IngressHTTPRoute) nativeRules(namespace string) ([]map[string]any, e
 // OAuth2 session cookies are scoped to the hostname. Even a route with
 // auth None receives them from a logged-in browser unless the Gateway removes
 // them before proxying. Envoy Gateway v1.10.0 exposes whole-header removal.
-func stripIngressCookies(rules []map[string]any) ([]map[string]any, error) {
+// The same mechanism removes the forwarded access token from rules whose
+// destinations are not granted. selected limits the change to some rules.
+func stripIngressRequestHeader(rules []map[string]any, header string, selected func(map[string]any) bool) ([]map[string]any, error) {
 	out := slices.Clone(rules)
 	for index, rule := range rules {
+		if selected != nil && !selected(rule) {
+			continue
+		}
 		filters := slices.Clone(nativeMaps(rule["filters"]))
 		if raw, present := rule["filters"]; present {
 			items, ok := raw.([]any)
@@ -417,18 +472,18 @@ func stripIngressCookies(rules []map[string]any) ([]map[string]any, error) {
 			}
 			for _, action := range []string{"add", "set"} {
 				for _, field := range nativeMaps(modifier[action]) {
-					if strings.EqualFold(nativeString(field, "name"), "Cookie") {
-						return nil, errors.New("Ingress OIDC host cannot add or set an upstream Cookie header")
+					if strings.EqualFold(nativeString(field, "name"), header) {
+						return nil, fmt.Errorf("Ingress OIDC host cannot add or set an upstream %s header", header)
 					}
 				}
 			}
 			remove, _ := modifier["remove"].([]any)
 			if !slices.ContainsFunc(remove, func(value any) bool {
 				name, _ := value.(string)
-				return strings.EqualFold(name, "Cookie")
+				return strings.EqualFold(name, header)
 			}) {
 				modifier = maps.Clone(modifier)
-				modifier["remove"] = append(slices.Clone(remove), "Cookie")
+				modifier["remove"] = append(slices.Clone(remove), header)
 				filter = maps.Clone(filter)
 				filter["requestHeaderModifier"] = modifier
 				filters[i] = filter
@@ -437,7 +492,7 @@ func stripIngressCookies(rules []map[string]any) ([]map[string]any, error) {
 		}
 		if !updated {
 			filters = append(filters, map[string]any{"type": "RequestHeaderModifier",
-				"requestHeaderModifier": map[string]any{"remove": []any{"Cookie"}}})
+				"requestHeaderModifier": map[string]any{"remove": []any{header}}})
 		}
 		// Native rule data is also stored in the normalized source snapshot.
 		// Lowering must not mutate it.
@@ -570,51 +625,76 @@ func (oidc IngressOIDC) nativeSpec(host string, targets []map[string]any, rules 
 }
 
 func (oidc IngressOIDC) checkTokenDestinations(targets []map[string]any, rules map[string][]map[string]any) error {
-	required := make(map[IngressTokenBinding]bool)
+	destinations := make(map[IngressTokenBinding]bool)
 	for _, target := range targets {
 		route := target["name"].(string)
 		for _, rule := range rules[route] {
-			if !tokenSafeFilters(rule) {
-				return errors.New("Ingress token forwarding cannot prove destinations through a route filter")
+			_, refs, err := tokenRuleDestinations(rule)
+			if err != nil {
+				return err
 			}
-			rawBackends, ok := rule["backendRefs"].([]any)
-			if !ok || len(rawBackends) == 0 {
-				return errors.New("Ingress token forwarding requires explicit native Backend destinations on every rule")
-			}
-			for _, value := range rawBackends {
-				backend, ok := value.(map[string]any)
-				if !ok || !tokenSafeFilters(backend) || backend["group"] != envoyGroup || backend["kind"] != "Backend" {
-					return errors.New("Ingress token forwarding requires explicit native Backend destinations")
-				}
-				name, _ := backend["name"].(string)
-				var port int
-				if value, ok := backend["port"]; ok {
-					raw, _ := json.Marshal(value)
-					if json.Unmarshal(raw, &port) != nil {
-						return errors.New("invalid Ingress token forwarding backend port")
-					}
-				}
-				ref := IngressBackendRef{Name: name, Port: port}
-				if !ref.valid() {
-					return errors.New("invalid Ingress token forwarding backend")
-				}
-				required[IngressTokenBinding{Route: route, BackendRef: ref}] = true
+			for _, ref := range refs {
+				destinations[IngressTokenBinding{Route: route, BackendRef: ref}] = true
 			}
 		}
 	}
+	// Grants may cover a subset. Rules that reach other destinations lose the
+	// forwarded token (see stripIngressRequestHeader).
 	for _, binding := range oidc.ForwardTo {
-		if !required[binding] {
+		if !destinations[binding] {
 			return errors.New("Ingress token forwarding grants must match the policy's route and backend destinations exactly")
 		}
-		delete(required, binding)
-	}
-	if len(required) != 0 {
-		return errors.New("Ingress token forwarding grants must cover every destination of the policy")
 	}
 	return nil
 }
 
-func tokenSafeFilters(node map[string]any) bool {
+// tokenRuleDestinations lists the native Backend destinations of a rule. A
+// local rule answers with a redirect and never contacts an upstream.
+func tokenRuleDestinations(rule map[string]any) (local bool, refs []IngressBackendRef, err error) {
+	if !tokenSafeFilters(rule, true) {
+		return false, nil, errors.New("Ingress token forwarding cannot prove destinations through a route filter")
+	}
+	rawBackends, _ := rule["backendRefs"].([]any)
+	if hasRequestRedirect(rule) {
+		if len(rawBackends) != 0 {
+			return false, nil, errors.New("Ingress token forwarding cannot prove destinations through a route filter")
+		}
+		return true, nil, nil
+	}
+	if len(rawBackends) == 0 {
+		return false, nil, errors.New("Ingress token forwarding requires explicit native Backend destinations on every rule")
+	}
+	for _, value := range rawBackends {
+		backend, ok := value.(map[string]any)
+		if !ok || !tokenSafeFilters(backend, false) || backend["group"] != envoyGroup || backend["kind"] != "Backend" {
+			return false, nil, errors.New("Ingress token forwarding requires explicit native Backend destinations")
+		}
+		name, _ := backend["name"].(string)
+		var port int
+		if value, ok := backend["port"]; ok {
+			raw, _ := json.Marshal(value)
+			if json.Unmarshal(raw, &port) != nil {
+				return false, nil, errors.New("invalid Ingress token forwarding backend port")
+			}
+		}
+		ref := IngressBackendRef{Name: name, Port: port}
+		if !ref.valid() {
+			return false, nil, errors.New("invalid Ingress token forwarding backend")
+		}
+		refs = append(refs, ref)
+	}
+	return false, refs, nil
+}
+
+func hasRequestRedirect(rule map[string]any) bool {
+	filters, _ := rule["filters"].([]any)
+	return slices.ContainsFunc(filters, func(value any) bool {
+		filter, _ := value.(map[string]any)
+		return filter["type"] == "RequestRedirect"
+	})
+}
+
+func tokenSafeFilters(node map[string]any, allowRedirect bool) bool {
 	raw, present := node["filters"]
 	if !present {
 		return true
@@ -629,6 +709,10 @@ func tokenSafeFilters(node map[string]any) bool {
 			return false
 		}
 		switch filter["type"] {
+		case "RequestRedirect":
+			if !allowRedirect {
+				return false
+			}
 		case "RequestHeaderModifier", "ResponseHeaderModifier", "URLRewrite":
 			if _, found := filter["requestMirror"]; found {
 				return false

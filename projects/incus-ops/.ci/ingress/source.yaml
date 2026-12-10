@@ -302,3 +302,96 @@ spec:
     authProfiles:
       device-auth:
         mtls: {}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: other-origin, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: origin, port: 8080}
+---
+# One browser session on two routes. Only the UI may receive the access token;
+# a local redirect rule has no upstream and does not block forwarding.
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: shared}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: https}
+  http:
+    hostname: shared.example.test
+    routes:
+      shared-ui:
+        auth: shared-oidc
+        rules:
+          - matches: [{path: {type: Exact, value: /}}]
+            filters:
+              - type: RequestRedirect
+                requestRedirect:
+                  statusCode: 302
+                  path: {type: ReplaceFullPath, replaceFullPath: /app}
+          - matches:
+              - path: {type: Exact, value: /oauth2/callback}
+              - path: {type: PathPrefix, value: /app}
+            backendRefs:
+              - {group: gateway.envoyproxy.io, kind: Backend, name: http-origin}
+      shared-api:
+        auth: shared-oidc
+        rules:
+          - matches: [{path: {type: PathPrefix, value: /api}}]
+            backendRefs:
+              - {group: gateway.envoyproxy.io, kind: Backend, name: other-origin}
+    authProfiles:
+      shared-oidc:
+        oidc:
+          issuer: https://login.example.test:8443
+          authorizationEndpoint: https://login.example.test:8443/auth
+          tokenEndpoint: https://login.example.test:8443/token
+          clientID: shared-client
+          clientSecretRef: {name: browser-secrets}
+          forwardTo: [{route: shared-ui, backendRef: {name: http-origin}}]
+---
+# Optional JWT with CEL authorization stays a native SecurityPolicy.
+apiVersion: incus-ops.io/v1alpha1
+kind: Ingress
+metadata: {name: scoped}
+spec:
+  manifestMappingRef: {name: edge}
+  listenerRef: {namespace: default, name: edge, sectionName: https}
+  http:
+    hostname: scoped.example.test
+    routes:
+      scoped-api:
+        auth: scoped-policy
+        backendRef: {name: http-origin}
+    authProfiles:
+      scoped-policy:
+        securityPolicyRef: {name: scoped-policy}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata: {name: scoped-policy, namespace: default}
+spec:
+  targetRefs:
+    - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: scoped-api}
+  jwt:
+    optional: true
+    providers:
+      - name: scoped
+        issuer: https://login.example.test:8443
+        audiences: [metrics-reader]
+        remoteJWKS: {uri: "https://login.example.test:8443/jwks"}
+        extractFrom: {headers: [{name: X-Id-Token}]}
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allow-anonymous-open
+        action: Allow
+        cel: "request.url_path == '/open' && !('x-id-token' in request.headers)"
+      - name: allow-verified-email
+        action: Allow
+        principal:
+          jwt:
+            provider: scoped
+            claims:
+              - {name: tier, values: [admin]}

@@ -330,6 +330,7 @@ func (bundle ingressBundle) check(compiled map[MetadataKey]compiledIngress) erro
 		host     string
 	}
 	claims := make(map[claim]bool)
+	referenced := make(map[ForeignIdentity]bool)
 	for _, ingress := range bundle.ingresses {
 		ref := ingress.Spec.ListenerRef
 		kind, protocol, hostname := ingress.Spec.routeScope()
@@ -346,13 +347,16 @@ func (bundle ingressBundle) check(compiled map[MetadataKey]compiledIngress) erro
 		if err := ingress.checkNativeRoutes(bundle.native, listener, kind, hostname); err != nil {
 			return ingress.error(err)
 		}
-		if err := ingress.checkNativeAttachments(bundle.native, listener, gateway); err != nil {
+		output := compiled[ingress.id()]
+		if err := ingress.checkNativeAttachments(bundle.native, listener, gateway, output.policyRefs); err != nil {
+			return ingress.error(err)
+		}
+		if err := ingress.checkSecurityPolicyRefs(identities, output.policyRefs, referenced); err != nil {
 			return ingress.error(err)
 		}
 		if err := ingress.checkBackendDestinations(identities); err != nil {
 			return ingress.error(err)
 		}
-		output := compiled[ingress.id()]
 		for _, obj := range output.docs {
 			if err := add(obj); err != nil {
 				return ingress.error(err)
@@ -451,7 +455,7 @@ func (ing Ingress) checkNativeRoutes(docs []nativeObject, listener map[string]an
 	return nil
 }
 
-func (ing Ingress) checkNativeAttachments(docs []nativeObject, listener map[string]any, gatewayDoc nativeObject) error {
+func (ing Ingress) checkNativeAttachments(docs []nativeObject, listener map[string]any, gatewayDoc nativeObject, policyRefs map[string]string) error {
 	http := ing.Spec.HTTP
 	if http == nil {
 		return nil
@@ -474,7 +478,8 @@ func (ing Ingress) checkNativeAttachments(docs []nativeObject, listener map[stri
 		gateway, route := ing.policyTargets(doc, gatewayDoc.doc.Labels)
 		switch id.Kind {
 		case "SecurityPolicy":
-			if gateway || route {
+			if (gateway || route) && (nativeNamespace(doc.doc.Namespace) != ing.Spec.ListenerRef.Namespace ||
+				!slices.Contains(slices.Collect(maps.Values(policyRefs)), id.Name)) {
 				return errors.New("native SecurityPolicy conflicts with an Ingress auth binding")
 			}
 		case "ClientTrafficPolicy":
@@ -497,6 +502,48 @@ func (ing Ingress) checkNativeAttachments(docs []nativeObject, listener map[stri
 	}
 	if mtls && !hasClientCA {
 		return errors.New("Ingress mTLS requires a ClientTrafficPolicy with a trusted CA on its Gateway listener")
+	}
+	return nil
+}
+
+// checkSecurityPolicyRefs proves that each referenced native SecurityPolicy
+// exists, is referenced once, and targets exactly the routes selecting its
+// profile. OIDC stays a built-in profile because the Ingress must isolate the
+// host's session cookie and prove token destinations.
+func (ing Ingress) checkSecurityPolicyRefs(identities map[ForeignIdentity]nativeObject, refs map[string]string, used map[ForeignIdentity]bool) error {
+	for _, profile := range slices.Sorted(maps.Keys(refs)) {
+		id := ForeignIdentity{envoyGroup, "SecurityPolicy", ing.Spec.ListenerRef.Namespace, refs[profile]}
+		policy, found := identities[id]
+		if !found {
+			return errors.New("Ingress securityPolicyRef must select a native SecurityPolicy in the Gateway namespace")
+		}
+		if used[id] {
+			return errors.New("native SecurityPolicy is referenced by more than one Ingress profile")
+		}
+		used[id] = true
+		if _, selected := policy.spec["targetSelectors"]; selected {
+			return errors.New("referenced SecurityPolicy must use explicit targetRefs, not targetSelectors")
+		}
+		if _, oidc := policy.spec["oidc"]; oidc {
+			return errors.New("referenced SecurityPolicy cannot use oidc; select the built-in oidc profile")
+		}
+		want := make(map[string]bool)
+		for route, spec := range ing.Spec.HTTP.Routes {
+			if spec.Auth == profile {
+				want[route] = true
+			}
+		}
+		got := make(map[string]bool)
+		for _, target := range nativePolicyTargets(policy) {
+			name, _ := target["name"].(string)
+			if target["group"] != gatewayGroup || target["kind"] != "HTTPRoute" || !want[name] || got[name] {
+				return errors.New("referenced SecurityPolicy must target exactly the routes selecting its profile")
+			}
+			got[name] = true
+		}
+		if len(got) != len(want) {
+			return errors.New("referenced SecurityPolicy must target exactly the routes selecting its profile")
+		}
 	}
 	return nil
 }

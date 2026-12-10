@@ -207,7 +207,6 @@ spec:
 		{"wrong project mapping", strings.Replace(input, "name: app, labels:", "name: app, project: other, labels:", 1), "same-project ManifestMapping"},
 		{"label mismatch", strings.Replace(input, "kinds: [Gateway, HTTPRoute, GRPCRoute, TCPRoute, UDPRoute, TLSRoute]", "kinds: [Gateway, GRPCRoute]\n    - apiVersion: gateway.networking.k8s.io/v1\n      kinds: [HTTPRoute]\n      matchLabels: {stack: other}", 1), "only the selected ManifestMapping"},
 		{"listener not HTTPS", strings.Replace(input, "sectionName: https", "sectionName: http", 1), "require an HTTPS listener"},
-		{"all targets must be granted", strings.Replace(input, `auth: "None"`, "auth: browser", 1) + forwardToUI, "must cover every destination"},
 		{"explicit forwarding scope", input + strings.Replace(forwardToUI, "name: ui", "name: origin", 1), "must match the policy"},
 		{"mirror destination", strings.Replace(input, "            backendRefs:", "            filters: [{type: RequestMirror, requestMirror: {backendRef: {name: origin}}}]\n            backendRefs:", 1) + forwardToUI, "cannot prove destinations"},
 		{"TCP listener mismatch", ingressFixture(ingressHeader + "  tcp: { backendRef: { name: origin } }\n"), "compatible protocol"},
@@ -347,5 +346,98 @@ func TestIngressIsolatesOIDCCookiesAcrossListeners(t *testing.T) {
 	route := gateway.StaticFiles[0].Files["native/gateway.networking.k8s.io__HTTPRoute__default__public.yaml"]
 	if !strings.Contains(route, `"Cookie"`) {
 		t.Fatal("public route on the second listener does not remove shared hostname cookies")
+	}
+}
+
+func compiledIngressRoute(t *testing.T, input, name string) string {
+	t.Helper()
+	set, err := Decode("prod", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := set.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := configs[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}]
+	return gateway.StaticFiles[0].Files["native/gateway.networking.k8s.io__HTTPRoute__default__"+name+".yaml"]
+}
+
+func TestIngressForwardingMayCoverASubsetOfASharedProfile(t *testing.T) {
+	forwardToUI := "          forwardTo: [{ route: ui, backendRef: { name: ui } }]\n"
+	// api shares the OIDC session but is not granted the token.
+	input := ingressFixture(ingressHeader + strings.Replace(ingressOIDC, `auth: "None"`, "auth: browser", 1) + forwardToUI)
+	if route := compiledIngressRoute(t, input, "api"); !strings.Contains(route, `"Authorization"`) {
+		t.Fatal("ungranted sibling route does not remove the forwarded access token")
+	}
+	if route := compiledIngressRoute(t, input, "ui"); strings.Contains(route, `"Authorization"`) {
+		t.Fatal("granted route removes its forwarded access token")
+	}
+}
+
+func TestIngressForwardingAllowsLocalRedirectRules(t *testing.T) {
+	redirect := `        rules:
+          - matches: [{ path: { type: Exact, value: / } }]
+            filters: [{ type: RequestRedirect, requestRedirect: { path: { type: ReplaceFullPath, replaceFullPath: /ui }, statusCode: 302 } }]
+          - matches:`
+	input := strings.Replace(ingressOIDC, "        rules:\n          - matches:", redirect, 1)
+	input = ingressFixture(ingressHeader + input + "          forwardTo: [{ route: ui, backendRef: { name: ui } }]\n")
+	route := compiledIngressRoute(t, input, "ui")
+	if strings.Count(route, `"Authorization"`) != 0 {
+		t.Fatal("a local redirect or the granted rule removes the token")
+	}
+	// A redirect that also names a backend is not local.
+	bad := strings.Replace(input, "statusCode: 302 } }]", "statusCode: 302 } }]\n            backendRefs: [{ group: gateway.envoyproxy.io, kind: Backend, name: origin }]", 1)
+	if _, err := Decode("prod", strings.NewReader(bad)); err == nil || !strings.Contains(err.Error(), "cannot prove destinations") {
+		t.Fatalf("redirect with a backend must not count as local, got %v", err)
+	}
+}
+
+func TestIngressSecurityPolicyRef(t *testing.T) {
+	spec := `  http:
+    hostname: app.example.test
+    routes:
+      api:
+        auth: scoped
+        backendRef: { name: origin }
+      other:
+        auth: "None"
+        backendRef: { name: origin }
+    authProfiles:
+      scoped:
+        securityPolicyRef: { name: scoped-policy }
+`
+	policy := func(body string) string {
+		return `
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata: { name: scoped-policy, namespace: default }
+spec:
+` + body
+	}
+	exact := "  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: api }]\n  jwt: { optional: true, providers: [] }\n"
+	build := func(extra string) string { return ingressFixture(ingressHeader + spec + extra) }
+	if _, err := Decode("prod", strings.NewReader(build(policy(exact)))); err != nil {
+		t.Fatalf("exactly targeted SecurityPolicy reference was rejected: %v", err)
+	}
+	if route := compiledIngressRoute(t, build(policy(exact)), "api"); route == "" {
+		t.Fatal("route missing")
+	}
+	for _, test := range []struct{ name, input, want string }{
+		{"missing policy", build(""), "must select a native SecurityPolicy"},
+		{"extra route target", build(policy(strings.Replace(exact, "name: api }]", "name: api }, { group: gateway.networking.k8s.io, kind: HTTPRoute, name: other }]", 1))), "exactly the routes"},
+		{"missing route target", build(policy("  targetRefs: []\n")), "exactly the routes"},
+		{"gateway target", build(policy("  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: edge }]\n")), "exactly the routes"},
+		{"selectors", build(policy(exact + "  targetSelectors: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, matchLabels: {a: b} }]\n")), "targetSelectors"},
+		{"oidc", build(policy(exact + "  oidc: {}\n")), "cannot use oidc"},
+		{"profile plus built-in kind", strings.Replace(build(policy(exact)), "securityPolicyRef: { name: scoped-policy }", "securityPolicyRef: { name: scoped-policy }\n        mtls: {}", 1), "excludes other profile kinds"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := Decode("prod", strings.NewReader(test.input))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("want %q, got %v", test.want, err)
+			}
+		})
 	}
 }
