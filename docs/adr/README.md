@@ -36,3 +36,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-033 — Finalize absent retired instances](033-retired-instance-finalization.md)
 - [ADR-034 — Map co-located workload manifests into Configuration](034-manifest-mapping.md)
 - [ADR-035 — Declarative OVN workload networks on Incus clusters](035-ovn-cluster-networking.md)
+- [ADR-036 — Unified Ingress authoring for native gateway routes](036-unified-ingress.md)
