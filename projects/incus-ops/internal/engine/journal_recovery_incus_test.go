@@ -96,7 +96,7 @@ apiVersion: %q, kind: "Instance", metadata: {name: %q},
 spec: {rootLifecycle: "Persistent", powerState: "Running", updatePolicy: "Manual", deletionPolicy: "Retain",
   incus: {
     type: "container", profiles: [],
-    config: {boot.autostart: "false", "limits.cpu": "1"},
+    config: {"limits.cpu": "1"},
     source: {type: "image", protocol: "oci", server: %q, alias: %q},
     devices: {
       root: {type: "disk", path: "/", pool: %q},
@@ -240,7 +240,7 @@ spec: {rootLifecycle: "Persistent", powerState: "Running", updatePolicy: "Manual
 	}
 
 	drifted := app
-	cfg := map[string]string{"boot.autostart": "false", "limits.cpu": "9"}
+	cfg := map[string]string{"limits.cpu": "9"}
 	if app.Spec.Incus.Config != nil {
 		for k, v := range *app.Spec.Incus.Config {
 			cfg[k] = v

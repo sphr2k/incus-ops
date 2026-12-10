@@ -17,6 +17,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
 func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, pin []byte) error {
@@ -307,7 +308,9 @@ func bootstrapRoleMatches(live *api.Instance, expected api.InstancesPost, projec
 		return false
 	}
 	for key, value := range expected.Config {
-		if live.Config[key] != value {
+		// Always-owned managed keys are planned as updates and repaired by the
+		// reconciler; they do not identify the handed-off role.
+		if !ownership.InstanceLimit(key) && live.Config[key] != value {
 			return false
 		}
 	}

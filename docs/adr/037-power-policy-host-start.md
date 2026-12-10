@@ -1,6 +1,6 @@
 # ADR-037 — Power policy owns host-start semantics
 
-**Status:** Accepted. Refines the power policy in [Manifests](../architecture/MANIFESTS.md) and the bound start order in [Secrets](../architecture/SECRETS.md#7-startupdaterevoke-reihenfolge); supersedes the explicit `boot.autostart` override introduced with [#413](https://github.com/sphr2k/incus-ops/issues/413). Tracked in [#417](https://github.com/sphr2k/incus-ops/issues/417).
+**Status:** Accepted; amended during implementation in [#417](https://github.com/sphr2k/incus-ops/issues/417) to keep workload crash recovery in `restartOnCrash`. Refines the power policy in [Manifests](../architecture/MANIFESTS.md) and the bound start order in [Secrets](../architecture/SECRETS.md#7-startupdaterevoke-reihenfolge); supersedes the explicit `boot.autostart` override introduced with [#413](https://github.com/sphr2k/incus-ops/issues/413). Tracked in [#417](https://github.com/sphr2k/incus-ops/issues/417).
 
 ## Context
 
@@ -16,18 +16,20 @@ incus-ops derives the native boot keys from the power state and the role:
 
 | Role | `boot.autostart` | `boot.autorestart` | Who starts after host start |
 | --- | --- | --- | --- |
-| Unbound workload, `Running` | `"true"` | `"true"` | Incus |
+| Unbound workload, `Running` | `"true"` (`"false"` with `restartOnCrash: false`) | unset | Incus; crash recovery via the reconciler's `restartOnCrash` |
 | Secret-bound workload, `Running` | `"false"` | `"false"` | Reconciler, after a fresh broker ACK for the active revision and binding |
 | Management role (broker, reconciler), `Running` | `"true"` | `"true"` | Incus |
 | `Stopped` / `Unmanaged` | unset | unset | nobody / unmanaged |
 
-`boot.autostart`, `boot.autostart.priority`, `boot.autostart.delay` and `boot.autorestart` are rejected in `incus.config` of managed instances, including management-role manifests applied through the external admin client. The derived values are owned fields; live drift is repaired under the existing ownership rules.
+`boot.autostart`, `boot.autostart.priority`, `boot.autostart.delay` and `boot.autorestart` are rejected in `incus.config` of managed instances, including management-role manifests applied through the external admin client. The derived values are owned fields; live drift is repaired under the existing ownership rules, and hand-set `boot.autostart.priority` or `boot.autostart.delay` overrides are removed.
 
 Start order carries no correctness. Broker and reconciler run as peers on the same node and must converge from any start order: the reconciler retries an unavailable broker with backoff and does not fail its loop, and the broker waits for the first policy. No `boot.autostart.priority` ordering is used.
 
-After its own start, the reconciler treats every `Running` bound workload it owns that is stopped as pending start and applies the normal pre-start checks (entrypoint, mounts, contract hash, broker ACK). The same applies when a `Running` bound workload exits unexpectedly: the reconciler relaunches it through the same checks, so bound workloads get crash recovery equivalent to `boot.autorestart` without bypassing the broker gate. This is not gated by `--allow-power` for workloads that were running before; an explicit operator stop remains governed by the existing maintenance rules. Pending starts are processed sequentially, each with its own checks; no additional rate limit or jitter is introduced until measurements require it.
+After its own start, the reconciler treats every `Running` bound workload it owns that is stopped as pending start and applies the normal pre-start checks (entrypoint, mounts, contract hash, broker ACK). The same applies when a `Running` bound workload exits unexpectedly: the reconciler relaunches it through the same checks, so bound workloads get crash recovery equivalent to `boot.autorestart` without bypassing the broker gate. These starts use the existing power path and therefore require the reconciler's power permission (`-allow-power`), which the management bootstrap sets; an explicit operator stop remains governed by the existing maintenance rules. Pending starts are processed sequentially, each with its own checks; no additional rate limit or jitter is introduced until measurements require it.
 
-For unbound workloads and management roles, `boot.autorestart: "true"` relies on Incus' bounded retry (pinned Incus 7.7: at most ten restarts per minute) to contain crash loops. A deliberate "do not restart" is expressed as `Stopped`.
+For management roles, `boot.autorestart: "true"` relies on Incus' bounded retry (pinned Incus 7.7: at most ten restarts per minute), because no controller supervises them. Workloads keep crash recovery in the reconciler's existing v1alpha2 `restartOnCrash` (journaled backoff, default true); a second native restart path would compete with it and defeat `restartOnCrash: false`. `restartOnCrash: false` therefore also disables native host start for unbound workloads. A deliberate "do not run" is expressed as `Stopped`.
+
+Root replacement (`RecreateRoot`) and prune hold native boot off through a journaled update before stopping the instance; the update path restores the derived values. Boot keys are not part of the approved rebuild subject.
 
 ## Consequences
 

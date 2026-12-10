@@ -120,7 +120,6 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
       config: {
         limits.cpu: "1",
         limits.memory: "256MiB",
-        boot.autostart: "true",
         oci.entrypoint: "/bin/sleep infinity",
       },
       devices: {
@@ -143,7 +142,7 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
 
 Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-Client prüfen; für reproduzierbare Produktion Digest-Referenz statt Tag. `type` ist Incus `container` oder `virtual-machine`, nicht `oci`; OCI ergibt sich aus der Image-Quelle und dem beobachteten Image-Typ. Nicht `protocol: oci` für Systemcontainer verwenden. Für HAOS ist `source` entweder beim manuellen Import angelegt oder per vorab importiertem nativen Image adressiert; keine hypothetische HAOS-Registry erfinden.
 
-`powerState`: `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. Für Instanzen mit effektivem `powerState: "Running"` setzt das Ressourcenmodell `incus.config["boot.autostart"]` implizit auf `"true"`, sofern nicht explizit gesetzt (explizites `"false"` bleibt erhalten; secret-gebundene OCI-Workloads erzwingen weiterhin `"false"` auf Incus-Ebene und werden nach Host-Start durch den Reconciler gestartet). Native Autostart-Optionen nicht gleichzeitig widersprüchlich zur Power Policy setzen; bei `Stopped` und explizitem `boot.autostart=true` Validierungsfehler. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+`powerState`: `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)). `boot.autostart`, `boot.autostart.*` und `boot.autorestart` sind in `incus.config` verboten; das Ressourcenmodell leitet sie für `Running` ab: Management-Rollen erhalten `boot.autostart` und `boot.autorestart` `"true"`, secret-gebundene Workloads beide `"false"` und werden nach Host-Start oder Prozessende durch den Reconciler nach frischem Broker-ACK gestartet, übrige Workloads erhalten `boot.autostart` `"true"` (bei `restartOnCrash: false` `"false"`). Den Neustart nach Prozessende übernimmt für Workloads `restartOnCrash`, nicht `boot.autorestart`. `Stopped` und `Unmanaged` setzen keine Boot-Werte. Wer eine Instanz nach dem Host-Start nicht laufen lassen will, setzt `Stopped`. Gespeicherte Journal-Snapshots mit früher erlaubten Werten werden beim Lesen neu abgeleitet. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
@@ -236,7 +235,6 @@ Aus dem geprüften Download entsteht per Import ein nativer Incus-Fingerprint f�
       config: {
         limits.cpu: "2",
         limits.memory: "4GiB",
-        boot.autostart: "true",
         security.protection.delete: "true",
       },
     },
@@ -427,7 +425,7 @@ incus-ops reconcile validate -project example manifest.yaml binding.json
 
 Der Befehl prüft die angegebenen Dateien als gemeinsamen Satz ohne Serververbindung. `-project` liefert den Standard für ein fehlendes `metadata.project`. Er prüft deklarierte Identitäten, Referenzform und Zyklen im Satz. Effektive Projektzuordnung und Existenz externer Abhängigkeiten erfordern einen Server. Für ein Binding an eine bestehende Instanz ohne `source` muss der spätere Preflight den tatsächlichen OCI-Typ bestätigen.
 
-Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `boot.autostart`, `security.protection.delete`, `oci.entrypoint`, `oci.cwd` sowie die numerischen, nicht root zugeordneten `oci.uid` und `oci.gid` bei OCI-Containern und `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
+Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `security.protection.delete`, `oci.entrypoint`, `oci.cwd` sowie die numerischen, nicht root zugeordneten `oci.uid` und `oci.gid` bei OCI-Containern und `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
 
 ### Non-root OCI-Workloads
 

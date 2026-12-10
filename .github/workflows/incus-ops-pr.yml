@@ -19,7 +19,7 @@ permissions:
 jobs:
   product:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CGO_ENABLED: '0'
     defaults:
@@ -52,3 +52,5 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           RUN_VOLUME_LIFECYCLE=1 SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
+          # ADR-037 host start: runs last because it restarts the Incus daemon.
+          INCUS_HOST_START_FIXTURE=1 go test -count=1 -run '^TestHostStartOnIncus$' -v ./internal/engine

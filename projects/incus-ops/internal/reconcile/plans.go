@@ -463,7 +463,7 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 	}
 	hot := func(key string) bool {
 		switch key {
-		case "boot.autostart", "boot.autorestart", "security.protection.delete":
+		case "boot.autostart", "boot.autostart.priority", "boot.autostart.delay", "boot.autorestart", "security.protection.delete":
 			return true
 		default:
 			return live.Type == string(api.InstanceTypeContainer) && ownership.InstanceLimit(key)

@@ -326,7 +326,7 @@ func sanitizedDesired(n node) *deploymentstatus.Desired {
 		}
 		if s.Incus.Config != nil {
 			item.Config = make(map[string]string)
-			for _, name := range []string{"boot.autostart", "security.protection.delete", "security.secureboot"} {
+			for _, name := range []string{"boot.autostart", "boot.autorestart", "security.protection.delete", "security.secureboot"} {
 				if value := (*s.Incus.Config)[name]; value == "true" || value == "false" {
 					item.Config[name] = value
 				}
