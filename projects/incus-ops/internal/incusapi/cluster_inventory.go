@@ -137,3 +137,4 @@ func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrol
 		return c.OperationOnMember(ctx, member, enrollment, id)
 	})
 }
+

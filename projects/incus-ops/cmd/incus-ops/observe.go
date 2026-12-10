@@ -84,6 +84,33 @@ func newObserveCommand(state *cliState) *cobra.Command {
 			if err != nil {
 				return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection: %w", err))
 			}
+
+			if client.Clustered() && !client.MemberScoped() {
+				member := client.ServerName()
+				client.Close()
+				if member == "" {
+					return charmcli.Usage(errors.New("clustered Incus server requires --member <name>"))
+				}
+				if !state.runtime.Capabilities.Interactive {
+					return charmcli.Usage(fmt.Errorf("clustered Incus server requires --member %s (pinned endpoint belongs to %s)", member, member))
+				}
+				ok, confirmErr := ui.Confirm(ctx, state.runtime, ui.ConfirmOptions{
+					Title:       fmt.Sprintf("Observe cluster member %q?", member),
+					Description: fmt.Sprintf("Pinned endpoint %s belongs to member %s (other members require their own pinned endpoint).", cfg.Endpoint, member),
+					Default:     true,
+				})
+				if confirmErr != nil {
+					return confirmErr
+				}
+				if !ok {
+					return context.Canceled
+				}
+				cfg.ClusterMember = member
+				client, err = incusapi.Connect(ctx, cfg)
+				if err != nil {
+					return charmcli.Failure(fmt.Errorf("could not establish authenticated Incus connection to member %q: %w", member, err))
+				}
+			}
 			defer client.Close()
 
 			controller, err := observer.New(client, options)
@@ -103,6 +130,7 @@ func newObserveCommand(state *cliState) *cobra.Command {
 	selector.AddFlags(cmd)
 	cmd.Flags().StringVar(&cfg.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	cmd.Flags().StringVar(&cfg.Project, "project", "", "Incus project")
+	cmd.Flags().StringVar(&cfg.ClusterMember, "member", "", "Cluster member to observe (required on clustered servers)")
 	cmd.Flags().StringVar(&serverCert, "server-cert", "", "Pinned server certificate file")
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "Client certificate file")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "Client private key file")

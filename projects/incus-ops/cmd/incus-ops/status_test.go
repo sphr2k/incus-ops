@@ -126,3 +126,90 @@ func TestStatusVolumePoolDisambiguation(t *testing.T) {
 		t.Fatalf("selected %+v, %v", item, err)
 	}
 }
+
+func TestUXPolishDiffFilteringGetSummaryAndUnknownKind(t *testing.T) {
+	pending := 0
+	status := deploymentstatus.Deployment{
+		SchemaVersion:   1,
+		ServerID:        uuid.New(),
+		ControllerID:    uuid.New(),
+		Project:         "homelab",
+		ActiveRevision:  strings.Repeat("a", 40),
+		PublishedAt:     time.Now().Add(-time.Second),
+		PendingOps:      &pending,
+		Source:          deploymentstatus.Source{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked", CandidateRevision: strings.Repeat("c", 40)},
+		Broker:          deploymentstatus.Broker{State: deploymentstatus.Verified, PolicyGeneration: 42},
+		Conditions:      []deploymentstatus.Condition{{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked"}},
+		Resources: []deploymentstatus.Resource{
+			{
+				Kind: "Configuration", Name: "cfg-a", Project: "homelab", Accepted: true,
+				Diff:           deploymentstatus.Diff{State: "NotApplicable", Reason: "no_direct_native_resource"},
+				Reconciliation: deploymentstatus.Condition{State: deploymentstatus.Verified, Reason: "in_sync"},
+			},
+			{
+				Kind: "Instance", Name: "clean", Project: "homelab", Accepted: true,
+				Diff:           deploymentstatus.Diff{State: "InSync", Reason: "in_sync"},
+				Reconciliation: deploymentstatus.Condition{State: deploymentstatus.Verified, Reason: "in_sync"},
+			},
+		},
+	}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "status.json")
+	if err := os.WriteFile(file, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// diff without --all ignores NotApplicable and exits 0
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"diff", "--status-file", file}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No drift detected") {
+		t.Fatalf("diff expected 0 / no drift, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// diff --all includes NotApplicable
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"diff", "--all", "--status-file", file}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "cfg-a") {
+		t.Fatalf("diff --all expected cfg-a, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// get with 0 args renders kind summary table
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"get", "--status-file", file}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Configuration") || !strings.Contains(out.String(), "Instance") {
+		t.Fatalf("get 0-arg failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// get instances hides KIND and POOL columns
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"get", "instances", "--status-file", file}, &out, &errBuf); code != 0 || strings.Contains(out.String(), "POOL") || strings.Contains(out.String(), "KIND") {
+		t.Fatalf("get instances should hide KIND/POOL: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// get unknown kind exits 2 with available kinds
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"get", "pods", "--status-file", file}, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "Instance") {
+		t.Fatalf("get pods expected exit 2 with available kinds: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// describe 0 args non-interactive exits 2 with available kinds
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"describe", "--status-file", file}, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "Instance") {
+		t.Fatalf("describe 0-arg expected exit 2: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// status human shows Candidate revision, Broker gen, and RESOURCES section
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"status", "--status-file", file}, &out, &errBuf); code != 0 ||
+		!strings.Contains(out.String(), "Candidate revision") ||
+		!strings.Contains(out.String(), "RESOURCES") ||
+		!strings.Contains(out.String(), "gen 42") {
+		t.Fatalf("status human missing enriched fields: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
