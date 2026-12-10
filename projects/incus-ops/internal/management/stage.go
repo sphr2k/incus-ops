@@ -33,10 +33,11 @@ type Coordinator struct {
 // Schedule consumes a candidate that has already passed the source's Git
 // history check and the engine's graph validation.
 func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string, previous, desired manifest.Set) error {
-	image, err := desired.ManagementUpgrade(previous)
+	transition, err := desired.ManagementTransition(previous)
 	if err != nil {
 		return err
 	}
+	image := transition.Image
 	from, err := previous.ManagementIdentity()
 	if err != nil {
 		return err
@@ -80,18 +81,32 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	if !policy.ValidDigest(p.FromImage) {
 		return fmt.Errorf("%w: reconciler base image is not a digest", errUpgrade)
 	}
+	for name, to := range transition.To {
+		if from := transition.From[name]; !from.Equal(to) {
+			if p.Settings == nil {
+				p.Settings = make(map[string]SettingsChange)
+			}
+			p.Settings[name] = SettingsChange{From: from, To: to}
+		}
+	}
+	if err := c.checkNetworks(ctx, p); err != nil {
+		return err
+	}
 	if !validBootstrapMarker(root, p, p.From) {
 		return fmt.Errorf("%w: bootstrap handoff marker mismatch", errUpgrade)
 	}
 	if err := c.Writer.CheckVolumeProject(ctx); err != nil {
 		return fmt.Errorf("%w: volume project check: %v", errUpgrade, err)
 	}
-	source := image.Source.OCI.NativePublicSource()
-	p.ToImage, err = c.Writer.ImportOCIImage(ctx, api.InstanceSource{
-		Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias,
-	}, p.Architecture, true)
-	if err != nil {
-		return fmt.Errorf("import management upgrade image: %w", err)
+	p.ToImage = p.FromImage
+	if transition.ImageChanged {
+		source := image.Source.OCI.NativePublicSource()
+		p.ToImage, err = c.Writer.ImportOCIImage(ctx, api.InstanceSource{
+			Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias,
+		}, p.Architecture, true)
+		if err != nil {
+			return fmt.Errorf("import management upgrade image: %w", err)
+		}
 	}
 	process, err := c.Writer.OCIImageProcess(ctx, p.ToImage)
 	if err != nil {

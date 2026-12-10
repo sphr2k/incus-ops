@@ -23,6 +23,7 @@ type native interface {
 	GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error)
 	CheckVolumeProject(context.Context) error
 	CheckRebuild(context.Context, string) error
+	NetworkUsable(context.Context, manifest.Network, uuid.UUID) bool
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
 	ImportOCIImage(context.Context, api.InstanceSource, string, bool) (string, error)
 	LocalOCIImage(context.Context, string, string, bool) error
@@ -34,6 +35,10 @@ type native interface {
 	WaitOperation(context.Context, uuid.UUID) (*api.Operation, error)
 	EnsureBootstrapGuestMount(context.Context, string, string) error
 }
+
+// roleNIC is the network device that bootstrap attaches to a role with a
+// Network reference.
+const roleNIC = "eth0"
 
 type role struct {
 	name string
@@ -86,11 +91,46 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 	}
 	config["oci.entrypoint"] = shellquote.Join(argv...)
 	config[incusapi.BootstrapIdentityKey] = p.From
+	devices := live.Devices
+	if change, ok := p.Settings[live.Name]; ok {
+		// Hash the role with its previous settings, so the staged hash still
+		// identifies the role after the worker has applied the new settings.
+		devices, err = applySettings(config, live.Devices, change.From, change.To)
+		if err != nil {
+			return "", err
+		}
+	}
 	data, err := json.Marshal(struct {
 		Config  api.ConfigMap
 		Devices api.DevicesMap
-	}{config, live.Devices})
+	}{config, devices})
 	return digest(data), err
+}
+
+// applySettings sets the handoff configuration keys and the network of the
+// role NIC to target. other names the opposite settings, whose keys are
+// removed when target omits them. It returns a copy of the devices.
+func applySettings(config api.ConfigMap, devices api.DevicesMap, target, other manifest.RoleSettings) (api.DevicesMap, error) {
+	for key := range other.Config {
+		if _, ok := target.Config[key]; !ok {
+			delete(config, key)
+		}
+	}
+	for key, value := range target.Config {
+		config[key] = value
+	}
+	result := make(api.DevicesMap, len(devices))
+	for name, device := range devices {
+		result[name] = maps.Clone(device)
+	}
+	if target.Network != "" {
+		nic, ok := result[roleNIC]
+		if !ok || nic["type"] != "nic" || nic["network"] == "" {
+			return nil, errUpgrade
+		}
+		nic["network"] = target.Network
+	}
+	return result, nil
 }
 
 func roleArgs(live *api.Instance, mode string) ([]string, error) {

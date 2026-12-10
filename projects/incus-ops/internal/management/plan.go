@@ -59,6 +59,16 @@ type Plan struct {
 	BrokerStopped   time.Time
 	ControlRevision *policy.Revision `json:",omitempty"`
 	ControlSession  *uuid.UUID       `json:",omitempty"`
+	// Settings holds the network and handoff configuration changes per role.
+	// Plans written by releases without settings support omit the field.
+	Settings map[string]SettingsChange `json:",omitempty"`
+}
+
+// SettingsChange records the reviewed role settings before and after the
+// handoff. The worker applies them while the role is stopped.
+type SettingsChange struct {
+	From manifest.RoleSettings
+	To   manifest.RoleSettings
 }
 
 func (p Plan) valid() bool {
@@ -68,6 +78,15 @@ func (p Plan) valid() bool {
 		!policy.ValidDigest(p.ToImage) || !policy.ValidDigest(p.ReconcilerSpec) || !policy.ValidDigest(p.BrokerSpec) ||
 		p.Architecture == "" || p.Reconciler == "" || p.Broker == "" || p.Reconciler == p.Broker ||
 		p.Reconciler == workerName || p.Broker == workerName || len(p.Snapshot) == 0 {
+		return false
+	}
+	for name, change := range p.Settings {
+		if (name != p.Reconciler && name != p.Broker) || change.From.Equal(change.To) ||
+			(change.From.Network == "") != (change.To.Network == "") || !handoffKeys(change.From) || !handoffKeys(change.To) {
+			return false
+		}
+	}
+	if p.FromImage == p.ToImage && len(p.Settings) == 0 {
 		return false
 	}
 	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged)) {
@@ -81,6 +100,15 @@ func (p Plan) valid() bool {
 	default:
 		return false
 	}
+}
+
+func handoffKeys(settings manifest.RoleSettings) bool {
+	for key := range settings.Config {
+		if !manifest.HandoffConfigKey(key) {
+			return false
+		}
+	}
+	return true
 }
 
 func ReadPlan(root *os.Root) (Plan, error) {
