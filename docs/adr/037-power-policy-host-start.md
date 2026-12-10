@@ -1,6 +1,6 @@
 # ADR-037 — Power policy owns host-start semantics
 
-**Status:** Proposed. Refines the power policy in [Manifests](../architecture/MANIFESTS.md) and the bound start order in [Secrets](../architecture/SECRETS.md#7-startupdaterevoke-reihenfolge); supersedes the explicit `boot.autostart` override introduced with [#413](https://github.com/sphr2k/incus-ops/issues/413). Tracked in [#417](https://github.com/sphr2k/incus-ops/issues/417).
+**Status:** Accepted. Refines the power policy in [Manifests](../architecture/MANIFESTS.md) and the bound start order in [Secrets](../architecture/SECRETS.md#7-startupdaterevoke-reihenfolge); supersedes the explicit `boot.autostart` override introduced with [#413](https://github.com/sphr2k/incus-ops/issues/413). Tracked in [#417](https://github.com/sphr2k/incus-ops/issues/417).
 
 ## Context
 
@@ -25,7 +25,9 @@ incus-ops derives the native boot keys from the power state and the role:
 
 Start order carries no correctness. Broker and reconciler run as peers on the same node and must converge from any start order: the reconciler retries an unavailable broker with backoff and does not fail its loop, and the broker waits for the first policy. No `boot.autostart.priority` ordering is used.
 
-After its own start, the reconciler treats every `Running` bound workload it owns that is stopped as pending start and applies the normal pre-start checks (entrypoint, mounts, contract hash, broker ACK). This is not gated by `--allow-power` for workloads that were running before the host start; an explicit operator stop remains governed by the existing maintenance rules.
+After its own start, the reconciler treats every `Running` bound workload it owns that is stopped as pending start and applies the normal pre-start checks (entrypoint, mounts, contract hash, broker ACK). The same applies when a `Running` bound workload exits unexpectedly: the reconciler relaunches it through the same checks, so bound workloads get crash recovery equivalent to `boot.autorestart` without bypassing the broker gate. This is not gated by `--allow-power` for workloads that were running before; an explicit operator stop remains governed by the existing maintenance rules. Pending starts are processed sequentially, each with its own checks; no additional rate limit or jitter is introduced until measurements require it.
+
+For unbound workloads and management roles, `boot.autorestart: "true"` relies on Incus' bounded retry (pinned Incus 7.7: at most ten restarts per minute) to contain crash loops. A deliberate "do not restart" is expressed as `Stopped`.
 
 ## Consequences
 
@@ -39,8 +41,3 @@ After its own start, the reconciler treats every `Running` bound workload it own
 - **Keep raw keys with a default (#413).** Simple, but keeps two sources of intent and allows a silent outage, as observed.
 - **A separate `spec.autostart` field.** Duplicates `powerState: Running` and needs its own conflict rules.
 - **Start ordering via `boot.autostart.priority`.** Hides missing retry behavior and breaks when a role restarts alone.
-
-## Open questions
-
-- Should `boot.autorestart` be derived as `"true"` for unbound workloads, or stay opt-in for crash loops?
-- Does the reconciler's post-start launch of bound workloads need a rate limit or jitter on large nodes?
