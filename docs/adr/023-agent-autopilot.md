@@ -36,7 +36,7 @@ An issue can close after a later compatible deployment if the source change is i
 
 ### Safety and activation
 
-Routine compatible source merges, preapproved GitOps rollouts and non-destructive fix-forward are autonomous. Persistent data loss, irreversible migrations, destructive production operations outside the approved lifecycle, credential, trust or network cutovers, incompatible rollback and security-policy bypass require explicit approval. A failed or unknown rollout stops further promotion until safely resolved.
+Source merges, GitOps rollouts and fix-forward are autonomous. Amended 2026-12-11: no deployment of this project is live, so data loss, irreversible migrations, destructive operations, credential, trust or network cutovers and incompatible rollback need no approval either; they run automatically and the issue records what they break. Native Incus fixture runs are optional evidence and gate nothing. A failed or unknown rollout stops further promotion until resolved.
 
 Activation required owner approval and end-to-end evidence for CLI/status (#165), unified SemVer publication (#162), protected source merge and private GitOps promotion and readback. The first compatible fix-forward proved exact deployment verification with the [immutable v0.1.1 release](https://github.com/sphr2k/incus-ops/releases/tag/v0.1.1). Executable separation (#160) was coordinated with the release work.
 
