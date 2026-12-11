@@ -342,7 +342,7 @@ func TestObserverBootstrapTargetedReadsAndRecovery(t *testing.T) {
 		report := coverageOf(t, st, Scope{Project: projectName, Kind: NetworkType, Pool: ""})
 		return report.Connected && !report.Complete && report.Reason == "inherited_scope"
 	})
-	for _, scope := range []Scope{{projectName, ProfileType, ""}, {projectName, VolumeType, "test-pool"}} {
+	for _, scope := range []Scope{{Project: projectName, Kind: ProfileType}, {Project: projectName, Kind: VolumeType, Pool: "test-pool"}} {
 		await(t, func() bool { return coverageOf(t, st, scope).Complete })
 	}
 	// The first inventory or the subsequent event must enqueue the mapped

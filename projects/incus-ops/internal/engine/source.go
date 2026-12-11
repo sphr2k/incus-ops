@@ -64,10 +64,6 @@ type sourceController struct {
 	store              *journal.Journal
 	project            string
 	pools              []string
-	// members is the exact enrollment in cluster mode and empty otherwise.
-	// Runtime New refuses cluster configuration until a member-aware
-	// dispatcher exists (#440), so only tests set it today.
-	members            []manifest.MemberEnrollment
 	interval           time.Duration
 	metrics            *telemetry.Reconcile
 	launch             reconcile.LaunchConfig
@@ -76,6 +72,10 @@ type sourceController struct {
 	// stagedPoll limits Git polls while a staged plan waits for its helper.
 	stagedPoll time.Time
 	trigger    *sourceTrigger
+	// members is the exact enrollment in cluster mode and empty otherwise.
+	// Runtime New refuses cluster configuration until a member-aware
+	// dispatcher exists (#440), so only tests set it today.
+	members []manifest.MemberEnrollment
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
