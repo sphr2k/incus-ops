@@ -77,6 +77,8 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die deklarierten Provider und deren Credential-Abhängigkeiten. Bootstrap stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
 
+`IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
+
 ### Zielvertrag für Mounts und Dateien
 
 `Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.

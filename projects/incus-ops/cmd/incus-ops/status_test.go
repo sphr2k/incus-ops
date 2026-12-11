@@ -70,7 +70,7 @@ func TestStatusCommandAndSanitizedResourceViews(t *testing.T) {
 			continue
 		}
 		var payload map[string]any
-		if json.Unmarshal(out.Bytes(), &payload) != nil || payload[test.field] == nil || diagnostics.Len() != 0 {
+		if json.Unmarshal(out.Bytes(), &payload) != nil || payload[test.field] == nil || !onlyDeprecation(diagnostics.String()) {
 			t.Fatalf("%q emitted stdout %q and stderr %q", test.command, out.String(), diagnostics.String())
 		}
 	}
@@ -84,7 +84,7 @@ func TestStatusCommandAndSanitizedResourceViews(t *testing.T) {
 		{"diff", "instance", "clean", "--status-file", file},
 	} {
 		var out, diagnostics bytes.Buffer
-		if got := run(args, &out, &diagnostics); got != 0 || out.Len() == 0 || diagnostics.Len() != 0 {
+		if got := run(args, &out, &diagnostics); got != 0 || out.Len() == 0 || !onlyDeprecation(diagnostics.String()) {
 			t.Fatalf("%v exit=%d stdout=%q stderr=%q", args, got, out.String(), diagnostics.String())
 		}
 	}
@@ -212,4 +212,10 @@ func TestUXPolishDiffFilteringGetSummaryAndUnknownKind(t *testing.T) {
 		!strings.Contains(out.String(), "gen 42") {
 		t.Fatalf("status human missing enriched fields: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
+}
+
+// onlyDeprecation accepts the legacy readback deprecation notice and nothing
+// else on stderr.
+func onlyDeprecation(stderr string) bool {
+	return stderr == "" || (strings.HasPrefix(stderr, "Deprecated: --status-file/--reconciler") && strings.Count(stderr, "\n") == 1)
 }

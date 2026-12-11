@@ -59,6 +59,10 @@ type IncusOpsSpec struct {
 	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
 	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
 	ScrapeConsumers []NamedReference      `json:"scrapeDiscoveryConsumerRefs,omitempty"`
+	// ControlAPI enables the authenticated operator control API on the
+	// reconciler (ADR-038). It is applied from the accepted revision
+	// without a management handoff.
+	ControlAPI *ControlAPISpec `json:"controlAPI,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -186,6 +190,11 @@ func (spec *IncusOpsSpec) normalize() error {
 	if !spec.Credentials.IncusClientCertificate.validDirect() || !spec.Credentials.IncusClientKey.validDirect() ||
 		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.validDirect()) {
 		return errors.New("management requires valid direct Incus client and optional Git credential references")
+	}
+	if spec.ControlAPI != nil {
+		if err := spec.ControlAPI.normalize(); err != nil {
+			return err
+		}
 	}
 	if len(spec.BrokerProviders) == 0 || len(spec.BrokerProviders) > 64 {
 		return errors.New("management must declare its broker providers")

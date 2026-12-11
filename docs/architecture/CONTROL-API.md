@@ -1,126 +1,88 @@
 # Operator control API and CLI remote contract
 
-Target specification for [ADR-038](../adr/038-operator-control-api.md) and [#350](https://github.com/sphr2k/incus-ops/issues/350), not a description of released behavior. This API supersedes the legacy file-based `status.json` readback (`--status-file`, `--reconciler` Incus File API and `IncusOps.spec.statusConsumerRef`, [OPERATIONS.md](OPERATIONS.md#read-only-deployment-status)), which becomes deprecated upon implementation and is removed after coordinated CI and deployment cutover.
+Contract for [ADR-038](../adr/038-operator-control-api.md), implemented under [#350](https://github.com/sphr2k/incus-ops/issues/350). The API replaces the file-based `status.json` readback (`--status-file`, `--reconciler` and `IncusOps.spec.statusConsumerRef`, [OPERATIONS.md](OPERATIONS.md#read-only-deployment-status)). The legacy path is deprecated and stays only until deployments and CI have cut over.
 
-This contract defines a narrow, authenticated operator and CI interface on `reconcile` for live inspection, sanitized activity streaming, federated rollout verification, and explicit reconcile triggers. It does not introduce a generic CRUD API, out-of-band manifest apply, browser UI or additional runtime role.
+The API is a narrow, authenticated operator and CI interface on `reconcile`. It reads the reconciler's existing read model, journal and event stream and can wake the Git source poll. It has no generic CRUD, no out-of-band apply, no browser UI and adds no runtime role.
 
-## 1. Transport, listener topology and boundaries
+## 1. Transport, listener and declaration
 
-- **Embedded in `reconcile`:** The control API runs inside the existing `reconcile` process as a ConnectRPC (`connectrpc.com/connect/v2`) `http.Handler` serving `incusops.control.v1.ControlService` over HTTPS (supporting HTTP/2 and HTTP/1.1 for standard HTTPS ingress compatibility, including server-streaming RPCs).
-- **Disabled by default:** The listener starts only when explicitly configured with TLS server material and at least one enabled authentication rule (OIDC trust rule and/or trusted mTLS client rule). Invalid or incomplete auth configuration fails closed at startup rather than serving unauthenticated traffic.
-- **Two access paths, one service surface:**
-  - **Primary (OIDC via ingress):** Reached over HTTPS through the deployment's ingress proxy (e.g., behind WireGuard ingress per [ADR-027](../adr/027-wireguard-ingress.md) or private HTTPS ingress) by both human operators (Dex) and hosted CI workflows (GitHub Actions Workload Identity Federation). The ingress forwards `Authorization: Bearer <token>` to `reconcile`; `reconcile` itself validates the JWT rather than trusting unauthenticated proxy headers.
-  - **Fallback / break-glass (mTLS direct):** Reached directly over the private management network at the reconciler's TLS listener without depending on Ingress or any OIDC issuer. TLS uses `VerifyClientCertIfGiven` when both OIDC and mTLS are active, or `RequireAndVerifyClientCert` when only mTLS is enabled.
-- **Isolation from reconciliation:** Listener bind failures, client disconnects, JWKS refresh errors, or slow stream consumers must never block the reconcile loop, journal writes, or broker communication. Enforce explicit request body limits, read/write timeouts (exempting active streams via per-message write deadlines), and bounded concurrent RPCs and stream subscribers.
+- `reconcile` serves `incusops.control.v1.ControlService` ([proto](../../projects/incus-ops/internal/controlapi/wire/v1/control.proto)) with ConnectRPC over HTTPS, HTTP/2 and HTTP/1.1, including the server stream of `WatchEvents`. Regenerate the Go code with `go generate ./internal/controlapi` (pinned `protoc-gen-go` and `protoc-gen-connect-go`; set `PROTOC` to a `protoc` binary).
+- The listener runs only while the accepted Git revision declares `IncusOps.spec.controlAPI`. `reconcile` applies a changed declaration from the accepted, signature-verified revision within seconds, without a management handoff; the field is excluded from the management identity. Removing it stops the listener. A listener failure is reported as a `control_api` event and retried; it never stops reconciliation.
+- Declare the field only after every role runs a release that knows it: older releases reject unknown fields and would refuse the revision.
 
-## 2. Authentication and authorization (`mTLS OR OIDC`, two fixed roles)
-
-Every RPC passes through a single Connect/HTTP authentication and authorization middleware before reaching any handler.
-
-### Roles
-
-| Role | Allowed RPCs | Typical principals |
-| --- | --- | --- |
-| `readonly` | `GetStatus`, `ListResources`, `GetResource`, `ListJournal`, `WatchEvents` | GitHub Actions rollout verification workflows, read-only operators, scoped mTLS automation |
-| `admin` | All `readonly` RPCs plus `TriggerReconcile` | Human operators (via Dex admin group), break-glass mTLS admin cert, explicitly authorized promotion workflows |
-
-No fine-grained per-resource RBAC or custom policy language is included in v1.
-
-### Authentication mechanisms (evaluated per request)
-
-1. **Verified mTLS client certificate (direct management path):**
-   - Accepted only when the TLS connection presents a valid client certificate chain matching an explicitly configured trusted operator CA or pinned client certificate fingerprint rule, each bound to either `readonly` or `admin`.
-   - Supports reusing the operator's trusted Incus admin client certificate (mapped to `admin`) so break-glass access requires no separate operator PKI.
-   - Peer identity is never inferred from client-supplied headers (`X-Forwarded-*` or similar).
-2. **Verified OIDC Bearer JWT (ingress or direct path — multi-issuer):**
-   - Required when no verified mTLS client certificate is present and one or more OIDC trust rules are configured.
-   - `reconcile` evaluates configured OIDC issuer rules independently, verifying the JWT signature against each issuer's JWKS (fetched over HTTPS with bounded caching and refresh backoff), allowed signing algorithms, `iss`, `aud`, `exp` and `nbf`.
-   - **Human operators (Dex / RFC 8628):** Match `iss`, `aud` and explicit `groups` or `sub`/`email` allowlist, granting the configured role (`admin` or `readonly`). Compatible with the standalone Dex workload ([projects/dex/README.md](../../projects/dex/README.md)).
-   - **Hosted CI (GitHub Actions Workload Identity Federation):** Match `iss: https://token.actions.githubusercontent.com`, a dedicated `aud` (e.g., `incus-ops-control`), and exact required claims (`repository`, `ref`, `job_workflow_ref`, and optional `environment`), granting `readonly` (or `admin` only for an explicitly pinned promotion workflow that needs `TriggerReconcile`). No static CI tokens or self-hosted status runner are required.
-   - Every OIDC rule must require at least one non-empty identity/claim constraint beyond `iss` and `aud`; wildcard or unrestricted issuer rules are rejected at startup.
-3. **Fail closed:**
-   - Missing credentials, expired or malformed tokens, unknown issuer, wrong audience, unreachable JWKS with no valid cached key, or untrusted certificates return `Unauthenticated`.
-   - Authenticated identities failing claim matchers or calling an RPC outside their granted role return `PermissionDenied`.
-   - No anonymous health/status fallback on the control listener (keep readiness probes on the dedicated metrics Unix socket per [OPERATIONS.md](OPERATIONS.md#incus-ops-metrics)).
-
-## 3. Service contract (`incusops.control.v1.ControlService`)
-
-The wire contract lives in versioned Protobuf under `projects/incus-ops/internal/controlapi/wire/v1/control.proto` (working path) and generates both the server handler interface and typed Go CLI client:
-
-```protobuf
-service ControlService {
-  // Read-only introspection (readonly, admin)
-  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
-  rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
-  rpc GetResource(GetResourceRequest) returns (GetResourceResponse);
-  rpc ListJournal(ListJournalRequest) returns (ListJournalResponse);
-  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
-
-  // Bounded GitOps action (admin)
-  rpc TriggerReconcile(TriggerReconcileRequest) returns (TriggerReconcileResponse);
-}
+```yaml
+spec:
+  controlAPI:
+    port: 8443                       # default 8443, 1024-65535
+    oidc:
+      - name: "operators"
+        issuer: "https://dex.example.org"
+        audience: "incus-ops"         # Dex: the client ID
+        role: "admin"
+        deviceClientID: "incus-ops"   # advertised for CLI device login
+        jwksURL: "http://dex.internal:5556/keys"  # optional, skips discovery
+        claims:
+          groups: ["platform-admins"]
+      - name: "rollout-readback"
+        issuer: "https://token.actions.githubusercontent.com"
+        audience: "incus-ops-control"
+        role: "readonly"
+        claims:
+          repository: ["example/deployment"]
+          ref: ["refs/heads/main"]
+          job_workflow_ref: ["example/deployment/.github/workflows/readback.yml@refs/heads/main"]
+    clientCertificates:
+      - name: "break-glass"
+        fingerprint: "<sha256 of the DER certificate, as incus config trust list shows it>"
+        role: "admin"
 ```
 
-### Method semantics
+Every value is public trust configuration. Each OIDC rule needs an HTTPS issuer, an audience, a role and at least one claim with non-empty, non-wildcard allowed values; `iss`, `aud`, `exp`, `nbf` and `iat` cannot be claim matchers. A string claim must equal an allowed value, an array claim (such as `groups`) must contain one. All listed claims must match. Rule and certificate names are unique.
 
-| Method | Role | Behavior and invariants |
+- **Server identity:** `reconcile` generates an ECDSA P-256 key once in `control-api/` next to its journal (private, persistent volume) and serves a self-signed certificate that it reissues before expiry for the same key. Clients pin the SHA-256 of the public key (`sha256:<hex>`), which the `control_api` event reports as `ServerPin` when the listener starts. The hostname does not identify the server.
+- **Ingress:** expose the listener by SNI with TLS passthrough. `reconcile` then terminates TLS itself, so both client certificates and bearer tokens reach it; it never trusts forwarded identity headers.
+- **Isolation:** requests are limited to 64 KiB, 16 concurrent unary calls and 8 streams (`resource_exhausted` beyond). A stream ends after one hour. Event publishing never waits for a subscriber.
+
+## 2. Authentication and authorization
+
+Every request passes one middleware before any handler. It fails closed.
+
+| Role | Methods | Typical principals |
 | --- | --- | --- |
-| `GetStatus` | `readonly` | Returns the same versioned, sanitized deployment summary schema used by `status.json` (active/applied Git revision, source verification, observer state, release/role digests, broker ACK/material readiness, handoff, volume maintenance, conditions). |
-| `ListResources` | `readonly` | Lists current status-quo resources by default: resources in the accepted Git snapshot plus any resource with an active pending operation or blocker. Excludes settled historical records (`orphaned_instance_absent`, retired intents) and out-of-Git retained records unless explicitly requested via filter flags (`include_retained`, `include_history`). Supports filters (`kind`, `pool`, `member`, `state`) and bounded pagination/limits. |
-| `GetResource` | `readonly` | Returns redacted effective desired fields, observed state, conditions, last action and managed-field diff (using existing ownership planners) for one resource. |
-| `ListJournal` | `readonly` | Returns active pending operations by default, and bounded retired/historical records (e.g., settled absent/orphaned or retired intents with operation kind, resource key, state, settled revision and sanitized error class) when `include_history` is requested, without mutating the journal. |
-| `WatchEvents` | `readonly` | Streams sanitized controller activity events (reconcile cycle start/end, Git fetch/verification outcome, resource plan/apply/skip decisions, native operation outcomes, errors), optionally replaying a bounded in-memory tail before following live events. |
-| `TriggerReconcile` | `admin` | Wakes the existing reconcile loop immediately and optionally requests a fresh Git source fetch (`refresh_source`). Coalesces rapid triggers and enforces a minimum rate limit. Returns a bounded `run_id` and accepted/coalesced state so clients can correlate completion via `WatchEvents` or `GetStatus`. |
+| `readonly` | `GetStatus`, `ListResources`, `GetResource`, `ListJournal`, `WatchEvents` | CI rollout verification, read-only automation |
+| `admin` | all `readonly` methods and `TriggerReconcile` | operators, break-glass certificate |
 
-### GitOps and single-writer invariants
+1. **mTLS:** a presented client certificate whose DER SHA-256 matches a `clientCertificates` entry and is within its validity period grants that role. The operator's Incus admin certificate can be reused this way.
+2. **Bearer JWT:** otherwise `Authorization: Bearer <JWT>` is verified against the rules of its issuer: signature from the issuer's JWKS (discovery or `jwksURL`, cached 15 minutes, refetched for unknown keys at most every 30 seconds, last good keys kept up to 24 hours), `exp`/`nbf` with 60 seconds leeway and the rule's audience. The highest role among the matching rules wins.
+3. Missing credentials, an untrusted certificate, an unknown issuer, a bad signature, an expired token or a wrong audience answer `unauthenticated` (HTTP 401) with `X-IncusOps-OIDC-Issuer`, `-ClientID` and `-Audience` naming the device login. A valid token that matches no rule's claims, or a role below the method's, answers `permission_denied` (HTTP 403).
+4. Failures and every `TriggerReconcile` emit an `audit` event with method, outcome, auth method, rule, issuer and subject or certificate fingerprint, never a token or certificate. Failure records are limited to one per second with a count of suppressed ones.
 
-- `TriggerReconcile` only schedules work through the existing reconcile pipeline. It never accepts manifests, overrides, or resource mutations in the RPC payload.
-- Signed Git commit verification, policy epoch/generation high-water rules, broker ACK gating, and single-writer ownership/member fences apply identically to triggered and periodic reconcile passes.
-- Future mutating actions (such as explicit `Pause`/`Resume`) require a separate design amendment and approval; they are excluded from v1.
+## 3. Service contract
 
-## 4. Redaction, boundedness and failure isolation
+The status methods carry the canonical deployment status document, the same read model that `status.json` and `incus-ops status -o json` use ([#441](https://github.com/sphr2k/incus-ops/issues/441) owns its evolution), as JSON with its own `schemaVersion`. The client evaluates freshness and convergence with its own clock, as for a file.
 
-- **Secret-safe by construction:** No RPC response or streamed event may contain secret values, Doppler or provider tokens, ACME or TLS private keys, launch contracts, raw `Configuration` secret projections, or unredacted native Incus error bodies/configs. Reuse the sanitized projection helpers from `internal/deploymentstatus`.
-- **Non-blocking event fan-out:** Reconcile publishes structured events into a fixed-size in-memory ring buffer. Slow subscribers that fall behind receive an explicit `dropped_count` / truncation event (or stream reset) rather than applying backpressure to reconciliation.
-- **Auditability:** Emit bounded, redacted audit events (actor identity class/issuer/subject or client-cert fingerprint, granted role, method, outcome, `run_id`) for mutating RPCs and auth failures without logging bearer tokens or raw certificates.
+| Method | Behaviour |
+| --- | --- |
+| `GetStatus` | The latest sampled document (sampled every 5 seconds). With `expect_revision` and `expect_digest`, `native_verification` holds the exact rollout check including the reconciler's own native readback of both roles and the absence of a handoff worker. |
+| `ListResources` | The document with the selected resources. By default the status quo: resources in the accepted snapshot and every resource that still needs attention. `include_retained` adds out-of-Git resources the reconciler retains, `include_history` adds proven-absent orphans. `kind`, `name` and `pool` select. |
+| `GetResource` | The document with exactly one resource; `not_found` or an ambiguity error otherwise. |
+| `ListJournal` | Pending operations, and with `include_history` applied, retained and retired records: kind, name, project, pool, member, state, action, phase, revision and settled revision. Markers, digests, native UUIDs and launch data are never included. Default limit 256, maximum 2048. |
+| `WatchEvents` | Replays up to `tail` buffered events, then follows new ones unless `no_follow`. Events are the reconciler's sanitized transitions (source, action, health, coverage, DNS, broker policy) plus `control_api` and `audit` records. The buffer keeps 512 events; a subscriber that falls behind gets `dropped` on its next event. |
+| `TriggerReconcile` | Wakes the Git source poll: the same fetch, signature verification, acceptance and handoff fences as a periodic poll, so it cannot apply anything Git did not authorize. Triggers before the poll starts join it (`coalesced`); a new poll within 5 seconds of the last trigger waits for the rest of that interval. With `wait`, it returns the poll's outcome (`source_fresh`, active and candidate revision, reason) within two minutes. |
 
-## 5. CLI remote configuration, CI usage and legacy retirement
+## 4. CLI
 
-`incus-ops` mirrors native Incus remote ergonomics for humans while supporting zero-secret federated CI execution:
+`incus-ops status`, `get`, `describe`, `diff`, `journal`, `events` and `sync` read the control API. `--status-file` and `--reconciler` still work for `status`, `get`, `describe` and `diff`, print a deprecation notice and cannot be combined with the API flags.
 
-- **Remote store (interactive operators):** Stored under `$INCUS_OPS_CONF` (default `~/.config/incus-ops/`, mode `0700`) with named remotes, active default remote, auth type (`oidc` or `tls`), pinned server certificate (when not using public WebPKI), and cached OIDC tokens (mode `0600`).
-- **Remote management:**
-  - `incus-ops remote add <name> <url> --auth-type oidc|tls [--server-cert <path>] [--client-cert <path> --client-key <path>]`
-  - `incus-ops remote list`, `incus-ops remote switch <name>`, `incus-ops remote remove <name>`
-  - For `--auth-type oidc`, the CLI discovers OIDC configuration from the server/issuer, runs the RFC 8628 Device Authorization Grant (printing the verification URL and user code), and transparently refreshes tokens on subsequent invocations.
-- **Non-interactive CI authentication (GitHub Actions OIDC):**
-  - Supports stateless invocation without a local remote store, e.g. `incus-ops status --control-url https://... --oidc-github-actions --oidc-audience <aud> --expect-revision SHA --expect-digest sha256:... -o json` (requesting a short-lived JWT directly from `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) or passing a pre-minted JWT via environment variable/file.
-  - Preserves documented JSON reason codes and exit codes (`0` healthy/verified, `1` error/unavailable, `2` usage, `3` unverified rollout).
-  - **Trust-boundary note:** When hosted CI verifies a rollout solely through `reconcile`'s ConnectRPC API without a self-hosted runner on the management network, the role digests, fingerprints and handoff state come from `reconcile`'s own Incus readback rather than an independent Incus API client. Operators and optional direct mTLS checks retain independent Incus API cross-checking when required.
-- **Operator commands (targeting active remote or `--remote <name>`):**
-  - `incus-ops status [-o text|json] [--expect-revision SHA --expect-digest sha256:...]` — deployment-level health, active/applied Git revision, role digests, broker readiness, pending operation count and active blockers.
-  - `incus-ops get <kind> [name] [--include-retained] [--include-history] [-o text|json]` — **current status quo by default** (desired resources in the accepted Git snapshot plus any actively pending/blocking resources; hides settled `orphaned_instance_absent` and out-of-Git `resource_retained` entries unless explicitly requested). Kind-appropriate table columns (e.g., power/state, sync, drift/reason, member — omitting irrelevant empty columns like `POOL` on `Instance`).
-  - `incus-ops describe <kind> <name>` — redacted effective desired fields, live observed state, conditions, last action and diff.
-  - `incus-ops diff <kind> <name>` — managed-field diff between accepted desired and observed state.
-  - `incus-ops journal [--history] [-o text|json]` — active pending journal operations by default; `--history` shows bounded settled/retired/absent historical records.
-  - `incus-ops events [-f] [--tail N]` — sanitized live controller activity stream.
-  - `incus-ops sync [--refresh-source] [--wait]` — trigger an immediate reconcile cycle and optionally wait for completion.
-- **Deprecation and cutover of legacy `status.json` readback:**
-  - **Deprecation window:** Once ConnectRPC status and federated GitHub Actions CI verification are released, `status.json` projection, `IncusOps.spec.statusConsumerRef`, `--status-file`, and `--reconciler` Incus File API readback are formally deprecated (emitting deprecation notices on CLI use) and retained only long enough for promotion workflows and deployments to cut over cleanly.
-  - **Removal:** After verified cutover, remove `status.json` file publication, `statusConsumerRef` mount wiring, and the legacy CLI file-readback flags so only one status transport remains (matching the broker IPC retirement pattern in [ADR-020](../adr/020-broker-control-rpc.md)).
+- **Remotes:** `incus-ops remote add <name> <https-origin> --auth-type oidc|tls`, `remote list`, `remote switch`, `remote remove` and `remote login`. The store is `$INCUS_OPS_CONF/config.json` (default `~/.config/incus-ops`, file mode `0600`). `remote add` pins the server key from `--server-pin` or `--server-cert`, or shows the presented key for confirmation (`--accept-certificate` skips the prompt). TLS remotes store the paths of `--client-cert` and `--client-key`. OIDC remotes take the issuer and client from the server's 401 answer (or `--oidc-issuer`, `--oidc-client-id`) and run the RFC 8628 device authorization grant: the CLI prints a URL and code, and caches the tokens in `oidctokens/<remote>.json` (`0600`). The ID token is the bearer; it is refreshed with the refresh token when it expires. When that fails, `incus-ops remote login <name>` signs in again.
+- **Without a store:** `--control-url <origin>` with `--server-pin` or `--server-cert`, and one credential: `--client-cert`/`--client-key`, `--token-file`, `INCUS_OPS_TOKEN`, or `--oidc-github-actions --oidc-audience <aud>`, which requests a workflow identity token from `ACTIONS_ID_TOKEN_REQUEST_URL` (the job needs `permissions: id-token: write`). `--remote <name>` selects a stored remote.
+- `get` shows the status quo; `--include-retained` and `--include-history` widen it. `journal --history` adds settled records. `events --tail N [-f]` prints JSON lines. `sync [--wait]` triggers a poll; with `--wait` it also waits until a document sampled after the trigger shows the active revision applied and healthy, and exits 1 otherwise.
+- `status --expect-revision <sha> --expect-digest <sha256:…>` keeps its semantics: the client evaluates the report, and when that verifies, the result is the server's native verification. A transport or credential failure exits 2, an unverified rollout 1, with the reason in the JSON.
 
-## 6. Boundary tests
+**Trust boundary:** over the API the role fingerprints, start times and handoff state come from the reconciler's own Incus readback, not from an independent Incus client. Where that matters, verify additionally over the Incus API with `--status-file` during the transition or directly with `incus`.
 
-Implementation under [#350](https://github.com/sphr2k/incus-ops/issues/350) must verify:
+## 5. Retirement of the file readback
 
-- Auth & role matrix:
-  - Valid human OIDC JWT (Dex fixture, allowed admin group) granted `admin` (`GetStatus` + `TriggerReconcile`).
-  - Valid GitHub Actions OIDC JWT (synthetic issuer fixture matching exact `aud`, `repository`, `ref`, `job_workflow_ref`) granted `readonly` (`GetStatus` succeeds, `TriggerReconcile` rejected with `PermissionDenied`).
-  - Valid mTLS client certs mapped to `admin` (including pinned Incus admin cert fixture) and `readonly` (verifying `PermissionDenied` on `TriggerReconcile`).
-  - Fail-closed rejection (`Unauthenticated` / `PermissionDenied` / startup error) for missing auth, expired or bad-signature JWT, unknown issuer, wrong audience, mismatched `repository`/`ref`/`job_workflow_ref`, disallowed group, untrusted client cert, unrestricted OIDC rule without claim matchers, and disabled listener mode.
-- Redaction: synthetic secret material, tokens and private keys never appear in `GetStatus`, `GetResource`, `ListJournal`, `WatchEvents` or audit records.
-- Isolation: stalled/disconnected `WatchEvents` subscribers and JWKS outages do not block periodic or triggered reconciliation.
-- GitOps safety: `TriggerReconcile` coalesces bursts, triggers immediate Git re-verification, still rejects unverified/invalid Git revisions, and reports exact completion/failure for `sync --wait`.
-- Status-quo vs. history separation: `ListResources` / `incus-ops get` omits settled `orphaned_instance_absent` and out-of-Git `resource_retained` entries by default while still surfacing active blockers, includes live retained resources with `--include-retained`, and exposes historical settled records via `ListJournal` / `incus-ops journal --history`.
-- CLI & CI ergonomics: `remote add/switch/list/remove`, OIDC device login + refresh flow, stateless GitHub Actions OIDC token acquisition against a mock token endpoint, mTLS direct fallback with pinned server cert, exact `--expect-revision` / `--expect-digest` exit semantics over ConnectRPC, and deprecation notices on legacy `--status-file` / `--reconciler` flags during the transition window.
-- Disposable Incus integration: live `status`, `get`, `describe`, `diff`, `journal`, `events` and `sync --wait` against a disposable Incus environment over both mTLS and local OIDC fixtures (human device-flow issuer and federated CI issuer).
+1. Release the API, declare `controlAPI` in the deployment, and move CI rollout verification to GitHub Actions OIDC with a `readonly` rule.
+2. Remove the CI and runner use of `statusConsumerRef` and `--status-file`.
+3. A follow-up release removes the `status.json` publication, the `statusConsumerRef` mount wiring and the `--status-file`/`--reconciler` flags, like the broker file IPC retirement in [ADR-020](../adr/020-broker-control-rpc.md).

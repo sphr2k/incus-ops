@@ -87,6 +87,9 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	config.Spec.StatusConsumer = nil
 	config.Spec.Prune = nil
 	config.Spec.ScrapeConsumers = nil
+	// The reconciler applies its control API trust from the accepted
+	// revision; changing it does not change either role.
+	config.Spec.ControlAPI = nil
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = identitySpec(role.Spec)
 	}

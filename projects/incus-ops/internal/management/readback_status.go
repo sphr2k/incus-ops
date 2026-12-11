@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,4 +88,43 @@ func HandoffWorkerPresent(instances []api.Instance) bool {
 		}
 	}
 	return false
+}
+
+// Inventory lists the project's instances in one native read.
+type Inventory interface {
+	ListInstances(context.Context) ([]api.Instance, error)
+}
+
+var roleNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+
+// VerifyNativeStatus checks the exact rollout of a status report against a
+// fresh native inventory: no handoff worker, and both management roles still
+// running the reported image since the reported start. It then evaluates the
+// report's own evidence.
+func VerifyNativeStatus(ctx context.Context, live Inventory, report deploymentstatus.Deployment, rev, digest string) deploymentstatus.Condition {
+	instances, err := live.ListInstances(ctx)
+	if err != nil {
+		return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "live_inventory_unverified"}
+	}
+	if HandoffWorkerPresent(instances) {
+		return deploymentstatus.Condition{State: deploymentstatus.Pending, Reason: "live_handoff_unverified"}
+	}
+	byName := make(map[string]*api.Instance, len(instances))
+	for i := range instances {
+		if byName[instances[i].Name] != nil {
+			return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "live_inventory_unverified"}
+		}
+		byName[instances[i].Name] = &instances[i]
+	}
+	for _, role := range report.Release.Roles {
+		if !roleNamePattern.MatchString(role.Name) {
+			return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "roles_unverified"}
+		}
+		current := RoleObservation(byName[role.Name], role.Role, role.Name, report.Project, report.ControllerID, report.Release.ManagementIdentity)
+		if current.State != "Running" || current.Architecture != role.Architecture || current.Fingerprint != role.Fingerprint ||
+			!current.StartedAt.Equal(role.StartedAt) {
+			return deploymentstatus.Condition{State: deploymentstatus.Unhealthy, Reason: "live_role_changed"}
+		}
+	}
+	return report.Evaluate(time.Now(), rev, digest)
 }

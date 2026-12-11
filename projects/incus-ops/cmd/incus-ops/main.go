@@ -92,10 +92,14 @@ func newRootCommand(state *cliState) *cobra.Command {
 		Short: "Validate, inspect, and bootstrap declarative Incus GitOps deployments.",
 		Example: strings.TrimSpace(`
 incus-ops validate ./resources
+incus-ops remote add lab https://incus-ops.example.org --auth-type oidc
 incus-ops status --expect-revision <sha> --expect-digest <sha256>
 incus-ops get instances
 incus-ops describe instance caddy
 incus-ops diff
+incus-ops journal --history
+incus-ops events -f
+incus-ops sync --wait
 incus-ops plan bootstrap --url <repo> --ref refs/heads/main
 incus-ops plan api-access --ssh-host <host> --known-hosts <file> --endpoint <url> --listen <addr>
 `),
@@ -127,11 +131,15 @@ incus-ops plan api-access --ssh-host <host> --known-hosts <file> --endpoint <url
 		newApplyCommand(state),
 		newDescribeCommand(state),
 		newDiffCommand(state),
+		newEventsCommand(state),
 		newGetCommand(state),
+		newJournalCommand(state),
 		newObserveCommand(state),
 		newPlanCommand(state),
+		newRemoteCommand(state),
 		newRenderCommand(state),
 		newStatusCommand(state),
+		newSyncCommand(state),
 		newValidateCommand(state),
 	)
 	return root
