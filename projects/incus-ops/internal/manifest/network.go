@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -163,6 +164,10 @@ func (set Set) validateNetworks() error {
 		if !ok || !set.networkVisibleTo(network, instance.Metadata.Project) {
 			return errors.New("Instance networkRef must resolve to a Network visible in its project")
 		}
+		if len(instance.Spec.HostPorts) != 0 && set.Project != nil &&
+			set.Project.Spec.Incus.Config["restricted.devices.proxy"] != "allow" {
+			return errors.New("hostPorts require restricted.devices.proxy: allow on the Project")
+		}
 	}
 	return nil
 }
@@ -184,6 +189,50 @@ func (set Set) networkVisibleTo(network Network, project string) bool {
 		(config["features.networks"] == "false" && config["restricted.networks.access"] == "")
 }
 
+// HostPort publishes one port of a container on every IPv4 address of the
+// host it runs on. The traffic arrives on the container's loopback.
+type HostPort struct {
+	Protocol string `json:"protocol"`
+	HostPort uint16 `json:"hostPort"`
+	Port     uint16 `json:"port"`
+}
+
+const hostPortPrefix = "hostport-"
+
+func (p HostPort) device() (string, map[string]string) {
+	port := strconv.Itoa(int(p.HostPort))
+	return hostPortPrefix + p.Protocol + "-" + port, map[string]string{
+		"type":    "proxy",
+		"listen":  p.Protocol + ":0.0.0.0:" + port,
+		"connect": p.Protocol + ":127.0.0.1:" + strconv.Itoa(int(p.Port)),
+	}
+}
+
+func (spec InstanceSpec) validateHostPorts() error {
+	if len(spec.HostPorts) == 0 {
+		return nil
+	}
+	if spec.NetworkRef == nil || spec.Incus.Type != api.InstanceTypeContainer {
+		return errors.New("hostPorts require a container with a networkRef")
+	}
+	seen := make(map[string]bool, len(spec.HostPorts))
+	for _, port := range spec.HostPorts {
+		name, _ := port.device()
+		if (port.Protocol != "tcp" && port.Protocol != "udp") || port.HostPort == 0 || port.Port == 0 || seen[name] {
+			return errors.New("hostPorts need protocol tcp or udp, nonzero ports and a unique host port per protocol")
+		}
+		seen[name] = true
+	}
+	if spec.Incus.Devices != nil {
+		for name := range *spec.Incus.Devices {
+			if strings.HasPrefix(name, hostPortPrefix) {
+				return errors.New("hostPorts reserve the hostport- device names")
+			}
+		}
+	}
+	return nil
+}
+
 // WithNetwork produces native device intent without storing it in the manifest
 // or journal snapshot. The normalized instance has already reserved eth0.
 func (spec InstanceSpec) WithNetwork() InstanceFields {
@@ -203,6 +252,10 @@ func (spec InstanceSpec) WithNetwork() InstanceFields {
 		nic["ipv6.address"] = spec.IPv6Address
 	}
 	devices["eth0"] = nic
+	for _, port := range spec.HostPorts {
+		name, device := port.device()
+		devices[name] = device
+	}
 	fields.Devices = &devices
 	return fields
 }

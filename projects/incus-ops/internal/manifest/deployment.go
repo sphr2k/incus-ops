@@ -141,6 +141,10 @@ func (spec *ProjectSpec) normalize() error {
 			if value == "allow" || value == "block" {
 				continue
 			}
+		case "restricted.devices.proxy":
+			if value == "allow" || value == "block" {
+				continue
+			}
 		case "restricted.devices.disk":
 			if value == "managed" || value == "block" {
 				continue
