@@ -124,6 +124,9 @@ type Broker struct {
 	PolicyHash       string    `json:"policyHash,omitempty"`
 	Session          uuid.UUID `json:"session"`
 	ObservedAt       time.Time `json:"observedAt,omitzero"`
+	// Material is whether the reconciler delivered workload material for
+	// every binding of the acknowledged policy.
+	Material Condition `json:"material,omitzero"`
 }
 
 type Resource struct {

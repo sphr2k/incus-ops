@@ -111,6 +111,9 @@ func (p *statusPublisher) sample(ctx context.Context) deploymentstatus.Deploymen
 	p.collect(ctx, &d)
 	d.PublishedAt = time.Now().UTC()
 	d.Conditions = []deploymentstatus.Condition{d.Source.Condition, d.Observation, d.Journal, d.Handoff, d.Release.Condition, d.Broker.Condition}
+	if d.Broker.Material != (deploymentstatus.Condition{}) {
+		d.Conditions = append(d.Conditions, d.Broker.Material)
+	}
 	if d.ActiveRevision != "" && d.Release.PinnedDigest != "" {
 		d.Conditions = append(d.Conditions, d.Evaluate(d.PublishedAt, d.ActiveRevision, d.Release.PinnedDigest))
 	}
@@ -318,6 +321,7 @@ func (p *statusPublisher) broker(ctx context.Context, active sourceSpec, d *depl
 	if state.Source != active.Revision || state.Reason != "policy_acknowledged" {
 		return
 	}
+	d.Broker.Material = materialCondition(state.MaterialReason)
 	publication, err := r.store.PreparedPolicy(ctx, p.epoch)
 	if err != nil || publication.Source != active.Revision || publication.Revision != state.Revision {
 		return
@@ -351,4 +355,20 @@ func (p *statusPublisher) resourcesApplied(resources []deploymentstatus.Resource
 		}
 	}
 	return len(resources) > 0
+}
+
+// materialCondition reports material delivery for the acknowledged policy. An
+// outage or a refused push is pending and recovers on its own; a denied or
+// missing source does not.
+func materialCondition(reason string) deploymentstatus.Condition {
+	switch reason {
+	case materialDelivered:
+		return condition(deploymentstatus.Verified, reason)
+	case materialDenied:
+		return condition(deploymentstatus.Unhealthy, reason)
+	case materialUnavailable, materialPushBlocked:
+		return condition(deploymentstatus.Pending, reason)
+	default:
+		return condition(deploymentstatus.Unknown, "material_unreported")
+	}
 }
