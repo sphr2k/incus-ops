@@ -39,6 +39,12 @@ type Config struct {
 type Client struct {
 	server        *incus.ProtocolIncus
 	dial          func(context.Context) (*incus.ProtocolIncus, error)
+	// dialAt opens the same pinned identity at another address of the cluster.
+	dialAt func(context.Context, string) (*incus.ProtocolIncus, error)
+	// memberURL is the scoped member's own API address when the endpoint is
+	// another member. Incus runs an image import on the member that receives
+	// it, in that member's architecture.
+	memberURL string
 	project       string
 	clustered     bool
 	serverName    string
@@ -80,6 +86,14 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 			return nil, errors.Join(ErrClusterMember, err)
 		}
 		client.serverName, client.architectures = target.Environment.ServerName, target.Environment.Architectures
+		if info.Environment.ServerName != client.member {
+			own, _, err := client.inventory.GetClusterMember(client.member)
+			if err != nil || own == nil || own.URL == "" {
+				client.Close()
+				return nil, errors.Join(ErrClusterMember, err)
+			}
+			client.memberURL = own.URL
+		}
 	}
 	return client, nil
 }
@@ -114,7 +128,12 @@ func connectProject(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{server: server, dial: dial, project: config.Project}, nil
+	dialAt := func(ctx context.Context, endpoint string) (*incus.ProtocolIncus, error) {
+		at := config
+		at.Endpoint = endpoint
+		return newProjectClient(ctx, at, pin)
+	}
+	return &Client{server: server, dial: dial, dialAt: dialAt, project: config.Project}, nil
 }
 
 type pinnedTransport struct{ base *http.Transport }

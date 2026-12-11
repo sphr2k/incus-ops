@@ -30,7 +30,9 @@ journal on that member. The two deployments share nothing but the cluster.
   both with `--cluster-member <member>` (provider
   attribute `cluster_member`) against the API address of any cluster member.
   Prefer the database leader: other members read the cluster database over
-  the network, which makes inventory reads slow on a distant member. Bootstrap
+  the network, which makes inventory reads slow on a distant member. Images
+  are still imported at the member's own address, because Incus imports in the
+  architecture of the member that receives the request. Bootstrap
   creates the project and the roles on the member and starts the reconciler
   with `-cluster-member`.
 - Declare the storage pool the first deployment owns as
