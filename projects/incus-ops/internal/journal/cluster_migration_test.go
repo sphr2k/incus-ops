@@ -154,6 +154,9 @@ func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *test
 		t.Fatalf("volume ownership leaked to the added member: %+v, %v", other.Applied, err)
 	}
 
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Open(ctx, fixture.path, testBinding); !errors.Is(err, ErrWrongJournal) {
 		t.Fatalf("migrated journal still opens standalone: %v", err)
 	}

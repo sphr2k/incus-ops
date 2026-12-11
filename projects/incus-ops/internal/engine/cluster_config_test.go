@@ -55,17 +55,19 @@ func TestParseClusterConfigBindsOneBrokerPerEnrollmentToTheDeployment(t *testing
 
 func TestClusterConfigRejectsSharedOrMisboundEnrollments(t *testing.T) {
 	cases := map[string]func(*ClusterConfig){
-		"duplicate enrollment ID":          func(c *ClusterConfig) { c.Members[1].Enrollment, c.Members[1].Broker.Enrollment = c.Members[0].Enrollment, c.Members[0].Enrollment },
-		"duplicate member name":            func(c *ClusterConfig) { c.Members[1].Name = c.Members[0].Name },
-		"pin shared between members":       func(c *ClusterConfig) { c.Members[1].Broker.Pins = c.Members[0].Broker.Pins },
-		"broker of another enrollment":     func(c *ClusterConfig) { c.Members[1].Broker.Enrollment = c.Members[0].Enrollment },
-		"broker of another deployment":     func(c *ClusterConfig) { c.Members[0].Broker.Deployment = uuid.New() },
-		"epoch shared between brokers":     func(c *ClusterConfig) { c.Members[1].Broker.Epoch = c.Members[0].Broker.Epoch },
-		"origin shared between brokers":    func(c *ClusterConfig) { c.Members[1].Broker.Origin = c.Members[0].Broker.Origin },
-		"plain HTTP broker origin":         func(c *ClusterConfig) { c.Members[0].Broker.Origin = "http://192.0.2.10:7443" },
-		"member without a broker pin":      func(c *ClusterConfig) { c.Members[0].Broker.Pins = nil },
-		"member without approved pools":    func(c *ClusterConfig) { c.Members[0].Pools = nil },
-		"duplicate approved pool":          func(c *ClusterConfig) { c.Members[1].Pools = []string{"local", "local"} },
+		"duplicate enrollment ID": func(c *ClusterConfig) {
+			c.Members[1].Enrollment, c.Members[1].Broker.Enrollment = c.Members[0].Enrollment, c.Members[0].Enrollment
+		},
+		"duplicate member name":             func(c *ClusterConfig) { c.Members[1].Name = c.Members[0].Name },
+		"pin shared between members":        func(c *ClusterConfig) { c.Members[1].Broker.Pins = c.Members[0].Broker.Pins },
+		"broker of another enrollment":      func(c *ClusterConfig) { c.Members[1].Broker.Enrollment = c.Members[0].Enrollment },
+		"broker of another deployment":      func(c *ClusterConfig) { c.Members[0].Broker.Deployment = uuid.New() },
+		"epoch shared between brokers":      func(c *ClusterConfig) { c.Members[1].Broker.Epoch = c.Members[0].Broker.Epoch },
+		"origin shared between brokers":     func(c *ClusterConfig) { c.Members[1].Broker.Origin = c.Members[0].Broker.Origin },
+		"plain HTTP broker origin":          func(c *ClusterConfig) { c.Members[0].Broker.Origin = "http://192.0.2.10:7443" },
+		"member without a broker pin":       func(c *ClusterConfig) { c.Members[0].Broker.Pins = nil },
+		"member without approved pools":     func(c *ClusterConfig) { c.Members[0].Pools = nil },
+		"duplicate approved pool":           func(c *ClusterConfig) { c.Members[1].Pools = []string{"local", "local"} },
 		"standalone member is not enrolled": func(c *ClusterConfig) { c.StandaloneMember = "node-c" },
 	}
 	for name, edit := range cases {
@@ -84,11 +86,11 @@ func TestClusterConfigRejectsSharedOrMisboundEnrollments(t *testing.T) {
 
 func TestParseClusterConfigRejectsMalformedFiles(t *testing.T) {
 	cases := map[string]string{
-		"unknown field":          strings.Replace(clusterConfigJSON, `"standaloneMember"`, `"deployment": "x", "standaloneMember"`, 1),
-		"trailing document":      clusterConfigJSON + `{}`,
-		"non-canonical UUID":     strings.Replace(clusterConfigJSON, "aaaaaaaa-0000-4000-8000-000000000001", "AAAAAAAA-0000-4000-8000-000000000001", 1),
-		"short certificate pin":  strings.Replace(clusterConfigJSON, "1111111111111111111111111111111111111111111111111111111111111111", "1111", 1),
-		"no members":             `{"members": []}`,
+		"unknown field":         strings.Replace(clusterConfigJSON, `"standaloneMember"`, `"deployment": "x", "standaloneMember"`, 1),
+		"trailing document":     clusterConfigJSON + `{}`,
+		"non-canonical UUID":    strings.Replace(clusterConfigJSON, "aaaaaaaa-0000-4000-8000-000000000001", "AAAAAAAA-0000-4000-8000-000000000001", 1),
+		"short certificate pin": strings.Replace(clusterConfigJSON, "1111111111111111111111111111111111111111111111111111111111111111", "1111", 1),
+		"no members":            `{"members": []}`,
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
