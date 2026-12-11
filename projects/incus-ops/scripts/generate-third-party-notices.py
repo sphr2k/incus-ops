@@ -193,7 +193,7 @@ def collect_cert_manager_copy(archive):
         if not match or match[1] != path.relative_to(root).as_posix():
             raise ValueError(f"{path} lacks its upstream source or copyright")
         checksums[path.as_posix()] = sha(data.encode())
-    if len(checksums) != 13:
+    if len(checksums) != 14:
         raise ValueError("unexpected copied cert-manager source files")
     return {"path": root.as_posix(), "module": CERT_MANAGER_PATCH, "source": source,
             "sourceFiles": checksums, "noticeFiles": [notice, license_file]}

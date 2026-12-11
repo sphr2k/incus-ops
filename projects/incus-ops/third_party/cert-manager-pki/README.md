@@ -6,7 +6,7 @@ The copy is the separate module `github.com/cert-manager/cert-manager/incus-ops-
 
 ## Copied unmodified
 
-`internal/pem/decode.go`, `pkg/util/errors/errors.go`, `pkg/util/pki/basicconstraints.go`, `keyusage.go`, `nameconstraints.go` and `sans.go`.
+`internal/pem/decode.go`, `pkg/util/errors/errors.go`, `pkg/util/pki/asn1_util.go`, `basicconstraints.go`, `keyusage.go`, `nameconstraints.go` and `sans.go`. `asn1_util.go` contains code cert-manager copied from the Go standard library (BSD-3-Clause, shipped with the Go toolchain notices).
 
 ## Modifications
 
@@ -16,4 +16,4 @@ The copy is the separate module `github.com/cert-manager/cert-manager/incus-ops-
 - `generate.go`: removed `GeneratePrivateKeyForCertificate` and `EncodePrivateKey` (cert-manager API types).
 - `subject.go`: removed `UnmarshalSubjectStringToRDNSequence` and its attribute table (they need `github.com/go-ldap/ldap/v3`).
 - `renewaltime.go`: `RenewalTime` takes plain `time.Duration` and percentage values and returns `time.Time` instead of `metav1` types. ACME renewal information (ARI) and cron renewal windows are removed.
-- Not copied: `asn1_util.go`, `kube.go`, `match.go`, `temporarycertificate.go` and all tests.
+- Not copied: `kube.go`, `match.go`, `temporarycertificate.go` and all tests.

@@ -41,3 +41,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-038 — Operator control API over ConnectRPC with OIDC and mTLS](038-operator-control-api.md)
 - [ADR-039 — Management identity binds authored input](039-authored-management-identity.md)
 - [ADR-040 — ManagementConfiguration declares the management credentials](040-management-configuration.md)
+- [ADR-041 — Internal certificate issuer](041-internal-certificate-issuer.md)
