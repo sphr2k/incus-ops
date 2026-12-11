@@ -16,9 +16,9 @@ Build the binary into an unpacked local provider mirror from the Go module:
 ```sh
 mirror=/absolute/path/to/provider-mirror
 platform="$(go env GOOS)_$(go env GOARCH)"
-package="$mirror/incusops.local/sphr2k/incusops/0.2.0/$platform"
+package="$mirror/incusops.local/sphr2k/incusops/0.2.1/$platform"
 mkdir -p "$package"
-go build -o "$package/terraform-provider-incusops_v0.2.0" ./cmd/terraform-provider-incusops
+go build -o "$package/terraform-provider-incusops_v0.2.1" ./cmd/terraform-provider-incusops
 ```
 
 Select the mirror with a task-specific `TF_CLI_CONFIG_FILE`:
@@ -64,9 +64,14 @@ the differing components and never prints the inputs.
 Provider 0.1.0 wrote an opaque version 1 scope over the raw PEM text. The
 provider upgrades such a checkpoint in place when its inputs still match.
 A version 1 scope cannot name the differing component. The first plan or
-refresh with 0.2.0 writes the version 2 scope, which provider 0.1.0 cannot
+refresh with 0.2.0 or later writes the version 2 scope, which provider 0.1.0 cannot
 read. A plan reservation that has not been applied is superseded by the
 next plan even when a scope input changed.
+
+A target bootstrapped before its server joined a cluster has no
+`cluster_member`, while its reconciler runs member-scoped. Refresh and plan
+read the reconciler's cluster member from its instance and verify the
+handoff on that member, so the existing resource needs no replacement.
 
 ## Rebinding a handed-off checkpoint
 
