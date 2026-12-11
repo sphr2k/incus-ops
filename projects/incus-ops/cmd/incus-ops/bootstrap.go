@@ -35,7 +35,7 @@ func (f *bootstrapFlags) addCommonFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.opts.Revision, "revision", "", "Exact verified Git revision authorized for bootstrap")
 	cmd.Flags().StringVar(&f.opts.StateDir, "state-dir", "", "Persistent private local bootstrap checkpoint directory")
 	cmd.Flags().StringVar(&f.opts.Endpoint, "endpoint", "", "Incus HTTPS origin reachable by both workstation and reconciler")
-	cmd.Flags().StringVar(&f.opts.ClusterMember, "cluster-member", "", "Scope the deployment to this cluster member; --endpoint must be its own API address")
+	cmd.Flags().StringVar(&f.opts.ClusterMember, "cluster-member", "", "Scope the deployment to this cluster member; --endpoint may be any member of its cluster")
 	cmd.Flags().StringVar(&f.opts.ServerCert, "server-cert", "", "Pinned Incus server certificate file")
 	cmd.Flags().StringVar(&f.opts.ClientCert, "client-cert", "", "Trusted Incus operator certificate file")
 	cmd.Flags().StringVar(&f.opts.ClientKey, "client-key", "", "Private Incus operator key file")

@@ -96,7 +96,8 @@ func (w *Writer) ImportOCIImage(ctx context.Context, source api.InstanceSource, 
 			Alias: source.Alias, Protocol: "oci", Server: source.Server, ImageType: string(api.InstanceTypeContainer),
 		},
 	}}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	// A member far from the database leader records an import slowly.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	id, err := operationID(w.server.WithContext(ctx).CreateImage(request, nil))
 	if err != nil {

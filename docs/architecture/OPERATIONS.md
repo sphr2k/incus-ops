@@ -7,7 +7,7 @@ For the proposed multi-member architecture, see the [cluster deployment contract
 
 `incus-ops-runtime reconcile run -cluster-member <member>` opts an existing
 project into single-member reconciliation on a clustered Incus server. The
-pinned endpoint must be that member, and the project's instances and custom
+pinned endpoint is any member of the cluster, and the project's instances and custom
 volumes in observed pools must already be on it. Observed pools must be existing
 `dir` pools. Instance and volume placement explicitly targets the member;
 there is no fallback placement. Keep broker and reconciler on the same member
@@ -28,7 +28,12 @@ journal on that member. The two deployments share nothing but the cluster.
 
 - Bootstrap it with `incus-ops plan bootstrap` and `incus-ops apply bootstrap`,
   both with `--cluster-member <member>` (provider
-  attribute `cluster_member`) against that member's own API address. Bootstrap
+  attribute `cluster_member`) against the API address of any cluster member.
+  Prefer the database leader: other members read the cluster database over
+  the network, which makes inventory reads slow on a distant member. Only
+  inventory reads and events use the endpoint. Writes, single reads, volume
+  files and image imports go to the member's own address from the cluster
+  member list, which must be reachable too. Bootstrap
   creates the project and the roles on the member and starts the reconciler
   with `-cluster-member`.
 - Declare the storage pool the first deployment owns as
