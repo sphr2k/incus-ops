@@ -216,6 +216,9 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	if cfg.ACMEEmail != "" {
 		args = append(args, "-acme-email", cfg.ACMEEmail)
 	}
+	if cfg.ClusterMember != "" {
+		args = append(args, "-cluster-member", cfg.ClusterMember)
+	}
 	args = append(args, controlArgs...)
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,

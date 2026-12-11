@@ -146,6 +146,9 @@ type CertificateSpec struct {
 }
 
 type StoragePoolSpec struct {
+	// Existing selects a pool another writer owns. It is used and verified
+	// but never created, marked or changed.
+	Existing       bool              `json:"existing,omitempty"`
 	DeletionPolicy string            `json:"deletionPolicy"`
 	Incus          StoragePoolFields `json:"incus"`
 }

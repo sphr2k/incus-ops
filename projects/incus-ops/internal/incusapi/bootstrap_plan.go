@@ -51,12 +51,21 @@ func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string, owner
 	return observed
 }
 
-func (w *Writer) ObserveBootstrapPool(ctx context.Context, name, driver string, owner uuid.UUID, approvals []string, handedOff bool) BootstrapObservation {
+func (w *Writer) ObserveBootstrapPool(ctx context.Context, name, driver string, owner uuid.UUID, existing bool, approvals []string, handedOff bool) BootstrapObservation {
 	if !handedOff && driver != "dir" {
 		return BootstrapObservation{Action: "blocked", Blocker: "bootstrap requires a dir pool"}
 	}
 	pool, tag, err := w.GetPool(ctx, name)
+	if existing {
+		if err != nil || !PoolManaged(pool, owner, name, driver, true) {
+			return BootstrapObservation{Action: "blocked", Blocker: "existing pool is unavailable or has an incompatible driver", Live: tag}
+		}
+		return BootstrapObservation{Action: "unchanged", Live: tag}
+	}
 	if api.StatusErrorCheck(err, http.StatusNotFound) && !handedOff {
+		if w.member != "" {
+			return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing pool"}
+		}
 		return BootstrapObservation{Action: "create"}
 	}
 	if err != nil {
@@ -69,7 +78,7 @@ func compareBootstrapPool(pool *api.StoragePool, tag, name, driver string, owner
 	if pool == nil || pool.Name != name || pool.Driver != driver || pool.Status != api.StoragePoolStatusCreated || !ExactETag(tag) {
 		return BootstrapObservation{Action: "blocked", Blocker: "pool is unavailable or has an incompatible driver", Live: tag}
 	}
-	if PoolManaged(pool, owner, name, driver) || handedOff {
+	if PoolManaged(pool, owner, name, driver, false) || handedOff {
 		return BootstrapObservation{Action: "unchanged", Live: tag}
 	}
 	marker, backing := pool.Config[poolOwnerKey], pool.Config[poolBackingKey]
@@ -95,6 +104,9 @@ func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.
 	if (api.StatusErrorCheck(err, http.StatusNotFound) || (projectMissing && project == w.Project())) && !declared.Spec.Existing && !handedOff {
 		if (project == api.ProjectDefaultName || client.HasExtension("projects_networks")) &&
 			(declared.Spec.Type != "ovn" || client.HasExtension("network_type_ovn")) {
+			if w.member != "" {
+				return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing network"}
+			}
 			return BootstrapObservation{Action: "create"}
 		}
 	}

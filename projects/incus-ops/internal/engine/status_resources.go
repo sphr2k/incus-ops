@@ -86,7 +86,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	for name, pool := range g.pools {
 		item := configurationStatus(manifest.StoragePoolKind, pool.Metadata)
 		native, _, err := p.queue.native.GetPool(ctx, name)
-		ok := err == nil && incusapi.PoolManaged(native, p.binding.Controller, name, pool.Spec.Incus.Driver)
+		ok := err == nil && incusapi.PoolManaged(native, p.binding.Controller, name, pool.Spec.Incus.Driver, pool.Spec.Existing)
 		p.infrastructure(&item, ctx, active.Revision, poolID(name), ok)
 		result = append(result, item)
 	}

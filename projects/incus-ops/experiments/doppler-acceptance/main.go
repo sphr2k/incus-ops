@@ -404,7 +404,7 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 		if err := writer.EnsureManagedProject(ctx, project, owner, want, guard); err != nil {
 			return err
 		}
-		if _, err := writer.EnsureManagedPool(ctx, pool, "dir", owner, nil, guard); err != nil {
+		if _, err := writer.EnsureManagedPool(ctx, pool, "dir", owner, false, nil, guard); err != nil {
 			return err
 		}
 	}

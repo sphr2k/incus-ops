@@ -23,9 +23,13 @@ var (
 	ErrPoolApproval = errors.New("pool adoption needs approval")
 )
 
-func PoolManaged(pool *api.StoragePool, owner uuid.UUID, name, driver string) bool {
-	return pool != nil && pool.Name == name && pool.Driver == driver && pool.Status == api.StoragePoolStatusCreated &&
-		pool.Config[poolOwnerKey] == owner.String() && pool.Config[poolBackingKey] == poolBacking(pool)
+// PoolManaged reports whether the pool is usable by this controller. An
+// existing pool belongs to another writer, so only its shape is verified.
+func PoolManaged(pool *api.StoragePool, owner uuid.UUID, name, driver string, existing bool) bool {
+	if pool == nil || pool.Name != name || pool.Driver != driver || pool.Status != api.StoragePoolStatusCreated {
+		return false
+	}
+	return existing || pool.Config[poolOwnerKey] == owner.String() && pool.Config[poolBackingKey] == poolBacking(pool)
 }
 
 func (c *Client) GetPool(ctx context.Context, name string) (*api.StoragePool, string, error) {
@@ -35,12 +39,18 @@ func (c *Client) GetPool(ctx context.Context, name string) (*api.StoragePool, st
 // EnsureManagedPool creates an ordinary dir pool or checks its owner and
 // backing source. Adopting existing storage requires an exact approval.
 // No existing driver or backing configuration is changed.
-func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, owner uuid.UUID, approvals []string, guard func() error) (string, error) {
+func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, owner uuid.UUID, existing bool, approvals []string, guard func() error) (string, error) {
 	if driver != "dir" || owner == uuid.Nil || guard == nil {
 		return "", ErrManagedPool
 	}
 	client := w.server.WithContext(ctx).UseProject(api.ProjectDefaultName)
 	pool, etag, err := w.GetPool(ctx, name)
+	if existing {
+		if err != nil || !PoolManaged(pool, owner, name, driver, true) {
+			return "", ErrManagedPool
+		}
+		return "", nil
+	}
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		if w.member != "" {
 			return "", ErrClusterMember
@@ -85,7 +95,7 @@ func (w *Writer) EnsureManagedPool(ctx context.Context, name, driver string, own
 	put.Config[poolOwnerKey], put.Config[poolBackingKey] = owner.String(), poolBacking(pool)
 	updateErr := client.UpdateStoragePool(name, put, etag)
 	updated, _, err := w.GetPool(ctx, name)
-	if err != nil || !PoolManaged(updated, owner, name, driver) {
+	if err != nil || !PoolManaged(updated, owner, name, driver, false) {
 		return "", errors.Join(ErrManagedPool, updateErr)
 	}
 	return "", nil

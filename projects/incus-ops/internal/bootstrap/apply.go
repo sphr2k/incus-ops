@@ -28,6 +28,7 @@ import (
 type Options struct {
 	Git                                         gitsource.Config
 	Revision, StateDir, Network                 string
+	ClusterMember                               string // scope to this member; Endpoint is its own API address
 	ReviewedPlan                                string
 	Preview                                     func(LivePlan) error
 	OnReviewed                                  func(LivePlan)
@@ -159,7 +160,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	spec := set.IncusOps.Spec.Credentials
 	cert, _ := findCredential(set, spec.IncusClientCertificate)
 	key, _ := findCredential(set, spec.IncusClientKey)
-	tls := incusapi.Config{Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin)}
+	tls := incusapi.Config{Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin), ClusterMember: cfg.ClusterMember}
 	for _, file := range l.files[0] {
 		switch file.credential {
 		case cert:
@@ -169,6 +170,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		}
 	}
 	client, err := incusapi.Connect(ctx, tls)
+	if errors.Is(err, incusapi.ErrClusterMember) {
+		return errors.New("the cluster member is invalid, the server is not clustered or the endpoint is not that member's own API address")
+	}
 	if err != nil {
 		return errors.New("bootstrap could not authenticate to the pinned Incus endpoint")
 	}
@@ -198,6 +202,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		store = fileCheckpointStore{root}
 	}
 	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
+	if cfg.ClusterMember != "" {
+		bindingParts = append(bindingParts, "cluster-member", cfg.ClusterMember)
+	}
 	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
 	expected.Binding = hex.EncodeToString(binding[:])
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume), brokerControl: cfg.BrokerControl}
@@ -309,7 +316,7 @@ func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifes
 			if !slices.Contains(plan.Pools, pool.Metadata.Name) {
 				continue
 			}
-			approval, err := d.writer.EnsureManagedPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, cfg.PoolApprovals, ctx.Err)
+			approval, err := d.writer.EnsureManagedPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, ctx.Err)
 			if errors.Is(err, incusapi.ErrPoolApproval) {
 				return fmt.Errorf("pool %s already exists. Review its backing and retry with -approve-pool-adoption %s", pool.Metadata.Name, approval)
 			}
