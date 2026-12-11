@@ -18,6 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
@@ -31,6 +32,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	control.registerClient(flags)
 	incusMetrics := flags.Bool("incus-metrics", false, "Serve project metrics on the dedicated consumer socket")
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
+	logLevel := flags.String("log-level", "", logging.FlagUsage)
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
 	flags.StringVar(&cfg.Incus.ClusterMember, "cluster-member", "", "Opt in to single-member reconciliation on this cluster member; the endpoint may be any member of its cluster")
@@ -135,6 +137,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	level, err := logging.Level(*logLevel, os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
+	cfg.Logger = logging.New(stderr, level)
+	defer func() { _ = cfg.Logger.Sync() }()
 	if cfg.Apply && (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) {
 		_, _ = fmt.Fprintln(stderr, "adoption requires regular apply to be paused")
 		return 2

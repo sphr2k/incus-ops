@@ -18,6 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
+	"github.com/sphr2k/incus-ops/internal/redact"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
@@ -41,7 +42,9 @@ type sourceSpec struct {
 	Fresh      bool
 	VerifiedAt time.Time
 	Reason     string
-	graph      *graph
+	// Detail is the redacted cause of a blocked management handoff.
+	Detail string
+	graph  *graph
 }
 
 type sourceExtension struct{}
@@ -136,15 +139,16 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger
 
 func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *zap.Logger, last sourceSpec, verifiedCommit string) sourceSpec {
 	var staged string
+	previous := last.Detail
+	last.Detail = ""
 	if s.handoff != nil {
 		state, err := s.handoff.Maintain(ctx)
 		if err != nil || state.Pending {
 			last.Fresh, last.Reason = false, "management_upgrade_pending"
 			if err != nil {
 				last.Reason = "management_upgrade_blocked"
-				if logger != nil {
-					logger.Warn("management handoff maintain blocked", zap.Error(err))
-				}
+				last.Detail = redact.Detail(err)
+				logBlocked(logger, "management handoff maintain blocked", last.Detail, previous)
 			}
 			// A staged plan is not binding. Keep watching Git for a newer
 			// revision at the normal interval (#453).
@@ -194,14 +198,27 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			last.Reason = "management_upgrade_pending"
 			if err := s.handoff.Schedule(ctx, *candidate); err != nil {
 				last.Reason = "management_upgrade_blocked"
-				if logger != nil {
-					logger.Warn("management handoff schedule blocked", zap.Error(err),
-						zap.String("candidate", candidate.Commit))
-				}
+				last.Detail = redact.Detail(err)
+				logBlocked(logger, "management handoff schedule blocked", last.Detail, previous,
+					zap.String("candidate", candidate.Commit))
 			}
 		}
 	}
 	return last
+}
+
+// logBlocked reports a blocked handoff as a warning when its cause changes
+// and at debug level while it persists, so each poll does not repeat it.
+func logBlocked(logger *zap.Logger, message, detail, previous string, fields ...zap.Field) {
+	if logger == nil {
+		return
+	}
+	fields = append(fields, zap.String("detail", detail))
+	if detail != previous {
+		logger.Warn(message, fields...)
+		return
+	}
+	logger.Debug(message, fields...)
 }
 
 func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {

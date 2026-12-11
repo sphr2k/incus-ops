@@ -924,6 +924,9 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			Value: sourceVal,
 			Tone:  conditionTone(string(report.Source.State)),
 		})
+		if report.Source.Detail != "" {
+			details = append(details, render.Detail{Key: "Source detail", Value: report.Source.Detail})
+		}
 	}
 	if report.PendingOps != nil {
 		details = append(details, render.Detail{Key: "Pending ops", Value: fmt.Sprintf("%d", *report.PendingOps)})

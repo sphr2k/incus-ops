@@ -151,6 +151,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Source.Condition = condition(deploymentstatus.Verified, "source_verified")
 	case active.Reason != "":
 		d.Source.Condition = condition(deploymentstatus.Unknown, active.Reason)
+		d.Source.Detail = active.Detail
 	}
 	journalView, err := r.store.Readback(ctx)
 	if err != nil || journalView.Revision != active.Revision || active.graph == nil {
@@ -213,8 +214,10 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		current.Revision != active.Revision ||
 		current.Fresh != active.Fresh ||
 		current.Reason != active.Reason ||
+		current.Detail != active.Detail ||
 		current.Candidate != active.Candidate {
 		d.Source.Condition = condition(deploymentstatus.Unknown, "source_changed_during_read")
+		d.Source.Detail = ""
 	}
 	if d.Resources != nil && p.resourcesApplied(d.Resources) {
 		d.AppliedRevision = active.Revision.Commit

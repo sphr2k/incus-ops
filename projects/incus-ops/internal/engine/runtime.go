@@ -66,6 +66,9 @@ type Config struct {
 	PlanJournalRecovery      bool
 	JournalRecoveryApprovals []journal.Digest
 	Metrics                  *telemetry.Reconcile
+	// Logger receives controller warnings and errors. It is a process
+	// setting and never part of the management identity; nil discards.
+	Logger *zap.Logger
 }
 
 type Runtime struct {
@@ -292,7 +295,11 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 
 	r.st = state.WrapCore(inmem.NewState())
-	r.engine, err = cosi.NewRuntime(r.st, zap.NewNop())
+	logger := cfg.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	r.engine, err = cosi.NewRuntime(r.st, logger)
 	if err != nil {
 		return err
 	}
@@ -312,6 +319,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			StorageDir: cfg.Certificates.StorageDir,
 			ACMECA:     cfg.Certificates.ACMECA,
 			ACMEEmail:  cfg.Certificates.ACMEEmail,
+			Logger:     logger.Named("certificates"),
 		})
 		if err != nil {
 			return err
@@ -736,7 +744,8 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Candidate string
 			Fresh     bool
 			Reason    string
-		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason})
+			Detail    string `json:",omitempty"`
+		}{"source", current.Revision.Commit, current.Candidate, current.Fresh, current.Reason, current.Detail})
 	case *healthResource:
 		current := value.TypedSpec()
 		if old, ok := event.Old.(*healthResource); ok && old.TypedSpec().Mode == current.Mode && old.TypedSpec().Status == current.Status {

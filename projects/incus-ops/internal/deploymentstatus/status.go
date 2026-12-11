@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sphr2k/incus-ops/internal/redact"
 )
 
 const (
@@ -92,6 +94,8 @@ type Deployment struct {
 
 type Source struct {
 	Condition
+	// Detail is the redacted cause behind a blocked source reason.
+	Detail            string    `json:"detail,omitempty"`
 	CandidateRevision string    `json:"candidateRevision,omitempty"`
 	VerifiedAt        time.Time `json:"verifiedAt,omitzero"`
 	ValidUntil        time.Time `json:"validUntil,omitzero"`
@@ -252,6 +256,10 @@ func Decode(reader io.Reader) (Deployment, error) {
 	}
 	result.Overall = nil
 	result.Verification = nil
+	// The writer redacts the detail; a reader never trusts that alone.
+	if result.Source.Detail != "" {
+		result.Source.Detail = redact.Detail(errors.New(result.Source.Detail))
+	}
 	return result, nil
 }
 

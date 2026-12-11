@@ -70,21 +70,21 @@ func (m *managementLifecycle) Supersede(ctx context.Context, commit string) erro
 
 func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCandidate) error {
 	if m.manualOnly {
-		return errManagementUnavailable
+		return fmt.Errorf("%w: TCP broker control supports manual management handoffs only", errManagementUnavailable)
 	}
 	if !candidate.ActiveValid {
-		return errManagementUnavailable
+		return fmt.Errorf("%w: the active snapshot does not match the running management identity", errManagementUnavailable)
 	}
 	revision, data, err := m.store.ActiveSnapshot(ctx)
 	if err != nil || revision != candidate.Active || len(data) == 0 {
-		return errManagementUnavailable
+		return fmt.Errorf("%w: the active journal snapshot changed or is unavailable", errManagementUnavailable)
 	}
 	before, err := manifest.DecodeSnapshot(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode active snapshot: %w", err)
 	}
 	if err := m.store.CheckDesiredSnapshot(ctx, revision, candidate.Commit, candidate.Desired, candidate.BindingTargets); err != nil {
-		return err
+		return fmt.Errorf("check candidate snapshot: %w", err)
 	}
 	if cluster := candidate.Desired.Cluster(); cluster != nil {
 		// The successor migrates this journal on its first start. Plan the
@@ -95,7 +95,29 @@ func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCan
 			return fmt.Errorf("cluster switch: %w", err)
 		}
 	}
-	return m.coordinator.Schedule(ctx, revision.Commit, candidate.Commit, before, candidate.Desired)
+	if err := m.coordinator.Schedule(ctx, revision.Commit, candidate.Commit, before, candidate.Desired); err != nil {
+		return identityChange(before, candidate.Desired, err)
+	}
+	return nil
+}
+
+// identityChange names the management identities of a refused handoff, so an
+// operator can tell an identity change from an incompatible digest upgrade.
+// Identities are configuration digests and carry no secret material.
+func identityChange(before, desired manifest.Set, err error) error {
+	from, fromErr := before.ManagementIdentity()
+	to, toErr := desired.ManagementIdentity()
+	if fromErr != nil || toErr != nil || from == to {
+		return err
+	}
+	return fmt.Errorf("management identity changes from %s to %s: %w", shortIdentity(from), shortIdentity(to), err)
+}
+
+func shortIdentity(identity string) string {
+	if len(identity) > 12 {
+		return identity[:12]
+	}
+	return identity
 }
 
 // Resume proves that the exact authorized successor reopened the original
