@@ -80,10 +80,14 @@ func validDNSName(name string) bool {
 			return false
 		}
 		for _, r := range label {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+			if !dnsLabelRune(r) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func dnsLabelRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'
 }
