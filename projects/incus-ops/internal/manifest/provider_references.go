@@ -243,7 +243,7 @@ func (set Set) ProviderCredentialVolumes() []string {
 	volumes := map[string]bool{}
 	for _, name := range set.IncusOps.Spec.BrokerProviders {
 		for _, provider := range set.Providers {
-			if provider.Metadata.Name != name {
+			if provider.Metadata.Name != name || provider.Metadata.Project != set.IncusOps.Metadata.Project {
 				continue
 			}
 			source := provider.Spec.LocalFile

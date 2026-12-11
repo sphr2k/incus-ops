@@ -76,4 +76,13 @@ func TestCredentialMoveIsIdempotentAndReversible(t *testing.T) {
 	if _, _, err := moveCredentials("reconcile", reconcile.argv, api.DevicesMap{}, volumes); err == nil {
 		t.Fatal("a role without management volumes was changed")
 	}
+
+	// The moved volume goes to the pool of the bootstrap volumes, also when
+	// another mount on a different pool sorts first.
+	elsewherePool := cloneDevices(reconcile.devices)
+	elsewherePool["incus-metrics"] = map[string]string{"type": "disk", "pool": "metrics", "source": "node-metrics", "path": "/ops-incus-metrics"}
+	_, moved, err := moveCredentials("reconcile", reconcile.argv, elsewherePool, volumes)
+	if err != nil || moved["ops-token-a"]["pool"] != "local" {
+		t.Fatalf("credential volume was mounted from pool %q, %v", moved["ops-token-a"]["pool"], err)
+	}
 }

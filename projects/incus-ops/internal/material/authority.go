@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -274,10 +275,13 @@ func (a *Authority) ResolveDNSGrant(ctx context.Context, grant policy.DNSGrant) 
 }
 
 // ResolveRegistryGrant resolves the pull credentials of a compiled
-// policy.RegistryGrant inside reconcile. Both values come from one read of
-// their source.
+// policy.RegistryGrant inside reconcile. Both values must come from the same
+// provider source.
 func (a *Authority) ResolveRegistryGrant(ctx context.Context, grant policy.RegistryGrant) (policy.RegistryCredentials, error) {
-	if grant.AuthorizeOnly || grant.Username.Source != grant.Password.Source {
+	// Sources hold pointers, and a grant decoded from a policy bundle never
+	// shares them; compare what they name.
+	if grant.AuthorizeOnly || canonicalProviderSource(grant.Username.Source) == "" ||
+		!reflect.DeepEqual(grant.Username.Source, grant.Password.Source) {
 		return policy.RegistryCredentials{}, ErrPurposeDenied
 	}
 	username, err := a.resolveManagementProjection(ctx, grant.Username)

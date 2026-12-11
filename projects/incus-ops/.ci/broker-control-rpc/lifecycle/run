@@ -501,8 +501,9 @@ if incus_project config device get "$broker" "$token_volume" path >/dev/null 2>&
   exit 1
 fi
 [[ "$(incus_project config get "$reconciler" oci.entrypoint)" == *" -credentials-dir /ops-credentials" ]]
-incus_project exec "$reconciler" --user 65532 --group 65532 -- test -r "/ops-credentials/$token_volume/private/doppler-token"
-if incus_project exec "$broker" -- test -e "/ops-credentials/$token_volume/private/doppler-token" 2>/dev/null; then
+# The fixture images hold no shell tools; read through the Incus file API.
+incus_project file pull "$reconciler/ops-credentials/$token_volume/private/doppler-token" - | cmp "$fixture/doppler-token"
+if incus_project file pull "$broker/ops-credentials/$token_volume/private/doppler-token" - >/dev/null 2>&1; then
   echo "The broker can still read a provider token after the upgrade." >&2
   exit 1
 fi

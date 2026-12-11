@@ -332,7 +332,8 @@ func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
 		return err
 	}
 	if current.Revision.Commit == revision && current.graph != nil {
-		return nil
+		// Journaled by an earlier attempt, which may have failed right here.
+		return r.verifyProviders(ctx, current)
 	}
 	if current.Revision.Commit != "" {
 		return errManagementUnavailable

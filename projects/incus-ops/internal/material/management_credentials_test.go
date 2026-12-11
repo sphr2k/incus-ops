@@ -2,6 +2,7 @@ package material
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,7 +74,19 @@ func TestManagementCredentialsResolveFromLocalFilesAndDoppler(t *testing.T) {
 		t.Fatalf("DNS grant after rotation = %q, %v, %d new reads", got, err, reads-before)
 	}
 
-	credentialsFor := policy.RegistryGrant{Username: policy.Projection{Source: doppler, Key: "REGISTRY_USER"}, Password: policy.Projection{Source: doppler, Key: "REGISTRY_PASS"}}
+	// In production a grant is decoded from the prepared policy bundle, so
+	// its two projections never share a source pointer.
+	raw, err := json.Marshal(policy.RegistryGrant{Username: policy.Projection{Source: doppler, Key: "REGISTRY_USER"}, Password: policy.Projection{Source: doppler, Key: "REGISTRY_PASS"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var credentialsFor policy.RegistryGrant
+	if err := json.Unmarshal(raw, &credentialsFor); err != nil {
+		t.Fatal(err)
+	}
+	if credentialsFor.Username.Source.Doppler == credentialsFor.Password.Source.Doppler {
+		t.Fatal("fixture grant shares its source pointer")
+	}
 	if pull, err := authority.ResolveRegistryGrant(t.Context(), credentialsFor); err != nil || pull.Username != "robot" || pull.Password != "registry-pass" {
 		t.Fatalf("registry grant = %+v, %v", pull, err)
 	}

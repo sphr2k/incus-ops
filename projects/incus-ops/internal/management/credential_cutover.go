@@ -3,6 +3,7 @@ package management
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -23,10 +24,11 @@ func credentialDevice(pool, volume string) map[string]string {
 	return map[string]string{"type": "disk", "pool": pool, "source": volume, "path": credentialRoot + "/" + volume, "readonly": "true"}
 }
 
-// rolePool is the pool of the role's management volumes.
+// rolePool is the pool of the role's bootstrap volumes. Other mounts, such as
+// a metrics volume adopted from an earlier layout, may live elsewhere.
 func rolePool(devices api.DevicesMap) string {
 	for _, name := range slices.Sorted(maps.Keys(devices)) {
-		if device := devices[name]; device["type"] == "disk" && device["pool"] != "" && device["source"] != "" {
+		if device := devices[name]; device["type"] == "disk" && device["pool"] != "" && strings.HasPrefix(device["source"], "ops-") {
 			return device["pool"]
 		}
 	}

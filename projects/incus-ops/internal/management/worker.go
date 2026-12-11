@@ -163,11 +163,29 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			w.Writer.CheckVolumeProject(ctx) != nil {
 			return p.Phase, errUpgrade
 		}
+		volumes, err := credentialVolumes(p)
+		if err != nil {
+			return p.Phase, err
+		}
 		for _, r := range p.roles() {
 			live, _, err := readRole(ctx, w.Writer, p, r)
 			if err != nil || live.Config["volatile.base_image"] != p.FromImage ||
 				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
 				return p.Phase, errUpgrade
+			}
+			// Prove before fencing that the credential move is possible and
+			// yields a layout this worker accepts. Failing here leaves the
+			// running deployment untouched.
+			argv, err := roleArgs(live, r.mode)
+			if err != nil {
+				return p.Phase, err
+			}
+			target := *live
+			if _, target.Devices, err = moveCredentials(r.mode, argv, live.Devices, volumes); err != nil {
+				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be moved", errUpgrade, r.name)
+			}
+			if err := verifyVolumes(ctx, w.Writer, p, &target); err != nil {
+				return p.Phase, err
 			}
 		}
 		if err := w.checkNetworks(ctx, p); err != nil {
