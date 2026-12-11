@@ -11,6 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.11
 	github.com/caddyserver/certmagic v0.25.6
+	github.com/cert-manager/cert-manager/incus-ops-pki v0.0.0
 	github.com/cloudflare/cloudflare-go/v7 v7.7.0
 	github.com/cosi-project/runtime v1.17.1
 	github.com/dave/dst v0.28.0
@@ -246,3 +247,5 @@ require (
 replace github.com/external-secrets/external-secrets/providers/v1/doppler v0.0.0-20261204174805-a7f3a6d0a097 => ./third_party/eso-doppler
 
 replace sigs.k8s.io/external-dns/incus-ops-cloudflare => ./third_party/external-dns-cloudflare
+
+replace github.com/cert-manager/cert-manager/incus-ops-pki => ./third_party/cert-manager-pki

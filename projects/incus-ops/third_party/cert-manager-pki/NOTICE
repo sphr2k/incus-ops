@@ -1,0 +1,16 @@
+cert-manager PKI helpers, copied into incus-ops
+
+This directory contains source code copied from cert-manager
+(https://github.com/cert-manager/cert-manager), module
+github.com/cert-manager/cert-manager version v1.21.3, commit
+925c22283de556172d48d96a165dc2fa27f7a6ff.
+
+Copyright The cert-manager Authors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+pkg/util/pki/asn1_util.go contains code cert-manager copied from the Go
+standard library, Copyright The Go Authors, BSD-3-Clause
+(https://github.com/golang/go/blob/c95fe91d0715dc0a8d55ac80a80f383c3635548b/LICENSE).
+
+incus-ops removed every Kubernetes and cert-manager API type from the copied
+files; README.md lists each modification.
