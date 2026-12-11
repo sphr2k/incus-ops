@@ -16,7 +16,12 @@ func RecoverClusterJournal(ctx context.Context, cfg Config, members []manifest.M
 	if cfg.Apply || cfg.InitializeJournal || cfg.Incus.ClusterMember != "" || cfg.JournalPath == "" {
 		return reconcile.ErrGuard
 	}
-	binding, err := journalBinding(cfg)
+	client, err := incusapi.Connect(ctx, cfg.Incus)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	binding, err := clusterJournalBinding(ctx, client, cfg)
 	if err != nil {
 		return err
 	}
@@ -25,10 +30,18 @@ func RecoverClusterJournal(ctx context.Context, cfg Config, members []manifest.M
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	client, err := incusapi.Connect(ctx, cfg.Incus)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
 	return reconcile.RecoverPendingClusterCreates(ctx, client, store)
+}
+
+// clusterJournalBinding binds a multi-member journal to the cluster ID. Such
+// journals migrate only through the offline cluster migration.
+func clusterJournalBinding(ctx context.Context, client *incusapi.Client, cfg Config) (journal.Binding, error) {
+	binding, err := journalBinding(cfg)
+	if err != nil {
+		return journal.Binding{}, err
+	}
+	if binding.Server, err = client.ClusterID(ctx); err != nil {
+		return journal.Binding{}, err
+	}
+	return binding, nil
 }
