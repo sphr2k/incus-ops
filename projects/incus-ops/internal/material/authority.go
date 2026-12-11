@@ -103,15 +103,6 @@ type ResolveResult struct {
 	Changed bool
 }
 
-// RegistryCredentials holds purpose-bound registry pull credentials resolved
-// directly inside reconcile for one pinned origin and repository.
-type RegistryCredentials struct {
-	Registry   string
-	Repository string
-	Username   string
-	Password   string
-}
-
 // Authority owns provider resolution, deduplicated refresh, effective-output
 // comparison, and protected-source enforcement in reconcile.
 type Authority struct {
@@ -249,106 +240,6 @@ func (a *Authority) resolveManagementProjection(ctx context.Context, projection 
 		return "", ErrSourceMissing
 	}
 	return rendered, nil
-}
-
-// ResolveDNS resolves the purpose-bound Cloudflare API token directly inside
-// reconcile for an authorized DNSProvider and zone/name set without using any
-// broker socket.
-func (a *Authority) ResolveDNS(ctx context.Context, set manifest.Set, providerName, zone string, names []string) (string, error) {
-	var target *manifest.DNSProvider
-	for i := range set.DNSProviders {
-		if set.DNSProviders[i].Metadata.Name == providerName {
-			target = &set.DNSProviders[i]
-			break
-		}
-	}
-	if target == nil || target.Spec.Cloudflare == nil {
-		return "", ErrPurposeDenied
-	}
-	if zone != "" && !strings.EqualFold(target.Spec.Cloudflare.Zone, zone) {
-		return "", ErrPurposeDenied
-	}
-	for _, name := range names {
-		if !dnsNameAllowed(name, target.Spec.AllowedDomains) {
-			return "", ErrPurposeDenied
-		}
-	}
-	return a.resolveDirectRef(ctx, set, target.Spec.Cloudflare.TokenRef)
-}
-
-func dnsNameAllowed(name string, allowed []string) bool {
-	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
-	if name == "" {
-		return false
-	}
-	for _, pattern := range allowed {
-		p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pattern)), ".")
-		if p == name {
-			return true
-		}
-		if strings.HasPrefix(p, "*.") {
-			suffix := p[1:] // ".example.test"
-			if strings.HasSuffix(name, suffix) && len(name) > len(suffix) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// ResolveRegistry resolves purpose-bound OCI pull credentials directly inside
-// reconcile for the exact canonical registry origin and repository.
-func (a *Authority) ResolveRegistry(ctx context.Context, set manifest.Set, registry, repository string) (RegistryCredentials, error) {
-	for _, inst := range set.Instances {
-		if inst.Spec.Source == nil || inst.Spec.Source.OCI == nil || inst.Spec.Source.OCI.PullAuth == nil {
-			continue
-		}
-		oci := inst.Spec.Source.OCI
-		if oci.Registry != registry || oci.Repository != repository {
-			continue
-		}
-		user, err := a.resolveDirectRef(ctx, set, oci.PullAuth.Username)
-		if err != nil {
-			return RegistryCredentials{}, err
-		}
-		pass, err := a.resolveDirectRef(ctx, set, oci.PullAuth.Password)
-		if err != nil {
-			return RegistryCredentials{}, err
-		}
-		return RegistryCredentials{
-			Registry:   oci.Registry,
-			Repository: oci.Repository,
-			Username:   user,
-			Password:   pass,
-		}, nil
-	}
-	return RegistryCredentials{}, ErrPurposeDenied
-}
-
-func (a *Authority) resolveDirectRef(ctx context.Context, set manifest.Set, ref manifest.DirectSecretRef) (string, error) {
-	var provider *manifest.SecretProvider
-	for i := range set.Providers {
-		if set.Providers[i].Metadata.Name == ref.Provider {
-			provider = &set.Providers[i]
-			break
-		}
-	}
-	if provider == nil || provider.Spec.LocalFile == nil {
-		return "", ErrPurposeDenied
-	}
-	raw, err := readLocalFile(a.credentialsDir, policy.LocalSource{
-		Volume:    provider.Spec.LocalFile.Volume,
-		Directory: provider.Spec.LocalFile.Directory,
-	}, ref.Key, maxTokenBytes)
-	if err != nil {
-		return "", err
-	}
-	val := strings.TrimSpace(string(raw))
-	clear(raw)
-	if val == "" {
-		return "", ErrSourceMissing
-	}
-	return val, nil
 }
 
 // RetainBindings drops RAM state for revoked or removed bindings immediately.

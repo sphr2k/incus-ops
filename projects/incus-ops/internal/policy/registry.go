@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 )
@@ -52,15 +53,9 @@ func (grant RegistryGrant) Validate() error {
 	return nil
 }
 
-// RegistryRequest is accepted only on the private management socket.
-type RegistryRequest struct {
-	Revision      Revision       `json:"revision"`
-	Target        RegistryTarget `json:"target"`
-	AuthorizeOnly bool           `json:"authorizeOnly,omitempty"`
-}
-
-const RegistryPath = "/v1/registry-auth"
-const RegistrySocket = "registry.sock"
+// ErrRegistryCredentials reports that no accepted grant authorizes a pull, or
+// that its credentials could not be resolved.
+var ErrRegistryCredentials = errors.New("registry authorization unavailable")
 
 type RegistryCredentials struct {
 	Username string `json:"username"`

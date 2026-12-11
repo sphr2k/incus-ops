@@ -62,13 +62,6 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		return err
 	}
 	defer service.close()
-	if cfg.RegistrySocketDir != "" {
-		stop, err := service.startRegistryListener(cfg)
-		if err != nil {
-			return err
-		}
-		defer stop()
-	}
 	if cfg.BootstrapIdentity != "" {
 		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(cfg.BootstrapIdentity) {
 			return errors.New("broker could not record its bootstrap readiness")
@@ -110,9 +103,6 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 }
 
 func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr error) {
-	if (cfg.RegistrySocketDir == "") != (cfg.RegistryAllowlist == "") {
-		return nil, errVolumes
-	}
 	if cfg.Epoch == uuid.Nil {
 		return nil, errHighWater
 	}
