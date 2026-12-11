@@ -64,13 +64,22 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 	}
 	client.clustered, client.serverName, client.architectures = info.Environment.ServerClustered, info.Environment.ServerName, info.Environment.Architectures
 	if config.ClusterMember != "" {
-		if !validMember.MatchString(config.ClusterMember) || !client.clustered || info.Environment.ServerName != config.ClusterMember {
+		if !validMember.MatchString(config.ClusterMember) || !client.clustered {
 			client.Close()
 			return nil, ErrClusterMember
 		}
 		client.member = config.ClusterMember
 		client.inventory = client.server
 		client.server, _ = client.inventory.UseTarget(client.member).(*incus.ProtocolIncus)
+		// The endpoint may be any member, for example the database leader,
+		// which answers inventory reads from its local database. The member
+		// itself must answer through it and report its own architectures.
+		target, _, err := client.server.GetServer()
+		if err != nil || target == nil || target.Environment.ServerName != client.member {
+			client.Close()
+			return nil, errors.Join(ErrClusterMember, err)
+		}
+		client.serverName, client.architectures = target.Environment.ServerName, target.Environment.Architectures
 	}
 	return client, nil
 }
