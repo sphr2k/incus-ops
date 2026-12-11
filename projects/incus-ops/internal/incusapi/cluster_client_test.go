@@ -29,6 +29,9 @@ type clusterFixture struct {
 	records  map[string]map[string]any
 	enrolled []manifest.MemberEnrollment
 	config   Config
+	// urls are the servers' addresses; server i answers as node-a, node-b
+	// and again node-b.
+	urls []string
 }
 
 func newClusterFixture(t *testing.T) *clusterFixture {
@@ -43,7 +46,7 @@ func newClusterFixture(t *testing.T) *clusterFixture {
 		f.enrolled = append(f.enrolled, manifest.MemberEnrollment{Name: name, ID: id})
 		f.records[name] = map[string]any{"server_name": name, "url": urls[i], "status": "Online", "config": map[string]string{enrollmentKey: id.String()}}
 	}
-	f.config = cfg
+	f.config, f.urls = cfg, urls
 	return f
 }
 
@@ -211,6 +214,8 @@ func TestClusterRejectsReplacedMissingOfflineOrUnenrolledMember(t *testing.T) {
 		{"offline", "status", "Offline", ErrMemberUnavailable},
 		{"unreachable", "url", "https://127.0.0.1:1", ErrMemberUnavailable},
 		{"missing", "", nil, ErrClusterMember},
+		// node-a's server answers as node-a, not as node-b.
+		{"moved to another member", "url", "", ErrClusterMember},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			f := newClusterFixture(t)
@@ -218,7 +223,14 @@ func TestClusterRejectsReplacedMissingOfflineOrUnenrolledMember(t *testing.T) {
 			if _, err := cluster.ForMember(t.Context(), "node-x"); !errors.Is(err, ErrClusterMember) {
 				t.Fatalf("unenrolled: %v", err)
 			}
-			f.set("node-b", step.field, step.value)
+			if _, err := cluster.ForMember(t.Context(), "node-b"); err != nil {
+				t.Fatalf("node-b before the change: %v", err)
+			}
+			value := step.value
+			if step.name == "moved to another member" {
+				value = f.urls[0]
+			}
+			f.set("node-b", step.field, value)
 			if _, err := cluster.ForMember(t.Context(), "node-b"); !errors.Is(err, step.want) {
 				t.Fatalf("node-b: %v", err)
 			}
@@ -232,7 +244,7 @@ func TestClusterRejectsReplacedMissingOfflineOrUnenrolledMember(t *testing.T) {
 	}
 }
 
-func TestClusterReconnectsAMemberThatComesBackOnline(t *testing.T) {
+func TestClusterConnectsAMemberThatWasOfflineAtStart(t *testing.T) {
 	f := newClusterFixture(t)
 	f.set("node-b", "status", "Offline")
 	cluster := f.connect()
@@ -242,6 +254,72 @@ func TestClusterReconnectsAMemberThatComesBackOnline(t *testing.T) {
 	f.set("node-b", "status", "Online")
 	writer, err := cluster.ForMember(t.Context(), "node-b")
 	if err != nil || writer.ServerName() != "node-b" || !slices.Equal(writer.architectures, []string{"node-b"}) {
+		t.Fatalf("first connect: %v", err)
+	}
+}
+
+func TestClusterReconnectsAMemberThatReturnsAtANewAddress(t *testing.T) {
+	f := newClusterFixture(t)
+	cluster := f.connect()
+	before, err := cluster.ForMember(t.Context(), "node-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set("node-b", "status", "Offline")
+	if _, err := cluster.ForMember(t.Context(), "node-b"); !errors.Is(err, ErrMemberUnavailable) {
+		t.Fatalf("offline: %v", err)
+	}
+	// node-b comes back at the third server's address, which answers as node-b.
+	f.set("node-b", "url", f.urls[2])
+	f.set("node-b", "status", "Online")
+	after, err := cluster.ForMember(t.Context(), "node-b")
+	if err != nil || after == before {
 		t.Fatalf("reconnect: %v", err)
+	}
+	f.sent()
+	if _, err := after.CreateInstance(t.Context(), api.InstancesPost{Name: "app-new", Source: api.InstanceSource{Type: "image"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range f.sent() {
+		if request.method == http.MethodPost && (request.server != "node-c" || request.target != "node-b") {
+			t.Fatalf("create sent as %v, want the new address with target node-b", request)
+		}
+	}
+	// The writer held from before still works on its own connection.
+	if _, err := before.ListInstances(t.Context()); err != nil {
+		t.Fatalf("retired writer: %v", err)
+	}
+}
+
+func TestClusterWriterRejectsANameTakenOnAnotherMemberBeforeDispatch(t *testing.T) {
+	f := newClusterFixture(t)
+	cluster := f.connect()
+	writer, err := cluster.ForMember(t.Context(), "node-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// app-a lives on node-a; instance names are project-wide.
+	_, err = writer.CreateInstance(t.Context(), api.InstancesPost{Name: "app-a", Source: api.InstanceSource{Type: "image"}})
+	if !errors.Is(err, ErrNotDispatched) || !errors.Is(err, ErrUnsafeMutation) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	for _, request := range f.sent() {
+		if request.method == http.MethodPost {
+			t.Fatalf("duplicate create dispatched: %v", request)
+		}
+	}
+}
+
+func TestClusterForMemberFailsAfterClose(t *testing.T) {
+	f := newClusterFixture(t)
+	cluster := f.connect()
+	cluster.Close()
+	if _, err := cluster.ForMember(t.Context(), "node-b"); !errors.Is(err, ErrClusterClosed) {
+		t.Fatalf("after close: %v", err)
+	}
+	for _, request := range f.sent() {
+		if request.path == "/1.0/cluster/members/node-b" {
+			t.Fatal("closed cluster reread a member record")
+		}
 	}
 }

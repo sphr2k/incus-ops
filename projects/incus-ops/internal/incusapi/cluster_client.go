@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -13,9 +14,14 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
-// ErrMemberUnavailable means an enrolled member is offline or did not answer.
-// Only work on that member waits; the other members stay usable.
-var ErrMemberUnavailable = errors.New("cluster member is unavailable")
+var (
+	// ErrMemberUnavailable means an enrolled member is offline or did not
+	// answer, or its record could not be read. Only work on that member
+	// waits; the other members stay usable.
+	ErrMemberUnavailable = errors.New("cluster member is unavailable")
+	// ErrClusterClosed means the Cluster was closed.
+	ErrClusterClosed = errors.New("cluster connection is closed")
+)
 
 // enrollmentKey is the operator-provisioned incarnation marker on a member.
 const enrollmentKey = "user.incus-ops.enrollment"
@@ -29,6 +35,7 @@ type Cluster struct {
 	endpoint *Client
 	names    []string
 	members  map[string]*clusterMember
+	closed   atomic.Bool
 }
 
 type clusterMember struct {
@@ -74,11 +81,16 @@ func ConnectCluster(ctx context.Context, config Config, members []manifest.Membe
 }
 
 // Close releases the endpoint and every member connection. Writers returned
-// by ForMember must not be used afterwards.
+// by ForMember must not be used afterwards, and ForMember fails.
 func (c *Cluster) Close() {
+	c.closed.Store(true)
 	for _, member := range c.members {
 		member.mu.Lock()
-		member.drop()
+		if member.writer != nil {
+			member.writer.server.Disconnect()
+			member.writer = nil
+		}
+		member.err = ErrClusterClosed
 		member.mu.Unlock()
 	}
 	c.endpoint.Close()
@@ -132,9 +144,11 @@ func (c *Cluster) Subscribe(ctx context.Context, queueSize int) (*Subscription, 
 
 // ForMember returns the member-scoped writer for one enrolled member. Each
 // call rereads the member record through the endpoint: it must still exist,
-// carry its enrollment marker and be online. A changed address reconnects,
-// and the new connection must answer as the member. The check is not atomic
-// with the following write, so the writer keeps its placement preflights.
+// carry its enrollment marker and be online. Every member, the endpoint's
+// own included, is reached at the address in its record; a changed address
+// reconnects, and the new connection must answer as the member. The check
+// is not atomic with the following write, so the writer keeps its placement
+// preflights.
 func (c *Cluster) ForMember(ctx context.Context, name string) (*Writer, error) {
 	member := c.members[name]
 	if member == nil {
@@ -142,6 +156,11 @@ func (c *Cluster) ForMember(ctx context.Context, name string) (*Writer, error) {
 	}
 	member.mu.Lock()
 	defer member.mu.Unlock()
+	// Close sets closed before it takes each member's lock, so no
+	// connection opened here outlives it.
+	if c.closed.Load() {
+		return nil, ErrClusterClosed
+	}
 	writer, err := c.connect(ctx, name, member)
 	member.err = err
 	return writer, err
@@ -149,33 +168,36 @@ func (c *Cluster) ForMember(ctx context.Context, name string) (*Writer, error) {
 
 func (c *Cluster) connect(ctx context.Context, name string, member *clusterMember) (*Writer, error) {
 	record, _, err := c.endpoint.server.WithContext(ctx).GetClusterMember(name)
-	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		member.drop()
+	var status api.StatusError
+	switch {
+	case api.StatusErrorCheck(err, http.StatusNotFound):
+		member.retire()
 		return nil, errors.Join(ErrClusterMember, err)
-	}
-	if err != nil {
-		return nil, err
+	case errors.As(err, &status) && status.Status() < http.StatusInternalServerError:
+		// The endpoint refused to show the record, which does not change
+		// by retrying.
+		return nil, errors.Join(ErrClusterMember, err)
+	case err != nil:
+		// The endpoint did not answer or failed: the member cannot be
+		// verified now.
+		return nil, errors.Join(ErrMemberUnavailable, err)
 	}
 	if record == nil || record.ServerName != name || record.Config[enrollmentKey] != member.enrollment.String() {
 		// Missing or replaced: the enrolled incarnation is gone.
-		member.drop()
+		member.retire()
 		return nil, ErrClusterMember
 	}
 	if record.Status != "Online" {
 		return nil, ErrMemberUnavailable
 	}
-	var address string
-	if name != c.endpoint.serverName {
-		if record.URL == "" {
-			return nil, ErrClusterMember
-		}
-		address = record.URL
+	if record.URL == "" {
+		return nil, ErrClusterMember
 	}
-	if member.writer != nil && member.writer.memberURL == address {
+	if member.writer != nil && member.writer.memberURL == record.URL {
 		return member.writer, nil
 	}
-	member.drop()
-	client, err := c.endpoint.scope(ctx, name, address)
+	member.retire()
+	client, err := c.endpoint.scope(ctx, name, record.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +206,14 @@ func (c *Cluster) connect(ctx context.Context, name string, member *clusterMembe
 	return member.writer, nil
 }
 
-// drop closes the member's own connection. The endpoint stays open.
-func (m *clusterMember) drop() {
-	if m.writer != nil && m.writer.memberURL != "" {
-		m.writer.server.Disconnect()
+// retire stops reusing the member's connection. Another goroutine may still
+// hold its writer, so only idle connections close; the endpoint stays open.
+func (m *clusterMember) retire() {
+	if m.writer == nil {
+		return
+	}
+	if httpClient, err := m.writer.server.GetHTTPClient(); err == nil {
+		httpClient.CloseIdleConnections()
 	}
 	m.writer = nil
 }

@@ -5,12 +5,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/state"
@@ -32,6 +32,8 @@ type clusterFixture struct {
 	volumes   []api.StorageVolume
 	enrolled  []manifest.MemberEnrollment
 	url       string
+	// volumeLists counts volume inventory reads.
+	volumeLists int
 }
 
 func newClusterFixture(t *testing.T) *clusterFixture {
@@ -108,27 +110,33 @@ func (f *clusterFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		nativeReply(w, instances, http.StatusOK)
-	case strings.HasPrefix(path, "/1.0/instances/"):
-		f.mu.Lock()
-		instance, found := f.instances[strings.TrimPrefix(path, "/1.0/instances/")]
-		f.mu.Unlock()
-		if !found {
-			nativeReply(w, nil, http.StatusNotFound)
-			return
-		}
-		nativeReply(w, instance, http.StatusOK)
 	case path == "/1.0/storage-pools/local/volumes/custom":
 		if target != "" {
 			f.t.Errorf("volume inventory read through member %q", target)
 		}
 		f.mu.Lock()
 		volumes := f.volumes
+		f.volumeLists++
 		f.mu.Unlock()
 		nativeReply(w, volumes, http.StatusOK)
 	default:
+		// A cluster observer has no single reads: they would wait on the
+		// member that holds the object.
 		f.t.Errorf("unexpected route %s", r.URL)
 		nativeReply(w, nil, http.StatusBadRequest)
 	}
+}
+
+func (f *clusterFixture) setVolumes(volumes ...api.StorageVolume) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volumes = volumes
+}
+
+func (f *clusterFixture) volumeReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.volumeLists
 }
 
 func (f *clusterFixture) setInstance(instance api.Instance) {
@@ -163,6 +171,7 @@ func startClusterObserver(t *testing.T, f *clusterFixture) (state.State, <-chan 
 	if err != nil {
 		t.Fatal(err)
 	}
+	obs.memberRetry = 50 * time.Millisecond
 	return runObserver(t, ctx, cancel, obs)
 }
 
@@ -180,9 +189,9 @@ func memberScope(kind resource.Type, pool, member string) Scope {
 	return scope
 }
 
-func sendFrom(t *testing.T, stream *websocket.Conn, location, action, name string) {
+func sendFrom(t *testing.T, stream *websocket.Conn, location, action, source string) {
 	t.Helper()
-	payload, err := json.Marshal(api.EventLifecycle{Action: action, Source: fmt.Sprintf("/1.0/instances/%s?project=%s", name, projectName)})
+	payload, err := json.Marshal(api.EventLifecycle{Action: action, Source: source + "?project=" + projectName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +199,9 @@ func sendFrom(t *testing.T, stream *websocket.Conn, location, action, name strin
 		t.Fatal(err)
 	}
 }
+
+func instanceSource(name string) string { return "/1.0/instances/" + name }
+func volumeSource(name string) string   { return "/1.0/storage-pools/local/volumes/custom/" + name }
 
 func exists(t *testing.T, st state.State, key Key) bool {
 	t.Helper()
@@ -225,15 +237,16 @@ func TestClusterObserverAttributesInventoryToMembersByLocation(t *testing.T) {
 	}
 }
 
-func TestClusterObserverHoldsOnlyTheMemberWhoseInventoryFailed(t *testing.T) {
+func TestClusterObserverHoldsOnlyTheMemberWhoseInventoryFailedUntilItRecovers(t *testing.T) {
 	f := newClusterFixture(t)
 	// Incus renders an instance it cannot reach on an offline member as an
 	// Error placeholder.
 	f.instances["app-b"] = api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Error}
 	st, _ := startClusterObserver(t, f)
 	next(t, f.streams)
+	onB := memberScope(InstanceType, "", "node-b")
 	await(t, func() bool { return coverageOf(t, st, memberScope(InstanceType, "", "node-a")).Complete })
-	held := coverageOf(t, st, memberScope(InstanceType, "", "node-b"))
+	held := coverageOf(t, st, onB)
 	if held.Complete || !held.Connected || held.Reason != "member_incomplete" {
 		t.Fatalf("node-b instance coverage %+v", held)
 	}
@@ -242,6 +255,37 @@ func TestClusterObserverHoldsOnlyTheMemberWhoseInventoryFailed(t *testing.T) {
 			t.Fatalf("%s volume coverage held by an instance failure", member)
 		}
 	}
+	// The held scope is retried without an event and recovers on its own.
+	f.setInstance(api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Stopped})
+	await(t, func() bool { return coverageOf(t, st, onB).Complete && exists(t, st, Key{onB, "app-b"}) })
+}
+
+func TestClusterObserverEventFailureOnOneMemberKeepsTheOthersCovered(t *testing.T) {
+	f := newClusterFixture(t)
+	st, _ := startClusterObserver(t, f)
+	stream := next(t, f.streams)
+	onA, onB := memberScope(InstanceType, "", "node-a"), memberScope(InstanceType, "", "node-b")
+	await(t, func() bool { return coverageOf(t, st, onA).Complete && coverageOf(t, st, onB).Complete })
+	before := coverageOf(t, st, onA)
+
+	// node-b goes offline while its instance changes.
+	f.setInstance(api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Error})
+	sendFrom(t, stream, "node-b", api.EventLifecycleInstanceUpdated, instanceSource("app-b"))
+	await(t, func() bool { return coverageOf(t, st, onB).Reason == "member_incomplete" })
+	if report := coverageOf(t, st, onA); !report.Complete || report.Failures != before.Failures || report.Resyncs != before.Resyncs {
+		t.Fatalf("node-a coverage disturbed: %+v", report)
+	}
+	if powerOf(t, st, Key{onB, "app-b"}) != api.Stopped {
+		t.Fatal("held member lost its last observation")
+	}
+	select {
+	case <-f.streams:
+		t.Fatal("a member failure restarted the observer")
+	default:
+	}
+
+	f.setInstance(api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Frozen})
+	await(t, func() bool { return coverageOf(t, st, onB).Complete && powerOf(t, st, Key{onB, "app-b"}) == api.Frozen })
 }
 
 func TestClusterObserverHoldsInstanceCoverageForAnUnenrolledLocation(t *testing.T) {
@@ -260,30 +304,72 @@ func TestClusterObserverHoldsInstanceCoverageForAnUnenrolledLocation(t *testing.
 	}
 }
 
-func TestClusterObserverRefreshesTheEventsMemberAndRereadsUnattributedEvents(t *testing.T) {
+func TestClusterObserverRereadsTheKindOnEventsAndFollowsMoves(t *testing.T) {
+	f := newClusterFixture(t)
+	st, _ := startClusterObserver(t, f)
+	stream := next(t, f.streams)
+	onA, onB := memberScope(InstanceType, "", "node-a"), memberScope(InstanceType, "", "node-b")
+	profiles := memberScope(ProfileType, "", "")
+	await(t, func() bool { return coverageOf(t, st, onB).Complete && coverageOf(t, st, profiles).Complete })
+	resyncs := coverageOf(t, st, profiles).Resyncs
+
+	f.setInstance(api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Frozen})
+	sendFrom(t, stream, "node-b", api.EventLifecycleInstancePaused, instanceSource("app-b"))
+	await(t, func() bool { return powerOf(t, st, Key{onB, "app-b"}) == api.Frozen })
+
+	// The event names no location, or the wrong one; the list follows the move.
+	for _, location := range []string{"", "node-z"} {
+		moved := api.Instance{Name: "app-b", Project: projectName, Location: "node-a", StatusCode: api.Stopped}
+		from, to := onB, onA
+		if location == "node-z" {
+			moved.Location, from, to = "node-b", onA, onB
+		}
+		f.setInstance(moved)
+		sendFrom(t, stream, location, api.EventLifecycleInstanceUpdated, instanceSource("app-b"))
+		await(t, func() bool { return exists(t, st, Key{to, "app-b"}) && !exists(t, st, Key{from, "app-b"}) })
+	}
+	if coverageOf(t, st, profiles).Resyncs != resyncs {
+		t.Fatal("an instance event ran a full resync")
+	}
+}
+
+func TestClusterObserverFullResyncReplacesOneMembersVolumeOnly(t *testing.T) {
+	f := newClusterFixture(t)
+	st, _ := startClusterObserver(t, f)
+	stream := next(t, f.streams)
+	onA, onB := Key{memberScope(VolumeType, "local", "node-a"), "data"}, Key{memberScope(VolumeType, "local", "node-b"), "data"}
+	await(t, func() bool { return exists(t, st, onA) && exists(t, st, onB) })
+	profiles := memberScope(ProfileType, "", "")
+	resyncs := coverageOf(t, st, profiles).Resyncs
+
+	f.setVolumes(api.StorageVolume{Name: "data", Type: "custom", Location: "node-b"})
+	// Cluster topology events reread everything.
+	sendFrom(t, stream, "node-a", "cluster-member-updated", "/1.0/cluster/members/node-a")
+	await(t, func() bool { return coverageOf(t, st, profiles).Resyncs > resyncs })
+	await(t, func() bool { return !exists(t, st, onA) })
+	if !exists(t, st, onB) || !coverageOf(t, st, onA.Scope).Complete || !coverageOf(t, st, onB.Scope).Complete {
+		t.Fatal("full resync lost the other member's volume or coverage")
+	}
+}
+
+func TestClusterObserverIgnoresVolumeEventsFromAnUnenrolledMember(t *testing.T) {
 	f := newClusterFixture(t)
 	st, _ := startClusterObserver(t, f)
 	stream := next(t, f.streams)
 	onB := Key{memberScope(InstanceType, "", "node-b"), "app-b"}
-	await(t, func() bool { return coverageOf(t, st, onB.Scope).Complete })
+	await(t, func() bool { return coverageOf(t, st, onB.Scope).Complete && coverageOf(t, st, memberScope(VolumeType, "local", "node-a")).Complete })
+	reads := f.volumeReads()
 
-	resyncs := coverageOf(t, st, onB.Scope).Resyncs
-
+	sendFrom(t, stream, "node-z", api.EventLifecycleStorageVolumeCreated, volumeSource("stray"))
+	// An observable instance change after it proves the volume event was handled.
 	f.setInstance(api.Instance{Name: "app-b", Project: projectName, Location: "node-b", StatusCode: api.Frozen})
-	sendFrom(t, stream, "node-b", api.EventLifecycleInstancePaused, "app-b")
+	sendFrom(t, stream, "node-b", api.EventLifecycleInstancePaused, instanceSource("app-b"))
 	await(t, func() bool { return powerOf(t, st, onB) == api.Frozen })
-
-	// A new instance announced by its member appears under that member.
-	f.setInstance(api.Instance{Name: "app-c", Project: projectName, Location: "node-a", StatusCode: api.Stopped})
-	sendFrom(t, stream, "node-a", api.EventLifecycleInstanceCreated, "app-c")
-	await(t, func() bool { return exists(t, st, Key{memberScope(InstanceType, "", "node-a"), "app-c"}) })
-	if coverageOf(t, st, onB.Scope).Resyncs != resyncs {
-		t.Fatal("an attributed event reread the inventory")
+	if got := f.volumeReads(); got != reads {
+		t.Fatalf("volume inventory reread %d times for an unenrolled member", got-reads)
 	}
 
-	for _, location := range []string{"", "node-z"} {
-		resyncs := coverageOf(t, st, onB.Scope).Resyncs
-		sendFrom(t, stream, location, api.EventLifecycleInstanceUpdated, "app-b")
-		await(t, func() bool { return coverageOf(t, st, onB.Scope).Resyncs > resyncs })
-	}
+	// The same event from an enrolled member rereads the pool.
+	sendFrom(t, stream, "node-a", api.EventLifecycleStorageVolumeCreated, volumeSource("data"))
+	await(t, func() bool { return f.volumeReads() > reads })
 }

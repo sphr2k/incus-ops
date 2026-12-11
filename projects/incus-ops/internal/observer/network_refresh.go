@@ -36,6 +36,10 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 		sendNetworkFailure(ctx, results)
 		return
 	}
+	// In cluster mode this is one project-wide list through the endpoint,
+	// which the database leader answers locally, well within the timeout.
+	// Each state read below is forwarded to the instance's member and has
+	// its own timeout, so a slow member only loses its own addresses.
 	request, cancel := context.WithTimeout(ctx, networkRequestTimeout)
 	instances, err := c.client.ListInstances(request)
 	cancel()
@@ -218,6 +222,12 @@ func (n *networkRefresh) tick() error {
 func (n *networkRefresh) invalidate(dirty invalidations) error {
 	all := false
 	changed := false
+	for list := range dirty.lists {
+		// A reread instance list may change any member's instances.
+		if n.observer.lists[list].scopes[0].Kind == InstanceType {
+			all = true
+		}
+	}
 	for key := range dirty.keys {
 		switch key.Kind {
 		case ProfileType, NetworkType:

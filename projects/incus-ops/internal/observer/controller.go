@@ -20,6 +20,9 @@ import (
 const (
 	defaultResync = 5 * time.Minute
 	defaultQueue  = 256
+	// defaultMemberRetry rereads a held member scope. The endpoint answers
+	// the project-wide list, so a retry does not wait on the member.
+	defaultMemberRetry = 15 * time.Second
 )
 
 var (
@@ -49,7 +52,11 @@ type Controller struct {
 	lists   []inventoryList
 	byScope map[Scope]inventoryScope
 	// kinds holds the observed scopes without their member.
-	kinds          map[Scope]bool
+	kinds map[Scope]bool
+	// memberLists finds the list of a member kind by its scope without member.
+	memberLists map[Scope]int
+	// memberRetry is how often held member scopes are reread.
+	memberRetry    time.Duration
 	resync         time.Duration
 	networkRefresh time.Duration
 	queueSize      int
@@ -124,22 +131,12 @@ func NewCluster(cluster *incusapi.Cluster, options Options) (*Controller, error)
 		return byLocation
 	}
 	addMemberScopes(c, scopes(InstanceType, ""), "", true, client.ListInstances,
-		func(member string) func(context.Context, string) (*api.Instance, string, error) {
-			return func(ctx context.Context, name string) (*api.Instance, string, error) {
-				return client.GetInstanceOnMember(ctx, member, name)
-			}
-		},
 		instanceName, func(i api.Instance) string { return i.Location }, instanceItem)
 	c.addProjectScopes()
 	for _, pool := range pools {
 		addMemberScopes(c, scopes(VolumeType, pool), "features.storage.volumes", false,
 			func(ctx context.Context) ([]api.StorageVolume, error) {
 				return client.ListCustomVolumes(ctx, pool)
-			},
-			func(member string) func(context.Context, string) (*api.StorageVolume, string, error) {
-				return func(ctx context.Context, name string) (*api.StorageVolume, string, error) {
-					return client.GetMemberCustomVolume(ctx, member, pool, name)
-				}
 			},
 			volumeName, func(v api.StorageVolume) string { return v.Location }, volumeItem)
 	}
@@ -177,7 +174,8 @@ func newController(client *incusapi.Client, options Options) (*Controller, []str
 	c := &Controller{
 		client: client, project: project, resync: options.ResyncInterval, queueSize: options.EventBuffer, metrics: options.Metrics,
 		retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second,
-		byScope: make(map[Scope]inventoryScope), kinds: make(map[Scope]bool),
+		byScope: make(map[Scope]inventoryScope), kinds: make(map[Scope]bool), memberLists: make(map[Scope]int),
+		memberRetry: defaultMemberRetry,
 	}
 	if c.resync == 0 {
 		c.resync = defaultResync
@@ -283,15 +281,20 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 
 	ticker := time.NewTicker(c.resync)
 	defer ticker.Stop()
+	retry := time.NewTicker(c.memberRetry)
+	defer retry.Stop()
 	networks := newNetworkRefresh(readCtx, c, rt)
 	defer networks.close()
+	// held are the member scopes whose own inventory failed while the
+	// others kept coverage. They are reread until they recover.
+	held := make(map[Scope]error)
 	ready := false
 	full := true
 	for readCtx.Err() == nil {
 		if full {
 			networks.invalidateWorker()
 			clear(networks.fresh)
-			err := c.resyncInventory(readCtx, rt, coverage, stream)
+			err := c.resyncInventory(readCtx, rt, coverage, stream, held)
 			c.metrics.ObserverResync(err == nil)
 			if err != nil {
 				return ready, c.failed(stream, err)
@@ -321,6 +324,14 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 			if err := networks.receive(result, open, stream); err != nil {
 				return ready, c.failed(stream, err)
 			}
+		case <-retry.C:
+			if len(held) == 0 {
+				continue
+			}
+			dirty := invalidations{lists: c.listsHolding(held)}
+			if err := c.updateCoverage(readCtx, rt, coverage, dirty, held); err != nil {
+				return ready, c.failed(stream, err)
+			}
 		case event, open := <-stream.Events:
 			if !open {
 				return ready, c.failed(stream, errStreamClosed)
@@ -338,12 +349,8 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 					return ready, c.failed(stream, err)
 				}
 			}
-			if !full && len(dirty.keys) != 0 {
-				eligible := make(map[Scope]bool, len(coverage))
-				for scope, report := range coverage {
-					eligible[scope] = report.Complete
-				}
-				if err := c.refresh(readCtx, rt, dirty.keys, eligible); err != nil {
+			if !full && !dirty.empty() {
+				if err := c.updateCoverage(readCtx, rt, coverage, dirty, held); err != nil {
 					return ready, c.failed(stream, err)
 				}
 			}
@@ -352,13 +359,57 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 	return ready, c.failed(stream, readCtx.Err())
 }
 
-func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, stream *incusapi.Subscription) error {
+// updateCoverage applies targeted invalidations on top of the current
+// coverage and publishes the scopes whose authority changed. A member scope
+// that fails is held without touching the others.
+func (c *Controller) updateCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, dirty invalidations, held map[Scope]error) error {
+	eligible := make(map[Scope]bool, len(coverage))
+	for scope, report := range coverage {
+		eligible[scope] = report.Complete
+	}
+	if err := c.update(ctx, rt, dirty, eligible, held); err != nil {
+		return err
+	}
+	for scope, report := range coverage {
+		complete, reason := eligible[scope], report.Reason
+		if complete {
+			reason = ""
+		} else if held := heldReason(held[scope]); held != "" {
+			reason = held
+		}
+		if complete == report.Complete && reason == report.Reason {
+			continue
+		}
+		report.Complete, report.Reason = complete, reason
+		if complete {
+			report.LastSuccess = time.Now().UTC()
+			report.Resyncs++
+		}
+		if err := publish(ctx, rt, NewCoverage(report)); err != nil {
+			return err
+		}
+		coverage[scope] = report
+	}
+	return nil
+}
+
+// listsHolding returns the lists that cover a held scope.
+func (c *Controller) listsHolding(held map[Scope]error) map[int]struct{} {
+	lists := make(map[int]struct{})
+	for i, list := range c.lists {
+		if slices.ContainsFunc(list.scopes, func(scope Scope) bool { return held[scope] != nil }) {
+			lists[i] = struct{}{}
+		}
+	}
+	return lists
+}
+
+func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, stream *incusapi.Subscription, held map[Scope]error) error {
 	if err := setCoverage(ctx, rt, coverage, nil, true, "resyncing", nil); err != nil {
 		return err
 	}
 
 	var eligible map[Scope]bool
-	held := make(map[Scope]error)
 	dirty := invalidations{full: true}
 	for batches := 0; batches <= c.queueSize; batches++ {
 		if dirty.full {
@@ -371,7 +422,7 @@ func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime,
 			if err := c.fullInventory(ctx, rt, eligible, held); err != nil {
 				return err
 			}
-		} else if err := c.refresh(ctx, rt, dirty.keys, eligible); err != nil {
+		} else if err := c.update(ctx, rt, dirty, eligible, held); err != nil {
 			return err
 		}
 		// Apply invalidations buffered during native reads before granting
@@ -380,7 +431,7 @@ func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime,
 		if err := c.drain(stream.Events, &dirty); err != nil {
 			return err
 		}
-		if !dirty.full && len(dirty.keys) == 0 {
+		if !dirty.full && dirty.empty() {
 			return setCoverage(ctx, rt, coverage, eligible, true, "", held)
 		}
 	}
@@ -441,10 +492,8 @@ func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]
 			report.LastSuccess = time.Now().UTC()
 			report.Resyncs++
 		case reason != "":
-		case errors.Is(held[scope], errUnknownLocation):
-			report.Reason = "unknown_location"
 		case held[scope] != nil:
-			report.Reason = "member_incomplete"
+			report.Reason = heldReason(held[scope])
 		default:
 			report.Reason = "inherited_scope"
 		}
@@ -454,6 +503,18 @@ func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]
 		coverage[scope] = report
 	}
 	return nil
+}
+
+// heldReason names why a member scope is held, or is empty if it is not.
+func heldReason(cause error) string {
+	switch {
+	case cause == nil:
+		return ""
+	case errors.Is(cause, errUnknownLocation):
+		return "unknown_location"
+	default:
+		return "member_incomplete"
+	}
 }
 
 func (c *Controller) failed(stream *incusapi.Subscription, err error) string {

@@ -516,8 +516,8 @@ func TestFileReadDoesNotInvalidateInventory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys, resync := controller.route(api.Event{Type: api.EventTypeLifecycle, Project: projectName, Metadata: metadata})
-		if resync || len(keys) != 0 {
+		keys, lists, resync := controller.route(api.Event{Type: api.EventTypeLifecycle, Project: projectName, Metadata: metadata})
+		if resync || len(keys) != 0 || len(lists) != 0 {
 			t.Fatalf("%s invalidated inventory", tc.action)
 		}
 	}

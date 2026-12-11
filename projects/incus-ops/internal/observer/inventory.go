@@ -69,9 +69,11 @@ func addScope[T any](c *Controller, scope Scope, feature string,
 // location fails every member's scope. An entry on an unenrolled member does
 // too when claimsName, because instance names are project-wide; custom volume
 // names are per member and pool, so such volumes are outside coverage.
+//
+// Member scopes have no single reads: an event rereads the whole list, which
+// the endpoint answers without asking any member.
 func addMemberScopes[T any](c *Controller, scopes map[string]Scope, feature string, claimsName bool,
 	list func(context.Context) ([]T, error),
-	get func(member string) func(context.Context, string) (*T, string, error),
 	name, location func(T) string,
 	item func(Key, T) (resource.Resource, error),
 ) {
@@ -79,7 +81,10 @@ func addMemberScopes[T any](c *Controller, scopes map[string]Scope, feature stri
 	for _, member := range slices.Sorted(maps.Keys(scopes)) {
 		scope := scopes[member]
 		all = append(all, scope)
-		c.scopes = append(c.scopes, inventoryScope{Scope: scope, feature: feature, get: scopeGet(scope, get(member), name, item)})
+		c.scopes = append(c.scopes, inventoryScope{Scope: scope, feature: feature})
+		kind := scope
+		kind.Member = ""
+		c.memberLists[kind] = len(c.lists)
 	}
 	c.lists = append(c.lists, inventoryList{scopes: all, read: func(ctx context.Context) (map[Scope][]resource.Resource, map[Scope]error, error) {
 		values, err := list(ctx)
@@ -153,14 +158,42 @@ func validSegment(value string) bool {
 	return value != "" && value != "." && value != ".." && strings.TrimSpace(value) == value && !strings.Contains(value, "/")
 }
 
-// fullInventory reads every eligible scope. A scope that fails for its
-// member alone is withdrawn from scopes and recorded in held; its previous
-// observations stay, since absence under incomplete coverage proves nothing.
-func (c *Controller) fullInventory(ctx context.Context, rt controller.Runtime, scopes map[Scope]bool, held map[Scope]error) error {
+// fullInventory reads every eligible scope.
+func (c *Controller) fullInventory(ctx context.Context, rt controller.Runtime, eligible map[Scope]bool, held map[Scope]error) error {
+	want := maps.Clone(eligible)
+	lists := make([]int, len(c.lists))
+	for i := range lists {
+		lists[i] = i
+	}
+	return c.readLists(ctx, rt, lists, func(scope Scope) bool { return want[scope] }, eligible, held)
+}
+
+// update applies targeted invalidations: a key of a project-wide scope is
+// read on its own, and a member kind is reread from its project-wide list.
+// The reread also retries the held member scopes of that list.
+func (c *Controller) update(ctx context.Context, rt controller.Runtime, dirty invalidations, eligible map[Scope]bool, held map[Scope]error) error {
+	if err := c.refresh(ctx, rt, dirty.keys, eligible); err != nil {
+		return err
+	}
+	if len(dirty.lists) == 0 {
+		return nil
+	}
+	want, retry := maps.Clone(eligible), maps.Clone(held)
+	return c.readLists(ctx, rt, slices.Sorted(maps.Keys(dirty.lists)),
+		func(scope Scope) bool { return want[scope] || retry[scope] != nil }, eligible, held)
+}
+
+// readLists reads the given lists and replaces the observations of every
+// targeted scope. A scope that fails for its member alone loses eligibility
+// and is recorded in held; its observations stay, since absence under
+// incomplete coverage proves nothing. A targeted scope that reads cleanly
+// becomes eligible and leaves held.
+func (c *Controller) readLists(ctx context.Context, rt controller.Runtime, lists []int, target func(Scope) bool, eligible map[Scope]bool, held map[Scope]error) error {
 	// Stage all native reads first. A failed list must never manufacture absence.
-	desired := make(map[Scope][]resource.Resource, len(scopes))
-	for _, list := range c.lists {
-		if !slices.ContainsFunc(list.scopes, func(scope Scope) bool { return scopes[scope] }) {
+	desired := make(map[Scope][]resource.Resource)
+	for _, i := range lists {
+		list := c.lists[i]
+		if !slices.ContainsFunc(list.scopes, target) {
 			continue
 		}
 		items, failed, err := list.read(ctx)
@@ -168,14 +201,16 @@ func (c *Controller) fullInventory(ctx context.Context, rt controller.Runtime, s
 			return err
 		}
 		for _, scope := range list.scopes {
-			if !scopes[scope] {
+			if !target(scope) {
 				continue
 			}
 			if cause := failed[scope]; cause != nil {
-				scopes[scope] = false
+				eligible[scope] = false
 				held[scope] = cause
 				continue
 			}
+			eligible[scope] = true
+			delete(held, scope)
 			desired[scope] = items[scope]
 		}
 	}
@@ -205,7 +240,8 @@ func (c *Controller) fullInventory(ctx context.Context, rt controller.Runtime, s
 
 func (c *Controller) refresh(ctx context.Context, rt controller.Runtime, keys map[Key]struct{}, scopes map[Scope]bool) error {
 	for key := range keys {
-		if !scopes[key.Scope] {
+		// Member scopes are reread as a whole and have no single reads.
+		if !scopes[key.Scope] || c.byScope[key.Scope].get == nil {
 			continue
 		}
 		item, err := c.byScope[key.Scope].get(ctx, key.Name)
