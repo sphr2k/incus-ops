@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"time"
 
@@ -22,13 +23,15 @@ import (
 const (
 	issuerStatusType       = "IssuerStatuses.incus-ops.io"
 	issuedCertStatusType   = "IssuedCertificateStatuses.incus-ops.io"
-	issuerStatusID         = "internal"
 	issuerStatusSyncPeriod = certSyncInterval
 )
 
-// IssuerStatus describes the internal issuer's CA.
+// IssuerStatus describes the CA of one internal issuer purpose. Its ID is
+// the purpose. ObservedAt is when the current content was first observed; a
+// resync that finds the same content leaves the resource untouched.
 type IssuerStatus struct {
 	Name        string
+	Purpose     string
 	Fingerprint string
 	NotAfter    time.Time
 	Generation  string
@@ -37,10 +40,12 @@ type IssuerStatus struct {
 
 func (s IssuerStatus) DeepCopy() IssuerStatus { return s }
 
-// IssuedCertificateStatus describes one certificate the internal issuer
-// signed: its subject identity, SANs, expiry and generation.
+// IssuedCertificateStatus describes one certificate an internal issuer
+// signed: its subject identity, SANs, expiry and generation. Its ID is
+// "<purpose>/<name>"; ObservedAt behaves as in IssuerStatus.
 type IssuedCertificateStatus struct {
 	Name        string
+	Purpose     string
 	CommonName  string
 	DNSNames    []string
 	IPAddresses []string
@@ -84,7 +89,7 @@ type issuerMetadata interface {
 // certificates into COSI status. The runtime does not register it yet; the
 // first consumer slice (#500) does.
 type issuerStatusController struct {
-	issuer issuerMetadata
+	issuers []issuerMetadata
 	// period is the resync interval; zero uses issuerStatusSyncPeriod.
 	period time.Duration
 }
@@ -124,34 +129,29 @@ func (c *issuerStatusController) Run(ctx context.Context, r controller.Runtime, 
 
 func (c *issuerStatusController) sync(ctx context.Context, r controller.Runtime) error {
 	now := time.Now().UTC()
-	ca := c.issuer.CA()
-	if err := r.Modify(ctx, typed.NewResource[IssuerStatus, issuerStatusExtension](metadata(issuerStatusType, issuerStatusID), IssuerStatus{}),
-		func(val resource.Resource) error {
-			*val.(*issuerStatusResource).TypedSpec() = IssuerStatus{
-				Name: ca.Name, Fingerprint: ca.Fingerprint, NotAfter: ca.NotAfter, Generation: ca.Generation, ObservedAt: now,
-			}
-			return nil
-		}); err != nil {
-		return err
-	}
-	issued, err := c.issuer.Certificates(ctx)
-	if err != nil {
-		return err
-	}
-	current := make(map[string]bool, len(issued))
-	for _, cert := range issued {
-		current[cert.Name] = true
-		status := IssuedCertificateStatus{
-			Name: cert.Name, CommonName: cert.CommonName,
-			DNSNames: slices.Clone(cert.DNSNames), IPAddresses: slices.Clone(cert.IPAddresses), URIs: slices.Clone(cert.URIs),
-			NotAfter: cert.NotAfter, Generation: cert.Generation, ObservedAt: now,
-		}
-		if err := r.Modify(ctx, typed.NewResource[IssuedCertificateStatus, issuedCertStatusExtension](metadata(issuedCertStatusType, cert.Name), IssuedCertificateStatus{}),
-			func(val resource.Resource) error {
-				*val.(*issuedCertStatusResource).TypedSpec() = status
-				return nil
-			}); err != nil {
+	current := make(map[string]bool)
+	for _, iss := range c.issuers {
+		ca := iss.CA()
+		purpose := string(ca.Purpose)
+		if err := modifyObserved[IssuerStatus, issuerStatusExtension](ctx, r, metadata(issuerStatusType, purpose), IssuerStatus{
+			Name: ca.Name, Purpose: purpose, Fingerprint: ca.Fingerprint, NotAfter: ca.NotAfter, Generation: ca.Generation,
+		}, now, func(s *IssuerStatus) *time.Time { return &s.ObservedAt }); err != nil {
 			return err
+		}
+		issued, err := iss.Certificates(ctx)
+		if err != nil {
+			return err
+		}
+		for _, cert := range issued {
+			id := purpose + "/" + cert.Name
+			current[id] = true
+			if err := modifyObserved[IssuedCertificateStatus, issuedCertStatusExtension](ctx, r, metadata(issuedCertStatusType, id), IssuedCertificateStatus{
+				Name: cert.Name, Purpose: purpose, CommonName: cert.CommonName,
+				DNSNames: slices.Clone(cert.DNSNames), IPAddresses: slices.Clone(cert.IPAddresses), URIs: slices.Clone(cert.URIs),
+				NotAfter: cert.NotAfter, Generation: cert.Generation,
+			}, now, func(s *IssuedCertificateStatus) *time.Time { return &s.ObservedAt }); err != nil {
+				return err
+			}
 		}
 	}
 	list, err := r.List(ctx, resource.NewMetadata(observer.Namespace, issuedCertStatusType, "", resource.VersionUndefined))
@@ -167,4 +167,23 @@ func (c *issuerStatusController) sync(ctx context.Context, r controller.Runtime)
 		}
 	}
 	return nil
+}
+
+// modifyObserved writes want unless the resource already holds the same
+// content, in which case the resource and its ObservedAt stay untouched.
+func modifyObserved[T interface{ DeepCopy() T }, E typed.Extension](
+	ctx context.Context, r controller.Runtime, md resource.Metadata, want T, now time.Time, observed func(*T) *time.Time,
+) error {
+	var empty T
+	return r.Modify(ctx, typed.NewResource[T, E](md, empty), func(val resource.Resource) error {
+		spec := val.(*typed.Resource[T, E]).TypedSpec()
+		candidate := want.DeepCopy()
+		*observed(&candidate) = *observed(spec)
+		if reflect.DeepEqual(candidate, *spec) {
+			return nil
+		}
+		*observed(&candidate) = now
+		*spec = candidate
+		return nil
+	})
 }

@@ -28,11 +28,25 @@ const (
 )
 
 // ControlIssuer is the internal certificate issuer as broker control uses it
-// (implemented by *issuer.Issuer).
+// (implemented by *issuer.Issuer opened with ControlIssuerConfig).
 type ControlIssuer interface {
+	Purpose() issuer.Purpose
 	Ensure(ctx context.Context, req certs.EnsureRequest) (certs.EnsureResult, error)
 	ReadProjection(ctx context.Context, name string) (certs.Projection, error)
 	TrustBundle() issuer.TrustBundle
+}
+
+// ControlIssuerConfig is the configuration of the deployment's control
+// issuer: its own CA, directory and trust bundle, constrained to the
+// reserved incus-ops://control identity space. Its certificates never appear
+// in the general issuer, so the certificate controller cannot revoke them.
+func ControlIssuerConfig(certStorageDir string, deployment uuid.UUID) issuer.Config {
+	return issuer.Config{
+		Dir:             issuer.DirFor(certStorageDir, issuer.PurposeControl),
+		Name:            deployment.String(),
+		Purpose:         issuer.PurposeControl,
+		DefaultLifetime: ControlCertLifetime,
+	}
 }
 
 // MemberCredentials is what one broker enrollment and the reconciler need to
@@ -70,6 +84,9 @@ func IssueMemberCredentials(ctx context.Context, iss ControlIssuer, deployment, 
 	brokerID := BrokerIdentity(deployment, enrollment)
 	if iss == nil || !reconcilerID.Valid() || !brokerID.Valid() || epoch == uuid.Nil {
 		return MemberCredentials{}, errors.New("broker control credentials require an issuer, deployment, enrollment and epoch")
+	}
+	if iss.Purpose() != issuer.PurposeControl {
+		return MemberCredentials{}, errors.New("broker control credentials require the control issuer")
 	}
 	dnsNames, ips, err := originNames(origin)
 	if err != nil {

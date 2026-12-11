@@ -3,29 +3,51 @@ package issuer
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // The issuer keeps CertMagic's file storage conventions: directories 0700,
 // files 0600, every file replaced atomically through a synced temporary file
-// in the same directory.
+// in the same directory, and every new directory entry synced in its parent.
 
-func privateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return errors.New("cannot create the internal issuer directory")
+// privateDir ensures dir exists with mode 0700. Directories it creates,
+// including missing parents, get mode 0700 and are synced in their parent so
+// the new entry survives a crash. Existing parents are left as they are.
+func privateDir(dir string) error { return makeDir(dir, true) }
+
+func makeDir(dir string, restrict bool) error {
+	if info, err := os.Stat(dir); err == nil {
+		if !info.IsDir() {
+			return errors.New("the internal issuer path is not a directory")
+		}
+		if restrict && info.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return errors.New("cannot restrict the internal issuer directory")
+			}
+		}
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("cannot read the internal issuer directory")
 	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return errors.New("the internal issuer path is not a directory")
-	}
-	if info.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return errors.New("cannot restrict the internal issuer directory")
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := makeDir(parent, false); err != nil {
+			return err
 		}
 	}
-	return nil
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return errors.New("cannot create the internal issuer directory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return errors.New("cannot restrict the internal issuer directory")
+	}
+	return syncDir(parent)
 }
 
 // writePrivate replaces path with data, mode 0600, so readers see the old or
@@ -58,16 +80,48 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// removeStaging deletes staging leftovers of an interrupted CA bootstrap.
-func removeStaging(dir string) error {
-	entries, err := os.ReadDir(dir)
+// lockDir takes the exclusive open lock of an issuer directory, retrying
+// briefly while another opener holds it.
+func lockDir(dir string) (func(), error) {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return errors.New("cannot read the internal issuer directory")
+		return nil, errors.New("cannot open the internal issuer directory")
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), tempPrefix) {
-			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
-				return errors.New("cannot remove internal issuer staging files")
+	defer func() { _ = root.Close() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		file, err := policy.LockFile(root, lockFile)
+		if err == nil {
+			return func() { _ = file.Close() }, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("the internal issuer directory is locked by another opener")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// removeStaging deletes staging leftovers of an interrupted CA bootstrap or
+// leaf write. The caller holds the directory lock.
+func removeStaging(dir string) error {
+	dirs := []string{dir}
+	if leaves, err := os.ReadDir(filepath.Join(dir, certificatesDir)); err == nil {
+		for _, leaf := range leaves {
+			if leaf.IsDir() {
+				dirs = append(dirs, filepath.Join(dir, certificatesDir, leaf.Name()))
+			}
+		}
+	}
+	for _, current := range dirs {
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return errors.New("cannot read the internal issuer directory")
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), tempPrefix) {
+				if err := os.RemoveAll(filepath.Join(current, entry.Name())); err != nil {
+					return errors.New("cannot remove internal issuer staging files")
+				}
 			}
 		}
 	}

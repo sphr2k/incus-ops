@@ -14,7 +14,7 @@ import (
 
 func openIssuer(t *testing.T) *issuer.Issuer {
 	t.Helper()
-	iss, err := issuer.Open(issuer.Config{Dir: t.TempDir(), Name: "control-test"})
+	iss, err := issuer.Open(issuer.Config{Dir: t.TempDir(), Name: "control-test", Purpose: issuer.PurposeControl})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestIssuedMemberCredentialsEstablishMutualTLS(t *testing.T) {
 	iss := openIssuer(t)
 	deployment, member, otherMember := uuid.New(), uuid.New(), uuid.New()
 
-	start := func(t *testing.T, serving uuid.UUID) (*httptest.Server, string) {
+	start := func(t *testing.T, serving uuid.UUID) (MemberCredentials, string) {
 		t.Helper()
 		srv := httptest.NewUnstartedServer(nil)
 		origin := "https://" + srv.Listener.Addr().String()
@@ -94,7 +94,7 @@ func TestIssuedMemberCredentialsEstablishMutualTLS(t *testing.T) {
 		}
 		srv.StartTLS()
 		t.Cleanup(srv.Close)
-		return srv, origin
+		return creds, origin
 	}
 
 	_, origin := start(t, member)
@@ -119,22 +119,56 @@ func TestIssuedMemberCredentialsEstablishMutualTLS(t *testing.T) {
 		t.Fatalf("status scope = %v", status.GetScope())
 	}
 
-	// A broker presenting another enrollment's issued identity at the
-	// expected origin fails the reconciler's member binding.
-	_, foreignOrigin := start(t, otherMember)
-	peer := creds.Peer
-	peer.Origin = foreignOrigin
-	foreign, err := NewMemberClients(deployment, creds.Reconciler, creds.Roots, []MemberPeer{peer})
+	// A broker serving another enrollment's issued identity, with its own
+	// pin enrolled, is refused when the reconciler expects this member:
+	// chain and pin pass, so only the URI member binding rejects it.
+	foreignCreds, foreignOrigin := start(t, otherMember)
+	for _, tc := range []struct {
+		name       string
+		enrollment uuid.UUID
+		want       bool
+	}{
+		{"expected as its own enrollment", otherMember, true},
+		{"expected as another enrollment", member, false},
+	} {
+		peer := foreignCreds.Peer
+		peer.Enrollment = tc.enrollment
+		foreign, err := NewMemberClients(deployment, creds.Reconciler, creds.Roots, []MemberPeer{peer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(foreign.Close)
+		foreignClient, err := foreign.ForMember(tc.enrollment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if peer.Origin != foreignOrigin || peer.Pins[0] != foreignCreds.Peer.Pins[0] {
+			t.Fatal("foreign peer must carry the foreign broker's origin and pin")
+		}
+		_, err = foreignClient.GetStatus(t.Context())
+		if tc.want && err != nil {
+			t.Fatalf("%s: refused: %v", tc.name, err)
+		}
+		if !tc.want && err == nil {
+			t.Fatalf("%s: reconciler accepted a broker of another enrollment", tc.name)
+		}
+	}
+}
+
+func TestIssueMemberCredentialsRequiresTheControlIssuer(t *testing.T) {
+	general, err := issuer.Open(issuer.Config{Dir: t.TempDir(), Name: "general-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(foreign.Close)
-	foreignClient, err := foreign.ForMember(member)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := IssueMemberCredentials(t.Context(), general, uuid.New(), uuid.New(), uuid.New(), "https://192.0.2.7:7443"); err == nil {
+		t.Fatal("the general issuer minted broker control identities")
 	}
-	if _, err := foreignClient.GetStatus(t.Context()); err == nil {
-		t.Fatal("reconciler accepted a broker of another enrollment")
+	if identityScheme != issuer.ControlURIScheme || identityHost != issuer.ControlURIHost {
+		t.Fatal("broker control identities left the issuer's reserved control identity space")
+	}
+	cfg := ControlIssuerConfig("/ops-certs", uuid.New())
+	if cfg.Purpose != issuer.PurposeControl || cfg.Dir != issuer.DirFor("/ops-certs", issuer.PurposeControl) {
+		t.Fatalf("control issuer config = %+v", cfg)
 	}
 }
 

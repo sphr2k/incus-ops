@@ -8,6 +8,7 @@
 package issuer
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -61,6 +62,7 @@ const (
 	chainFile       = "chain.pem"
 	keyFile         = "key.pem"
 	tempPrefix      = ".tmp-"
+	lockFile        = ".lock"
 )
 
 var (
@@ -68,6 +70,10 @@ var (
 	ErrLifetime = errors.New("requested certificate lifetime is outside the issuer's limits")
 	// ErrRequest rejects a request the issuer will not sign.
 	ErrRequest = errors.New("invalid certificate request")
+	// ErrReserved rejects a URI SAN outside the issuer purpose's identity
+	// space: the control identity space for any other purpose, anything
+	// else for the control purpose.
+	ErrReserved = errors.New("certificate request names an identity reserved for another issuer purpose")
 )
 
 // Config configures one internal issuer.
@@ -79,6 +85,9 @@ type Config struct {
 	// is bound into the CA subject; a directory created under another name
 	// is rejected rather than reused.
 	Name string
+	// Purpose selects the CA and its name constraints; empty means
+	// PurposeGeneral. A directory created for another purpose is rejected.
+	Purpose Purpose
 	// DefaultLifetime and MaxLifetime bound leaf lifetimes; zero takes the
 	// package defaults.
 	DefaultLifetime time.Duration
@@ -87,11 +96,11 @@ type Config struct {
 	Now func() time.Time
 }
 
-// DirFor returns the issuer directory inside the retained CertMagic storage
-// directory. It lives on the same private volume, with the same layout
-// conventions, and CertMagic never reads it.
-func DirFor(certStorageDir string) string {
-	return filepath.Join(filepath.Clean(certStorageDir), DirName)
+// DirFor returns the directory of the purpose's issuer inside the retained
+// CertMagic storage directory. It lives on the same private volume, with the
+// same layout conventions, and CertMagic never reads it.
+func DirFor(certStorageDir string, purpose Purpose) string {
+	return filepath.Join(filepath.Clean(certStorageDir), DirName, string(purpose))
 }
 
 // Issuer is a private CA with one root and one issuing intermediate.
@@ -106,10 +115,16 @@ type Issuer struct {
 
 // Open loads the CA kept in cfg.Dir or creates it on first use. Creation is
 // atomic: the CA appears complete or not at all. A present but damaged,
-// foreign or expired CA fails closed and is never replaced.
+// foreign or expired CA fails closed and is never replaced, and so does a
+// directory that holds issued certificates but no CA. Opening holds an
+// exclusive file lock, so concurrent opens of one directory, in this or
+// another process, never remove each other's staging files.
 func Open(cfg Config) (*Issuer, error) {
-	if !filepath.IsAbs(cfg.Dir) || strings.TrimSpace(cfg.Name) == "" {
-		return nil, errors.New("internal issuer requires an absolute directory and a name")
+	if cfg.Purpose == "" {
+		cfg.Purpose = PurposeGeneral
+	}
+	if !filepath.IsAbs(cfg.Dir) || strings.TrimSpace(cfg.Name) == "" || !cfg.Purpose.valid() {
+		return nil, errors.New("internal issuer requires an absolute directory, a name and a known purpose")
 	}
 	cfg.Dir = filepath.Clean(cfg.Dir)
 	if cfg.DefaultLifetime == 0 {
@@ -124,17 +139,27 @@ func Open(cfg Config) (*Issuer, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	for _, dir := range []string{cfg.Dir, filepath.Join(cfg.Dir, certificatesDir)} {
-		if err := privateDir(dir); err != nil {
-			return nil, err
-		}
+	if err := privateDir(cfg.Dir); err != nil {
+		return nil, err
 	}
+	unlock, err := lockDir(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := removeStaging(cfg.Dir); err != nil {
 		return nil, err
 	}
 	iss := &Issuer{cfg: cfg}
-	err := iss.load()
+	err = iss.load()
 	if errors.Is(err, fs.ErrNotExist) {
+		issued, readErr := os.ReadDir(filepath.Join(cfg.Dir, certificatesDir))
+		switch {
+		case readErr == nil && len(issued) > 0:
+			return nil, errors.New("the internal issuer CA is missing but issued certificates remain")
+		case readErr != nil && !errors.Is(readErr, fs.ErrNotExist):
+			return nil, errors.New("cannot read issued certificates")
+		}
 		if err := iss.bootstrap(); err != nil {
 			return nil, err
 		}
@@ -143,14 +168,24 @@ func Open(cfg Config) (*Issuer, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := privateDir(filepath.Join(cfg.Dir, certificatesDir)); err != nil {
+		return nil, err
+	}
 	return iss, nil
 }
 
 func (i *Issuer) now() time.Time { return i.cfg.Now().UTC() }
 
-func (i *Issuer) rootCommonName() string { return "incus-ops " + i.cfg.Name + " root CA" }
+func (i *Issuer) rootCommonName() string {
+	return "incus-ops " + i.cfg.Name + " " + string(i.cfg.Purpose) + " root CA"
+}
 
-func (i *Issuer) intermediateCommonName() string { return "incus-ops " + i.cfg.Name + " issuing CA" }
+func (i *Issuer) intermediateCommonName() string {
+	return "incus-ops " + i.cfg.Name + " " + string(i.cfg.Purpose) + " issuing CA"
+}
+
+// Purpose reports the issuer's purpose.
+func (i *Issuer) Purpose() Purpose { return i.cfg.Purpose }
 
 // load reads and verifies the persisted CA. It returns fs.ErrNotExist only
 // when no CA directory exists at all.
@@ -175,8 +210,13 @@ func (i *Issuer) load() error {
 		return errors.New("the internal issuer root is not a self-signed CA")
 	case !inter.IsCA || inter.CheckSignatureFrom(root) != nil:
 		return errors.New("the internal issuer intermediate is not signed by its root")
-	case root.Subject.CommonName != i.rootCommonName():
-		return errors.New("the internal issuer directory belongs to another issuer")
+	case root.Subject.CommonName != i.rootCommonName() || inter.Subject.CommonName != i.intermediateCommonName():
+		return errors.New("the internal issuer directory belongs to another issuer or purpose")
+	case root.MaxPathLen != 1, !inter.MaxPathLenZero, root.KeyUsage != caKeyUsage, inter.KeyUsage != caKeyUsage:
+		return errors.New("the internal issuer CA has unexpected basic constraints or key usage")
+	case !inter.PermittedDNSDomainsCritical ||
+		!i.cfg.Purpose.constraints().equalTo(inter.PermittedURIDomains, inter.ExcludedURIDomains):
+		return errors.New("the internal issuer intermediate lacks the name constraints of its purpose")
 	case !i.now().Before(inter.NotAfter) || !i.now().Before(root.NotAfter):
 		return errors.New("the internal issuer CA has expired")
 	}
@@ -230,7 +270,8 @@ func (i *Issuer) bootstrap() error {
 		return err
 	}
 	interPathLen := 0
-	interTmpl, err := caTemplate(i.intermediateCommonName(), interKey, &interPathLen, now, minTime(now.Add(intermediateLifetime), root.NotAfter))
+	interTmpl, err := caTemplate(i.intermediateCommonName(), interKey, &interPathLen, now, minTime(now.Add(intermediateLifetime), root.NotAfter),
+		nameConstraints(i.cfg.Purpose.constraints()))
 	if err != nil {
 		return err
 	}
@@ -284,17 +325,31 @@ func (i *Issuer) bootstrap() error {
 	return syncDir(i.cfg.Dir)
 }
 
-func caTemplate(commonName string, key crypto.Signer, maxPathLen *int, notBefore, notAfter time.Time) (*x509.Certificate, error) {
+const caKeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+
+func caTemplate(commonName string, key crypto.Signer, maxPathLen *int, notBefore, notAfter time.Time, extra ...pki.CertificateTemplateValidatorMutator) (*x509.Certificate, error) {
 	csr, err := request(pkix.Name{Organization: []string{"incus-ops"}, CommonName: commonName}, nil, nil, nil, key)
 	if err != nil {
 		return nil, err
 	}
-	return pki.CertificateTemplateFromCSR(csr,
+	return pki.CertificateTemplateFromCSR(csr, append([]pki.CertificateTemplateValidatorMutator{
 		validity(notBefore, notAfter),
 		pki.CertificateTemplateValidateAndOverrideBasicConstraints(true, maxPathLen),
-		pki.CertificateTemplateValidateAndOverrideKeyUsages(x509.KeyUsageCertSign|x509.KeyUsageCRLSign, nil),
+		pki.CertificateTemplateValidateAndOverrideKeyUsages(caKeyUsage, nil),
 		serial(),
-	)
+	}, extra...)...)
+}
+
+// nameConstraints puts the purpose's constraints on the intermediate as a
+// critical extension, so relying parties reject a leaf outside them even if
+// the issuer were asked to sign one.
+func nameConstraints(c constraints) pki.CertificateTemplateValidatorMutator {
+	return func(_ *x509.CertificateRequest, cert *x509.Certificate) error {
+		cert.PermittedDNSDomainsCritical = true
+		cert.PermittedURIDomains = slices.Clone(c.permittedURIDomains)
+		cert.ExcludedURIDomains = slices.Clone(c.excludedURIDomains)
+		return nil
+	}
 }
 
 // request builds and self-signs the certificate request that carries the
@@ -372,7 +427,8 @@ func (i *Issuer) TrustBundle() TrustBundle {
 
 // CAInfo is metadata about the CA; it never carries key material.
 type CAInfo struct {
-	Name string
+	Name    string
+	Purpose Purpose
 	// Fingerprint is the SHA-256 of the root certificate, hex encoded.
 	Fingerprint string
 	// NotAfter is when the CA stops issuing: the earlier of root and
@@ -388,6 +444,7 @@ func (i *Issuer) CA() CAInfo {
 	gen := sha256.Sum256(slices.Concat(i.root.Raw, i.intermediate.Raw))
 	return CAInfo{
 		Name:        i.cfg.Name,
+		Purpose:     i.cfg.Purpose,
 		Fingerprint: hex.EncodeToString(fp[:]),
 		NotAfter:    minTime(i.root.NotAfter, i.intermediate.NotAfter).UTC(),
 		Generation:  "ca-" + hex.EncodeToString(gen[:16]),
@@ -473,8 +530,10 @@ func (i *Issuer) validate(req certs.EnsureRequest) (leafSpec, error) {
 	if !policy.ValidFileKey(req.Name) || len(req.DNSNames)+len(req.IPAddresses)+len(req.URIs) == 0 {
 		return leafSpec{}, ErrRequest
 	}
-	for _, name := range spec.dnsNames {
-		if name == "" || strings.ContainsAny(name, " /:@") {
+	for idx, name := range spec.dnsNames {
+		// Wildcards are never signed: no internal consumer needs one and
+		// a wildcard would vouch for names nobody authorized.
+		if !validDNSName(name) || (idx > 0 && spec.dnsNames[idx-1] == name) {
 			return leafSpec{}, ErrRequest
 		}
 	}
@@ -484,12 +543,16 @@ func (i *Issuer) validate(req certs.EnsureRequest) (leafSpec, error) {
 		}
 		spec.ips = append(spec.ips, slices.Clone(ip))
 	}
+	slices.SortFunc(spec.ips, func(a, b net.IP) int { return bytes.Compare(a.To16(), b.To16()) })
 	for _, u := range req.URIs {
-		if u == nil || u.Scheme == "" || u.User != nil {
+		if u == nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" || u.User != nil {
 			return leafSpec{}, ErrRequest
 		}
 		clone := *u
 		spec.uris = append(spec.uris, &clone)
+	}
+	if !i.cfg.Purpose.allowsURIs(spec.uris) {
+		return leafSpec{}, ErrReserved
 	}
 	if len(spec.usages) == 0 {
 		spec.usages = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
@@ -522,18 +585,21 @@ func NeedsRenewal(leaf *x509.Certificate, renewBefore time.Duration, now time.Ti
 // matches reports whether leaf carries exactly the identities and usages of
 // spec and no longer a lifetime than spec allows.
 func (s leafSpec) matches(leaf *x509.Certificate) bool {
-	if !slices.Equal(slices.Sorted(slices.Values(leaf.DNSNames)), s.dnsNames) ||
-		!slices.Equal(pki.URLsToString(leaf.URIs), pki.URLsToString(s.uris)) ||
-		!slices.Equal(slices.Sorted(slices.Values(leaf.ExtKeyUsage)), s.usages) ||
-		len(leaf.IPAddresses) != len(s.ips) {
-		return false
+	sortedStrings := func(values []string) []string { return slices.Sorted(slices.Values(values)) }
+	return slices.Equal(sortedStrings(leaf.DNSNames), s.dnsNames) &&
+		slices.Equal(sortedStrings(pki.URLsToString(leaf.URIs)), sortedStrings(pki.URLsToString(s.uris))) &&
+		slices.Equal(sortedStrings(ipStrings(leaf.IPAddresses)), sortedStrings(ipStrings(s.ips))) &&
+		slices.Equal(slices.Sorted(slices.Values(leaf.ExtKeyUsage)), s.usages) &&
+		leaf.NotAfter.Sub(leaf.NotBefore) <= s.lifetime+backdate
+}
+
+// ipStrings normalizes IPv4 addresses in either length to one form.
+func ipStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
 	}
-	for idx, ip := range s.ips {
-		if !leaf.IPAddresses[idx].Equal(ip) {
-			return false
-		}
-	}
-	return leaf.NotAfter.Sub(leaf.NotBefore) <= s.lifetime+backdate
+	return out
 }
 
 // Ensure issues or renews the named certificate for exactly the requested
