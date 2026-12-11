@@ -25,5 +25,5 @@ jobs:
       directory: projects/incus-ops
       target: ./cmd/terraform-provider-incusops
       provider: incusops
-      version: '0.1.0'
+      version: '0.2.0'
       publish: ${{ github.event_name == 'push' }}

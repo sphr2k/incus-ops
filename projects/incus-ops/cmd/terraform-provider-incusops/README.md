@@ -16,9 +16,9 @@ Build the binary into an unpacked local provider mirror from the Go module:
 ```sh
 mirror=/absolute/path/to/provider-mirror
 platform="$(go env GOOS)_$(go env GOARCH)"
-package="$mirror/incusops.local/sphr2k/incusops/0.1.0/$platform"
+package="$mirror/incusops.local/sphr2k/incusops/0.2.0/$platform"
 mkdir -p "$package"
-go build -o "$package/terraform-provider-incusops_v0.1.0" ./cmd/terraform-provider-incusops
+go build -o "$package/terraform-provider-incusops_v0.2.0" ./cmd/terraform-provider-incusops
 ```
 
 Select the mirror with a task-specific `TF_CLI_CONFIG_FILE`:
@@ -50,3 +50,33 @@ provider verifies the exact Git revision and recomputes the reviewed digest
 before changing Incus. A retry can recover a completed handoff by checking
 the role owner, the handoff marker and the broker acknowledgement. The
 resource has no destroy operation.
+
+## Checkpoint scope
+
+The checkpoint binds the target and Git source through a versioned scope
+(`Target.Version` 2). Each component is a separate digest of one normalized
+input: the HTTPS origin, the public key of the pinned server certificate,
+the project, the Git URL, ref and path, and the cluster member of a
+member-scoped deployment. A reissued certificate with the same key, a
+re-encoded PEM file or a trailing slash keeps the scope. A mismatch names
+the differing components and never prints the inputs.
+
+Provider 0.1.0 wrote an opaque version 1 scope over the raw PEM text. The
+provider upgrades such a checkpoint in place when its inputs still match.
+A version 1 scope cannot name the differing component. The first plan or
+refresh with 0.2.0 writes the version 2 scope, which provider 0.1.0 cannot
+read. A plan reservation that has not been applied is superseded by the
+next plan even when a scope input changed.
+
+## Rebinding a handed-off checkpoint
+
+When a scope input of a handed-off target changes, such as a new server key
+or endpoint, the provider rebinds the checkpoint automatically. It first
+verifies over the pinned connection that both management roles carry the
+checkpoint owner, that the reconciler runs the configured project, Git
+source, controller and cluster member, that the handoff marker matches the
+running roles and that the broker acknowledged the handoff. Only then does
+it write the current scope with a conditional R2 update. The original
+review binding is kept. A checkpoint whose target is not handed off, or
+whose live verification fails, keeps its scope and the plan fails with the
+differing components.

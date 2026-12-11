@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -19,23 +20,41 @@ import (
 
 // HandoffStatus verifies the owner of the live management roles, the
 // authorized revision on the handoff volume and the broker acknowledgement.
-func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (bool, error) {
+func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (_ bool, err error) {
 	raw, err := cfg.Checkpoints.Load(ctx)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	var state checkpoint
-	if err != nil || policy.DecodeStrict(raw, &state) != nil || state.Owner == uuid.Nil || state.Epoch == uuid.Nil {
+	if err != nil {
+		return false, errors.New("cannot read the bootstrap checkpoint")
+	}
+	state, err := decodeCheckpoint(raw)
+	if err != nil {
 		return false, errors.New("cannot read the bootstrap checkpoint")
 	}
 	pin, err := readInput(cfg.ServerCert, false)
 	if err != nil {
 		return false, err
 	}
-	if state.Scope != checkpointScope(cfg, project, pin) {
-		return false, errors.New("bootstrap checkpoint belongs to a different target or source")
+	scope, err := newScopeInputs(cfg, project, pin)
+	if err != nil {
+		return false, err
 	}
+	state, upgrade, scopeErr := matchScope(state, scope)
+	var mismatch *ScopeMismatchError
+	if scopeErr != nil && !errors.As(scopeErr, &mismatch) {
+		return false, scopeErr
+	}
+	// A changed scope input of a handed-off target rebinds only after the
+	// live roles prove below that this checkpoint owns the target.
+	rebind := mismatch != nil
+	defer func() {
+		if rebind && err != nil && !errors.Is(err, scopeErr) {
+			err = fmt.Errorf("%w; cannot rebind: %w", scopeErr, err)
+		}
+	}()
 	if !state.Authorized || state.PlanOnly {
+		// Plan reservations own no Incus resources; Apply supersedes them.
 		return false, nil
 	}
 	if !gitRevision.MatchString(revision) || state.Revision != revision {
@@ -83,6 +102,9 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 					pool = device["pool"]
 				}
 			}
+			if (rebind || upgrade) && !reconcilerSourceMatches(role.Config["oci.entrypoint"], cfg, project, state.Owner) {
+				return false, errors.New("the running reconciler uses a different project or Git source")
+			}
 			uid, _ = strconv.ParseUint(role.Config["oci.uid"], 10, 32)
 			gid, _ = strconv.ParseUint(role.Config["oci.gid"], 10, 32)
 		}
@@ -96,6 +118,9 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	}
 	marker, err := volume.Read(ctx, "/"+HandoffFile, uint32(uid), uint32(gid), 0600, 128)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		if rebind {
+			return false, errors.New("the handoff marker is missing")
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -107,11 +132,56 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if !ok || !gitRevision.MatchString(recordedRevision) || identity != managementIdentity+"\n" {
 		return false, errors.New("the live handoff marker does not match the running management roles")
 	}
+	var done bool
 	if cfg.BrokerControl != nil {
 		if err := cfg.BrokerControl.validate(state.Owner); err != nil {
 			return false, err
 		}
-		return writer.ProbeBrokerControlTCP(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch, cfg.BrokerControl.probe(state.Owner))
+		done, err = writer.ProbeBrokerControlTCP(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch, cfg.BrokerControl.probe(state.Owner))
+	} else {
+		done, err = writer.ProbeBrokerControl(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch)
 	}
-	return writer.ProbeBrokerControl(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch)
+	if err != nil || !done {
+		if rebind && err == nil {
+			return false, errors.New("the live handoff did not verify")
+		}
+		return done, err
+	}
+	if rebind || upgrade {
+		// The live roles carry this checkpoint's owner and the verified
+		// handoff, so the checkpoint belongs to the target behind the current
+		// inputs. Binding keeps the original bootstrap review. A failed
+		// upgrade write keeps the matching version 1 scope for the next run.
+		state.Scope, state.Target = "", scope.target
+		if err := saveStoredCheckpoint(ctx, cfg.Checkpoints, state); err != nil && rebind {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// reconcilerSourceMatches checks the project, Git source and controller that
+// bootstrap wrote into the reconciler entrypoint.
+func reconcilerSourceMatches(entrypoint string, cfg Options, project string, owner uuid.UUID) bool {
+	args, err := shellquote.Split(entrypoint)
+	if err != nil {
+		return false
+	}
+	want := map[string]string{"-project": project, "-url": cfg.Git.URL, "-ref": cfg.Git.Ref,
+		"-path": cfg.Git.Path, "-controller-id": owner.String(), "-cluster-member": cfg.ClusterMember}
+	seen := map[string]int{}
+	for i, arg := range args {
+		if _, ok := want[arg]; ok {
+			seen[arg]++
+			if i+1 >= len(args) || args[i+1] != want[arg] {
+				return false
+			}
+		}
+	}
+	for flag, value := range want {
+		if expected := min(len(value), 1); seen[flag] != expected {
+			return false
+		}
+	}
+	return true
 }

@@ -96,12 +96,14 @@ func (o *TCPControlOptions) probe(deployment uuid.UUID) incusapi.BrokerControlTC
 type checkpoint struct {
 	Owner, Epoch uuid.UUID
 	Binding      string
-	Scope        string `json:",omitempty"`
-	Revision     string `json:",omitempty"`
-	Broker       string `json:",omitempty"`
-	Reconciler   string `json:",omitempty"`
-	Authorized   bool
-	PlanOnly     bool `json:",omitempty"`
+	// Scope is the opaque version 1 scope. Target replaces it.
+	Scope      string      `json:",omitempty"`
+	Target     targetScope `json:",omitzero"`
+	Revision   string      `json:",omitempty"`
+	Broker     string      `json:",omitempty"`
+	Reconciler string      `json:",omitempty"`
+	Authorized bool
+	PlanOnly   bool `json:",omitempty"`
 }
 
 type deployment struct {
@@ -181,13 +183,18 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	if err != nil {
 		return err
 	}
+	scope, err := newScopeInputs(cfg, project, pin)
+	if err != nil {
+		return err
+	}
 	store := cfg.Checkpoints
-	expected := checkpoint{PlanOnly: cfg.Preview != nil}
+	want := checkpointExpectation{state: checkpoint{PlanOnly: cfg.Preview != nil}}
 	if store != nil {
-		expected.Scope = checkpointScope(cfg, project, pin)
-		expected.Revision = cfg.Revision
-		expected.Broker = plan.Broker.Metadata.Name
-		expected.Reconciler = plan.Reconciler.Metadata.Name
+		want.scope = &scope
+		want.state.Target = scope.target
+		want.state.Revision = cfg.Revision
+		want.state.Broker = plan.Broker.Metadata.Name
+		want.state.Reconciler = plan.Reconciler.Metadata.Name
 	} else {
 		root, err := openCheckpoint(cfg.StateDir)
 		if err != nil {
@@ -201,14 +208,19 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		defer func() { _ = lock.Close() }()
 		store = fileCheckpointStore{root}
 	}
-	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
-	if cfg.ClusterMember != "" {
-		bindingParts = append(bindingParts, "cluster-member", cfg.ClusterMember)
+	bindingDigest := func(endpoint, server string) string {
+		parts := []string{endpoint, server, project, cfg.Network,
+			cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
+		if cfg.ClusterMember != "" {
+			parts = append(parts, "cluster-member", cfg.ClusterMember)
+		}
+		binding := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+		return hex.EncodeToString(binding[:])
 	}
-	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
-	expected.Binding = hex.EncodeToString(binding[:])
+	want.state.Binding = bindingDigest(scope.target.Endpoint, scope.target.ServerKey)
+	want.legacyBinding = bindingDigest(cfg.Endpoint, string(pin))
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume), brokerControl: cfg.BrokerControl}
-	d.state, err = loadStoredCheckpoint(ctx, store, expected)
+	d.state, err = loadStoredCheckpoint(ctx, store, want)
 	if err != nil {
 		return err
 	}

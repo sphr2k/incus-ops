@@ -2,7 +2,7 @@ terraform {
   required_providers {
     incusops = {
       source  = "incusops.local/sphr2k/incusops"
-      version = "0.1.0"
+      version = "0.2.0"
     }
   }
 
