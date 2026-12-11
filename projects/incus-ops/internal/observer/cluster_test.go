@@ -357,7 +357,9 @@ func TestClusterObserverIgnoresVolumeEventsFromAnUnenrolledMember(t *testing.T) 
 	st, _ := startClusterObserver(t, f)
 	stream := next(t, f.streams)
 	onB := Key{memberScope(InstanceType, "", "node-b"), "app-b"}
-	await(t, func() bool { return coverageOf(t, st, onB.Scope).Complete && coverageOf(t, st, memberScope(VolumeType, "local", "node-a")).Complete })
+	await(t, func() bool {
+		return coverageOf(t, st, onB.Scope).Complete && coverageOf(t, st, memberScope(VolumeType, "local", "node-a")).Complete
+	})
 	reads := f.volumeReads()
 
 	sendFrom(t, stream, "node-z", api.EventLifecycleStorageVolumeCreated, volumeSource("stray"))
