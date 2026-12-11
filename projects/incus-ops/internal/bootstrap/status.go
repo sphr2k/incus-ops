@@ -69,20 +69,36 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 		return false, err
 	}
 	defer clear(key)
-	client, err := incusapi.Connect(ctx, incusapi.Config{
+	if state.Broker == "" || state.Reconciler == "" || state.Broker == state.Reconciler {
+		return false, errors.New("the bootstrap checkpoint has invalid management roles")
+	}
+	connection := incusapi.Config{
 		Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin),
 		ClientCertPEM: string(cert), ClientKeyPEM: string(key), ClusterMember: cfg.ClusterMember,
-	})
+	}
+	client, err := incusapi.Connect(ctx, connection)
 	if err != nil {
 		return false, fmt.Errorf("could not authenticate to the pinned Incus endpoint: %w", err)
+	}
+	// A deployment bootstrapped before its server joined a cluster has no
+	// configured member, while its reconciler now runs member-scoped. Read
+	// the reconciler's member and verify the handoff there.
+	verify := cfg
+	if client.Clustered() && cfg.ClusterMember == "" {
+		role, _, err := client.GetInstance(ctx, state.Reconciler)
+		client.Close()
+		if err != nil || role == nil || role.Location == "" {
+			return false, errors.New("cannot locate the reconciler on the Incus cluster")
+		}
+		connection.ClusterMember, verify.ClusterMember = role.Location, role.Location
+		if client, err = incusapi.Connect(ctx, connection); err != nil {
+			return false, fmt.Errorf("could not authenticate to the reconciler's Incus cluster member: %w", err)
+		}
 	}
 	defer client.Close()
 	writer, err := incusapi.NewWriter(client)
 	if err != nil {
 		return false, err
-	}
-	if state.Broker == "" || state.Reconciler == "" || state.Broker == state.Reconciler {
-		return false, errors.New("the bootstrap checkpoint has invalid management roles")
 	}
 	var pool, managementIdentity string
 	var uid, gid uint64
@@ -102,7 +118,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 					pool = device["pool"]
 				}
 			}
-			if (rebind || upgrade) && !reconcilerSourceMatches(role.Config["oci.entrypoint"], cfg, project, state.Owner) {
+			if (rebind || upgrade) && !reconcilerSourceMatches(role.Config["oci.entrypoint"], verify, project, state.Owner) {
 				return false, errors.New("the running reconciler uses a different project or Git source")
 			}
 			uid, _ = strconv.ParseUint(role.Config["oci.uid"], 10, 32)
