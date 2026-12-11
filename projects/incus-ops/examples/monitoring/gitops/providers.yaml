@@ -1,26 +1,20 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
+kind: ManagementConfiguration
 metadata:
-  name: reconcile-files
+  name: incus-ops
 spec:
-  type: localFile
-  localFile:
-    volume: ops-reconcile-keys
-    directory: private
-    uid: 65532
-    gid: 65532
----
-apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata:
-  name: broker-files
-spec:
-  type: localFile
-  localFile:
-    volume: ops-broker-keys
-    directory: private
-    uid: 65532
-    gid: 65532
+  # Protected credential volumes, mounted read-only only in the reconciler.
+  volumes:
+    ops-reconcile-keys: {directory: private, uid: 65532, gid: 65532}
+    ops-broker-keys: {directory: private, uid: 65532, gid: 65532}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}
+  providers:
+    doppler:
+      token: {valueFrom: {volumeRef: {volume: ops-broker-keys, key: doppler-token}}}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -31,4 +25,3 @@ spec:
   doppler:
     project: monitoring
     config: example
-    tokenRef: {provider: broker-files, key: doppler-token}

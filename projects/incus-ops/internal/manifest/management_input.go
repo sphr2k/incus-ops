@@ -13,12 +13,15 @@ import (
 // each role. Snapshots carry it, so a later release reproduces the identity
 // from the same bytes instead of from its own defaults.
 type managementInput struct {
-	Scheme    int                          `json:"scheme"`
-	IncusOps  authoredResource             `json:"incusOps"`
-	Roles     []authoredResource           `json:"roles"`
-	Networks  []authoredResource           `json:"networks,omitempty"`
-	Providers []authoredResource           `json:"providers,omitempty"`
-	Release   map[string]managementRelease `json:"release"`
+	Scheme    int                `json:"scheme"`
+	IncusOps  authoredResource   `json:"incusOps"`
+	Roles     []authoredResource `json:"roles"`
+	Networks  []authoredResource `json:"networks,omitempty"`
+	Providers []authoredResource `json:"providers,omitempty"`
+	// Management is the authored ManagementConfiguration. Sets with the
+	// deprecated credential form omit it and keep their identity.
+	Management *authoredResource            `json:"management,omitempty"`
+	Release    map[string]managementRelease `json:"release"`
 }
 
 type authoredResource struct {
@@ -51,7 +54,7 @@ var workloadOnlyIncusOpsFields = []string{"statusConsumerRef", "prune", "scrapeD
 // in the management identity. Specs come from canonical JSON with sorted keys.
 func (sources *lifecycleSources) captureAuthored(kind Kind, meta Metadata, spec json.RawMessage) {
 	switch kind {
-	case IncusOpsKind, InstanceKind, NetworkKind, SecretProviderKind:
+	case IncusOpsKind, InstanceKind, NetworkKind, SecretProviderKind, ManagementConfigurationKind:
 	default:
 		return
 	}
@@ -111,6 +114,13 @@ func (set Set) buildManagementInput(authored map[authoredKey]json.RawMessage) (*
 		}
 		input.Providers = append(input.Providers, resource)
 	}
+	if config := set.ManagementConfiguration; config != nil {
+		resource, err := lookup(ManagementConfigurationKind, config.Metadata)
+		if err != nil {
+			return nil, err
+		}
+		input.Management = &resource
+	}
 	return input, nil
 }
 
@@ -132,7 +142,8 @@ func (input *managementInput) valid() bool {
 		return true
 	}
 	if input.Scheme != ManagementIdentityScheme || len(input.Roles) != 2 || len(input.Release) != 2 ||
-		len(input.Networks) > maxDocuments || len(input.Providers) > maxDocuments || !input.IncusOps.valid() {
+		len(input.Networks) > maxDocuments || len(input.Providers) > maxDocuments || !input.IncusOps.valid() ||
+		(input.Management != nil && !input.Management.valid()) {
 		return false
 	}
 	for _, list := range [][]authoredResource{input.Roles, input.Networks, input.Providers} {

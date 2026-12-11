@@ -66,6 +66,15 @@ func (set Set) MatchManagementIdentity(identity string) (int, bool) {
 // decodedManagementIdentity is identity scheme 1. ManagementTransition also
 // uses it to compare two sets decoded by the same release.
 func (set Set) decodedManagementIdentity() (string, error) {
+	return set.decodedManagementHash(false)
+}
+
+// decodedManagementHash hashes the decoded management configuration. With
+// compiled set, the credential declarations are replaced by the files they
+// compile to, so the deprecated credential form and a ManagementConfiguration
+// naming the same files hash alike (ADR-040). Identity scheme 1 uses the
+// declarations themselves.
+func (set Set) decodedManagementHash(compiled bool) (string, error) {
 	roles, err := set.managementInstances()
 	if err != nil {
 		return "", err
@@ -76,6 +85,10 @@ func (set Set) decodedManagementIdentity() (string, error) {
 		Roles     map[string]InstanceSpec
 		Providers map[string]SecretProviderSpec
 		Networks  map[string]NetworkSpec `json:",omitempty"`
+		// Management is absent for the deprecated credential form, which
+		// keeps the scheme-1 identity of earlier releases.
+		Management *ManagementConfigurationSpec `json:",omitempty"`
+		Compiled   *compiledManagementFiles     `json:",omitempty"`
 	}{
 		Metadata:  identityMetadata(set.IncusOps.Metadata),
 		Spec:      set.IncusOps.Spec,
@@ -99,8 +112,36 @@ func (set Set) decodedManagementIdentity() (string, error) {
 		}
 		config.Networks[network.Metadata.Name] = network.Spec
 	}
-	for _, provider := range set.managementProviders() {
-		config.Providers[provider.Metadata.Name] = provider.Spec
+	// A set whose declarations do not compile hashes them as written.
+	files, err := set.ManagementCredentialFiles()
+	if compiled && err == nil {
+		config.Compiled = &compiledManagementFiles{ClientCertificate: files.ClientCertificate,
+			ClientKey: files.ClientKey, GitToken: files.GitToken, ProviderTokens: make(map[string]ManagementFile)}
+		for key, token := range files.ProviderTokens {
+			config.Compiled.ProviderTokens[key.Project+"/"+key.Name] = token
+		}
+		config.Spec.Credentials = nil
+		for _, alias := range set.IncusOps.Spec.BrokerProviders {
+			for _, provider := range set.Providers {
+				if provider.Metadata.Project != set.IncusOps.Metadata.Project || provider.Metadata.Name != alias {
+					continue
+				}
+				spec := provider.Spec
+				if spec.Doppler != nil {
+					doppler := *spec.Doppler
+					doppler.TokenRef = nil
+					spec.Doppler = &doppler
+				}
+				config.Providers[alias] = spec
+			}
+		}
+	} else {
+		for _, provider := range set.managementProviders() {
+			config.Providers[provider.Metadata.Name] = provider.Spec
+		}
+		if set.ManagementConfiguration != nil {
+			config.Management = &set.ManagementConfiguration.Spec
+		}
 	}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -108,6 +149,15 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// compiledManagementFiles is the hashed form of ManagementCredentialFiles.
+// Management volumes are left out: they follow from the files.
+type compiledManagementFiles struct {
+	ClientCertificate ManagementFile
+	ClientKey         ManagementFile
+	GitToken          *ManagementFile `json:",omitempty"`
+	ProviderTokens    map[string]ManagementFile
 }
 
 // managementProviders selects the secret providers that the management roles
@@ -121,7 +171,7 @@ func (set Set) managementProviders() []SecretProvider {
 				continue
 			}
 			selected[name] = provider
-			if provider.Spec.Doppler != nil {
+			if provider.Spec.Doppler != nil && provider.Spec.Doppler.TokenRef != nil {
 				token := provider.Spec.Doppler.TokenRef.Provider
 				for _, tp := range set.Providers {
 					if tp.Metadata.Project == project && tp.Metadata.Name == token {
@@ -135,10 +185,12 @@ func (set Set) managementProviders() []SecretProvider {
 	for _, alias := range spec.BrokerProviders {
 		include(alias)
 	}
-	include(spec.Credentials.IncusClientCertificate.Provider)
-	include(spec.Credentials.IncusClientKey.Provider)
-	if spec.Credentials.GitToken != nil {
-		include(spec.Credentials.GitToken.Provider)
+	if credentials := spec.Credentials; credentials != nil {
+		include(credentials.IncusClientCertificate.Provider)
+		include(credentials.IncusClientKey.Provider)
+		if credentials.GitToken != nil {
+			include(credentials.GitToken.Provider)
+		}
 	}
 	providers := make([]SecretProvider, 0, len(selected))
 	for _, name := range slices.Sorted(maps.Keys(selected)) {
@@ -166,6 +218,10 @@ type ManagementTransition struct {
 	ImageChanged bool
 	From         map[string]RoleSettings
 	To           map[string]RoleSettings
+	// CredentialsMigrated reports a changed credential declaration that
+	// compiles to the same files, such as the move to a
+	// ManagementConfiguration. The roles keep their layout.
+	CredentialsMigrated bool
 }
 
 // HandoffConfigKey reports whether a management handoff may change the role
@@ -238,17 +294,31 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 		t.From[name], t.To[name] = from, to
 		changed = changed || !from.Equal(to)
 	}
-	if !changed || len(t.To) != 2 {
+	if len(t.To) != 2 {
 		return ManagementTransition{}, none
 	}
 	// Both sets were decoded by this release, so the decoded identity
-	// compares every other bootstrap input including derived values.
+	// compares every other bootstrap input including derived values. The
+	// credential declarations may change form as long as they compile to the
+	// same files; the role layout then stays the same (ADR-040).
+	oldFiles, err := previous.decodedManagementHash(true)
+	if err != nil {
+		return ManagementTransition{}, err
+	}
+	sameFiles, err := normalized.decodedManagementHash(true)
+	if err != nil || sameFiles != oldFiles {
+		return ManagementTransition{}, none
+	}
 	oldIdentity, err := previous.decodedManagementIdentity()
 	if err != nil {
 		return ManagementTransition{}, err
 	}
 	sameIdentity, err := normalized.decodedManagementIdentity()
-	if err != nil || sameIdentity != oldIdentity {
+	if err != nil {
+		return ManagementTransition{}, err
+	}
+	t.CredentialsMigrated = sameIdentity != oldIdentity
+	if !changed && !t.CredentialsMigrated {
 		return ManagementTransition{}, none
 	}
 	return t, nil

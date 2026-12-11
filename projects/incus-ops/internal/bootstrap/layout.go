@@ -55,10 +55,10 @@ type stagedFile struct {
 }
 
 type layout struct {
-	pool      string
-	roles     [2]api.InstancesPost
-	image     manifest.ImageSpec
-	files     [2][]stagedFile
+	pool  string
+	roles [2]api.InstancesPost
+	image manifest.ImageSpec
+	files [2][]stagedFile
 }
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
@@ -117,20 +117,24 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	}
 
 	spec := set.IncusOps.Spec
+	files, err := set.ManagementCredentialFiles()
+	if err != nil {
+		return l, err
+	}
 	for _, input := range []struct {
-		ref      manifest.DirectSecretRef
+		file     manifest.ManagementFile
 		filename string
 		private  bool
 	}{
-		{spec.Credentials.IncusClientCertificate, cfg.ClientCert, false},
-		{spec.Credentials.IncusClientKey, cfg.ClientKey, true},
+		{files.ClientCertificate, cfg.ClientCert, false},
+		{files.ClientKey, cfg.ClientKey, true},
 	} {
-		if err := l.addCredential(0, set, input.ref, input.filename, input.private); err != nil {
+		if err := l.addCredential(0, input.file, input.filename, input.private); err != nil {
 			return l, err
 		}
 	}
-	if spec.Credentials.GitToken != nil {
-		if err := l.addCredential(0, set, *spec.Credentials.GitToken, cfg.Git.TokenFile, true); err != nil {
+	if files.GitToken != nil {
+		if err := l.addCredential(0, *files.GitToken, cfg.Git.TokenFile, true); err != nil {
 			return l, err
 		}
 	}
@@ -140,18 +144,13 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		}
 	}
 	for _, name := range spec.BrokerProviders {
-		var doppler *manifest.DopplerSpec
-		for _, provider := range set.Providers {
-			if provider.Metadata.Name == name {
-				doppler = provider.Spec.Doppler
-			}
-		}
-		if doppler == nil {
+		token, ok := files.ProviderTokens[manifest.MetadataKey{Project: set.IncusOps.Metadata.Project, Name: name}]
+		if !ok {
 			return l, errors.New("bootstrap currently requires Doppler as the broker provider")
 		}
 		// Provider credentials belong to the reconciler, which resolves all
 		// material itself. The broker receives none.
-		if err := l.addCredential(0, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
+		if err := l.addCredential(0, token, cfg.BrokerTokens[name], true); err != nil {
 			return l, fmt.Errorf("provider %s: %w", name, err)
 		}
 	}
@@ -163,14 +162,14 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	return l, nil
 }
 
-func (l *layout) addCredential(role int, set manifest.Set, ref manifest.DirectSecretRef, filename string, private bool) error {
-	destination, err := findCredential(set, ref)
+func (l *layout) addCredential(role int, file manifest.ManagementFile, filename string, private bool) error {
+	destination, err := credentialFile(file)
 	if err != nil {
 		return err
 	}
 	data, err := readInput(filename, private)
 	if err != nil {
-		return fmt.Errorf("input for %s/%s: %w", ref.Provider, ref.Key, err)
+		return fmt.Errorf("input for %s/%s: %w", file.Source.Volume, file.Key, err)
 	}
 	for _, existing := range l.files[1-role] {
 		if existing.local.Volume == destination.local.Volume {
@@ -193,15 +192,30 @@ func (l *layout) addCredential(role int, set manifest.Set, ref manifest.DirectSe
 	return nil
 }
 
-func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential, error) {
-	for _, provider := range set.Providers {
-		local := provider.Spec.LocalFile
-		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
-			!slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
-			return credential{local: *local, key: ref.Key}, nil
-		}
+// credentialFile places a compiled management credential. Control volumes and
+// metrics sockets never hold credentials.
+func credentialFile(file manifest.ManagementFile) (credential, error) {
+	volume := file.Source.Volume
+	if file.Key == "" || slices.Contains(controlVolumes, volume) || strings.HasPrefix(volume, manifest.IncusMetricsVolumePrefix) {
+		return credential{}, errors.New("bootstrap inputs require a direct localFile key in a dedicated credential volume")
 	}
-	return credential{}, errors.New("bootstrap inputs require a direct localFile key in a dedicated credential volume")
+	return credential{local: file.Source, key: file.Key}, nil
+}
+
+// roleCredentials places the Incus client certificate and key and the
+// optional Git token of a validated set.
+func roleCredentials(set manifest.Set) (cert, key credential, git *credential) {
+	files, err := set.ManagementCredentialFiles()
+	if err != nil {
+		return credential{}, credential{}, nil
+	}
+	cert, _ = credentialFile(files.ClientCertificate)
+	key, _ = credentialFile(files.ClientKey)
+	if files.GitToken != nil {
+		token, _ := credentialFile(*files.GitToken)
+		git = &token
+	}
+	return cert, key, git
 }
 
 func readInput(filename string, private bool) ([]byte, error) {

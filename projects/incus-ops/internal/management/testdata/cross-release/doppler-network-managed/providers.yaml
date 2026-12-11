@@ -1,0 +1,26 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: ManagementConfiguration
+metadata:
+  name: incus-ops
+spec:
+  volumes:
+    ops-reconcile-keys: {directory: private, uid: 65532, gid: 65532}
+    ops-broker-keys: {directory: private, uid: 65532, gid: 65532}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}
+  providers:
+    doppler:
+      token: {valueFrom: {volumeRef: {volume: ops-broker-keys, key: doppler-token}}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
+  name: doppler
+spec:
+  type: doppler
+  doppler:
+    project: monitoring
+    config: example

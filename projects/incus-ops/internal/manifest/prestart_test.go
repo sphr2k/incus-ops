@@ -25,7 +25,7 @@ func boundOCIInstanceForPreStart(steps []PreStartStep) Set {
 				Doppler: &DopplerSpec{
 					Project: "demo",
 					Config:  "prd",
-					TokenRef: DirectSecretRef{
+					TokenRef: &DirectSecretRef{
 						Provider: "local-token",
 						Key:      "token",
 					},

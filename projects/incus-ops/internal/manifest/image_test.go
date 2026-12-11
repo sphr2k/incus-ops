@@ -9,18 +9,22 @@ import (
 
 func TestRegistryAuthImageScope(t *testing.T) {
 	const input = `apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: {name: local}
+kind: ManagementConfiguration
+metadata: {name: management}
 spec:
-  type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  volumes: { ops-tokens: { directory: private } }
+  incus:
+    clientCertificate: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.crt } } }
+    clientKey: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.key } } }
+  providers:
+    doppler: { token: { valueFrom: { volumeRef: { volume: ops-tokens, key: provider-token } } } }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: sample, config: dry, tokenRef: {provider: local, key: provider-token}}
+  doppler: {project: sample, config: dry}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance
@@ -63,18 +67,22 @@ spec:
 
 func TestWorkloadCannotAliasRegistryProviderKey(t *testing.T) {
 	const input = `apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: {name: local}
+kind: ManagementConfiguration
+metadata: {name: management}
 spec:
-  type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  volumes: { ops-tokens: { directory: private } }
+  incus:
+    clientCertificate: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.crt } } }
+    clientKey: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.key } } }
+  providers:
+    doppler: { token: { valueFrom: { volumeRef: { volume: ops-tokens, key: provider-token } } } }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: sample, config: dry, tokenRef: {provider: local, key: provider-token}}
+  doppler: {project: sample, config: dry}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

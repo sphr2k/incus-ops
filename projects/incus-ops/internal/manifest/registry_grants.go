@@ -24,11 +24,11 @@ func (set Set) RegistryGrants() ([]policy.RegistryGrant, error) {
 			continue
 		}
 		project := instance.Metadata.Project
-		userProj, err := compileDirectProjection(project, source.PullAuth.Username, "", providers)
+		userProj, err := set.compileDirectProjection(project, source.PullAuth.Username, "", providers)
 		if err != nil {
 			return nil, err
 		}
-		passProj, err := compileDirectProjection(project, source.PullAuth.Password, "", providers)
+		passProj, err := set.compileDirectProjection(project, source.PullAuth.Password, "", providers)
 		if err != nil {
 			return nil, err
 		}

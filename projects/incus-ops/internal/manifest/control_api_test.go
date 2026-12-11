@@ -29,8 +29,8 @@ const controlAPIBlock = `  controlAPI:
 `
 
 func withControlAPI(block string) string {
-	manifests := managementRoleManifests(strings.Repeat("a", 64))
-	anchor := "    gitToken: {provider: reconcile-files, key: git-token}\n"
+	manifests := managedRoleManifests(strings.Repeat("a", 64))
+	anchor := "  brokerProviders: [doppler]\n"
 	return strings.Replace(manifests, anchor, anchor+block, 1)
 }
 

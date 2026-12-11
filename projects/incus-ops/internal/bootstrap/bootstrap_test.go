@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,7 +131,7 @@ func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
 	if edited("victoriametrics.yaml", "powerState: Running", "powerState: Stopped") != original {
 		t.Fatal("workload changes must keep the management authorization")
 	}
-	if edited("management.yaml", "    gitToken: {provider: reconcile-files, key: git-token}\n", "") == original {
+	if edited("providers.yaml", "key: git-token}", "key: git-token-2}") == original {
 		t.Fatal("management credential changes must require a new authorization")
 	}
 }
@@ -388,15 +390,11 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 		t.Fatalf("expected optional ACME flags in reconciler entrypoint: %s", entry)
 	}
 
-	// Verify credential providers cannot collide with ops-certs or ops-cert-export.
+	// Verify credential volumes cannot collide with ops-certs or ops-cert-export.
 	for _, reserved := range []string{certStorageVolume, certExportVolume} {
-		colliding := monitoringSnapshot(t)
-		for i := range colliding.Providers {
-			if colliding.Providers[i].Spec.LocalFile != nil {
-				colliding.Providers[i].Spec.LocalFile.Volume = reserved
-				break
-			}
-		}
+		colliding := monitoringSnapshotWith(t, map[string]func(string) string{"providers.yaml": func(doc string) string {
+			return strings.ReplaceAll(doc, "ops-broker-keys", reserved)
+		}})
 		plan2, err := colliding.PlanBootstrap(true)
 		if err != nil {
 			t.Fatal(err)
@@ -425,5 +423,113 @@ func TestBootstrapRoleMatchesIgnoresManagedBootDrift(t *testing.T) {
 	live.Config["oci.entrypoint"] = "/bin/other"
 	if bootstrapRoleMatches(live, expected, "") {
 		t.Fatal("a changed entrypoint still matched the bootstrap role")
+	}
+}
+
+// A deployment bootstrapped with the credential form that ADR-040 removed
+// keeps its role layout once its Git revision declares the same files with a
+// ManagementConfiguration: the same files are staged and the role commands
+// and devices are identical apart from the management identity.
+func TestBootstrapLayoutFromManagementConfiguration(t *testing.T) {
+	const legacyProviders = `apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: reconcile-files}
+spec:
+  type: localFile
+  localFile: {volume: ops-reconcile-keys, directory: private, uid: 65532, gid: 65532}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: broker-files}
+spec:
+  type: localFile
+  localFile: {volume: ops-broker-keys, directory: private, uid: 65532, gid: 65532}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: monitoring, config: example, tokenRef: {provider: broker-files, key: doppler-token}}
+`
+	const legacyCredentials = `  credentials:
+    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
+    incusClientKey: {provider: reconcile-files, key: incus-client.key}
+    gitToken: {provider: reconcile-files, key: git-token}
+`
+	managed := monitoringSnapshot(t)
+	root := "../../examples/monitoring/gitops"
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs []io.Reader
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".yaml" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch entry.Name() {
+		case "providers.yaml":
+			data = []byte(legacyProviders)
+		case "management.yaml":
+			data = []byte(strings.Replace(string(data), "  brokerProviders: [doppler]\n",
+				"  brokerProviders: [doppler]\n"+legacyCredentials, 1))
+		}
+		docs = append(docs, bytes.NewReader(data))
+	}
+	legacy, err := manifest.DecodeRemovedCredentialForm("", docs...)
+	if err != nil || legacy.IncusOps.Spec.Credentials == nil {
+		t.Fatalf("legacy form of the example: %v", err)
+	}
+	if managed.ManagementConfiguration == nil || managed.IncusOps.Spec.Credentials != nil {
+		t.Fatal("the example does not declare a ManagementConfiguration")
+	}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
+	layout := func(set manifest.Set) (layout, []string) {
+		plan, err := set.PlanBootstrap(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+			role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+		l, err := makeLayout(set, plan, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := deployment{layout: l, identity: "identity"}
+		d.commands(cfg, set, strings.Repeat("b", 64))
+		var commands []string
+		for _, role := range d.layout.roles {
+			commands = append(commands, role.Config["oci.entrypoint"])
+		}
+		return d.layout, commands
+	}
+	want, wantCommands := layout(legacy)
+	got, gotCommands := layout(managed)
+	if !slices.Equal(gotCommands, wantCommands) {
+		t.Fatalf("role commands differ:\n got %q\nwant %q", gotCommands, wantCommands)
+	}
+	for role := range want.roles {
+		if !maps.EqualFunc(got.roles[role].Devices, want.roles[role].Devices, maps.Equal) {
+			t.Fatalf("role %d devices differ:\n got %v\nwant %v", role, got.roles[role].Devices, want.roles[role].Devices)
+		}
+		targets := func(files []stagedFile) []string {
+			var result []string
+			for _, file := range files {
+				result = append(result, file.target()+"="+string(file.data))
+			}
+			slices.Sort(result)
+			return result
+		}
+		if !slices.Equal(targets(got.files[role]), targets(want.files[role])) {
+			t.Fatalf("role %d staged files differ: %v, %v", role, targets(got.files[role]), targets(want.files[role]))
+		}
 	}
 }

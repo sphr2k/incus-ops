@@ -199,9 +199,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, "/ops-handoff", "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
-	spec := set.IncusOps.Spec.Credentials
-	cert, _ := findCredential(set, spec.IncusClientCertificate)
-	key, _ := findCredential(set, spec.IncusClientKey)
+	cert, key, git := roleCredentials(set)
 	args := []string{incusapi.BootstrapBinary, "reconcile", "run",
 		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.Project.Metadata.Name,
 		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
@@ -229,8 +227,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		d.mount(reconciler, manifest.IncusMetricsVolume(consumer.Name), manifest.IncusMetricsMount, "false")
 		args = append(args, "-incus-metrics")
 	}
-	if spec.GitToken != nil {
-		git, _ := findCredential(set, *spec.GitToken)
+	if git != nil {
 		args = append(args, "-token-file", git.target())
 	}
 	if cfg.Git.CAFile != "" {

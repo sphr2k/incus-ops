@@ -332,7 +332,7 @@ func protectedGitTokenSet(t *testing.T) manifest.Set {
 			Metadata: manifest.Metadata{Name: "management"},
 			Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-management", Directory: "git"}},
 		}},
-		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: manifest.ManagementCredentials{
+		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: &manifest.ManagementCredentials{
 			GitToken: &manifest.DirectSecretRef{Provider: "management", Key: "token"},
 		}}},
 	}

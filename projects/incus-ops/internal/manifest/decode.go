@@ -29,21 +29,23 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
-	Instances        []Instance
-	StorageVolumes   []StorageVolume
-	Configurations   []Configuration
-	Certificates     []Certificate
-	StoragePools     []StoragePool
-	Project          *Project
-	IncusOps         *IncusOps
-	Providers        []SecretProvider
-	Networks         []Network
-	DNSProviders     []DNSProvider
-	ScrapeTargets    []ScrapeTarget
-	ManifestMappings []ManifestMapping
-	Ingresses        []Ingress
-	ForeignDocuments []ForeignDocument
-	Assets           map[string]AssetEntry
+	Instances      []Instance
+	StorageVolumes []StorageVolume
+	Configurations []Configuration
+	Certificates   []Certificate
+	StoragePools   []StoragePool
+	Project        *Project
+	IncusOps       *IncusOps
+	// ManagementConfiguration declares the management credentials (ADR-040).
+	ManagementConfiguration *ManagementConfiguration
+	Providers               []SecretProvider
+	Networks                []Network
+	DNSProviders            []DNSProvider
+	ScrapeTargets           []ScrapeTarget
+	ManifestMappings        []ManifestMapping
+	Ingresses               []Ingress
+	ForeignDocuments        []ForeignDocument
+	Assets                  map[string]AssetEntry
 	// management is the authored input of management identity scheme 2.
 	// Decoding Git manifests records it; snapshots carry it.
 	management *managementInput
@@ -57,6 +59,9 @@ func (set Set) Count() int {
 		count++
 	}
 	if set.IncusOps != nil {
+		count++
+	}
+	if set.ManagementConfiguration != nil {
 		count++
 	}
 	return count
@@ -82,6 +87,9 @@ type decodeMode uint8
 const (
 	decodeLive decodeMode = iota
 	decodeJournal
+	// decodeRemovedForm decodes a Git revision like decodeLive but accepts
+	// the credential fields removed by ADR-040, as releases before it did.
+	decodeRemovedForm
 )
 
 func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
@@ -137,13 +145,18 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := sources.normalize(set, defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := set.validate(members, mode == decodeLive); err != nil {
+	if mode == decodeLive {
+		if err := set.rejectRemovedCredentials(); err != nil {
+			return Set{}, err
+		}
+	}
+	if err := set.validate(members, mode != decodeJournal); err != nil {
 		return Set{}, err
 	}
 	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
 	}
-	if mode == decodeLive && set.IncusOps != nil {
+	if mode != decodeJournal && set.IncusOps != nil {
 		// Sets without both declared roles have no management identity.
 		set.management, _ = set.buildManagementInput(sources.authored)
 	}
@@ -211,7 +224,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
 	}
-	if mode == decodeLive {
+	if mode != decodeJournal {
 		preview.captureAuthored(env.Kind, env.Metadata, env.Spec)
 	}
 
@@ -322,6 +335,18 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return errors.New("expected exactly one valid IncusOps")
 		}
 		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
+	case ManagementConfigurationKind:
+		var spec ManagementConfigurationSpec
+		if set.ManagementConfiguration != nil || ManagementName(env.Metadata.Name) {
+			return errors.New("expected at most one ManagementConfiguration")
+		}
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid ManagementConfiguration spec: %w", err)
+		}
+		if err := spec.normalize(); err != nil {
+			return err
+		}
+		set.ManagementConfiguration = &ManagementConfiguration{env.APIVersion, env.Kind, env.Metadata, spec}
 	case SecretProviderKind:
 		var spec SecretProviderSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {

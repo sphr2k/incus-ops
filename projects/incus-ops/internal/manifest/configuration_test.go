@@ -101,11 +101,15 @@ spec:
 func TestConfigurationCompileGitAssetsStructuredTreeAndMultiConsumer(t *testing.T) {
 	manifestYAML := `
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: { name: bootstrap-tokens, project: prod }
+kind: ManagementConfiguration
+metadata: { name: management, project: prod }
 spec:
-  type: localFile
-  localFile: { volume: ops-broker-tokens, directory: tokens }
+  volumes: { ops-broker-tokens: { directory: tokens } }
+  incus:
+    clientCertificate: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: client.crt } } }
+    clientKey: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: client.key } } }
+  providers:
+    workload-secrets: { token: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: doppler.token } } } }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -117,7 +121,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider
@@ -278,11 +281,15 @@ spec:
 func TestPurposeBoundKeysAreStrictlyProtectedFromWorkloads(t *testing.T) {
 	base := `
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: { name: bootstrap-tokens, project: prod }
+kind: ManagementConfiguration
+metadata: { name: management, project: prod }
 spec:
-  type: localFile
-  localFile: { volume: ops-broker-tokens, directory: tokens }
+  volumes: { ops-broker-tokens: { directory: tokens } }
+  incus:
+    clientCertificate: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: client.crt } } }
+    clientKey: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: client.key } } }
+  providers:
+    workload-secrets: { token: { valueFrom: { volumeRef: { volume: ops-broker-tokens, key: doppler.token } } } }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -292,7 +299,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider

@@ -112,7 +112,7 @@ func TestStatusConsumerProjectionOnlyMountsSanitizedSubtree(t *testing.T) {
 				ReconcilerRef:  manifest.NamedReference{Name: "fixture-reconciler"},
 				BrokerRef:      manifest.NamedReference{Name: "fixture-broker"},
 				StatusConsumer: &manifest.NamedReference{Name: "reader"},
-				Credentials: manifest.ManagementCredentials{
+				Credentials: &manifest.ManagementCredentials{
 					IncusClientCertificate: manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.crt"},
 					IncusClientKey:         manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.key"},
 				},
@@ -171,11 +171,15 @@ spec:
   project: default
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: {name: reconcile-files}
+kind: ManagementConfiguration
+metadata: {name: incus-ops}
 spec:
-  type: localFile
-  localFile: {volume: ops-reconcile-keys, directory: keys}
+  volumes: {ops-reconcile-keys: {directory: keys}}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -198,10 +202,6 @@ spec:
   reconcilerRef: {name: incus-ops-reconcile}
   brokerRef: {name: incus-ops-broker}
   brokerProviders: [doppler]
-  credentials:
-    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
-    incusClientKey: {provider: reconcile-files, key: incus-client.key}
-    gitToken: {provider: reconcile-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

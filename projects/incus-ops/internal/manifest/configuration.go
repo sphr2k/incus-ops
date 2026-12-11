@@ -831,7 +831,7 @@ func (set Set) compileOneInstance(
 			return policy.Projection{}, errors.New("workload SecretProvider must be listed by IncusOps")
 		}
 		recordProvider(ref.Provider)
-		return compileDirectProjection(project, ref, encoding, providers)
+		return set.compileDirectProjection(project, ref, encoding, providers)
 	}
 
 	resolveCertRef := func(ref CertificateRef, encoding string) (policy.Projection, error) {

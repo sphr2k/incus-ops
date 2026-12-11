@@ -210,7 +210,7 @@ func (set Set) DNSGrants(project string) (map[string]policy.DNSGrant, error) {
 			return nil, errors.New("DNSProvider is outside the configured project")
 		}
 		cf := item.Spec.Cloudflare
-		projection, err := compileDirectProjection(project, cf.TokenRef, "", providers)
+		projection, err := set.compileDirectProjection(project, cf.TokenRef, "", providers)
 		if err != nil {
 			return nil, err
 		}

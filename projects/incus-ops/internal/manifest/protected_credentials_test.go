@@ -17,12 +17,12 @@ func TestProtectedCredentialsFollowTheSourceNotTheAlias(t *testing.T) {
 	}
 	doppler := func(name, config string) SecretProvider {
 		return SecretProvider{Metadata: Metadata{Name: name, Project: "prod"}, Spec: SecretProviderSpec{Type: "doppler",
-			Doppler: &DopplerSpec{Project: "lab", Config: config, TokenRef: DirectSecretRef{Provider: "tokens", Key: config + "-token"}}}}
+			Doppler: &DopplerSpec{Project: "lab", Config: config, TokenRef: &DirectSecretRef{Provider: "tokens", Key: config + "-token"}}}}
 	}
 	set := Set{
 		IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "prod"}, Spec: IncusOpsSpec{
 			BrokerProviders: []string{"primary", "alias", "other"},
-			Credentials: ManagementCredentials{
+			Credentials: &ManagementCredentials{
 				IncusClientCertificate: DirectSecretRef{Provider: "management", Key: "client.crt"},
 				IncusClientKey:         DirectSecretRef{Provider: "management", Key: "client.key"},
 			},

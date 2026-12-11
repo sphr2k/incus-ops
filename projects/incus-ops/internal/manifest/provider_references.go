@@ -15,7 +15,8 @@ type providerKey struct {
 }
 
 // providerReferences validates all SecretProviders and marks every purpose-bound
-// {provider, key} referenced by IncusOps.credentials, SecretProvider.doppler.tokenRef,
+// {provider, key} referenced by the management input (ManagementConfiguration or
+// the deprecated IncusOps.credentials and SecretProvider.doppler.tokenRef),
 // OCIImageSource.pullAuth, and DNSProvider.cloudflare.tokenRef as protected against
 // workload Configuration access (with no exceptions).
 func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[providerKey]bool, error) {
@@ -63,48 +64,37 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 		return true
 	}
 
+	managed := set.ManagementConfiguration != nil
+	if managed {
+		if _, err := set.ManagementCredentialFiles(); err != nil {
+			return nil, nil, err
+		}
+	}
+	// A ManagementConfiguration holds provider tokens on its own protected
+	// volumes; the deprecated form selects them with a Doppler tokenRef.
 	for key, provider := range providers {
-		if provider.Doppler != nil && !protectLocal(key.Project, provider.Doppler.TokenRef) {
+		if provider.Doppler == nil || managed {
+			continue
+		}
+		if provider.Doppler.TokenRef == nil || !protectLocal(key.Project, *provider.Doppler.TokenRef) {
 			return nil, nil, errors.New("the Doppler tokenRef must select a direct same-project localFile key")
 		}
 	}
 
 	if set.IncusOps != nil {
 		project := set.IncusOps.Metadata.Project
-		credentials := set.IncusOps.Spec.Credentials
-		if !protectLocal(project, credentials.IncusClientCertificate) || !protectLocal(project, credentials.IncusClientKey) ||
-			(credentials.GitToken != nil && !protectLocal(project, *credentials.GitToken)) {
-			return nil, nil, errors.New("management credentials must select direct same-project localFile keys")
-		}
-		managementVolumes := make(map[string]bool)
-		refs := []DirectSecretRef{credentials.IncusClientCertificate, credentials.IncusClientKey}
-		if credentials.GitToken != nil {
-			refs = append(refs, *credentials.GitToken)
-		}
-		for _, ref := range refs {
-			managementVolumes[providers[MetadataKey{project, ref.Provider}].LocalFile.Volume] = true
+		if _, err := set.ManagementCredentialFiles(); err != nil {
+			return nil, nil, err
 		}
 		for _, alias := range set.IncusOps.Spec.BrokerProviders {
-			provider, exists := providers[MetadataKey{project, alias}]
-			if !exists {
+			if _, exists := providers[MetadataKey{project, alias}]; !exists {
 				return nil, nil, errors.New("management broker provider must be declared in the same project")
 			}
-			if provider.LocalFile != nil && managementVolumes[provider.LocalFile.Volume] {
-				return nil, nil, errors.New("a broker provider cannot access a reconciler credential volume")
-			}
 		}
-		for key, provider := range providers {
-			if key.Project != project {
-				continue
-			}
-			if provider.LocalFile != nil && managementVolumes[provider.LocalFile.Volume] {
-				protected[providerKey{provider: key}] = true
-			}
-			if provider.Doppler != nil {
-				file := providers[MetadataKey{project, provider.Doppler.TokenRef.Provider}].LocalFile
-				if managementVolumes[file.Volume] {
-					return nil, nil, errors.New("a Doppler provider cannot access a management credential volume")
-				}
+		if !managed {
+			if err := protectLegacyManagement(project, *set.IncusOps.Spec.Credentials, set.IncusOps.Spec.BrokerProviders,
+				providers, protected, protectLocal); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
@@ -160,12 +150,54 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 	return providers, protected, nil
 }
 
+// protectLegacyManagement keeps the protection rules of the deprecated
+// IncusOps.spec.credentials form: its referenced keys are protected, and the
+// volumes holding them are protected as a whole.
+func protectLegacyManagement(project string, credentials ManagementCredentials, brokerProviders []string,
+	providers map[MetadataKey]SecretProviderSpec, protected map[providerKey]bool,
+	protectLocal func(string, DirectSecretRef) bool,
+) error {
+	if !protectLocal(project, credentials.IncusClientCertificate) || !protectLocal(project, credentials.IncusClientKey) ||
+		(credentials.GitToken != nil && !protectLocal(project, *credentials.GitToken)) {
+		return errManagementCredentials
+	}
+	managementVolumes := make(map[string]bool)
+	refs := []DirectSecretRef{credentials.IncusClientCertificate, credentials.IncusClientKey}
+	if credentials.GitToken != nil {
+		refs = append(refs, *credentials.GitToken)
+	}
+	for _, ref := range refs {
+		managementVolumes[providers[MetadataKey{project, ref.Provider}].LocalFile.Volume] = true
+	}
+	for _, alias := range brokerProviders {
+		provider := providers[MetadataKey{project, alias}]
+		if provider.LocalFile != nil && managementVolumes[provider.LocalFile.Volume] {
+			return errors.New("a broker provider cannot access a reconciler credential volume")
+		}
+	}
+	for key, provider := range providers {
+		if key.Project != project {
+			continue
+		}
+		if provider.LocalFile != nil && managementVolumes[provider.LocalFile.Volume] {
+			protected[providerKey{provider: key}] = true
+		}
+		if provider.Doppler != nil {
+			file := providers[MetadataKey{project, provider.Doppler.TokenRef.Provider}].LocalFile
+			if managementVolumes[file.Volume] {
+				return errors.New("a Doppler provider cannot access a management credential volume")
+			}
+		}
+	}
+	return nil
+}
+
 func sameDopplerConfig(left, right SecretProviderSpec) bool {
 	return left.Doppler != nil && right.Doppler != nil &&
 		left.Doppler.Project == right.Doppler.Project && left.Doppler.Config == right.Doppler.Config
 }
 
-func compileDirectProjection(project string, ref DirectSecretRef, encoding string,
+func (set Set) compileDirectProjection(project string, ref DirectSecretRef, encoding string,
 	providers map[MetadataKey]SecretProviderSpec,
 ) (policy.Projection, error) {
 	owner := MetadataKey{project, ref.Provider}
@@ -183,14 +215,14 @@ func compileDirectProjection(project string, ref DirectSecretRef, encoding strin
 		projection.Source.LocalFile = &value
 	}
 	if doppler := provider.Doppler; doppler != nil {
-		tokenProvider, ok := providers[MetadataKey{project, doppler.TokenRef.Provider}]
-		if !ok || tokenProvider.LocalFile == nil {
-			return policy.Projection{}, errors.New("doppler tokenRef must select a localFile provider")
+		token, ok := set.dopplerToken(owner, providers)
+		if !ok {
+			return policy.Projection{}, errors.New("the Doppler provider has no declared token")
 		}
 		maxAge, _ := time.ParseDuration(provider.MaxAge)
 		projection.Source.Doppler = &policy.DopplerSource{
 			Project: doppler.Project, Config: doppler.Config, MaxAge: maxAge,
-			Token: policy.LocalSource(*tokenProvider.LocalFile), TokenKey: doppler.TokenRef.Key,
+			Token: policy.LocalSource(token.Source), TokenKey: token.Key,
 		}
 	}
 	if _, err := projection.Plan(); err != nil {
@@ -199,29 +231,31 @@ func compileDirectProjection(project string, ref DirectSecretRef, encoding strin
 	return projection, nil
 }
 
-// DopplerSources lists every declared Doppler provider whose token comes from
-// a declared localFile provider of the same project.
+// DopplerSources lists every declared Doppler provider with its token file.
 func (set Set) DopplerSources() []policy.DopplerSource {
-	local := make(map[MetadataKey]LocalFileSpec)
-	for _, provider := range set.Providers {
-		if provider.Spec.LocalFile != nil {
-			local[MetadataKey{provider.Metadata.Project, provider.Metadata.Name}] = *provider.Spec.LocalFile
-		}
-	}
+	providers := set.providerSpecs()
 	var sources []policy.DopplerSource
 	for _, provider := range set.Providers {
 		doppler := provider.Spec.Doppler
 		if doppler == nil {
 			continue
 		}
-		token, ok := local[MetadataKey{provider.Metadata.Project, doppler.TokenRef.Provider}]
+		token, ok := set.dopplerToken(MetadataKey{provider.Metadata.Project, provider.Metadata.Name}, providers)
 		if !ok {
 			continue
 		}
 		sources = append(sources, policy.DopplerSource{Project: doppler.Project, Config: doppler.Config,
-			Token: policy.LocalSource(token), TokenKey: doppler.TokenRef.Key})
+			Token: policy.LocalSource(token.Source), TokenKey: token.Key})
 	}
 	return sources
+}
+
+func (set Set) providerSpecs() map[MetadataKey]SecretProviderSpec {
+	providers := make(map[MetadataKey]SecretProviderSpec, len(set.Providers))
+	for _, provider := range set.Providers {
+		providers[MetadataKey{provider.Metadata.Project, provider.Metadata.Name}] = provider.Spec
+	}
+	return providers
 }
 
 // ProviderCredentialVolumes lists the volumes that hold the credentials of
@@ -232,26 +266,18 @@ func (set Set) ProviderCredentialVolumes() []string {
 	if set.IncusOps == nil {
 		return nil
 	}
-	local := func(project, name string) *LocalFileSpec {
-		for _, provider := range set.Providers {
-			if provider.Metadata.Name == name && provider.Metadata.Project == project {
-				return provider.Spec.LocalFile
-			}
-		}
-		return nil
-	}
+	providers := set.providerSpecs()
 	volumes := map[string]bool{}
 	for _, name := range set.IncusOps.Spec.BrokerProviders {
-		for _, provider := range set.Providers {
-			if provider.Metadata.Name != name || provider.Metadata.Project != set.IncusOps.Metadata.Project {
-				continue
-			}
-			source := provider.Spec.LocalFile
-			if provider.Spec.Doppler != nil {
-				source = local(provider.Metadata.Project, provider.Spec.Doppler.TokenRef.Provider)
-			}
-			if source != nil {
-				volumes[source.Volume] = true
+		key := MetadataKey{set.IncusOps.Metadata.Project, name}
+		provider, ok := providers[key]
+		switch {
+		case !ok:
+		case provider.LocalFile != nil:
+			volumes[provider.LocalFile.Volume] = true
+		case provider.Doppler != nil:
+			if token, ok := set.dopplerToken(key, providers); ok {
+				volumes[token.Source.Volume] = true
 			}
 		}
 	}
@@ -321,6 +347,19 @@ func (set Set) ProtectedCredentials() ProtectedCredentials {
 		result.sources[canonical] = true
 		if source.LocalFile != nil {
 			result.volumes[source.LocalFile.Volume] = true
+		}
+	}
+	// Every volume of a ManagementConfiguration is a management credential
+	// volume as a whole.
+	if set.ManagementConfiguration != nil {
+		files, err := set.ManagementCredentialFiles()
+		if err != nil {
+			return ProtectedCredentials{everything: true}
+		}
+		for _, volume := range files.Volumes {
+			local := policy.LocalSource(volume)
+			result.sources[policy.ProviderSource{LocalFile: &local}.Canonical()] = true
+			result.volumes[volume.Volume] = true
 		}
 	}
 	return result

@@ -75,7 +75,9 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Beide benötigen dieselbe gepinnte, öffentlich abrufbare OCI-Quelle in `spec.source.oci`. Die Pins lassen sich gemeinsam durch Renovate oder einen Renderer wie Helmfile pflegen. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
 
-`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die deklarierten Provider und deren Credential-Abhängigkeiten. Bootstrap stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+Die Zugänge der Managementrollen deklariert genau ein `ManagementConfiguration` im Projekt von `IncusOps` ([ADR-040](../adr/040-management-configuration.md)). `spec.volumes` benennt die geschützten Credential-Volumes mit Verzeichnis und Eigentümer; der Reconciler hängt jedes schreibgeschützt unter `/ops-credentials/<volume>` ein, Broker und Workloads nie. Benannte Slots wählen je eine Datei mit `valueFrom.volumeRef: {volume, key}`: `incus.clientCertificate`, `incus.clientKey`, optional `git.token` und `providers.<name>.token` für jeden Doppler-Provider aus `spec.brokerProviders`. Andere Quellen (`value`, `gitPath`, `secretRef`, `certificateRef`) und `Live` sind dort ungültig, und `Instance.spec.configurationRefs` kann kein `ManagementConfiguration` wählen. `spec.brokerProviders` benennt die Provider, die der Reconciler bedient. Bootstrap schreibt die Eingabedateien des Betreibers an die Slots und stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+
+Das Release mit ADR-040 hat `IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` entfernt; eine Git-Revision mit diesen Feldern ist ungültig. Ein `localFile`-Provider ist eine reine Workload-Quelle und darf kein Management-Volume nennen. Wie ein bestehendes Deployment umzieht, beschreibt der ADR.
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 
@@ -308,16 +310,21 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
-  kind: "SecretProvider",
+  kind: "ManagementConfiguration",
   metadata: {
-    name: "bootstrap-tokens",
+    name: "incus-ops",
     project: "home",
   },
   spec: {
-    type: "localFile",
-    localFile: {
-      volume: "ops-broker-tokens",
-      directory: "tokens",
+    volumes: {
+      "ops-reconcile-keys": {directory: "private"},
+    },
+    incus: {
+      clientCertificate: {valueFrom: {volumeRef: {volume: "ops-reconcile-keys", key: "incus-client.crt"}}},
+      clientKey: {valueFrom: {volumeRef: {volume: "ops-reconcile-keys", key: "incus-client.key"}}},
+    },
+    providers: {
+      doppler: {token: {valueFrom: {volumeRef: {volume: "ops-reconcile-keys", key: "doppler-token"}}}},
     },
   },
 }
@@ -334,7 +341,6 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
     doppler: {
       project: "home",
       config: "prod",
-      tokenRef: {provider: "bootstrap-tokens", key: "doppler.token"},
     },
   },
 }
@@ -354,6 +360,8 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
   },
 }
 ```
+
+Den Service Token des Doppler-Providers wählt der Slot `providers.doppler.token` des `ManagementConfiguration` ([ADR-040](../adr/040-management-configuration.md)); `SecretProvider.spec.doppler` hat kein `tokenRef`.
 
 Der Reconciler kompiliert pro OCI-Instanz einen internen Grant für genau die gewählten Ausgaben. Sensible Environment-Namen wie `LD_PRELOAD`, `LD_LIBRARY_PATH` und `PATH` bleiben gesperrt. Fehlende Ausgaben blockieren den Start. Das Entfernen der Referenzen sperrt den bisherigen Listener. Bereits laufende Prozesse behalten erhaltene Werte bis zum Stop.
 
