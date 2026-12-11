@@ -210,6 +210,26 @@ func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *test
 		t.Fatalf("volume ownership leaked to the added member: %+v, %v", other.Applied, err)
 	}
 
+	// The rewritten snapshot is the placement predecessor of the first
+	// cluster revision: the same placement activates, a move does not.
+	clusterRevision := func(volumeMember string) manifest.Set {
+		t.Helper()
+		next, err := manifest.DecodeCluster("sandbox", []string{migrationOriginal.Name, migrationAdded.Name}, strings.NewReader(`---
+{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: demo-app}, spec: {incus: {type: container}, placement: {member: node-a}}}
+---
+{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: `+volumeMember+`}}}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, strings.Repeat("c", 40), clusterRevision(migrationAdded.Name), nil); !errors.Is(err, ErrPlacementTransition) {
+		t.Fatalf("first cluster revision moved a migrated volume: %v", err)
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, strings.Repeat("c", 40), clusterRevision(migrationOriginal.Name), nil); err != nil {
+		t.Fatalf("first cluster revision with the migrated placement rejected: %v", err)
+	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
