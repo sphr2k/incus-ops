@@ -156,105 +156,21 @@ func (a *Authority) now() time.Time {
 	return a.nowFn().UTC()
 }
 
-// ProtectedIndex tracks every {canonicalSource, key} referenced by protected
-// management, provider-token, registry pullAuth, or DNS/ACME paths so workload
-// projections cannot read them even through equivalent provider aliases.
+// ProtectedIndex is the authority's view of manifest.ProtectedCredentials:
+// the purpose-bound provider material no workload projection may read. The
+// rules live in the manifest package, where admission enforces them too; the
+// authority enforces them again before it resolves anything.
 type ProtectedIndex struct {
-	keys map[protectedKey]bool
+	credentials manifest.ProtectedCredentials
 }
 
-type protectedKey struct {
-	source string
-	key    string
-}
-
-func canonicalLocalSource(spec policy.LocalSource) string {
-	dir := path.Clean("/" + strings.TrimPrefix(spec.Directory, "/"))
-	return "local:" + spec.Volume + ":" + dir
-}
-
-func canonicalDopplerSource(project, config string) string {
-	return "doppler:" + project + "/" + config
-}
-
-func canonicalProviderSource(src policy.ProviderSource) string {
-	switch {
-	case src.LocalFile != nil:
-		return canonicalLocalSource(*src.LocalFile)
-	case src.Doppler != nil:
-		return canonicalDopplerSource(src.Doppler.Project, src.Doppler.Config)
-	default:
-		return ""
-	}
-}
-
-func canonicalManifestProvider(spec manifest.SecretProviderSpec) string {
-	switch {
-	case spec.LocalFile != nil:
-		return canonicalLocalSource(policy.LocalSource{
-			Volume:    spec.LocalFile.Volume,
-			Directory: spec.LocalFile.Directory,
-		})
-	case spec.Doppler != nil:
-		return canonicalDopplerSource(spec.Doppler.Project, spec.Doppler.Config)
-	default:
-		return ""
-	}
-}
-
-// BuildProtectedIndex compiles all protected {canonicalSource, key} pairs from
-// the accepted manifest set. Equivalent provider aliases pointing at the same
-// underlying localFile volume/directory or Doppler project/config map to the
-// same canonical source and are automatically excluded.
+// BuildProtectedIndex takes the protection model of the accepted manifest set.
 func BuildProtectedIndex(set manifest.Set) ProtectedIndex {
-	providers := make(map[string]manifest.SecretProviderSpec, len(set.Providers))
-	for _, p := range set.Providers {
-		providers[p.Metadata.Name] = p.Spec
-	}
-	idx := ProtectedIndex{keys: make(map[protectedKey]bool)}
-	mark := func(ref manifest.DirectSecretRef) {
-		if ref.Provider == "" || ref.Key == "" {
-			return
-		}
-		if spec, ok := providers[ref.Provider]; ok {
-			if src := canonicalManifestProvider(spec); src != "" {
-				idx.keys[protectedKey{source: src, key: ref.Key}] = true
-			}
-		}
-	}
-	if set.IncusOps != nil {
-		creds := set.IncusOps.Spec.Credentials
-		mark(creds.IncusClientCertificate)
-		mark(creds.IncusClientKey)
-		if creds.GitToken != nil {
-			mark(*creds.GitToken)
-		}
-	}
-	for _, p := range set.Providers {
-		if p.Spec.Doppler != nil {
-			mark(p.Spec.Doppler.TokenRef)
-		}
-	}
-	for _, dp := range set.DNSProviders {
-		if dp.Spec.Cloudflare != nil {
-			mark(dp.Spec.Cloudflare.TokenRef)
-		}
-	}
-	for _, inst := range set.Instances {
-		if inst.Spec.Source != nil && inst.Spec.Source.OCI != nil && inst.Spec.Source.OCI.PullAuth != nil {
-			mark(inst.Spec.Source.OCI.PullAuth.Username)
-			mark(inst.Spec.Source.OCI.PullAuth.Password)
-		}
-	}
-	return idx
+	return ProtectedIndex{credentials: set.ProtectedCredentials()}
 }
 
 func (p ProtectedIndex) IsProtected(src policy.ProviderSource, key string) bool {
-	if len(p.keys) == 0 {
-		return false
-	}
-	canon := canonicalProviderSource(src)
-	return canon != "" && p.keys[protectedKey{source: canon, key: key}]
+	return p.credentials.Protects(src, key)
 }
 
 // ResolveDNSGrant resolves the token of a compiled policy.DNSGrant inside
@@ -280,7 +196,7 @@ func (a *Authority) ResolveDNSGrant(ctx context.Context, grant policy.DNSGrant) 
 func (a *Authority) ResolveRegistryGrant(ctx context.Context, grant policy.RegistryGrant) (policy.RegistryCredentials, error) {
 	// Sources hold pointers, and a grant decoded from a policy bundle never
 	// shares them; compare what they name.
-	if grant.AuthorizeOnly || canonicalProviderSource(grant.Username.Source) == "" ||
+	if grant.AuthorizeOnly || grant.Username.Source.Canonical() == "" ||
 		!reflect.DeepEqual(grant.Username.Source, grant.Password.Source) {
 		return policy.RegistryCredentials{}, ErrPurposeDenied
 	}
