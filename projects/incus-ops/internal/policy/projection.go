@@ -97,6 +97,21 @@ func (source LocalSource) Valid() bool {
 	return true
 }
 
+// Canonical names what the source reads, independent of the provider alias
+// that declared it: a local directory on a volume, or a Doppler config. Two
+// aliases of the same underlying source are equal here. It is empty for an
+// empty source.
+func (source ProviderSource) Canonical() string {
+	switch {
+	case source.LocalFile != nil:
+		return "local:" + source.LocalFile.Volume + ":" + path.Clean("/"+strings.TrimPrefix(source.LocalFile.Directory, "/"))
+	case source.Doppler != nil:
+		return "doppler:" + source.Doppler.Project + "/" + source.Doppler.Config
+	default:
+		return ""
+	}
+}
+
 func (source ProviderSource) Empty() bool {
 	return source.LocalFile == nil && source.Doppler == nil
 }

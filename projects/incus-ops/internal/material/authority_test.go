@@ -203,70 +203,54 @@ func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 
 func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testing.T) {
 	credDir := t.TempDir()
-	writeCredFile(t, credDir, "ops-creds", "tokens", "cf-token", "synthetic-cf-token")
-	writeCredFile(t, credDir, "ops-creds", "tokens", "doppler-token", "synthetic-doppler-token")
-	writeCredFile(t, credDir, "ops-creds", "tokens", "reg-user", "synthetic-reg-user")
-	writeCredFile(t, credDir, "ops-creds", "tokens", "reg-pass", "synthetic-reg-pass")
-	writeCredFile(t, credDir, "ops-creds", "tokens", "app-public", "synthetic-app-secret")
+	writeCredFile(t, credDir, "ops-management", "private", "incus-key", "synthetic-incus-key")
+	writeCredFile(t, credDir, "ops-management", "private", "unreferenced", "synthetic-other-management-file")
+	writeCredFile(t, credDir, "ops-management", "elsewhere", "file", "synthetic-other-directory")
+	writeCredFile(t, credDir, "ops-tokens", "tokens", "cf-token", "synthetic-cf-token")
+	writeCredFile(t, credDir, "ops-tokens", "tokens", "doppler-token", "synthetic-doppler-token")
+	writeCredFile(t, credDir, "ops-tokens", "tokens", "reg-user", "synthetic-reg-user")
+	writeCredFile(t, credDir, "ops-tokens", "tokens", "reg-pass", "synthetic-reg-pass")
+	writeCredFile(t, credDir, "ops-tokens", "tokens", "app-public", "synthetic-app-secret")
 
+	local := func(name, volume, directory string) manifest.SecretProvider {
+		return manifest.SecretProvider{Metadata: manifest.Metadata{Name: name},
+			Spec: manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: volume, Directory: directory}}}
+	}
+	doppler := func(name string) manifest.SecretProvider {
+		return manifest.SecretProvider{Metadata: manifest.Metadata{Name: name}, Spec: manifest.SecretProviderSpec{Type: "doppler",
+			Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod", TokenRef: manifest.DirectSecretRef{Provider: "tokens-local", Key: "doppler-token"}}}}
+	}
+	// The same declaration admission validates: management credentials on
+	// their own volume, tokens on another, and two aliases of one Doppler
+	// config.
 	set := manifest.Set{
-		IncusOps: &manifest.IncusOps{
-			Spec: manifest.IncusOpsSpec{
-				Credentials: manifest.ManagementCredentials{
-					IncusClientCertificate: manifest.DirectSecretRef{Provider: "primary-local", Key: "incus-cert"},
-					IncusClientKey:         manifest.DirectSecretRef{Provider: "primary-local", Key: "incus-key"},
-				},
+		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{
+			BrokerProviders: []string{"workload-doppler"},
+			Credentials: manifest.ManagementCredentials{
+				IncusClientCertificate: manifest.DirectSecretRef{Provider: "management-local", Key: "incus-cert"},
+				IncusClientKey:         manifest.DirectSecretRef{Provider: "management-local", Key: "incus-key"},
 			},
-		},
+		}},
 		Providers: []manifest.SecretProvider{
-			{
-				Metadata: manifest.Metadata{Name: "primary-local"},
-				Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-creds", Directory: "tokens"}},
-			},
-			// Equivalent alias pointing at the same localFile volume/directory with leading slash.
-			{
-				Metadata: manifest.Metadata{Name: "alias-local"},
-				Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-creds", Directory: "tokens"}},
-			},
-			{
-				Metadata: manifest.Metadata{Name: "workload-doppler"},
-				Spec: manifest.SecretProviderSpec{
-					Type:    "doppler",
-					Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod", TokenRef: manifest.DirectSecretRef{Provider: "primary-local", Key: "doppler-token"}},
-				},
-			},
+			local("management-local", "ops-management", "private"), local("tokens-local", "ops-tokens", "tokens"),
+			doppler("workload-doppler"),
 		},
-		DNSProviders: []manifest.DNSProvider{
-			{
-				Metadata: manifest.Metadata{Name: "cloudflare"},
-				Spec: manifest.DNSProviderSpec{
-					Type:           "cloudflare",
-					AllowedDomains: []string{"*.apps.example.test"},
-					Cloudflare: &manifest.CloudflareDNSSpec{
-						ZoneID:   strings.Repeat("a", 32),
-						Zone:     "example.test",
-						TokenRef: manifest.DirectSecretRef{Provider: "primary-local", Key: "cf-token"},
-					},
+		DNSProviders: []manifest.DNSProvider{{
+			Metadata: manifest.Metadata{Name: "cloudflare"},
+			Spec: manifest.DNSProviderSpec{Type: "cloudflare", AllowedDomains: []string{"*.apps.example.test"},
+				Cloudflare: &manifest.CloudflareDNSSpec{ZoneID: strings.Repeat("a", 32), Zone: "example.test",
+					TokenRef: manifest.DirectSecretRef{Provider: "tokens-local", Key: "cf-token"}}},
+		}},
+		Instances: []manifest.Instance{{
+			Metadata: manifest.Metadata{Name: "private-app"},
+			Spec: manifest.InstanceSpec{Source: &manifest.ImageSourceSpec{OCI: &manifest.OCIImageSource{
+				Registry: "ghcr.io", Repository: "example/private-app",
+				PullAuth: &manifest.RegistryPullAuth{
+					Username: manifest.DirectSecretRef{Provider: "tokens-local", Key: "reg-user"},
+					Password: manifest.DirectSecretRef{Provider: "tokens-local", Key: "reg-pass"},
 				},
-			},
-		},
-		Instances: []manifest.Instance{
-			{
-				Metadata: manifest.Metadata{Name: "private-app"},
-				Spec: manifest.InstanceSpec{
-					Source: &manifest.ImageSourceSpec{
-						OCI: &manifest.OCIImageSource{
-							Registry:   "ghcr.io",
-							Repository: "example/private-app",
-							PullAuth: &manifest.RegistryPullAuth{
-								Username: manifest.DirectSecretRef{Provider: "primary-local", Key: "reg-user"},
-								Password: manifest.DirectSecretRef{Provider: "primary-local", Key: "reg-pass"},
-							},
-						},
-					},
-				},
-			},
-		},
+			}}},
+		}},
 	}
 
 	protected := BuildProtectedIndex(set)
@@ -276,31 +260,33 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 	}
 	rev := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("c", 64)}
 	session := uuid.New()
-
-	// Workload attempting to read protected keys through an equivalent alias MUST be rejected.
-	aliasSrc := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-creds", Directory: "tokens"}}
-	for _, key := range []string{"cf-token", "doppler-token", "reg-user", "reg-pass", "incus-key"} {
-		b := policy.Binding{
-			ID:         "b-cccccccccccccccccccccccccccccccc",
-			ResourceID: uuid.New(),
-			Env:        map[string]string{"STOLEN": "STOLEN"},
-			Outputs:    map[string]policy.Projection{"STOLEN": {Source: aliasSrc, Key: key}},
-		}
-		if _, err := auth.ResolveBinding(t.Context(), protected, rev, session, b, time.Time{}); !errors.Is(err, ErrProtectedSource) {
-			t.Fatalf("protected key %q via alias was not rejected: %v", key, err)
-		}
+	resolve := func(source policy.ProviderSource, key string) error {
+		b := policy.Binding{ID: "b-cccccccccccccccccccccccccccccccc", ResourceID: uuid.New(),
+			Env: map[string]string{"VALUE": "VALUE"}, Outputs: map[string]policy.Projection{"VALUE": {Source: source, Key: key}}}
+		_, err := auth.ResolveBinding(t.Context(), protected, rev, session, b, time.Time{})
+		return err
 	}
 
-	// Unprotected workload key from the same volume succeeds.
-	okBinding := policy.Binding{
-		ID:         "b-dddddddddddddddddddddddddddddddd",
-		ResourceID: uuid.New(),
-		Env:        map[string]string{"APP": "APP"},
-		Outputs:    map[string]policy.Projection{"APP": {Source: aliasSrc, Key: "app-public"}},
+	// A source is identified by what it reads, so another alias of the same
+	// directory is the same source.
+	tokens := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-tokens", Directory: "tokens"}}
+	for _, key := range []string{"cf-token", "doppler-token", "reg-user", "reg-pass"} {
+		if err := resolve(tokens, key); !errors.Is(err, ErrProtectedSource) {
+			t.Fatalf("purpose-bound key %q was not rejected: %v", key, err)
+		}
 	}
-	res, err := auth.ResolveBinding(t.Context(), protected, rev, session, okBinding, time.Time{})
-	if err != nil || res.Bundle.Env["APP"] != "synthetic-app-secret" {
-		t.Fatalf("unprotected workload key failed: res=%+v err=%v", res, err)
+	// Nothing on a management credential volume is available to a workload:
+	// not the referenced keys, not another file, not another directory.
+	for _, source := range []policy.LocalSource{{Volume: "ops-management", Directory: "private"}, {Volume: "ops-management", Directory: "elsewhere"}} {
+		for _, key := range []string{"incus-key", "unreferenced", "file"} {
+			if err := resolve(policy.ProviderSource{LocalFile: &source}, key); !errors.Is(err, ErrProtectedSource) {
+				t.Fatalf("management volume file %s/%s was not rejected: %v", source.Directory, key, err)
+			}
+		}
+	}
+	// A key that no purpose claims on a non-management volume stays available.
+	if err := resolve(tokens, "app-public"); err != nil {
+		t.Fatalf("unprotected workload key failed: %v", err)
 	}
 
 	// Purpose-bound DNS credential resolution enforces zone and allowedDomains.

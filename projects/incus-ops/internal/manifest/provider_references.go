@@ -257,3 +257,71 @@ func (set Set) ProviderCredentialVolumes() []string {
 	}
 	return slices.Sorted(maps.Keys(volumes))
 }
+
+// ProtectedCredentials is the one definition of which provider material is
+// purpose-bound and therefore never available to a workload: management
+// credentials and everything else on their volumes, provider tokens, registry
+// pull credentials and DNS tokens. Admission rejects a Configuration that
+// selects one; the material authority refuses to resolve one. Both consult
+// this model, each at its own trust seam.
+//
+// It is keyed by what a source reads, not by the provider alias, so an
+// equivalent alias of the same directory or Doppler config is covered.
+type ProtectedCredentials struct {
+	// everything is set when the declaration itself is invalid: nothing can
+	// then be shown to be unprotected.
+	everything bool
+	keys       map[[2]string]bool
+	sources    map[string]bool
+	volumes    map[string]bool
+}
+
+// Protects reports whether key of source is purpose-bound.
+func (p ProtectedCredentials) Protects(source policy.ProviderSource, key string) bool {
+	if p.everything {
+		return true
+	}
+	canonical := source.Canonical()
+	if canonical == "" {
+		return false
+	}
+	if source.LocalFile != nil && p.volumes[source.LocalFile.Volume] {
+		return true
+	}
+	return p.sources[canonical] || p.keys[[2]string{canonical, key}]
+}
+
+// ProtectedCredentials compiles the protection model from the same rules
+// admission enforces.
+func (set Set) ProtectedCredentials() ProtectedCredentials {
+	providers, protected, err := set.providerReferences()
+	if err != nil {
+		return ProtectedCredentials{everything: true}
+	}
+	result := ProtectedCredentials{keys: map[[2]string]bool{}, sources: map[string]bool{}, volumes: map[string]bool{}}
+	for entry := range protected {
+		spec := providers[entry.provider]
+		var source policy.ProviderSource
+		switch {
+		case spec.LocalFile != nil:
+			local := policy.LocalSource(*spec.LocalFile)
+			source.LocalFile = &local
+		case spec.Doppler != nil:
+			source.Doppler = &policy.DopplerSource{Project: spec.Doppler.Project, Config: spec.Doppler.Config}
+		default:
+			continue
+		}
+		canonical := source.Canonical()
+		if entry.filename != "" {
+			result.keys[[2]string{canonical, entry.filename}] = true
+			continue
+		}
+		// A whole provider is protected only as a management credential
+		// volume; no directory of that volume is available to a workload.
+		result.sources[canonical] = true
+		if source.LocalFile != nil {
+			result.volumes[source.LocalFile.Volume] = true
+		}
+	}
+	return result
+}
