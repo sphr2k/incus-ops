@@ -38,9 +38,9 @@ type header struct {
 	Enrollment     map[string]uuid.UUID            `json:",omitempty"`
 	// OriginalMember is the enrollment that inherited a migrated standalone
 	// journal, including its broker policy and management grants.
-	OriginalMember uuid.UUID `json:",omitzero"`
-	PruneEnabled   bool                            `json:",omitempty"`
-	PruneTargets   []PruneTarget                   `json:",omitempty"`
+	OriginalMember uuid.UUID     `json:",omitzero"`
+	PruneEnabled   bool          `json:",omitempty"`
+	PruneTargets   []PruneTarget `json:",omitempty"`
 	Schema         int
 	Binding        Binding
 	Active         Revision
