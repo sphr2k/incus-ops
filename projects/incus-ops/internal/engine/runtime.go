@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -134,11 +135,38 @@ func journalBinding(cfg Config) (journal.Binding, error) {
 	}, nil
 }
 
+const (
+	incusConnectWindow = 2 * time.Minute
+	incusConnectPause  = 3 * time.Second
+)
+
+// connectIncus retries while the role's network comes up. A fresh instance
+// may reach the API only after its port and routes are ready. A wrong member
+// scope never becomes right, so it fails at once.
+func connectIncus(ctx context.Context, connect func() (*incusapi.Client, error), window, pause time.Duration) (*incusapi.Client, error) {
+	deadline := time.Now().Add(window)
+	for {
+		client, err := connect()
+		if err == nil {
+			return client, nil
+		}
+		if errors.Is(err, incusapi.ErrClusterMember) || !time.Now().Add(pause).Before(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(err, ctx.Err())
+		case <-time.After(pause):
+		}
+	}
+}
+
 func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
 	var err error
-	r.client, err = incusapi.Connect(ctx, cfg.Incus)
+	r.client, err = connectIncus(ctx, func() (*incusapi.Client, error) { return incusapi.Connect(ctx, cfg.Incus) },
+		incusConnectWindow, incusConnectPause)
 	if err != nil {
-		return errors.New("could not connect to the pinned Incus server")
+		return fmt.Errorf("could not connect to the pinned Incus server: %w", err)
 	}
 	w, err := incusapi.NewWriter(r.client)
 	if err != nil {
