@@ -301,10 +301,7 @@ func walkTreeEntries(cfg ConfigurationSpec, fn func(TreeEntry) error) error {
 		return nil
 	}
 	for _, file := range cfg.Files {
-		if err := walk(TreeEntry{
-			Value: file.Value, ValueFrom: file.ValueFrom,
-			YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
-		}); err != nil {
+		if err := walk(file.entry()); err != nil {
 			return err
 		}
 	}
@@ -381,10 +378,7 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 	refCounts := make(map[MetadataKey]int, len(mappings))
 	for _, cfg := range set.Configurations {
 		for _, file := range cfg.Spec.Files {
-			entry := TreeEntry{
-				Value: file.Value, ValueFrom: file.ValueFrom,
-				YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
-			}
+			entry := file.entry()
 			if file.Activation == policy.ActivationLive && treeContainsMappingRef(entry) {
 				return nil, errors.New("live activation cannot project a ManifestMapping")
 			}
