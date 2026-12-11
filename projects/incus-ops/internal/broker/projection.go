@@ -195,10 +195,6 @@ func (r *Resolver) readCertificateGeneration(certName string, parts []policy.Cer
 	return out, nil
 }
 
-func (r *Resolver) readSource(ctx context.Context, source policy.ProviderSource, keys []string) (map[string]string, error) {
-	return r.readSourceSince(ctx, source, keys, time.Time{})
-}
-
 func (r *Resolver) readSourceSince(ctx context.Context, source policy.ProviderSource, keys []string, freshSince time.Time) (map[string]string, error) {
 	switch {
 	case source.LocalFile != nil:

@@ -4,7 +4,7 @@ lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
 task.run_auto_install = false
 
 [tools]
-go = "1.27.4"
+go = "1.27.5"
 ko = "0.19.1"
 gotestsum = "1.13.0"
 golangci-lint = "2.15.0"

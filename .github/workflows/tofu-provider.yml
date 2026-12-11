@@ -20,7 +20,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: sphr2k/ci/.github/workflows/tofu-provider.yml@683eb8b6351f233bba5ac2c2d4b9959d2f7c05e8
+    uses: sphr2k/ci/.github/workflows/tofu-provider.yml@a8ae61d7230ab43b4668a3eb53bc823e4b4fa0c0
     with:
       directory: projects/incus-ops
       target: ./cmd/terraform-provider-incusops
