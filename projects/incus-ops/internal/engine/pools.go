@@ -50,16 +50,18 @@ func (q *workQueue) reconcilePool(ctx context.Context, id resource.ID, active so
 	return q.native.EnsureManagedPool(ctx, name, desired.Spec.Incus.Driver, q.controller, desired.Spec.Existing, q.poolApprovals, guard)
 }
 
-func (q *workQueue) checkPools(ctx context.Context, active sourceSpec, n node) error {
+// checkPools verifies the node's managed pools through native, the writer of
+// the node's member.
+func (q *workQueue) checkPools(ctx context.Context, native *incusapi.Writer, active sourceSpec, n node) error {
 	for _, name := range n.pools {
 		desired, managed := active.graph.pools[name]
 		if !managed {
 			continue
 		}
-		if q.native == nil {
+		if native == nil {
 			return errDependency
 		}
-		pool, _, err := q.native.GetPool(ctx, name)
+		pool, _, err := native.GetPool(ctx, name)
 		if err != nil || !incusapi.PoolManaged(pool, q.controller, name, desired.Spec.Incus.Driver, desired.Spec.Existing) {
 			return errors.Join(errDependency, incusapi.ErrManagedPool)
 		}

@@ -25,7 +25,12 @@ func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision,
 	if len(n.files) == 0 {
 		return n, nil
 	}
-	if q.native == nil {
+	// Projections live in a local pool of the instance's own member.
+	native, err := q.writerOn(ctx, n.memberID())
+	if q.clustered() && err != nil {
+		return n, err
+	}
+	if native == nil {
 		return n, incusapi.ErrFileProjection
 	}
 	instance := *n.instance
@@ -35,7 +40,7 @@ func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision,
 			return n, err
 		}
 		content := []byte(file.content)
-		source, err := q.native.StageFileProjection(ctx, n.filePool, q.controller, string(journal.Hash(content)), content)
+		source, err := native.StageFileProjection(ctx, n.filePool, q.controller, string(journal.Hash(content)), content)
 		if err != nil {
 			return n, incusapi.ErrFileProjection
 		}
@@ -124,6 +129,13 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 	result := fileCollectionStatus{Revision: active.Revision}
 	if !q.apply || q.native == nil {
 		result.Reason = "apply_paused"
+		return result, nil
+	}
+	if q.clustered() {
+		// Projections are member-local. Collection still proves complete
+		// inventory with member-less scopes that no cluster observer fills,
+		// so it stays off until it collects per member.
+		result.Reason = "member_collection_unavailable"
 		return result, nil
 	}
 	if !active.Fresh {

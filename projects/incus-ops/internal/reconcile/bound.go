@@ -173,6 +173,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	grant policy.Binding, publication policy.Revision, refresh *BoundRefresh,
 ) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: desired.Metadata.Project, Name: desired.Metadata.Name}
+	if !a.placedHere(desired.Spec.Placement) {
+		return ErrGuard
+	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err

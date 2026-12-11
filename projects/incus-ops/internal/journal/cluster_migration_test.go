@@ -289,9 +289,9 @@ func TestMigrateToClusterMovesTheBrokerPolicyClaimsAndHeaderRecordsToTheOriginal
 	if len(before.RefreshClaims) != 1 || len(before.Bound) != 1 || len(before.Images) != 1 || len(before.DiskImports) != 1 {
 		t.Fatal("fixture lacks header records")
 	}
-	// The single-policy writer cannot restart the inherited generation.
-	if _, err := j.PreparePolicy(ctx, fixture.active, before.Policy.Revision.Epoch, nil); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("standalone policy writer accepted on a cluster journal: %v", err)
+	// The original broker's reads see the inherited policy.
+	if prepared, err := j.PreparedPolicy(ctx, before.Policy.Revision.Epoch); err != nil || prepared.Revision != before.Policy.Revision {
+		t.Fatalf("original broker policy read did not return the inherited policy: %+v, %v", prepared.Revision, err)
 	}
 	// The inherited high-water rejects an older generation of the same epoch.
 	snapshot, err := policy.DecodeBundle(before.Policy.Data)
@@ -309,6 +309,33 @@ func TestMigrateToClusterMovesTheBrokerPolicyClaimsAndHeaderRecordsToTheOriginal
 	}
 	if err := j.StageMemberPolicy(ctx, migrationOriginal.ID, inherited); err != nil {
 		t.Fatalf("original member rejected its inherited policy with DNS grants: %v", err)
+	}
+	// The policy writer continues the inherited generation of the original
+	// member instead of restarting a standalone policy.
+	continued, err := j.PreparePolicy(ctx, fixture.active, before.Policy.Revision.Epoch, nil)
+	if err != nil || continued.Revision.Epoch != before.Policy.Revision.Epoch || continued.Revision.Generation != before.Policy.Revision.Generation+1 {
+		t.Fatalf("policy writer did not continue the inherited generation: %+v, %v", continued.Revision, err)
+	}
+	if stored, err := j.MemberPolicy(ctx, migrationOriginal.ID); err != nil || stored.Revision != continued.Revision {
+		t.Fatalf("continued policy not stored as the original member's: %+v, %v", stored.Revision, err)
+	}
+	if after, _, err := j.export(ctx); err != nil || after.Policy != nil {
+		t.Fatalf("a standalone policy reappeared beside the member policy: %v", err)
+	}
+	if err := j.PublishPreparedPolicy(ctx, continued, func(PolicyPublication) error { return nil }); err != nil {
+		t.Fatalf("original broker could not publish its continued policy: %v", err)
+	}
+}
+
+func TestClusterPolicyWriterNeedsAnOriginalMember(t *testing.T) {
+	ctx := t.Context()
+	j, err := InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal.db"), testBinding, clusterMigration().Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if _, err := j.PreparePolicy(ctx, Revision{Commit: revisionOne, Generation: 1}, uuid.New(), nil); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("policy writer accepted on a cluster journal without an original member: %v", err)
 	}
 }
 

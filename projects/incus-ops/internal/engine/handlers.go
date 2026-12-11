@@ -267,6 +267,10 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 		result.AdoptionApproval, err = q.adopter.Adopt(ctx, targetAdoption, active.Revision, q.adoptionApprovals)
 	case q.recoverer != nil:
 		result.JournalRecoveryApproval, result.JournalRecoverable, result.Reason, err = q.recoverJournal(ctx, n, active)
+	case q.memberHold(n) != nil:
+		// Never fall back to the original member's launch artifacts,
+		// broker or image workers for a node placed elsewhere.
+		err = q.memberHold(n)
 	case n.binding != nil:
 		if q.stager == nil {
 			err = errBinding
@@ -276,10 +280,13 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	case n.instance != nil:
 		result.Reason, err = q.reconcileInstanceNode(ctx, n, active.Revision)
 	case n.volume != nil:
-		err = q.applier.Volume(ctx, *n.volume, active.Revision)
+		var applier *reconcile.Applier
+		if applier, err = q.on(ctx, q.applier, n.memberID()); err == nil {
+			err = applier.Volume(ctx, *n.volume, active.Revision)
+		}
 	}
 	result.Ready = err == nil
-	if n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 && q.stager != nil {
+	if n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 && q.stager != nil && q.onOriginal(n) {
 		// Delivery evidence is independent of this pass: an instance blocked
 		// for another reason still reports what its workload has applied.
 		reason, delivery := q.refreshEvidence(ctx, n, active.Revision)
@@ -307,7 +314,11 @@ func (q *workQueue) reconcileInstanceNode(ctx context.Context, n node, rev journ
 	if err != nil {
 		return "", err
 	}
-	applier := q.applier.WithLiveFiles(n.liveFileDevices())
+	applier, err := q.on(ctx, q.applier, n.memberID())
+	if err != nil {
+		return "", err
+	}
+	applier = applier.WithLiveFiles(n.liveFileDevices())
 	if n.diskImage != nil {
 		return "", applier.DiskInstance(ctx, *n.instance, rev, *n.diskImage)
 	}
@@ -315,6 +326,11 @@ func (q *workQueue) reconcileInstanceNode(ctx context.Context, n node, rev journ
 }
 
 func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision) error {
+	// The management roles live on the original member in cluster mode,
+	// whose writer is the queue's native one.
+	if q.native == nil {
+		return errManagementUnavailable
+	}
 	live, tag, err := q.native.GetInstance(ctx, n.key.Name)
 	if err != nil || !q.managementRoleReady(live, n.key) {
 		return errManagementUnavailable

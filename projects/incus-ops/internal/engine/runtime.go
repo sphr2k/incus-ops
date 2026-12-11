@@ -69,7 +69,10 @@ type Config struct {
 type Runtime struct {
 	st         state.State
 	engine     *cosi.Runtime
-	client     *incusapi.Client
+	// client reads the whole project: the standalone or single-member
+	// client, or the cluster's endpoint, which cluster owns.
+	client  *incusapi.Client
+	cluster *incusapi.Cluster
 	git        *gitsource.Source
 	source     *sourceController
 	management *managementLifecycle
@@ -101,11 +104,22 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, errors.New("broker control member must be the enrollment of the standalone member")
 		}
 		cfg.Git.ClusterMembers = cfg.Cluster.MemberNames()
+		// Adoption and journal recovery plan across the whole graph with one
+		// writer; they do not route by member yet.
+		if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 || cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
+			return nil, errClusterDispatcherUnavailable
+		}
+		// The broker client, launch volumes, image workers, certificates and
+		// the management handoff all belong to the member that inherited
+		// the standalone deployment.
+		if cfg.Cluster.StandaloneMember == "" && (cfg.BrokerPolicy.enabled() || cfg.Launch.Enabled() || cfg.DiskWorker.Enabled() ||
+			cfg.PrivateRegistry.enabled() || cfg.Certificates.Enabled() || cfg.ManagementDir != "") {
+			return nil, errors.New("cluster management features require the standalone member")
+		}
 	}
-	// The graph keys nodes by member, but the queue still dispatches
-	// untargeted writes. Native writes in cluster mode wait until it routes
-	// by node member; without an enrollment there is no cluster mode at all.
-	if cfg.Git.ClusterMembers != nil && (cfg.Cluster == nil || cfg.Apply) {
+	// Without an enrollment there is no cluster mode, so nothing routes by
+	// member.
+	if cfg.Git.ClusterMembers != nil && cfg.Cluster == nil {
 		return nil, errClusterDispatcherUnavailable
 	}
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
@@ -163,7 +177,8 @@ const (
 // connectIncus retries while the role's network comes up. A fresh instance
 // may reach the API only after its port and routes are ready. A wrong member
 // scope never becomes right, so it fails at once.
-func connectIncus(ctx context.Context, connect func() (*incusapi.Client, error), window, pause time.Duration) (*incusapi.Client, error) {
+func connectIncus[T any](ctx context.Context, connect func() (T, error), window, pause time.Duration) (T, error) {
+	var none T
 	deadline := time.Now().Add(window)
 	for {
 		client, err := connect()
@@ -171,32 +186,64 @@ func connectIncus(ctx context.Context, connect func() (*incusapi.Client, error),
 			return client, nil
 		}
 		if errors.Is(err, incusapi.ErrClusterMember) || !time.Now().Add(pause).Before(deadline) {
-			return nil, err
+			return none, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errors.Join(err, ctx.Err())
+			return none, errors.Join(err, ctx.Err())
 		case <-time.After(pause):
 		}
 	}
 }
 
-func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
-	var err error
-	r.client, err = connectIncus(ctx, func() (*incusapi.Client, error) { return incusapi.Connect(ctx, cfg.Incus) },
-		incusConnectWindow, incusConnectPause)
-	if err != nil {
-		return fmt.Errorf("could not connect to the pinned Incus server: %w", err)
-	}
-	w, err := incusapi.NewWriter(r.client)
-	if err != nil {
-		return err
-	}
-	if err := w.CheckMemberInventory(ctx, cfg.Observer.Pools); err != nil {
-		return err
-	}
+// connect opens the runtime's Incus access. Standalone and single-member
+// runtimes get one client and its writer. In cluster mode the client is the
+// unscoped endpoint for project-wide reads, the members route node work, and
+// the writer is the original member's for project-wide objects and the
+// management roles, or nil without an original member.
+func (r *Runtime) connect(ctx context.Context, cfg Config) (*incusapi.Writer, *memberDispatch, *observer.Controller, error) {
 	cfg.Observer.Metrics = cfg.Metrics
-	o, err := observer.New(r.client, cfg.Observer)
+	if cfg.Cluster == nil {
+		var err error
+		r.client, err = connectIncus(ctx, func() (*incusapi.Client, error) { return incusapi.Connect(ctx, cfg.Incus) },
+			incusConnectWindow, incusConnectPause)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("could not connect to the pinned Incus server: %w", err)
+		}
+		w, err := incusapi.NewWriter(r.client)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if err := w.CheckMemberInventory(ctx, cfg.Observer.Pools); err != nil {
+			return nil, nil, nil, err
+		}
+		o, err := observer.New(r.client, cfg.Observer)
+		return w, nil, o, err
+	}
+	var err error
+	r.cluster, err = connectIncus(ctx, func() (*incusapi.Cluster, error) {
+		return incusapi.ConnectCluster(ctx, cfg.Incus, cfg.Cluster.Enrollments())
+	}, incusConnectWindow, incusConnectPause)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("could not connect to the pinned Incus cluster: %w", err)
+	}
+	r.client = r.cluster.Endpoint()
+	members := newMemberDispatch(r.cluster, cfg.Cluster)
+	if err := members.check(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	var w *incusapi.Writer
+	if members.original.ID != uuid.Nil {
+		if w, _, err = members.writer(ctx, members.original.ID.String()); err != nil {
+			return nil, nil, nil, fmt.Errorf("original cluster member %s: %w", members.original.Name, err)
+		}
+	}
+	o, err := observer.NewCluster(r.cluster, cfg.Observer)
+	return w, members, o, err
+}
+
+func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
+	w, members, o, err := r.connect(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -214,7 +261,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	q := &workQueue{st: r.st, native: w, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools), controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: r.store, apply: cfg.Apply, project: cfg.Incus.Project, metrics: cfg.Metrics}
+	q := newWorkQueue(cfg, r.st, r.store, w, members)
 	options := reconcile.Options{AllowPower: cfg.AllowPower, RebuildApprovals: cfg.RebuildApprovals, Metrics: cfg.Metrics}
 	// The reconciler is the material authority: it holds every provider
 	// credential and resolves workload material, DNS tokens and registry
@@ -257,34 +304,14 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			w.RemovePreparedDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image)
 		}
 	}
-	q.applier, err = reconcile.New(w, r.store, q.guard, options)
-	if err != nil {
+	if err := q.buildAppliers(cfg, options); err != nil {
 		return err
-	}
-	q.retainer, err = reconcile.New(w, r.store, q.retainGuard, reconcile.Options{})
-	if err != nil {
-		return err
-	}
-	q.pruner, err = reconcile.New(w, r.store, q.pruneGuard, options)
-	if err != nil {
-		return err
-	}
-	if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
-		q.adopter, err = reconcile.New(w, r.store, q.adoptGuard, reconcile.Options{Metrics: cfg.Metrics})
-		if err != nil {
-			return err
-		}
-		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
-	}
-	if cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
-		q.recoverer, err = reconcile.New(w, r.store, q.recoverGuard, reconcile.Options{Metrics: cfg.Metrics})
-		if err != nil {
-			return err
-		}
-		q.journalRecoveryApprovals = slices.Clone(cfg.JournalRecoveryApprovals)
 	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
 		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
+	if cfg.Cluster != nil {
+		s.members = cfg.Cluster.Enrollments()
+	}
 	if cfg.ManagementDir != "" {
 		coordinator := &management.Coordinator{Writer: w, Dir: cfg.ManagementDir, Owner: cfg.ControllerID,
 			Bootstrap: cfg.BootstrapRevision, Identity: cfg.ManagementIdentity}
@@ -320,10 +347,11 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if err != nil {
 			return err
 		}
-		q.stager, err = reconcile.New(w, r.store, q.stageGuard, options)
+		stager, err := q.newApplier(q.stageGuard, options)
 		if err != nil {
 			return err
 		}
+		q.stager = stager
 		if cfg.Launch.Enabled() {
 			r.launch, err = reconcile.OpenLaunchVolumes(cfg.Launch)
 			if err != nil {
@@ -332,7 +360,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			q.launch = &boundLauncher{native: w, volumes: r.launch, rpc: r.broker,
 				epoch: cfg.BrokerPolicy.Epoch, options: options, material: delivery}
 		}
-		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch, material: delivery}
+		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch, material: delivery, members: members}
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
 		}
@@ -426,10 +454,53 @@ func (r *Runtime) Close() error {
 	if r.launch != nil {
 		result = errors.Join(result, r.launch.Close())
 	}
-	if r.client != nil {
+	if r.cluster != nil {
+		r.cluster.Close()
+	} else if r.client != nil {
 		r.client.Close()
 	}
 	return result
+}
+
+func newWorkQueue(cfg Config, st state.State, store *journal.Journal, w *incusapi.Writer, members *memberDispatch) *workQueue {
+	return &workQueue{st: st, native: w, members: members, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools),
+		controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: store, apply: cfg.Apply,
+		project: cfg.Incus.Project, metrics: cfg.Metrics}
+}
+
+// newApplier creates one of the queue's appliers. In cluster mode it has no
+// writer until the queue binds it to the member of the node or record.
+func (q *workQueue) newApplier(guard reconcile.Guard, options reconcile.Options) (*reconcile.Applier, error) {
+	if q.members != nil {
+		return reconcile.NewForMembers(q.store, guard, options)
+	}
+	return reconcile.New(q.native, q.store, guard, options)
+}
+
+func (q *workQueue) buildAppliers(cfg Config, options reconcile.Options) error {
+	var err error
+	if q.applier, err = q.newApplier(q.guard, options); err != nil {
+		return err
+	}
+	if q.retainer, err = q.newApplier(q.retainGuard, reconcile.Options{}); err != nil {
+		return err
+	}
+	if q.pruner, err = q.newApplier(q.pruneGuard, options); err != nil {
+		return err
+	}
+	if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
+		if q.adopter, err = q.newApplier(q.adoptGuard, reconcile.Options{Metrics: cfg.Metrics}); err != nil {
+			return err
+		}
+		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
+	}
+	if cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
+		if q.recoverer, err = q.newApplier(q.recoverGuard, reconcile.Options{Metrics: cfg.Metrics}); err != nil {
+			return err
+		}
+		q.journalRecoveryApprovals = slices.Clone(cfg.JournalRecoveryApprovals)
+	}
+	return nil
 }
 
 // ServeIncusMetrics exposes project metrics and source readiness to the designated scraper.

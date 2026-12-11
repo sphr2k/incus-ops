@@ -32,7 +32,11 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	if entry.Pending != nil && entry.Pending.Action == journal.Delete {
 		phase := entry.Pending.Phase
-		recovered, err := q.retainer.Recover(ctx, entry.Key, rev)
+		retainer, err := q.on(ctx, q.retainer, entryMember(entry))
+		if err != nil {
+			return true, err
+		}
+		recovered, err := retainer.Recover(ctx, entry.Key, rev)
 		if phase != journal.Prepared || err != nil {
 			return true, err
 		}
@@ -59,7 +63,11 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 			retained[node.key] = true
 		}
 	}
-	return true, q.pruner.Prune(ctx, target, rev, retained, func() error {
+	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
+	if err != nil {
+		return true, err
+	}
+	return true, pruner.Prune(ctx, target, rev, retained, func() error {
 		if entry.Launch != nil && q.launch == nil {
 			return errBinding
 		}

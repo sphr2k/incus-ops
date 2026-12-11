@@ -111,6 +111,21 @@ func (e *orphanEvidence) activeInstance(key manifest.Identity) bool {
 	return false
 }
 
+// orphanAbsent proves a record absent with evidence from its own member in
+// cluster mode. Another member's 404 or idle operation list proves nothing,
+// and neither does a member that cannot be reached.
+func (p *statusPublisher) orphanAbsent(ctx context.Context, evidence *orphanEvidence, entry journal.Entry) bool {
+	if p.queue == nil || !p.queue.clustered() {
+		return evidence.absent(entry)
+	}
+	native, err := p.queue.writerOn(ctx, entryMember(entry))
+	if err != nil {
+		return false
+	}
+	scoped := orphanEvidence{ctx: evidence.ctx, native: native, project: evidence.project, source: evidence.source}
+	return scoped.absent(entry)
+}
+
 func (e *orphanEvidence) activeVolume(key manifest.Identity) bool {
 	g := e.source.graph
 	if _, exists := g.nodes[nativeID(key)]; exists || g.protectedVolume(key.Pool, key.Name) {

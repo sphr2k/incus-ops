@@ -43,8 +43,8 @@ func (j *Journal) ResumeBound(ctx context.Context, key manifest.Identity, revisi
 	if h.Active != revision || !slices.Contains(h.Bound, key) {
 		return ErrStale
 	}
-	if h.Policy != nil {
-		snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	if current := h.brokerPolicy(); current != nil {
+		snapshot, err := policy.DecodeBundle(current.Data)
 		if err != nil {
 			return ErrWrongJournal
 		}
@@ -79,11 +79,12 @@ func (j *Journal) RecordLaunch(ctx context.Context, key manifest.Identity, revis
 	if err != nil {
 		return err
 	}
-	if h.Active != revision || h.Policy == nil || h.Policy.Source != revision || h.Policy.Revision != expected ||
+	current := h.brokerPolicy()
+	if h.Active != revision || current == nil || current.Source != revision || current.Revision != expected ||
 		launch.Generation > expected.Generation {
 		return ErrStale
 	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	snapshot, err := policy.DecodeBundle(current.Data)
 	if err != nil {
 		return ErrWrongJournal
 	}

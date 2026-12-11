@@ -101,10 +101,27 @@ func TestParseClusterConfigRejectsMalformedFiles(t *testing.T) {
 	}
 }
 
-func TestNewKeepsClusterModeObserveOnlyUntilMemberDispatchExists(t *testing.T) {
+func TestNewAdmitsClusterApplyButNotUnroutedAdoptionOrRecovery(t *testing.T) {
 	cfg := Config{Cluster: parsedClusterConfig(t), ControllerID: clusterDeployment, JournalPath: "unused", Apply: true}
-	if runtime, err := New(t.Context(), cfg); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
-		t.Fatalf("cluster apply accepted without a member-aware dispatcher: %v", err)
+	if _, err := New(t.Context(), cfg); errors.Is(err, errClusterDispatcherUnavailable) {
+		t.Fatalf("cluster apply refused although the queue routes by member: %v", err)
+	}
+	for name, unrouted := range map[string]func(*Config){
+		"adoption":         func(c *Config) { c.Apply, c.PlanAdoption = false, true },
+		"journal recovery": func(c *Config) { c.Apply, c.PlanJournalRecovery = false, true },
+	} {
+		planned := cfg
+		unrouted(&planned)
+		if runtime, err := New(t.Context(), planned); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
+			t.Fatalf("cluster %s accepted although it does not route by member: %v", name, err)
+		}
+	}
+	original := parsedClusterConfig(t)
+	original.StandaloneMember = ""
+	withoutOriginal := cfg
+	withoutOriginal.Cluster, withoutOriginal.ManagementDir = original, "/unused"
+	if runtime, err := New(t.Context(), withoutOriginal); runtime != nil || err == nil {
+		t.Fatal("management accepted on a cluster without the member that inherited it")
 	}
 	cfg.Apply = false
 	cfg.Incus.ClusterMember = "node-a"
