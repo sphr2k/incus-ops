@@ -236,10 +236,6 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
-	if err := s.checkPlacementTransition(ctx, active.Revision, set); err != nil {
-		active.Reason = "placement_change_rejected"
-		return active, nil
-	}
 	if s.managementIdentity != "" {
 		// The active identity may use the previous scheme until the next
 		// management handoff.
@@ -263,7 +259,11 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	}
 	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
+		// The journal checks member moves under its activation lock.
 		active.Reason = "candidate_rejected"
+		if errors.Is(err, journal.ErrPlacementTransition) {
+			active.Reason = "placement_change_rejected"
+		}
 		return active, nil
 	}
 	active.Revision, active.graph = revision, g
@@ -283,41 +283,12 @@ func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit
 	if rev.Commit != previousCommit && rev.Commit != commit {
 		return errManagementUnavailable
 	}
-	if err := s.checkPlacementTransition(ctx, rev, set); err != nil {
-		return err
-	}
 	_, err = s.store.ActivateDesiredSnapshot(ctx, rev, commit, set, g.bindingTargets())
 	return err
 }
 
 func (s *sourceController) compileGraph(set manifest.Set) (*graph, error) {
 	return compileMemberGraph(set, s.project, s.pools, s.launch, s.members)
-}
-
-// checkPlacementTransition rejects moving an owned instance or local volume
-// to another member in place. The predecessor is the journal's accepted
-// snapshot, not the in-memory graph, so a cold restart cannot skip it. The
-// journal's revision fence still guards the activation itself.
-func (s *sourceController) checkPlacementTransition(ctx context.Context, expected journal.Revision, next manifest.Set) error {
-	if len(s.members) == 0 {
-		return nil
-	}
-	revision, data, err := s.store.ActiveSnapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if revision != expected {
-		return journal.ErrStale
-	}
-	if len(data) == 0 {
-		return nil
-	}
-	previous, err := s.store.DecodeSnapshot(data)
-	if err != nil {
-		return err
-	}
-	return errors.Join(manifest.CheckInstancePlacementTransition(previous, next),
-		manifest.CheckVolumePlacementTransition(previous, next))
 }
 
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {

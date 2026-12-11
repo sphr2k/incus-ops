@@ -8,9 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -252,33 +256,122 @@ func clusterSource(t *testing.T, members []manifest.MemberEnrollment, previous m
 	return &sourceController{store: store, project: "lab", pools: []string{"local"}, members: members}, rev
 }
 
-func TestClusterSourceRejectsInPlaceMemberChangeOfOwnedObjects(t *testing.T) {
+func TestClusterSourceAcceptRejectsInPlaceMemberChangeOfOwnedObjects(t *testing.T) {
 	members := memberFixture()
-	previous := clusterSet(t, instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a"))
-	s, rev := clusterSource(t, members, previous)
+	// Unchanged padding keeps every candidate clear of the shrink limit.
+	keep := []string{volumeDoc("keep-1", "node-a"), volumeDoc("keep-2", "node-a")}
+	previous := clusterSet(t, append([]string{instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a")}, keep...)...)
 	for _, tc := range []struct {
 		name   string
 		docs   []string
-		reject bool
+		reason string
 	}{
-		{"unchanged", []string{instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a")}, false},
-		{"instance moved", []string{instanceDoc("app", "node-b", ""), volumeDoc("data", "node-a")}, true},
-		{"volume moved", []string{volumeDoc("data", "node-b")}, true},
-		{"independent same-named volume added", []string{instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a"), volumeDoc("data", "node-b")}, false},
-		{"volume removed", []string{instanceDoc("app", "node-a", "")}, false},
+		{"unchanged", []string{instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a")}, ""},
+		{"instance moved", []string{instanceDoc("app", "node-b", ""), volumeDoc("data", "node-a")}, "placement_change_rejected"},
+		{"volume moved", []string{instanceDoc("app", "node-a", ""), volumeDoc("data", "node-b")}, "placement_change_rejected"},
+		{"independent same-named volume added", []string{instanceDoc("app", "node-a", "", "data"), volumeDoc("data", "node-a"), volumeDoc("data", "node-b")}, ""},
+		{"volume removed", []string{instanceDoc("app", "node-a", "")}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			next := clusterSet(t, tc.docs...)
-			if _, err := s.compileGraph(next); err != nil {
-				t.Fatalf("fixture must compile: %v", err)
+			s, rev := clusterSource(t, members, previous)
+			active, err := s.restore(t.Context())
+			if err != nil || active.Revision != rev {
+				t.Fatalf("restore: %+v, %v", active, err)
 			}
-			if err := s.checkPlacementTransition(t.Context(), rev, next); (err != nil) != tc.reject {
-				t.Fatalf("reject = %v, want %v: %v", err != nil, tc.reject, err)
+			var files [][]byte
+			for _, doc := range append(tc.docs, keep...) {
+				files = append(files, []byte(doc))
+			}
+			candidate := gitsource.ClusterSnapshotFromFiles(strings.Repeat("b", 40), "lab", []string{"node-a", "node-b"}, files)
+			next, handoff := s.accept(t.Context(), active, candidate)
+			if handoff != nil || next.Reason != tc.reason || next.Fresh != (tc.reason == "") {
+				t.Fatalf("accept = fresh %v, reason %q; want reason %q", next.Fresh, next.Reason, tc.reason)
+			}
+			if tc.reason != "" && next.Revision != rev {
+				t.Fatalf("rejected candidate changed the active revision: %+v", next.Revision)
 			}
 		})
 	}
-	if err := s.checkPlacementTransition(t.Context(), journal.Revision{}, previous); !errors.Is(err, journal.ErrStale) {
-		t.Fatalf("placement check ran against a stale predecessor: %v", err)
+	t.Run("stale predecessor is not a placement change", func(t *testing.T) {
+		s, _ := clusterSource(t, members, previous)
+		stale := sourceSpec{}
+		candidate := gitsource.ClusterSnapshotFromFiles(strings.Repeat("b", 40), "lab", []string{"node-a", "node-b"}, [][]byte{[]byte(volumeDoc("data", "node-b"))})
+		if next, _ := s.accept(t.Context(), stale, candidate); next.Reason != "candidate_rejected" {
+			t.Fatalf("stale activation reported %q", next.Reason)
+		}
+	})
+}
+
+func observedInstanceAt(t *testing.T, st state.State, target observer.Key) {
+	t.Helper()
+	item := &observer.ObservedInstance{}
+	*item.Metadata() = target.Pointer()
+	item.TypedSpec().Observation = observer.Observation{Key: target}
+	item.TypedSpec().InstanceType = "container"
+	if err := st.Create(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	coverage := observer.CoverageSpec{Scope: target.Scope, Connected: true, Complete: true, LastSuccess: time.Now().Add(-time.Second)}
+	if err := st.Create(t.Context(), observer.NewCoverage(coverage)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClusterReadbackUsesPlacedInstanceMemberObservation(t *testing.T) {
+	members := memberFixture()
+	g, err := compileMembers(clusterSet(t, instanceDoc("app", "node-a", "")), members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := nativeID(instanceKey("app"))
+	st := state.WrapCore(inmem.NewState())
+	observedInstanceAt(t, st, g.nodes[id].observation())
+	for _, scope := range []observer.Scope{
+		{Project: "lab", Kind: observer.ProfileType},
+		{Project: "lab", Kind: observer.InstanceType, Member: members[1].ID.String()},
+	} {
+		coverage := observer.CoverageSpec{Scope: scope, Connected: true, Complete: true, LastSuccess: time.Now().Add(-time.Second)}
+		if err := st.Create(t.Context(), observer.NewCoverage(coverage)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &statusPublisher{runtime: &Runtime{st: st}, project: "lab"}
+	active := sourceSpec{graph: g}
+	if item := p.nativeResource(t.Context(), active, id, g.nodes[id], journal.Entry{}, nil, false); item.Observed.State != "Present" {
+		t.Fatalf("placed instance readback = %q, want Present", item.Observed.State)
+	}
+	if !p.coverageComplete(t.Context(), g) {
+		t.Fatal("member instance coverage is not what the graph requires")
+	}
+	// A project-wide instance scope is not required in cluster mode, and the
+	// other enrolled member's inventory still is.
+	g.members = append(g.members, manifest.MemberEnrollment{Name: "node-c", ID: uuid.New()})
+	if p.coverageComplete(t.Context(), g) {
+		t.Fatal("coverage complete without every member instance inventory")
+	}
+}
+
+func TestClusterRetirementProvesAbsenceOnlyOnRecordedMember(t *testing.T) {
+	members := memberFixture()
+	g, err := compileMembers(clusterSet(t, volumeDoc("data", "node-a")), members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := instanceKey("old")
+	pinned := journal.Entry{Key: retired, Applied: &journal.Applied{Member: members[0].ID.String()}}
+	present := observation(retired)
+	present.Member = members[0].ID.String()
+	st := state.WrapCore(inmem.NewState())
+	q := &workQueue{st: st}
+	if absent, err := q.retiredObservationAbsent(t.Context(), g, pinned); !absent || err != nil {
+		t.Fatalf("unobserved retired instance not absent: %v, %v", absent, err)
+	}
+	observedInstanceAt(t, st, present)
+	if absent, err := q.retiredObservationAbsent(t.Context(), g, pinned); absent || err != nil {
+		t.Fatalf("instance observed on its member treated as absent: %v, %v", absent, err)
+	}
+	if absent, _ := q.retiredObservationAbsent(t.Context(), g, journal.Entry{Key: retired}); absent {
+		t.Fatal("retired instance without a recorded member treated as absent")
 	}
 }
 

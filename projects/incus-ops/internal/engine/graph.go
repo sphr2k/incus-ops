@@ -11,6 +11,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -88,6 +89,56 @@ type graph struct {
 	protected material.ProtectedIndex
 	// dopplerProviders are the declared Doppler configs with their tokens.
 	dopplerProviders []policy.DopplerSource
+	// members is the enrollment the graph was compiled for; nil standalone.
+	members []manifest.MemberEnrollment
+}
+
+func (g *graph) clustered() bool { return len(g.members) != 0 }
+
+// observationOf resolves the one observation key of a native object. A
+// desired node uses its own member; any other instance uses the member its
+// journal operation was pinned to, which recorded supplies on demand. In
+// cluster mode an unknown member reports false: a member-less key names a
+// scope no member observer fills, so a miss there proves nothing.
+func (g *graph) observationOf(key manifest.Identity, recorded func() string) (observer.Key, bool) {
+	if n, desired := g.nodes[nativeID(key)]; desired {
+		return n.observation(), true
+	}
+	target := observation(key)
+	if !g.clustered() {
+		return target, true
+	}
+	if key.Kind == manifest.StorageVolumeKind {
+		return target, key.Member != ""
+	}
+	if recorded != nil {
+		target.Member = recorded()
+	}
+	return target, target.Member != ""
+}
+
+// instanceScopes are the instance inventories the graph depends on: one per
+// enrolled member in cluster mode, else the project-wide one.
+func (g *graph) instanceScopes(project string) []observer.Scope {
+	if !g.clustered() {
+		return []observer.Scope{{Project: project, Kind: observer.InstanceType}}
+	}
+	scopes := make([]observer.Scope, 0, len(g.members))
+	for _, member := range g.members {
+		scopes = append(scopes, observer.Scope{Project: project, Kind: observer.InstanceType, Member: member.ID.String()})
+	}
+	return scopes
+}
+
+// recordedMember is the member a cluster instance operation was pinned to.
+func recordedMember(entry journal.Entry) string {
+	if entry.Pending != nil && entry.Pending.Member != "" {
+		return entry.Pending.Member
+	}
+	if entry.Applied != nil {
+		return entry.Applied.Member
+	}
+	return ""
 }
 
 func (g *graph) managementPending() bool {
@@ -162,7 +213,7 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
 		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps,
-		protected: material.BuildProtectedIndex(set), dopplerProviders: set.DopplerSources()}
+		protected: material.BuildProtectedIndex(set), dopplerProviders: set.DopplerSources(), members: members}
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}

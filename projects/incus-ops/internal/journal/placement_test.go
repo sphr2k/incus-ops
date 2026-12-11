@@ -43,6 +43,43 @@ func TestCheckClusterPlacementFromDurableSnapshot(t *testing.T) {
 	}
 }
 
+func TestClusterActivationRejectsVolumeRelocationOnEveryPath(t *testing.T) {
+	ctx := t.Context()
+	names := []string{"node-a", "node-b"}
+	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
+	decode := func(placements ...string) manifest.Set {
+		t.Helper()
+		var docs []string
+		for _, member := range placements {
+			docs = append(docs, `{apiVersion: "incus-ops.io/v1alpha1", kind: StorageVolume, metadata: {name: data}, spec: {pool: local, placement: {member: `+member+`}}}`)
+		}
+		set, err := manifest.DecodeCluster("lab", names, strings.NewReader(strings.Join(docs, "\n---\n")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	j, err := InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal.db"), testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	revision, err := j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, decode("node-a"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := decode("node-b")
+	if err := j.CheckDesiredSnapshot(ctx, revision, revisionTwo, moved, nil); !errors.Is(err, ErrPlacementTransition) {
+		t.Fatalf("check accepted a volume relocation: %v", err)
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, revisionTwo, moved, nil); !errors.Is(err, ErrPlacementTransition) {
+		t.Fatalf("activation accepted a volume relocation: %v", err)
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, revision, revisionTwo, decode("node-a", "node-b"), nil); err != nil {
+		t.Fatalf("independent same-named volume rejected: %v", err)
+	}
+}
+
 func TestClusterActivationAfterReopen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "journal.db")

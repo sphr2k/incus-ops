@@ -114,6 +114,12 @@ func CheckInstancePlacementTransition(previous, next Set) error {
 	return nil
 }
 
+// CheckPlacementTransition rejects any in-place member change of an
+// instance or a declared local volume between two accepted snapshots.
+func CheckPlacementTransition(previous, next Set) error {
+	return errors.Join(CheckInstancePlacementTransition(previous, next), CheckVolumePlacementTransition(previous, next))
+}
+
 // CheckVolumePlacementTransition rejects relocating a declared local volume:
 // a declaration that leaves its member in the same snapshot in which the same
 // (project, pool, name) first appears on another member. Relocation is not

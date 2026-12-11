@@ -167,11 +167,14 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		}
 	}
 	guard := func(ctx context.Context, requested manifest.Identity, active journal.Revision) error {
-		if requested != key || active != rev || !q.apply || !q.covered(ctx, observation(key).Scope) {
+		if requested != key || active != rev || !q.apply {
 			return reconcile.ErrGuard
 		}
 		source, err := readSource(ctx, q.st)
 		if err != nil || !source.Fresh || source.Revision != active || source.graph == nil {
+			return reconcile.ErrGuard
+		}
+		if target, known := q.observationOf(ctx, source.graph, key); !known || !q.covered(ctx, target.Scope) {
 			return reconcile.ErrGuard
 		}
 		if n, desired := source.graph.nodes[nativeID(key)]; desired && n.binding != nil {

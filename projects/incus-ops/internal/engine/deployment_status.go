@@ -242,7 +242,10 @@ func absentEntriesUnchanged(entries []journal.Entry, absent map[manifest.Identit
 }
 
 func (p *statusPublisher) coverageComplete(ctx context.Context, g *graph) bool {
-	scopes := map[observer.Scope]bool{{Project: p.project, Kind: observer.InstanceType}: true}
+	scopes := make(map[observer.Scope]bool)
+	for _, scope := range g.instanceScopes(p.project) {
+		scopes[scope] = true
+	}
 	for _, n := range g.nodes {
 		scopes[n.observation().Scope] = true
 		for _, required := range n.requires {
