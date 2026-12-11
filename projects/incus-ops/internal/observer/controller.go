@@ -46,6 +46,8 @@ type Controller struct {
 	retryMin       time.Duration
 	retryMax       time.Duration
 	metrics        *telemetry.Reconcile
+	// cause is the error behind the last failure reason, for the log only.
+	cause error
 }
 
 var _ controller.Controller = (*Controller)(nil)
@@ -142,7 +144,9 @@ func (c *Controller) Run(ctx context.Context, rt controller.Runtime, logger *zap
 		if err := setCoverage(ctx, rt, coverage, nil, false, failure); err != nil {
 			return err
 		}
-		logger.Debug("Incus observer will resync", zap.String("reason", failure))
+		// The coverage carries only a reason code. Without the cause an
+		// operator cannot tell which native read or stream failed.
+		logger.Warn("Incus observer will resync", zap.String("reason", failure), zap.Error(c.cause))
 		if ready {
 			delay = c.retryMin
 			rt.ResetRestartBackoff()
@@ -165,6 +169,7 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 	stream, err := c.client.Subscribe(readCtx, c.queueSize)
 	if err != nil {
 		cancel()
+		c.cause = err
 		return false, "subscribe_failed"
 	}
 	c.metrics.ObserverConnected(true)
@@ -194,7 +199,7 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 			err := c.resyncInventory(readCtx, rt, coverage, stream)
 			c.metrics.ObserverResync(err == nil)
 			if err != nil {
-				return ready, failureReason(stream, err)
+				return ready, c.failed(stream, err)
 			}
 			ready = true
 			full = false
@@ -210,32 +215,32 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 		}
 		select {
 		case <-readCtx.Done():
-			return ready, failureReason(stream, readCtx.Err())
+			return ready, c.failed(stream, readCtx.Err())
 		case <-ticker.C:
 			full = true
 		case <-networks.ticker.C:
 			if err := networks.tick(); err != nil {
-				return ready, failureReason(stream, err)
+				return ready, c.failed(stream, err)
 			}
 		case result, open := <-networks.results:
 			if err := networks.receive(result, open, stream); err != nil {
-				return ready, failureReason(stream, err)
+				return ready, c.failed(stream, err)
 			}
 		case event, open := <-stream.Events:
 			if !open {
-				return ready, failureReason(stream, errStreamClosed)
+				return ready, c.failed(stream, errStreamClosed)
 			}
 			dirty := invalidations{keys: make(map[Key]struct{})}
 			if err := c.addEvent(&dirty, event); err != nil {
-				return ready, failureReason(stream, err)
+				return ready, c.failed(stream, err)
 			}
 			if err := c.drain(stream.Events, &dirty); err != nil {
-				return ready, failureReason(stream, err)
+				return ready, c.failed(stream, err)
 			}
 			full = dirty.full
 			if !full {
 				if err := networks.invalidate(dirty); err != nil {
-					return ready, failureReason(stream, err)
+					return ready, c.failed(stream, err)
 				}
 			}
 			if !full && len(dirty.keys) != 0 {
@@ -244,12 +249,12 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 					eligible[scope] = report.Complete
 				}
 				if err := c.refresh(readCtx, rt, dirty.keys, eligible); err != nil {
-					return ready, failureReason(stream, err)
+					return ready, c.failed(stream, err)
 				}
 			}
 		}
 	}
-	return ready, failureReason(stream, readCtx.Err())
+	return ready, c.failed(stream, readCtx.Err())
 }
 
 func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, stream *incusapi.Subscription) error {
@@ -344,6 +349,11 @@ func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]
 		coverage[scope] = report
 	}
 	return nil
+}
+
+func (c *Controller) failed(stream *incusapi.Subscription, err error) string {
+	c.cause = err
+	return failureReason(stream, err)
 }
 
 func failureReason(stream *incusapi.Subscription, err error) string {
