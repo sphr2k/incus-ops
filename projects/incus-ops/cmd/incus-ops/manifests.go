@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/sphr2k/charmcli"
@@ -22,7 +23,10 @@ type validateResult struct {
 	Valid              bool   `json:"valid" yaml:"valid"`
 	ManifestCount      int    `json:"manifestCount,omitempty" yaml:"manifestCount,omitempty"`
 	ManagementIdentity string `json:"managementIdentity,omitempty" yaml:"managementIdentity,omitempty"`
-	Revision           string `json:"revision,omitempty" yaml:"revision,omitempty"`
+	// ManagementChange is unchanged, upgrade, approved or unknown (invalid
+	// base) with --management-base.
+	ManagementChange string `json:"managementChange,omitempty" yaml:"managementChange,omitempty"`
+	Revision         string `json:"revision,omitempty" yaml:"revision,omitempty"`
 }
 
 func newValidateCommand(state *cliState) *cobra.Command {
@@ -31,6 +35,7 @@ func newValidateCommand(state *cliState) *cobra.Command {
 		assetRoot          string
 		clusterMembers     []string
 		managementIdentity bool
+		managementBase     string
 
 		gitURL           string
 		gitRef           string
@@ -46,6 +51,7 @@ func newValidateCommand(state *cliState) *cobra.Command {
 		Short: "Validate local or Git resource manifests",
 		Example: "  incus-ops validate ./resources\n" +
 			"  incus-ops validate --management-identity ./resources\n" +
+			"  incus-ops validate --management-base ./base/resources ./resources\n" +
 			"  incus-ops validate --git-url https://example.com/repo.git --ref refs/heads/main",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := selector.Format()
@@ -66,8 +72,8 @@ func newValidateCommand(state *cliState) *cobra.Command {
 				if gitURL == "" || gitRef == "" {
 					return charmcli.Usage(errors.New("git validation requires both --git-url and --ref"))
 				}
-				if managementIdentity {
-					return charmcli.Usage(errors.New("--management-identity is only supported for local manifest validation"))
+				if managementIdentity || managementBase != "" {
+					return charmcli.Usage(errors.New("--management-identity and --management-base are only supported for local manifest validation"))
 				}
 				if cmd.Flags().Changed("asset-root") {
 					return charmcli.Usage(errors.New("--asset-root is only supported for local manifest validation"))
@@ -90,7 +96,7 @@ func newValidateCommand(state *cliState) *cobra.Command {
 			if len(args) > manifest.MaxSourceFiles {
 				return charmcli.Usage(fmt.Errorf("too many manifest arguments (max %d)", manifest.MaxSourceFiles))
 			}
-			return runValidateLocal(cmd, format, args, project, assetRoot, clusterMembers, managementIdentity)
+			return runValidateLocal(cmd, format, args, project, assetRoot, clusterMembers, managementIdentity, managementBase)
 		},
 	}
 
@@ -99,6 +105,7 @@ func newValidateCommand(state *cliState) *cobra.Command {
 	cmd.Flags().StringVar(&assetRoot, "asset-root", manifest.DefaultAssetRoot, "Admitted repo-relative root for Configuration gitPath assets")
 	cmd.Flags().StringArrayVar(&clusterMembers, "cluster-member", nil, "Enrolled cluster member for placement validation (repeatable)")
 	cmd.Flags().BoolVar(&managementIdentity, "management-identity", false, "Print the validated management configuration digest")
+	cmd.Flags().StringVar(&managementBase, "management-base", "", "Manifest directory of the revision the reconciler runs; reject unapproved management identity changes")
 
 	cmd.Flags().StringVar(&gitURL, "git-url", "", "HTTPS Git repository URL without credentials")
 	cmd.Flags().StringVar(&gitRef, "ref", "", "Full branch or tag ref, or SHA-1 commit ID")
@@ -110,7 +117,85 @@ func newValidateCommand(state *cliState) *cobra.Command {
 	return cmd
 }
 
-func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, project, assetRoot string, members []string, identity bool) error {
+func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, project, assetRoot string, members []string, identity bool, base string) error {
+	set, err := decodeLocal(args, project, assetRoot, members)
+	if err != nil {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return charmcli.Exit(1)
+	}
+
+	res := validateResult{Mode: "local", Valid: true, ManifestCount: set.Count()}
+	if base != "" {
+		info, err := os.Stat(base)
+		if err != nil || !info.IsDir() {
+			return charmcli.Usage(errors.New("--management-base requires a manifest directory"))
+		}
+		previous, err := decodeLocal([]string{base}, project, assetRoot, members)
+		if err != nil {
+			// The reconciler does not run an invalid revision either, and a
+			// failure here would also block the revision that repairs it.
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: the base revision does not validate; management changes were not compared:", err)
+			res.ManagementChange = "unknown"
+		} else if res.ManagementChange, err = compareManagement(cmd.ErrOrStderr(), set, previous); err != nil {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+			return charmcli.Exit(1)
+		}
+	}
+	if identity {
+		digest, idErr := set.ManagementIdentity()
+		if idErr != nil {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), idErr)
+			return charmcli.Exit(1)
+		}
+		res.ManagementIdentity = digest
+	}
+	return writeValidateResult(cmd, format, res)
+}
+
+func writeValidateResult(cmd *cobra.Command, format output.Format, res validateResult) error {
+	return output.Write(cmd.OutOrStdout(), format, res, output.Renderers[validateResult]{
+		Human: func(w io.Writer, v validateResult) error {
+			if v.ManagementIdentity != "" {
+				_, err := fmt.Fprintln(w, v.ManagementIdentity)
+				return err
+			}
+			styler := render.New(w)
+			ui.PrintStatusLine(w, styler, ui.StatusLine{
+				Level: ui.EventSuccess,
+				Label: fmt.Sprintf("Validated %d manifest(s)", v.ManifestCount),
+			})
+			return nil
+		},
+	})
+}
+
+// compareManagement classifies the management change from the base revision
+// the reconciler runs (#426) and reports notices on stderr.
+func compareManagement(stderr io.Writer, set, previous manifest.Set) (string, error) {
+	change, err := set.ManagementChangeFrom(previous)
+	if err == nil {
+		err = change.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	if change.StaleApproval(set) {
+		_, _ = fmt.Fprintf(stderr, "warning: the %s annotation does not approve this revision; remove it\n", manifest.ApproveManagementChange)
+	}
+	switch {
+	case !change.Changed():
+		return "unchanged", nil
+	case change.Upgrade:
+		return "upgrade", nil
+	default:
+		_, _ = fmt.Fprintf(stderr, "approved management identity change from %s to %s:\n  %s\n",
+			change.From, change.To, strings.Join(change.Fields, "\n  "))
+		return "approved", nil
+	}
+}
+
+// decodeLocal validates a rendered manifest directory or manifest files.
+func decodeLocal(args []string, project, assetRoot string, members []string) (manifest.Set, error) {
 	var (
 		set      manifest.Set
 		err      error
@@ -140,35 +225,7 @@ func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, p
 			err = set.BindAssets(assetRoot, assets)
 		}
 	}
-	if err != nil {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
-		return charmcli.Exit(1)
-	}
-
-	res := validateResult{Mode: "local", Valid: true, ManifestCount: set.Count()}
-	if identity {
-		digest, idErr := set.ManagementIdentity()
-		if idErr != nil {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), idErr)
-			return charmcli.Exit(1)
-		}
-		res.ManagementIdentity = digest
-	}
-
-	return output.Write(cmd.OutOrStdout(), format, res, output.Renderers[validateResult]{
-		Human: func(w io.Writer, v validateResult) error {
-			if v.ManagementIdentity != "" {
-				_, err := fmt.Fprintln(w, v.ManagementIdentity)
-				return err
-			}
-			styler := render.New(w)
-			ui.PrintStatusLine(w, styler, ui.StatusLine{
-				Level: ui.EventSuccess,
-				Label: fmt.Sprintf("Validated %d manifest(s)", v.ManifestCount),
-			})
-			return nil
-		},
-	})
+	return set, err
 }
 
 func runValidateGit(cmd *cobra.Command, state *cliState, format output.Format, cfg gitsource.Config) error {

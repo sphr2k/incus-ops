@@ -79,6 +79,23 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 
+#### Änderungen der Management-Identität freigeben
+
+Ändert eine Revision die Management-Identität, übergibt der laufende Reconciler beide Rollen an den neuen Stand. `incus-ops validate --management-base <Verzeichnis> <Verzeichnis>` vergleicht die Revision mit der Revision, die der Reconciler ausführt, und lehnt solche Änderungen ohne Freigabe ab. Die Meldung nennt die geänderten Felder. Ein reiner Digest-Wechsel des gemeinsamen Images beider Rollen ist der reguläre Release-Pfad und braucht keine Freigabe.
+
+Die Freigabe steht als Annotation am `IncusOps`-Manifest. Ihr Wert ist die Identität, die ersetzt wird. Die Fehlermeldung von `validate` nennt ihn:
+
+```yaml
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "IncusOps"
+metadata:
+  name: "incus-ops"
+  annotations:
+    incus-ops.io/approve-management-change: "<bisherige Management-Identität>"
+```
+
+Die Annotation gehört nicht zur Identität. Sie gilt nur in der Revision, die sie hinzufügt, und nur für die Änderung weg von dieser Identität. Eine Freigabe, die schon in der Basis stand oder in einer Revision ohne Identitätsänderung steht, lehnt `validate` ab. Danach ist sie wirkungslos; `validate` meldet sie als veraltet. Eine ungültige Basis vergleicht `validate` nicht und warnt nur. Ein neuerer `validate` kann Einstellungsänderungen akzeptieren, die ein älterer laufender Reconciler nicht übergeben kann; den Release vorher promoten. Auch mit Freigabe lehnt `validate` Änderungen ab, die eine Management-Übergabe nicht ausführen kann. Ausführbar sind der Digest des gemeinsamen Images, der Netzname in `spec.networkRef` und Schlüssel mit den Präfixen `boot.` und `limits.` in `spec.incus.config` der Rollen. [ADR-039](../adr/039-authored-management-identity.md)
+
 ### Zielvertrag für Mounts und Dateien
 
 `Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.
