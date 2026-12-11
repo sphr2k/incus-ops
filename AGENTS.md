@@ -25,7 +25,7 @@ Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus vali
 
 ## Guardrails
 
-- Use the repository's GitHub Actions workflows for protected integration. Acceptance is unit and runtime-path tests plus independent review; native Incus fixture runs are optional evidence, never a gate. Local Go builds and tests are permitted.
+- Use the repository's GitHub Actions workflows for protected integration. Acceptance is unit and runtime-path tests plus independent review; native Incus fixture runs are optional evidence, never a gate. Build and test Go on Sprites v2 (`sprite exec`), not on the workstation.
 - IncusOS remains immutable; use supported API operations, no host hooks, SSH hacks, host packages or privileged bypass.
 - No deployment of this project is live: everything may break. Rollouts use CI and GitOps. Do not ask for approval and do not add approval gates or manual operator steps; migrations, cutovers and rebuilds run automatically. Say in the issue what a change breaks or loses.
 - Preserve the three-role architecture, native API semantics and single-writer ownership. Verify capability gates against the pinned server. Do not claim source inspection as runtime validation.
