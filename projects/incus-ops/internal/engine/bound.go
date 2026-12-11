@@ -36,6 +36,13 @@ type boundLauncher struct {
 }
 
 func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revision) error {
+	if !q.onOriginal(n) {
+		return errMemberLaunch
+	}
+	stager, err := q.stagerOn(ctx, n.memberID())
+	if err != nil {
+		return err
+	}
 	entry, err := q.store.Get(ctx, n.key)
 	if err != nil {
 		return err
@@ -47,7 +54,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if entry.Pending != nil {
 		// Pending work belongs to the old grant. Journal recovery only
 		// verifies its result, while a new grant still fences all writes.
-		if _, err := q.stager.Recover(ctx, n.key, rev); err != nil {
+		if _, err := stager.Recover(ctx, n.key, rev); err != nil {
 			return err
 		}
 		entry, err = q.store.Get(ctx, n.key)
@@ -66,7 +73,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		missingBound = entry.Applied == nil && entry.Launch == nil
 	}
 	if entry.Launch == nil || (entry.Applied != nil && entry.Applied.Retained) || missingBound {
-		if err := q.stager.StageInstance(ctx, *n.instance, rev); err != nil {
+		if err := stager.StageInstance(ctx, *n.instance, rev); err != nil {
 			return err
 		}
 	}
@@ -93,7 +100,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		}
 		return nil
 	}
-	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
+	applier, err := q.launchApplier(ctx, n.memberID(), guard)
 	if err != nil {
 		return err
 	}
@@ -166,6 +173,11 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 			return false, err
 		}
 	}
+	// Only the original member's broker can acknowledge the revocation.
+	member := q.recordMember(ctx, entry)
+	if !q.originalMember(member) {
+		return true, errMemberLaunch
+	}
 	guard := func(ctx context.Context, requested manifest.Identity, active journal.Revision) error {
 		if requested != key || active != rev || !q.apply {
 			return reconcile.ErrGuard
@@ -199,11 +211,21 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		}
 		return nil
 	}
-	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
+	applier, err := q.launchApplier(ctx, member, guard)
 	if err != nil {
 		return true, err
 	}
 	return true, applier.RevokeBound(ctx, key, rev)
+}
+
+// launchApplier is the launcher's applier for one member's instance, bound
+// to that member in cluster mode.
+func (q *workQueue) launchApplier(ctx context.Context, member string, guard reconcile.Guard) (*reconcile.Applier, error) {
+	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
+	if err != nil {
+		return nil, err
+	}
+	return q.on(ctx, applier, member)
 }
 
 // recoverMissingBound detects a Doppler-bound instance that was deleted

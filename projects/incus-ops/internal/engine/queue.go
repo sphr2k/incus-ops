@@ -73,16 +73,21 @@ type statusResource = typed.Resource[actionStatus, statusExtension]
 type workQueue struct {
 	// imageCauses holds the last logged image import failure per resource,
 	// so a retried import logs its cause once and again only when it changes.
-	imageCauses              sync.Map
-	fileOperations           sync.RWMutex
-	keyLocks                 keyLocker
-	slowOnce                 sync.Once
-	slowSlots                *capacityGate
-	ordinaryConcurrency      uint
-	slowConcurrency          uint
-	handlers                 map[targetKind]nativeHandler
-	filePools                []string
-	native                   *incusapi.Writer
+	imageCauses         sync.Map
+	fileOperations      sync.RWMutex
+	keyLocks            keyLocker
+	slowOnce            sync.Once
+	slowSlots           *capacityGate
+	ordinaryConcurrency uint
+	slowConcurrency     uint
+	handlers            map[targetKind]nativeHandler
+	filePools           []string
+	// native is the standalone writer. In cluster mode it is the original
+	// member's writer for project-wide objects and management roles, or nil
+	// without an original member; node and record work uses members.
+	native *incusapi.Writer
+	// members routes node and record work by member in cluster mode.
+	members                  *memberDispatch
 	poolApprovals            []string
 	controller               uuid.UUID
 	managementIdentity       string
@@ -266,6 +271,14 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 			return publishErr
 		}
 	}
+	if errors.Is(err, errMemberUnavailable) {
+		// Only this member's work waits for it to come back.
+		return controller.NewRequeueInterval(10 * time.Second)
+	}
+	if errors.Is(err, errMemberRejected) || errors.Is(err, errMemberLaunch) || errors.Is(err, errMemberImage) {
+		// Retrying does not change the enrollment or what the member lacks.
+		return nil
+	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
 		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
 		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
@@ -308,7 +321,11 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
 				return false, err
 			}
-			err := q.retainer.Retain(ctx, entry.Key, rev)
+			retainer, err := q.on(ctx, q.retainer, entryMember(entry))
+			if err != nil {
+				return false, err
+			}
+			err = retainer.Retain(ctx, entry.Key, rev)
 			return err == nil, err
 		}
 	}
@@ -379,18 +396,24 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if !desired || intended == retainResource {
 		return reconcile.ErrGuard
 	}
+	// Native checks of the node read through its own member. A member that
+	// is unavailable or rejected fails the guard for its nodes only.
+	native, err := q.writerOn(ctx, n.memberID())
+	if q.clustered() && err != nil {
+		return err
+	}
 	if layout := active.graph.incusOps; layout != nil && key.Kind == manifest.InstanceKind &&
 		layout.Spec.AuthorizesScrapeConsumer(key.Name) {
-		if q.native == nil {
+		if native == nil {
 			return errManagementStorage
 		}
-		if err := q.native.VerifyScrapeDiscoveryVolume(ctx, active.graph.launch.Pool, q.controller, key.Name); err != nil {
+		if err := native.VerifyScrapeDiscoveryVolume(ctx, active.graph.launch.Pool, q.controller, key.Name); err != nil {
 			return errDependency
 		}
 	}
 	if layout := active.graph.incusOps; layout != nil && layout.Spec.StatusConsumer != nil && key.Kind == manifest.InstanceKind &&
 		key.Name == layout.Spec.StatusConsumer.Name {
-		if q.native == nil || !q.native.SupportsDeploymentStatusMount() {
+		if native == nil || !native.SupportsDeploymentStatusMount() {
 			return errManagementStorage
 		}
 		dir, err := os.Lstat(q.statusDirectory)
@@ -400,7 +423,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	}
 	if n.instance != nil && n.instance.Spec.NetworkRef != nil {
 		network, exists := active.graph.networks[n.instance.Spec.NetworkRef.Name]
-		if !exists || q.native == nil || !q.native.NetworkUsable(ctx, network, q.controller) {
+		if !exists || native == nil || !native.NetworkUsable(ctx, network, q.controller) {
 			return incusapi.ErrManagedNetwork
 		}
 	}
@@ -420,7 +443,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return errBinding
 		}
 	}
-	if err := q.checkPools(ctx, active, n); err != nil {
+	if err := q.checkPools(ctx, native, active, n); err != nil {
 		return err
 	}
 	if n.bound && intended != stageInstance {
@@ -502,6 +525,14 @@ func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error)
 
 func statusReason(err error) string {
 	switch {
+	case errors.Is(err, errMemberUnavailable):
+		return "member_unavailable"
+	case errors.Is(err, errMemberRejected):
+		return "member_rejected"
+	case errors.Is(err, errMemberLaunch):
+		return "member_launch_unavailable"
+	case errors.Is(err, errMemberImage):
+		return "member_image_unavailable"
 	case errors.Is(err, errManagementUnavailable):
 		return "management_handoff_unavailable"
 	case errors.Is(err, incusapi.ErrManagedProject):

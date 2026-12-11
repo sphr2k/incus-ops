@@ -15,7 +15,7 @@ import (
 
 func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	pending := entry.Pending
-	if pending == nil || pending.Revision.Generation >= rev.Generation || q.native == nil {
+	if pending == nil || pending.Revision.Generation >= rev.Generation || (q.native == nil && !q.clustered()) {
 		return false, nil
 	}
 	switch pending.Phase {
@@ -27,18 +27,24 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	if err := q.retainGuard(ctx, key, rev); err != nil {
 		return false, err
 	}
-	if !q.native.AuthoritativeInventory(ctx) {
+	// Operation and absence evidence come from the member the operation was
+	// pinned to; another member's 404 proves nothing about it.
+	native, err := q.writerOn(ctx, entryMember(entry))
+	if err != nil {
+		return false, err
+	}
+	if !native.AuthoritativeInventory(ctx) {
 		return false, nil
 	}
 	if pending.Operation == uuid.Nil {
-		if !q.native.NoActiveProjectOperations(ctx) {
+		if !native.NoActiveProjectOperations(ctx) {
 			return false, nil
 		}
 	} else {
-		op, err := q.native.Operation(ctx, pending.Operation)
+		op, err := native.Operation(ctx, pending.Operation)
 		switch {
 		case op == nil && api.StatusErrorCheck(err, http.StatusNotFound):
-			if !q.native.NoActiveProjectOperations(ctx) {
+			if !native.NoActiveProjectOperations(ctx) {
 				return false, nil
 			}
 		case err == nil && op != nil && op.ID == pending.Operation.String() && incusapi.TerminalOperationStatus(op.StatusCode):
@@ -49,13 +55,13 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	var absent bool
 	switch key.Kind {
 	case manifest.InstanceKind:
-		instance, _, err := q.native.GetInstance(ctx, key.Name)
+		instance, _, err := native.GetInstance(ctx, key.Name)
 		absent = instance == nil && api.StatusErrorCheck(err, http.StatusNotFound)
 	case manifest.StorageVolumeKind:
-		if err := q.native.CheckVolumeProject(ctx); err != nil {
+		if err := native.CheckVolumeProject(ctx); err != nil {
 			return false, err
 		}
-		volume, _, err := q.native.GetCustomVolume(ctx, key.Pool, key.Name)
+		volume, _, err := native.GetCustomVolume(ctx, key.Pool, key.Name)
 		absent = volume == nil && api.StatusErrorCheck(err, http.StatusNotFound)
 	}
 	if !absent {
@@ -65,6 +71,9 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	if entry.Launch != nil {
 		if q.launch == nil {
 			return false, errBinding
+		}
+		if !q.originalMember(entryMember(entry)) {
+			return false, errMemberLaunch
 		}
 		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
 		if err != nil || prepared.Source != rev {
@@ -78,6 +87,6 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	if err := q.retainGuard(ctx, key, rev); err != nil {
 		return false, err
 	}
-	err := q.store.SettleAbsent(ctx, entry, rev, ack, brokerAckMaxAge)
+	err = q.store.SettleAbsent(ctx, entry, rev, ack, brokerAckMaxAge)
 	return err == nil, err
 }

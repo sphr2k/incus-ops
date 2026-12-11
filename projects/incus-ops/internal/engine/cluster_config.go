@@ -21,7 +21,8 @@ import (
 
 // ClusterConfig enrolls the members one reconciler manages in cluster mode.
 // Each enrollment binds a member name to its incarnation ID, approved local
-// pools and the one broker on that member.
+// pools and the one broker on that member; the standalone member may leave
+// its broker out and keep reaching it over the Unix control socket.
 type ClusterConfig struct {
 	// StandaloneMember names the member whose enrollment receives every record
 	// of a standalone journal. A migration requires it, and a runtime with a
@@ -41,8 +42,11 @@ type ClusterMember struct {
 var clusterPoolName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 // Validate checks the enrollment against the reconciler's deployment ID.
-// Names and enrollment IDs are unique, every member has exactly one broker
-// bound to its own enrollment, and no broker pin, epoch or origin is shared.
+// Names and enrollment IDs are unique, every member other than the
+// standalone one has exactly one TCP broker bound to its own enrollment, and
+// no broker pin, epoch or origin is shared. The standalone member may omit
+// its broker: it keeps the broker it had, reached over the Unix control
+// socket unless a TCP client is configured.
 func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
 	if deployment == uuid.Nil {
 		return errors.New("cluster enrollment requires the controller ID as deployment")
@@ -68,6 +72,14 @@ func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
 		}
 		if broker.Enrollment != member.Enrollment {
 			return fmt.Errorf("broker of cluster member %s is bound to another enrollment", member.Name)
+		}
+		if !member.hasTCPBroker() {
+			// The standalone member keeps the broker it had, which the
+			// runtime may still reach over its Unix control socket.
+			if member.Name != c.StandaloneMember {
+				return fmt.Errorf("cluster member %s has no broker", member.Name)
+			}
+			continue
 		}
 		if broker.Epoch == uuid.Nil || epochs[broker.Epoch] {
 			return fmt.Errorf("broker of cluster member %s has a missing or shared epoch", member.Name)
@@ -100,6 +112,12 @@ func brokerOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" &&
 		!u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
+}
+
+// hasTCPBroker reports whether the enrollment declares a broker reachable
+// over TCP. Only the standalone member may omit it entirely.
+func (m ClusterMember) hasTCPBroker() bool {
+	return m.Broker.Epoch != uuid.Nil || m.Broker.Origin != "" || len(m.Broker.Pins) != 0
 }
 
 func (c *ClusterConfig) member(name string) *ClusterMember {
@@ -147,10 +165,14 @@ func (c *ClusterConfig) MemberNames() []string {
 	return out
 }
 
-// Peers returns one broker peer per enrolled member.
+// Peers returns the TCP broker peer of each enrolled member that declares
+// one; a standalone member that keeps its Unix-socket broker has none.
 func (c *ClusterConfig) Peers() []brokercontrol.MemberPeer {
 	out := make([]brokercontrol.MemberPeer, 0, len(c.Members))
 	for _, member := range c.Members {
+		if !member.hasTCPBroker() {
+			continue
+		}
 		peer := member.Broker
 		peer.Pins = slices.Clone(peer.Pins)
 		out = append(out, peer)
@@ -197,9 +219,13 @@ func ParseClusterConfig(r io.Reader, deployment uuid.UUID) (*ClusterConfig, erro
 		if err != nil || enrollment.String() != raw.Enrollment {
 			return nil, fmt.Errorf("cluster member %s needs a canonical enrollment UUID", raw.Name)
 		}
-		epoch, err := uuid.Parse(raw.Broker.Epoch)
-		if err != nil || epoch.String() != raw.Broker.Epoch {
-			return nil, fmt.Errorf("broker of cluster member %s needs a canonical epoch UUID", raw.Name)
+		// An omitted broker (no origin, epoch or pins) is left empty;
+		// Validate accepts it only for the standalone member.
+		var epoch uuid.UUID
+		if raw.Broker.Epoch != "" {
+			if epoch, err = uuid.Parse(raw.Broker.Epoch); err != nil || epoch.String() != raw.Broker.Epoch {
+				return nil, fmt.Errorf("broker of cluster member %s needs a canonical epoch UUID", raw.Name)
+			}
 		}
 		member := ClusterMember{Name: raw.Name, Enrollment: enrollment, Pools: raw.Pools, Broker: brokercontrol.MemberPeer{
 			Deployment: deployment, Enrollment: enrollment, Epoch: epoch, Origin: raw.Broker.Origin,

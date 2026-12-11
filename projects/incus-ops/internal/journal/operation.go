@@ -489,12 +489,13 @@ func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revi
 	if err != nil {
 		return err
 	}
-	if h.Policy == nil || h.Policy.Source != rev || h.Policy.Revision.Generation < entry.Launch.Generation ||
-		!ack.Current(h.Policy.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
+	current := h.brokerPolicy()
+	if current == nil || current.Source != rev || current.Revision.Generation < entry.Launch.Generation ||
+		!ack.Current(current.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
 		return ErrPending
 	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
-	if err != nil || snapshot.Revision != h.Policy.Revision {
+	snapshot, err := policy.DecodeBundle(current.Data)
+	if err != nil || snapshot.Revision != current.Revision {
 		return ErrWrongJournal
 	}
 	for _, binding := range snapshot.Bundle.Bindings {

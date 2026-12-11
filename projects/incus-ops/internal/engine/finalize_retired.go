@@ -27,7 +27,7 @@ func (q *workQueue) retiredObservationAbsent(ctx context.Context, g *graph, entr
 
 func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	key := entry.Key
-	if key.Kind != manifest.InstanceKind || entry.Pending != nil || q.native == nil ||
+	if key.Kind != manifest.InstanceKind || entry.Pending != nil || (q.native == nil && !q.clustered()) ||
 		(entry.Applied != nil && entry.Applied.Revision.Generation >= rev.Generation) {
 		return false, nil
 	}
@@ -52,11 +52,19 @@ func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.E
 	if absent, err := q.retiredObservationAbsent(ctx, active.graph, entry); !absent {
 		return false, err
 	}
-	if !q.native.ProveProjectInstanceAbsent(ctx, key.Name) {
+	// The proof reads through the member the instance was pinned to.
+	native, err := q.writerOn(ctx, entryMember(entry))
+	if err != nil {
+		return false, err
+	}
+	if !native.ProveProjectInstanceAbsent(ctx, key.Name) {
 		return false, nil
 	}
 	var ack policy.Ack
 	if entry.Launch != nil {
+		if !q.originalMember(entryMember(entry)) {
+			return false, errMemberLaunch
+		}
 		if q.launch == nil {
 			return false, errBinding
 		}

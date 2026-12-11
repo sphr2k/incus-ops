@@ -54,6 +54,9 @@ type Applier struct {
 	// liveFiles names the projected file devices declared Live for the
 	// instance this applier is scoped to.
 	liveFiles []string
+	// member is the enrollment native is scoped to in cluster mode. It is
+	// zero for a standalone applier.
+	member manifest.MemberEnrollment
 }
 
 func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
@@ -61,6 +64,53 @@ func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, opti
 		return nil, ErrGuard
 	}
 	return &Applier{diskMu: new(sync.Mutex), native: native, journal: operations, guard: guard, options: options}, nil
+}
+
+// NewForMembers returns a cluster-mode applier without a writer. It
+// authorizes nothing until OnMember binds it to one member, so a caller that
+// does not route by member fails instead of writing to some member.
+func NewForMembers(operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
+	if operations == nil || guard == nil {
+		return nil, ErrGuard
+	}
+	return &Applier{diskMu: new(sync.Mutex), journal: operations, guard: guard, options: options}, nil
+}
+
+// OnMember returns a copy that writes through native, the writer scoped to
+// member. Its instance operations record member as their originating
+// enrollment, it accepts only local volume keys of member, and it verifies
+// results against member alone.
+func (a *Applier) OnMember(native *incusapi.Writer, member manifest.MemberEnrollment) *Applier {
+	scoped := *a
+	scoped.native, scoped.member = native, member
+	return &scoped
+}
+
+// ownsKey reports whether key is this applier's to write. A local volume key
+// names its member, which must be this applier's; instance keys are
+// project-wide and never carry one.
+func (a *Applier) ownsKey(key manifest.Identity) bool {
+	if key.Kind == manifest.StorageVolumeKind {
+		return key.Member == a.memberID()
+	}
+	return key.Member == ""
+}
+
+// placedHere reports whether a declaration's placement is this applier's
+// member. A standalone declaration has none; a cluster one always has one.
+func (a *Applier) placedHere(placement *manifest.Placement) bool {
+	if placement == nil {
+		return a.member.ID == uuid.Nil
+	}
+	return a.member.ID != uuid.Nil && placement.Member == a.member.Name
+}
+
+// memberID is the enrollment operations record; empty when standalone.
+func (a *Applier) memberID() string {
+	if a.member.ID == uuid.Nil {
+		return ""
+	}
+	return a.member.ID.String()
 }
 
 type resourceState struct {
@@ -143,7 +193,7 @@ func (a *Applier) read(ctx context.Context, key manifest.Identity) (resourceStat
 }
 
 func (a *Applier) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	if !key.IsNativeResource() || key.Project != a.native.Project() {
+	if a.native == nil || !key.IsNativeResource() || key.Project != a.native.Project() || !a.ownsKey(key) {
 		return ErrGuard
 	}
 	if err := a.guard(ctx, key, rev); err != nil {
@@ -201,6 +251,10 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		defer func() { a.options.Metrics.Operation(started, result == nil) }()
 	}
 	r := p.request
+	if r.Key.Kind == manifest.InstanceKind {
+		// Instance keys are project-wide; the operation pins its member.
+		r.Member = a.memberID()
+	}
 	intent, err := a.journal.Prepare(ctx, r)
 	if err != nil {
 		return err
@@ -365,7 +419,7 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if err != nil || actual != pending.Postcondition {
 		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}
-	if err := a.journal.VerifyNative(ctx, entry.Key, pending.ID, live.marker, actual, live.nativeUUID()); err != nil {
+	if err := a.verifyNative(ctx, entry.Key, pending.ID, live, actual); err != nil {
 		return err
 	}
 	if err := a.journal.Commit(ctx, entry.Key, pending.ID); err != nil {
@@ -375,6 +429,16 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 		return ErrStartExited
 	}
 	return nil
+}
+
+// verifyNative records the verified postcondition. In cluster mode the
+// readback came from this applier's member, which the journal requires to be
+// the operation's originating member.
+func (a *Applier) verifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, live resourceState, actual journal.Digest) error {
+	if member := a.memberID(); member != "" {
+		return a.journal.VerifyNativeOnMember(ctx, key, id, live.marker, actual, live.nativeUUID(), member)
+	}
+	return a.journal.VerifyNative(ctx, key, id, live.marker, actual, live.nativeUUID())
 }
 
 func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) (bool, error) {

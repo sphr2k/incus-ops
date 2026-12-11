@@ -32,7 +32,7 @@ func (cfg PrivateRegistryConfig) valid() bool {
 // privateOCIOptions pulls private images with credentials the reconciler's
 // own authority resolves. The grant comes from the policy prepared for the
 // exact source revision, so a target is authorized only by accepted Git.
-func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer *incusapi.Writer, owner, epoch uuid.UUID,
+func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, workerWriter func(context.Context) (*incusapi.Writer, error), owner, epoch uuid.UUID,
 	authority *material.Authority,
 ) reconcile.PrivateOCI {
 	grantFor := func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget) (policy.RegistryGrant, error) {
@@ -62,6 +62,10 @@ func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer
 		Prepare: func(ctx context.Context, rev journal.Revision, target policy.RegistryTarget, arch string, source journal.Digest,
 			guard func(context.Context) error,
 		) (string, func(), error) {
+			writer, err := workerWriter(ctx)
+			if err != nil {
+				return "", nil, err
+			}
 			if err := writer.LocalOCIImage(ctx, cfg.Fingerprint, "", false); err != nil {
 				return "", nil, err
 			}
@@ -87,7 +91,9 @@ func privateOCIOptions(cfg PrivateRegistryConfig, store *journal.Journal, writer
 			return writer.PrepareOCIWorker(ctx, cfg.Fingerprint, cfg.Pool, owner, string(source), arch, layout, guard)
 		},
 		Cleanup: func(ctx context.Context, source journal.Digest, arch string) {
-			writer.RemovePreparedOCIWorker(ctx, cfg.Fingerprint, cfg.Pool, owner, string(source), arch)
+			if writer, err := workerWriter(ctx); err == nil {
+				writer.RemovePreparedOCIWorker(ctx, cfg.Fingerprint, cfg.Pool, owner, string(source), arch)
+			}
 		},
 	}
 }

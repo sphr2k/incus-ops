@@ -58,7 +58,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		if item.Retained && entry.Pending == nil {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
-		} else if orphanObservedMissing(key, err, live, item.Observed.State) && evidence.absent(entry) {
+		} else if orphanObservedMissing(key, err, live, item.Observed.State) && p.orphanAbsent(ctx, &evidence, entry) {
 			reason := deploymentstatus.AbsentOrphanReason
 			if key.Kind == manifest.StorageVolumeKind {
 				reason = deploymentstatus.AbsentVolumeReason

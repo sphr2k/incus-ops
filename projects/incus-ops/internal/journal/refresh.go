@@ -27,10 +27,14 @@ func (c RefreshClaim) valid() bool {
 }
 
 func checkRefreshBinding(h *header, source Revision, expected policy.Revision, binding string) error {
-	if h == nil || h.Policy == nil || h.Active != source || h.Policy.Source != source || h.Policy.Revision != expected {
+	if h == nil {
 		return ErrStale
 	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	current := h.brokerPolicy()
+	if current == nil || h.Active != source || current.Source != source || current.Revision != expected {
+		return ErrStale
+	}
+	snapshot, err := policy.DecodeBundle(current.Data)
 	if err != nil {
 		return ErrWrongJournal
 	}

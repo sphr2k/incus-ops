@@ -22,6 +22,9 @@ import (
 // The staging guard never authorizes a start.
 func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
+	if !a.placedHere(instance.Spec.Placement) {
+		return ErrGuard
+	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
@@ -116,6 +119,9 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	disk *manifest.ImageSpec,
 ) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
+	if !a.placedHere(instance.Spec.Placement) {
+		return ErrGuard
+	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
@@ -488,8 +494,13 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 // Volume applies a retained custom volume. Existing volume size changes are
 // limited to an explicitly verifiable increase.
 func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev journal.Revision) error {
+	// In cluster mode the local volume is keyed by the member it is placed
+	// on, which is this applier's member.
 	key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: volume.Metadata.Project,
-		Pool: volume.Spec.Pool, Name: volume.Metadata.Name}
+		Pool: volume.Spec.Pool, Name: volume.Metadata.Name, Member: a.memberID()}
+	if !a.placedHere(volume.Spec.Placement) {
+		return ErrGuard
+	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err

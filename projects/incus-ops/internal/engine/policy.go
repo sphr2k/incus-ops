@@ -75,6 +75,9 @@ type policyController struct {
 	// material is set when the reconciler holds the provider credentials and
 	// delivers workload material itself.
 	material *materialDelivery
+	// members is set in cluster mode. The one broker client reaches the
+	// original member's broker, so only its workloads receive grants.
+	members *memberDispatch
 }
 
 type policyInstanceReader interface {
@@ -213,6 +216,9 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 	var blockedReason string
 	for _, n := range desired.nodes {
 		if n.binding == nil || n.binding.Provider != policy.Doppler {
+			continue
+		}
+		if member, placed := n.Member(); c.members != nil && (!placed || !c.members.isOriginal(member)) {
 			continue
 		}
 		entry, err := c.store.Get(ctx, n.key)
