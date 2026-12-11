@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -54,7 +55,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 		ClientCertPEM: string(cert), ClientKeyPEM: string(key), ClusterMember: cfg.ClusterMember,
 	})
 	if err != nil {
-		return false, errors.New("could not authenticate to the pinned Incus endpoint")
+		return false, fmt.Errorf("could not authenticate to the pinned Incus endpoint: %w", err)
 	}
 	defer client.Close()
 	writer, err := incusapi.NewWriter(client)

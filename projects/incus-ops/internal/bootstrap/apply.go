@@ -174,7 +174,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		return errors.New("the cluster member is invalid, the server is not clustered or the endpoint is not that member's own API address")
 	}
 	if err != nil {
-		return errors.New("bootstrap could not authenticate to the pinned Incus endpoint")
+		return fmt.Errorf("bootstrap could not authenticate to the pinned Incus endpoint: %w", err)
 	}
 	defer client.Close()
 	writer, err := incusapi.NewWriter(client)
