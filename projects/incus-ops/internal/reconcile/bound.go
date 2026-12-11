@@ -521,7 +521,7 @@ func (a *Applier) provisionLaunch(ctx context.Context, spec manifest.InstanceFie
 	if err != nil {
 		return journal.Launch{}, err
 	}
-	if err := volumes.publish(launch, data); err != nil {
+	if err := volumes.publish(ctx, launch, data); err != nil {
 		return journal.Launch{}, ErrLaunchFile
 	}
 	// Verify the bytes through Incus as well, so a misconfigured writer mount

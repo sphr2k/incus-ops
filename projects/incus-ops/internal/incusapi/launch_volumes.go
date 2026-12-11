@@ -1,0 +1,108 @@
+package incusapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/initartifact"
+)
+
+// LaunchVolume names one launch volume and the owner and mode of its root.
+type LaunchVolume struct {
+	Name     string
+	UID, GID uint32
+	Mode     int
+}
+
+// Architecture is the server's primary architecture in Incus naming, the
+// first one /1.0 reports. For a member writer it is that member's.
+func (c *Client) Architecture() string {
+	if len(c.architectures) == 0 {
+		return ""
+	}
+	return c.architectures[0]
+}
+
+// EnsureLaunchVolumes creates each missing launch volume on the writer's
+// member as bootstrap does on the reconciler's own: with the bootstrap owner
+// and identity markers and security.shifted, and its root with the given
+// owner and mode. It then verifies every volume. An existing volume keeps the
+// identity of the release that created it but must carry the same owner; its
+// root is corrected only while no instance uses the volume.
+func (w *Writer) EnsureLaunchVolumes(ctx context.Context, pool string, owner uuid.UUID, identity string, volumes []LaunchVolume) error {
+	if !ociFingerprint.MatchString(identity) {
+		return ErrBootstrapResource
+	}
+	for _, spec := range volumes {
+		if spec.Mode&^07777 != 0 {
+			return ErrBootstrapResource
+		}
+		var volume BootstrapVolume
+		_, _, err := w.GetCustomVolume(ctx, pool, spec.Name)
+		switch {
+		case api.StatusErrorCheck(err, http.StatusNotFound):
+			volume, err = w.BootstrapVolume(ctx, pool, spec.Name, owner, identity, true)
+		case err != nil:
+			return fmt.Errorf("read launch volume %s: %w", spec.Name, errors.Join(ErrBootstrapResource, err))
+		default:
+			volume, err = w.RetainedBootstrapVolume(ctx, pool, spec.Name, owner)
+		}
+		if err == nil {
+			err = volume.Directory(ctx, "/", spec.UID, spec.GID, spec.Mode)
+		}
+		if err != nil {
+			return fmt.Errorf("prepare launch volume %s: %w", spec.Name, err)
+		}
+	}
+	return nil
+}
+
+// ReadReleaseInit reads the init executable of the writer's member's
+// platform from instance, a running management container of the pinned
+// release on that member. The container must run the image fingerprint, a
+// local OCI image of the member's architecture, and the executable must match
+// the digest packaged in the same image. Nothing runs in the guest. It
+// returns the architecture and the verified bytes.
+func (w *Writer) ReadReleaseInit(ctx context.Context, instance, fingerprint string) (string, []byte, error) {
+	architecture := w.Architecture()
+	if architecture == "" || !ociFingerprint.MatchString(fingerprint) {
+		return "", nil, initartifact.ErrArtifact
+	}
+	before, err := w.releaseInstance(ctx, instance, fingerprint, architecture)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := w.LocalOCIImage(ctx, fingerprint, architecture, true); err != nil {
+		return "", nil, errors.Join(initartifact.ErrArtifact, err)
+	}
+	binary, err := w.readInit(ctx, instance)
+	if err != nil {
+		return "", nil, err
+	}
+	// The files must come from the incarnation checked above.
+	after, err := w.releaseInstance(ctx, instance, fingerprint, architecture)
+	if err != nil {
+		return "", nil, err
+	}
+	if after.Config["volatile.uuid"] != before.Config["volatile.uuid"] {
+		return "", nil, initartifact.ErrArtifact
+	}
+	return architecture, binary, nil
+}
+
+func (w *Writer) releaseInstance(ctx context.Context, name, fingerprint, architecture string) (*api.Instance, error) {
+	live, _, err := w.GetInstance(ctx, name)
+	if err != nil {
+		return nil, errors.Join(initartifact.ErrArtifact, err)
+	}
+	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Running ||
+		live.Architecture != architecture || live.Config["volatile.base_image"] != fingerprint || live.Config["volatile.uuid"] == "" {
+		return nil, initartifact.ErrArtifact
+	}
+	return live, nil
+}
