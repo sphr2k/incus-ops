@@ -67,6 +67,9 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 			return errors.New("DNS requires a canonical fully qualified hostname and a provider reference")
 		}
 	}
+	if err := spec.validateHostPorts(); err != nil {
+		return err
+	}
 	if err := spec.validateNetworkAttachment(); err != nil {
 		return err
 	}

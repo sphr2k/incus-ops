@@ -196,6 +196,7 @@ type InstanceSpec struct {
 	NetworkRef        *NetworkReference      `json:"networkRef,omitempty"`
 	IPv4Address       string                 `json:"ipv4Address,omitempty"`
 	IPv6Address       string                 `json:"ipv6Address,omitempty"`
+	HostPorts         []HostPort             `json:"hostPorts,omitempty"`
 	Incus             InstanceFields         `json:"incus"`
 }
 
