@@ -541,7 +541,9 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Kind       string
 			Generation uint64
 			Reason     string
-		}{"broker_policy", current.Revision.Generation, current.Reason})
+			// Material is the worst outstanding material delivery reason.
+			Material string `json:",omitempty"`
+		}{"broker_policy", current.Revision.Generation, current.Reason, current.MaterialReason})
 	default:
 		return nil
 	}

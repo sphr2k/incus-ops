@@ -33,6 +33,9 @@ failure() {
     done
     incus file pull --project "$project" "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null |
       jq 'del(.Snapshot)' || true
+    echo "--- policy, material and workload status reported by the reconciler"
+    incus console "$reconciler" --project "$project" --show-log 2>/dev/null |
+      grep -E '"Kind":"broker_policy"|//app"' | tail -20 || true
     tail -40 "$fixture/service.log" 2>/dev/null || true
   fi
 }
@@ -221,20 +224,28 @@ fi
 test "$(app_pid app)" = "$old_app_pid"
 echo "Verified the credential move: the reconciler mounts the token, the broker none, the workload kept running."
 
-# A restart needs the secret again. Only the reconciler can provide it now.
-workload_manifest 2
-git add workload.yaml
-git commit -qm "change a restart-scoped value"
-git push -q "$fixture/repos/desired.git" main
-new_app_pid=
-for try in $(seq 1 150); do
-  new_app_pid=$(app_pid app 2>/dev/null || true)
-  if [[ -n "$new_app_pid" && "$new_app_pid" != "$old_app_pid" ]]; then
-    break
-  fi
+# A start needs the secret again. Only the reconciler can provide it now: the
+# broker has no provider, and its restart dropped everything it held.
+set_power() {
+  sed -i "s/powerState: .*/powerState: $1/" workload.yaml
+  git add workload.yaml
+  git commit -qm "set the workload to $1"
+  git push -q "$fixture/repos/desired.git" main
+}
+set_power Stopped
+app_state=
+for try in $(seq 1 120); do
+  app_state=$(incus_project list app --format=json | jq -er '.[0].status')
+  [[ "$app_state" == Stopped ]] && break
   sleep 2
 done
-[[ -n "$new_app_pid" && "$new_app_pid" != "$old_app_pid" ]]
+test "$app_state" = Stopped
+# The marker of the first start must not pass for the next one.
+incus_project file delete app/fixture-ready/authorized
+set_power Running
+wait_app
+new_app_pid=$(app_pid app)
+test "$new_app_pid" != "$old_app_pid"
 # The workload exits at once without its secret; it must stay up.
 sleep 6
 test "$(app_pid app)" = "$new_app_pid"

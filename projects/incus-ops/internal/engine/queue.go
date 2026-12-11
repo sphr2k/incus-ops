@@ -524,6 +524,9 @@ func statusReason(err error) string {
 		return "management_storage_protected"
 	case errors.Is(err, errDependency):
 		return "dependency_pending"
+	case errors.Is(err, errBinding):
+		// Policy acknowledgement or delivered material is missing.
+		return "secret_binding_not_ready"
 	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):
 		return "authority_unavailable"
 	case errors.Is(err, journal.ErrOwnership):
