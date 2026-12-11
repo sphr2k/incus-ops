@@ -210,7 +210,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintln(stderr, err)
 				return 1
 			}
-			cfg.Launch.Init = &reconcile.InitPayload{Owner: cfg.ControllerID, Binary: binary}
+			cfg.Launch.Init = map[string]*reconcile.InitPayload{reconcile.LocalArchitecture(): {Owner: cfg.ControllerID, Binary: binary}}
 		}
 		if *upgradeWorker {
 			cli, err := incusapi.Connect(ctx, cfg.Incus)

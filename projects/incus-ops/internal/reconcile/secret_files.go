@@ -22,6 +22,9 @@ func secretMountDeviceName(mountRoot string) string {
 }
 
 func launchDevices(volumes *LaunchVolumes, launch journal.Launch, instance *api.Instance, desired *map[string]string, hasFiles bool, mountRoots []string) (api.DevicesMap, error) {
+	if err := volumes.refuseLegacy(launch); err != nil {
+		return nil, err
+	}
 	devices := volumes.devices(launch)
 	if !hasFiles && len(mountRoots) == 0 {
 		return devices, nil

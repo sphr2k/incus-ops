@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -44,9 +45,11 @@ var (
 
 // LaunchConfig refers to volumes prepared by bootstrap in the workload project.
 // ContractDir is the reconciler's writable mount of the Contracts volume.
+// Init holds the verified init executable per Incus architecture; the
+// reconciler's own is under LocalArchitecture.
 type LaunchConfig struct {
 	Pool, Wrapper, Contracts, Sockets, ContractDir string
-	Init                                           *InitPayload
+	Init                                           map[string]*InitPayload
 }
 
 // InitPayload is verified from the current pinned management image.
@@ -55,20 +58,48 @@ type InitPayload struct {
 	Binary []byte
 }
 
-func (cfg LaunchConfig) Enabled() bool { return cfg != (LaunchConfig{}) }
+func (cfg LaunchConfig) Enabled() bool {
+	return cfg.Pool != "" || cfg.Wrapper != "" || cfg.Contracts != "" || cfg.Sockets != "" || cfg.ContractDir != "" || len(cfg.Init) != 0
+}
 
-func (cfg LaunchConfig) valid() bool {
+func (cfg LaunchConfig) validVolumes() bool {
 	return launchVolumeName.MatchString(cfg.Pool) && launchVolumeName.MatchString(cfg.Wrapper) &&
 		launchVolumeName.MatchString(cfg.Contracts) && launchVolumeName.MatchString(cfg.Sockets) &&
-		cfg.Wrapper != cfg.Contracts && cfg.Wrapper != cfg.Sockets && cfg.Contracts != cfg.Sockets &&
+		cfg.Wrapper != cfg.Contracts && cfg.Wrapper != cfg.Sockets && cfg.Contracts != cfg.Sockets
+}
+
+func (cfg LaunchConfig) valid() bool {
+	return cfg.validVolumes() &&
 		filepath.IsAbs(cfg.ContractDir) && filepath.Clean(cfg.ContractDir) == cfg.ContractDir && cfg.ContractDir != string(os.PathSeparator)
 }
 
+// LocalArchitecture is the reconciler's own platform in Incus naming: the
+// architecture of the init executable that initartifact.Read returns.
+func LocalArchitecture() string {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x86_64"
+	case "arm64":
+		return "aarch64"
+	case "arm":
+		return "armv7l"
+	case "386":
+		return "i686"
+	default:
+		return runtime.GOARCH
+	}
+}
+
+// LaunchVolumes stages launch artifacts on one member. The reconciler's own
+// member writes contracts through its local mount; another member has no
+// mount, and member holds the writer whose file API reaches its volumes.
 type LaunchVolumes struct {
 	publishMu sync.Mutex
 	cfg       LaunchConfig
+	init      *InitPayload
 	root      *os.Root
 	lock      *os.File
+	member    *incusapi.Writer
 }
 
 func OpenLaunchVolumes(cfg LaunchConfig) (*LaunchVolumes, error) {
@@ -84,10 +115,71 @@ func OpenLaunchVolumes(cfg LaunchConfig) (*LaunchVolumes, error) {
 		_ = root.Close()
 		return nil, ErrLaunch
 	}
-	return &LaunchVolumes{cfg: cfg, root: root, lock: lock}, nil
+	return &LaunchVolumes{cfg: cfg, init: cfg.Init[LocalArchitecture()], root: root, lock: lock}, nil
+}
+
+// OpenMemberLaunchVolumes stages launch artifacts on a member other than the
+// reconciler's own through member, that member's writer. Contracts and the
+// init wrapper are written and read back through the volume file API, and
+// the wrapper is the verified payload for the member's architecture. Without
+// that payload the member cannot launch: the legacy wrapper is refused there.
+// localMember names the reconciler's own member, which stages through
+// OpenLaunchVolumes and its writer-locked mount and is refused here.
+//
+// The remote path needs no writer lock: every contract and wrapper lives in
+// a content-addressed directory, is written to a temporary name and renamed
+// into place, and an existing file with other bytes is never replaced.
+func OpenMemberLaunchVolumes(cfg LaunchConfig, member *incusapi.Writer, localMember string) (*LaunchVolumes, error) {
+	if !cfg.validVolumes() || member == nil || !member.MemberScoped() || localMember == "" || member.ServerName() == localMember {
+		return nil, ErrLaunch
+	}
+	init := cfg.Init[member.Architecture()]
+	if init == nil || init.Owner == uuid.Nil || len(init.Binary) == 0 {
+		return nil, errors.Join(ErrLaunch, initartifact.ErrArtifact)
+	}
+	return &LaunchVolumes{cfg: cfg, init: init, member: member}, nil
+}
+
+// PrepareMember creates and verifies the member's wrapper, contract and
+// socket volumes. Wrapper and contracts are root-owned 0755, written only
+// through the file API; the socket root belongs to the member's broker.
+// identity marks volumes it creates, as bootstrap's release identity does.
+func (v *LaunchVolumes) PrepareMember(ctx context.Context, identity string, brokerUID, brokerGID uint32) error {
+	if v.member == nil || brokerUID == 0 || brokerGID == 0 {
+		return ErrLaunch
+	}
+	if err := v.member.EnsureLaunchVolumes(ctx, v.cfg.Pool, v.init.Owner, identity, []incusapi.LaunchVolume{
+		{Name: v.cfg.Wrapper, Mode: 0755},
+		{Name: v.cfg.Contracts, Mode: 0755},
+		{Name: v.cfg.Sockets, UID: brokerUID, GID: brokerGID, Mode: 0700},
+	}); err != nil {
+		return errors.Join(ErrLaunchVolumes, err)
+	}
+	return v.validateNative(ctx, v.member)
+}
+
+// target is the writer for this member's volumes: its own writer for a
+// remote member, otherwise the caller's.
+func (v *LaunchVolumes) target(native *incusapi.Writer) *incusapi.Writer {
+	if v.member != nil {
+		return v.member
+	}
+	return native
+}
+
+// refuseLegacy rejects the unversioned /incus-ops wrapper on a remote
+// member, which bootstrap never staged there.
+func (v *LaunchVolumes) refuseLegacy(launch journal.Launch) error {
+	if v.member != nil && launch.Wrapper == "" {
+		return errors.Join(ErrLaunch, initartifact.ErrArtifact)
+	}
+	return nil
 }
 
 func (v *LaunchVolumes) Close() error {
+	if v.root == nil {
+		return nil
+	}
 	return errors.Join(v.lock.Close(), v.root.Close())
 }
 
@@ -128,9 +220,12 @@ func (v *LaunchVolumes) openDirectory(launch journal.Launch, create bool) (*os.R
 	return root, nil
 }
 
-func (v *LaunchVolumes) publish(launch journal.Launch, data []byte) error {
+func (v *LaunchVolumes) publish(ctx context.Context, launch journal.Launch, data []byte) error {
 	if journal.Hash(data) != launch.Contract {
 		return ErrLaunch
+	}
+	if v.member != nil {
+		return v.publishRemote(ctx, launch, data)
 	}
 	root, err := v.openDirectory(launch, true)
 	if err != nil {
@@ -156,10 +251,33 @@ func (v *LaunchVolumes) publish(launch journal.Launch, data []byte) error {
 	return nil
 }
 
+// publishRemote writes the immutable contract through the member's file API:
+// a root-owned 0755 binding directory and a root-owned 0444 contract file.
+// An existing contract with other bytes is never replaced.
+func (v *LaunchVolumes) publishRemote(ctx context.Context, launch journal.Launch, data []byte) error {
+	if !policy.ValidBindingID(launch.BindingID) || !policy.ValidDigest(string(launch.Contract)) {
+		return ErrLaunch
+	}
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	volume, err := v.member.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Contracts, v.init.Owner)
+	if err != nil {
+		return ErrLaunch
+	}
+	directory := "/" + contractDirectory(launch)
+	if err := volume.AppendDirectory(ctx, directory); err != nil {
+		return ErrLaunch
+	}
+	if err := volume.Publish(ctx, directory+"/"+contractFile, 0, 0, 0444, data); err != nil {
+		return ErrLaunch
+	}
+	return nil
+}
+
 func (v *LaunchVolumes) read(ctx context.Context, native *incusapi.Writer, launch journal.Launch) (initwrap.Contract, error) {
 	var contract initwrap.Contract
 	path := "/" + contractDirectory(launch) + "/" + contractFile
-	data, err := native.ReadCustomVolumeFile(ctx, v.cfg.Pool, v.cfg.Contracts, path, initwrap.MaxContractBytes)
+	data, err := v.target(native).ReadCustomVolumeFile(ctx, v.cfg.Pool, v.cfg.Contracts, path, initwrap.MaxContractBytes)
 	if err != nil || journal.Hash(data) != launch.Contract {
 		return contract, ErrLaunch
 	}
@@ -183,13 +301,13 @@ func launchCommand(launch journal.Launch) string {
 }
 
 func (v *LaunchVolumes) provisionWrapper(ctx context.Context, native *incusapi.Writer) (journal.Digest, error) {
-	init := v.cfg.Init
+	init := v.init
 	if init == nil {
 		return "", nil
 	}
 	v.publishMu.Lock()
 	defer v.publishMu.Unlock()
-	volume, err := native.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, init.Owner)
+	volume, err := v.target(native).RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, init.Owner)
 	if err != nil {
 		return "", initartifact.ErrArtifact
 	}
@@ -205,13 +323,16 @@ func (v *LaunchVolumes) provisionWrapper(ctx context.Context, native *incusapi.W
 }
 
 func (v *LaunchVolumes) verifyWrapper(ctx context.Context, native *incusapi.Writer, launch journal.Launch) error {
+	if err := v.refuseLegacy(launch); err != nil {
+		return err
+	}
 	if launch.Wrapper == "" {
 		return nil
 	}
-	if v.cfg.Init == nil {
+	if v.init == nil {
 		return initartifact.ErrArtifact
 	}
-	volume, err := native.RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, v.cfg.Init.Owner)
+	volume, err := v.target(native).RetainedBootstrapVolume(ctx, v.cfg.Pool, v.cfg.Wrapper, v.init.Owner)
 	if err != nil {
 		return initartifact.ErrArtifact
 	}
@@ -269,6 +390,7 @@ func matchesLaunch(instance *api.Instance, expected api.DevicesMap, command stri
 }
 
 func (v *LaunchVolumes) validateNative(ctx context.Context, native *incusapi.Writer) error {
+	native = v.target(native)
 	if err := native.CheckVolumeProject(ctx); err != nil {
 		return ErrLaunchVolumes
 	}

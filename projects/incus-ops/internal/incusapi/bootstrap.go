@@ -233,15 +233,25 @@ func (w *Writer) ReadBootstrapBinary(ctx context.Context, name string) ([]byte, 
 // VerifyBootstrapInit checks the dedicated artifact from the pinned imported
 // image through the native file API, without executing anything in the guest.
 func (w *Writer) VerifyBootstrapInit(ctx context.Context, instance string) error {
+	_, err := w.readInit(ctx, instance)
+	return err
+}
+
+// readInit reads the init executable and its packaged digest from a
+// management instance and returns the bytes only if they match.
+func (w *Writer) readInit(ctx context.Context, instance string) ([]byte, error) {
 	digest, err := w.readManagementFile(ctx, instance, initartifact.DigestPath, 65, false)
 	if err != nil {
-		return initartifact.ErrArtifact
+		return nil, initartifact.ErrArtifact
 	}
 	binary, err := w.readManagementFile(ctx, instance, initartifact.Path, initartifact.MaxBytes, true)
 	if err != nil {
-		return initartifact.ErrArtifact
+		return nil, initartifact.ErrArtifact
 	}
-	return initartifact.Verify(binary, digest)
+	if err := initartifact.Verify(binary, digest); err != nil {
+		return nil, err
+	}
+	return binary, nil
 }
 
 func (w *Writer) readManagementFile(ctx context.Context, instance, path string, limit int64, executable bool) ([]byte, error) {
