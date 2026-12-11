@@ -26,7 +26,7 @@ type BootstrapFieldChange struct {
 }
 
 func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string, owner uuid.UUID, desired api.ProjectPut, handedOff bool) BootstrapObservation {
-	live, tag, err := w.server.WithContext(ctx).GetProject(name)
+	live, tag, err := w.projectServer(ctx).GetProject(name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) && !handedOff {
 		return BootstrapObservation{Action: "create"}
 	}
@@ -34,7 +34,7 @@ func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string, owner
 		return BootstrapObservation{Action: "blocked", Blocker: "project is unavailable or owned by another writer", Live: tag}
 	}
 	action := "unchanged"
-	if !handedOff && !projectMatches(live, name, owner, desired) {
+	if !handedOff && len(projectDrift(live, desired)) > 0 {
 		action = "update"
 	}
 	observed := BootstrapObservation{Action: action, Live: tag}

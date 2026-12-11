@@ -72,8 +72,11 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	}
 	if g.project != nil {
 		item := configurationStatus(manifest.ProjectKind, g.project.Metadata)
-		ok := p.queue.native.ProjectMatches(ctx, g.project.Metadata.Name, p.binding.Controller, desiredProject(g.project))
-		p.infrastructure(&item, ctx, active.Revision, managedProjectID, ok)
+		checked := p.queue.native.CheckProject(ctx, g.project.Metadata.Name, p.binding.Controller, desiredProject(g.project))
+		p.infrastructure(&item, ctx, active.Revision, managedProjectID, checked == nil)
+		if drift, ok := errors.AsType[*incusapi.ProjectDriftError](checked); ok {
+			item.Diff = deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: drift.Fields}
+		}
 		result = append(result, item)
 	}
 	for name, network := range g.networks {

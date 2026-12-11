@@ -135,7 +135,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		return result, nil
 	}
 	if err := q.checkProject(ctx, active); err != nil {
-		result.Reason = "managed_project_unavailable"
+		result.Reason = statusReason(err)
 		return result, err
 	}
 	entries, err := q.store.List(ctx)

@@ -254,10 +254,9 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	if seen, readErr := q.st.Get(ctx, observation(n.key).Pointer()); readErr == nil {
 		result.Observed = seen.Metadata().Version().Value()
 	}
-	var err error
+	err := q.checkProject(ctx, active)
 	switch {
-	case q.checkProject(ctx, active) != nil:
-		err = incusapi.ErrManagedProject
+	case err != nil:
 	case active.graph.managementPending():
 		err = errManagementUnavailable
 	case active.graph.managementRole(n.key):

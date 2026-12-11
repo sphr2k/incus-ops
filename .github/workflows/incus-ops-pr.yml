@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- . ../../.github/workflows/incus-ops-pr.yml)
-          if ! printf '%s\n' "$changed" | grep -Eq '^projects/incus-ops/(cmd/|internal/|go\.(mod|sum)$|Dockerfile\.management$|scripts/build$|\.ci/broker-control-rpc/)|^\.github/workflows/incus-ops-pr\.yml$'; then
+          if ! printf '%s\n' "$changed" | grep -Eq '^projects/incus-ops/(cmd/|internal/|go\.(mod|sum)$|Dockerfile\.management$|scripts/build$|\.ci/(broker-control-rpc|project-drift)/)|^\.github/workflows/incus-ops-pr\.yml$'; then
             echo "Native fixture skipped because its inputs did not change."
             exit 0
           fi
@@ -54,5 +54,7 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
           RUN_VOLUME_LIFECYCLE=1 SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
-          # ADR-037 host start: runs last because it restarts the Incus daemon.
+          # ADR-037 host start restarts the Incus daemon after the other standalone scenarios.
           INCUS_HOST_START_FIXTURE=1 go test -count=1 -run '^TestHostStartOnIncus$' -v ./internal/engine
+          # Turns the standalone server into a single-member cluster: keep it last.
+          bash .ci/project-drift/run

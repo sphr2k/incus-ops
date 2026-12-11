@@ -49,11 +49,15 @@ func (q *workQueue) reconcileProject(ctx context.Context, active sourceSpec) err
 	return q.native.EnsureManagedProject(ctx, project.Metadata.Name, q.controller, desiredProject(project), guard)
 }
 
+// checkProject gates native work on the managed project. Drift in managed
+// project fields returns an incusapi.ProjectDriftError naming those fields.
 func (q *workQueue) checkProject(ctx context.Context, active sourceSpec) error {
 	project := active.graph.project
-	if project != nil && (q.native == nil ||
-		!q.native.ProjectMatches(ctx, project.Metadata.Name, q.controller, desiredProject(project))) {
+	if project == nil {
+		return nil
+	}
+	if q.native == nil {
 		return incusapi.ErrManagedProject
 	}
-	return nil
+	return q.native.CheckProject(ctx, project.Metadata.Name, q.controller, desiredProject(project))
 }

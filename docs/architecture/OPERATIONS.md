@@ -13,8 +13,13 @@ volumes in observed pools must already be on it. Observed pools must be existing
 there is no fallback placement. Keep broker and reconciler on the same member
 as the workloads that consume their local socket volumes.
 
-This mode creates and updates only its own project. It does not mutate pools
-or networks and supports no new image preparation workers or instance pruning. Root rebuilds, including
+This mode creates and updates only its own project. Projects are
+cluster-global, so the reconciler reads and writes the project without a member
+target. Status names each drifted project field (`description` or
+`config.<key>`); workloads report `managed_project_drifted` until the project
+matches, and `managed_project_update_rejected` when Incus refuses the
+correction. This mode does not mutate pools or networks and supports no new
+image preparation workers or instance pruning. Root rebuilds, including
 Git-driven management image handoff, are allowed for instances that already
 live on the pinned member. Do not migrate managed instances between members
 while reconciliation is running. Without the option, the runtime continues to

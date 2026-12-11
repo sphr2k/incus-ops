@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -19,8 +20,14 @@ func TestMemberScopedDeploymentCreatesItsProjectAndSharesAnExistingPool(t *testi
 	var created atomic.Bool
 	var poolWrites atomic.Int32
 	cfg := newTestMethodServer(t, http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.URL.Query().Get("target") != member {
-			t.Errorf("write %s used target %q", r.URL.Path, r.URL.Query().Get("target"))
+		target := r.URL.Query().Get("target")
+		// Projects are cluster-global and take no member target.
+		if strings.HasPrefix(r.URL.Path, "/1.0/projects") {
+			if target != "" {
+				t.Errorf("%s %s used target %q", r.Method, r.URL.Path, target)
+			}
+		} else if r.Method != http.MethodGet && target != member {
+			t.Errorf("write %s used target %q", r.URL.Path, target)
 		}
 		switch {
 		case r.URL.Path == "/1.0":

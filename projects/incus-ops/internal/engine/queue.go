@@ -472,6 +472,10 @@ func statusReason(err error) string {
 	switch {
 	case errors.Is(err, errManagementUnavailable):
 		return "management_handoff_unavailable"
+	case errors.Is(err, incusapi.ErrProjectUpdateRejected):
+		return "managed_project_update_rejected"
+	case errors.Is(err, incusapi.ErrProjectDrift):
+		return "managed_project_drifted"
 	case errors.Is(err, incusapi.ErrManagedProject):
 		return "managed_project_unavailable"
 	case errors.Is(err, incusapi.ErrPoolApproval):
