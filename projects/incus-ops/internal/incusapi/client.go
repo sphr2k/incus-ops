@@ -37,14 +37,14 @@ type Config struct {
 // Client provides concurrent, cancellable reads in one project. Close it once
 // the caller no longer needs it and cancel subscriptions through their contexts.
 type Client struct {
-	server        *incus.ProtocolIncus
-	dial          func(context.Context) (*incus.ProtocolIncus, error)
+	server *incus.ProtocolIncus
+	dial   func(context.Context) (*incus.ProtocolIncus, error)
 	// dialAt opens the same pinned identity at another address of the cluster.
 	dialAt func(context.Context, string) (*incus.ProtocolIncus, error)
 	// memberURL is the scoped member's own API address when the endpoint is
 	// another member. Incus runs an image import on the member that receives
 	// it, in that member's architecture.
-	memberURL string
+	memberURL     string
 	project       string
 	clustered     bool
 	serverName    string

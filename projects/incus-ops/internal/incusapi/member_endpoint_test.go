@@ -33,7 +33,7 @@ func TestMemberScopeThroughAnotherClusterMember(t *testing.T) {
 		default:
 			t.Errorf("unexpected target %q", r.URL.Query().Get("target"))
 		}
-		reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage", "projects"},
+		reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage", "projects", "clustering"},
 			"environment": map[string]any{"server_clustered": true, "server_name": name, "architectures": architectures}})
 	})
 	cfg.ClusterMember = member
