@@ -25,6 +25,10 @@ ESO_REPLACEMENT = "./third_party/eso-doppler"
 EXTERNAL_DNS_REPLACEMENT = "./third_party/external-dns-cloudflare"
 EXTERNAL_DNS_PATCH = "sigs.k8s.io/external-dns/incus-ops-cloudflare@v0.0.0"
 EXTERNAL_DNS_UPSTREAM = "sigs.k8s.io/external-dns@v0.24.0"
+CERT_MANAGER_REPLACEMENT = "./third_party/cert-manager-pki"
+CERT_MANAGER_PATCH = "github.com/cert-manager/cert-manager/incus-ops-pki@v0.0.0"
+CERT_MANAGER_UPSTREAM = "github.com/cert-manager/cert-manager@v1.21.3"
+CERT_MANAGER_COMMIT = "925c22283de556172d48d96a165dc2fa27f7a6ff"
 
 
 def run_go(*args):
@@ -66,9 +70,11 @@ def collect_go(binary_paths, archive):
     binaries = {}
     generated = collect_generated(archive)
     external_dns = collect_external_dns_patch(archive)
+    cert_manager = collect_cert_manager_copy(archive)
     replacements = {
         generated["module"]: ESO_REPLACEMENT,
         external_dns["module"]: EXTERNAL_DNS_REPLACEMENT,
+        cert_manager["module"]: CERT_MANAGER_REPLACEMENT,
     }
     generated_arches = {key: set() for key in replacements}
     for path, build in zip(binary_paths, builds):
@@ -100,7 +106,7 @@ def collect_go(binary_paths, archive):
     return {
         "binaries": binaries,
         "modules": result,
-        "generatedSources": [generated, external_dns],
+        "generatedSources": [generated, external_dns, cert_manager],
         "toolchain": {"version": runtime, "source": f"https://go.dev/dl/{runtime}.src.tar.gz",
                       "noticeFiles": files(Path(toolchain["GOROOT"]), archive, "go-toolchain/" + runtime)},
     }
@@ -169,6 +175,29 @@ def collect_external_dns_patch(archive):
         raise ValueError("unexpected generated Cloudflare provider source files")
     return {"path": root.as_posix(), "module": EXTERNAL_DNS_PATCH, "source": source,
             "sourceFiles": checksums, "noticeFiles": [notice, license_file]}
+
+def collect_cert_manager_copy(archive):
+    root = Path(CERT_MANAGER_REPLACEMENT)
+    module, version = CERT_MANAGER_UPSTREAM.split("@", 1)
+    source = go_source(module, version)
+    prefix = "generated-sources/cert-manager-pki/"
+    notice, license_file = prefix + "NOTICE", prefix + "LICENSE"
+    archive[notice] = (root / "NOTICE").read_bytes() + f"\n{source}\n".encode()
+    archive[license_file] = (root / "LICENSE").read_bytes()
+    checksums = {}
+    header = re.compile(rf"^// Copied from {re.escape(CERT_MANAGER_UPSTREAM)} \({CERT_MANAGER_COMMIT}\) "
+                        r"(\S+\.go); (unmodified|modified, see README\.md)\.\n\n/\*\nCopyright ")
+    for path in sorted(root.rglob("*.go")):
+        data = path.read_bytes().decode()
+        match = header.match(data)
+        if not match or match[1] != path.relative_to(root).as_posix():
+            raise ValueError(f"{path} lacks its upstream source or copyright")
+        checksums[path.as_posix()] = sha(data.encode())
+    if len(checksums) != 13:
+        raise ValueError("unexpected copied cert-manager source files")
+    return {"path": root.as_posix(), "module": CERT_MANAGER_PATCH, "source": source,
+            "sourceFiles": checksums, "noticeFiles": [notice, license_file]}
+
 
 def collect_oci(layout, binaries, archive):
     def blob(descriptor):

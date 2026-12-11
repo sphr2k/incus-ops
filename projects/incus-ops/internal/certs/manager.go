@@ -10,7 +10,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,11 +46,34 @@ type Config struct {
 	Logger              *zap.Logger
 }
 
+// EnsureRequest asks an issuer for one named certificate. The caller has
+// authorized every name in it; an issuer signs exactly these names.
 type EnsureRequest struct {
 	Name        string
 	DNSNames    []string
 	DNSProvider certmagic.DNSProvider
 	ForceRenew  bool
+
+	// The fields below are honoured only by the internal issuer
+	// (internal/issuer). The ACME manager rejects a request that sets any of
+	// them, because a public CA cannot issue IP or URI identities with a
+	// caller-chosen lifetime.
+	IPAddresses []net.IP
+	URIs        []*url.URL
+	// Usages are the extended key usages; the internal issuer defaults to
+	// server authentication.
+	Usages []x509.ExtKeyUsage
+	// Lifetime is the validity requested; zero takes the issuer default.
+	Lifetime time.Duration
+	// RenewBefore is how long before expiry the certificate is reissued;
+	// zero renews two thirds through its lifetime.
+	RenewBefore time.Duration
+}
+
+// ACMECompatible reports whether the request sets only fields the ACME
+// manager can honour.
+func (r EnsureRequest) ACMECompatible() bool {
+	return len(r.IPAddresses) == 0 && len(r.URIs) == 0 && len(r.Usages) == 0 && r.Lifetime == 0 && r.RenewBefore == 0
 }
 
 type EnsureResult struct {
@@ -149,6 +174,9 @@ func storageGenKey(name string) string  { return storagePrefix + "/" + name + "/
 func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, error) {
 	if !policy.ValidFileKey(req.Name) || len(req.DNSNames) == 0 || req.DNSProvider == nil {
 		return EnsureResult{}, errors.New("invalid certificate request")
+	}
+	if !req.ACMECompatible() {
+		return EnsureResult{}, errors.New("the ACME issuer issues DNS names with the CA's lifetime only")
 	}
 	unlock := m.lockFor(req.Name)
 	defer unlock()
