@@ -47,7 +47,7 @@ func (q *workQueue) reconcilePool(ctx context.Context, id resource.ID, active so
 		}
 		return nil
 	}
-	return q.native.EnsureManagedPool(ctx, name, desired.Spec.Incus.Driver, q.controller, q.poolApprovals, guard)
+	return q.native.EnsureManagedPool(ctx, name, desired.Spec.Incus.Driver, q.controller, desired.Spec.Existing, q.poolApprovals, guard)
 }
 
 func (q *workQueue) checkPools(ctx context.Context, active sourceSpec, n node) error {
@@ -60,7 +60,7 @@ func (q *workQueue) checkPools(ctx context.Context, active sourceSpec, n node) e
 			return errDependency
 		}
 		pool, _, err := q.native.GetPool(ctx, name)
-		if err != nil || !incusapi.PoolManaged(pool, q.controller, name, desired.Spec.Incus.Driver) {
+		if err != nil || !incusapi.PoolManaged(pool, q.controller, name, desired.Spec.Incus.Driver, desired.Spec.Existing) {
 			return errors.Join(errDependency, incusapi.ErrManagedPool)
 		}
 	}

@@ -45,6 +45,7 @@ func provider() *schema.Provider {
 		field.Required = true
 		field.ForceNew = true
 	}
+	fields["cluster_member"] = &schema.Schema{Type: schema.TypeString, Optional: true, ForceNew: true}
 	fields["review_digest"] = &schema.Schema{Type: schema.TypeString, Computed: true}
 	fields["review_actions"] = &schema.Schema{
 		Type: schema.TypeList, Computed: true, Elem: &schema.Schema{Type: schema.TypeString},
@@ -96,7 +97,7 @@ func options(ctx context.Context, data values) (bootstrap.Options, error) {
 	return bootstrap.Options{
 		Git: gitsource.Config{URL: value("git_url"), Ref: value("git_ref"), Path: value("manifest_path"),
 			TokenFile: paths["INCUS_OPS_GIT_TOKEN_FILE"]},
-		Revision: value("revision"), Endpoint: value("endpoint"), ServerCert: paths["INCUS_OPS_SERVER_CERT_FILE"],
+		Revision: value("revision"), Endpoint: value("endpoint"), ClusterMember: value("cluster_member"), ServerCert: paths["INCUS_OPS_SERVER_CERT_FILE"],
 		ClientCert: paths["INCUS_OPS_CLIENT_CERT_FILE"], ClientKey: paths["INCUS_OPS_CLIENT_KEY_FILE"],
 		BrokerTokens: map[string]string{"doppler": paths["INCUS_OPS_DOPPLER_TOKEN_FILE"]},
 		Checkpoints:  &checkpointStore{client: client, bucket: value("bucket"), key: key},

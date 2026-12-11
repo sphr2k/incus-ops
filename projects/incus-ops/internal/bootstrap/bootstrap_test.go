@@ -363,6 +363,21 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 		t.Fatalf("broker missing cert export flag: %s", broker.Config["oci.entrypoint"])
 	}
 
+	if strings.Contains(reconciler.Config["oci.entrypoint"], "-cluster-member") {
+		t.Fatalf("unexpected member scope: %s", reconciler.Config["oci.entrypoint"])
+	}
+	scoped := cfg
+	scoped.ClusterMember = "node-b"
+	d3 := deployment{layout: l}
+	d3.commands(scoped, set, strings.Repeat("b", 64))
+	if entry := d3.layout.roles[0].Config["oci.entrypoint"]; !strings.Contains(entry, "-cluster-member node-b ") ||
+		!strings.HasSuffix(entry, "-credentials-dir "+credentialTarget) {
+		t.Fatalf("reconciler is not scoped to the member: %s", entry)
+	}
+	if strings.Contains(d3.layout.roles[1].Config["oci.entrypoint"], "-cluster-member") {
+		t.Fatal("the broker takes no member scope")
+	}
+
 	// Verify optional ACME overrides are forwarded when set.
 	cfg.ACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
 	cfg.ACMEEmail = "ops@example.test"

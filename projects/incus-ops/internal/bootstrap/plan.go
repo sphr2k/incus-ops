@@ -73,7 +73,7 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	var rootPoolState string
 	for _, pool := range set.StoragePools {
 		if slices.Contains(plan.Pools, pool.Metadata.Name) {
-			observed := d.writer.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, cfg.PoolApprovals, d.state.Authorized)
+			observed := d.writer.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, d.state.Authorized)
 			add("StoragePool", pool.Metadata.Name, "server", observed)
 			if pool.Metadata.Name == d.layout.pool {
 				rootPoolState = observed.Action

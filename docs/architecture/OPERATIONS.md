@@ -13,12 +13,33 @@ volumes in observed pools must already be on it. Observed pools must be existing
 there is no fallback placement. Keep broker and reconciler on the same member
 as the workloads that consume their local socket volumes.
 
-This mode does not support cluster-wide project, pool or network mutations,
-new image preparation workers or instance pruning. Root rebuilds, including
+This mode creates and updates only its own project. It does not mutate pools
+or networks and supports no new image preparation workers or instance pruning. Root rebuilds, including
 Git-driven management image handoff, are allowed for instances that already
 live on the pinned member. Do not migrate managed instances between members
 while reconciliation is running. Without the option, the runtime continues to
 reject cluster writes.
+
+#### One deployment per member
+
+Workloads on a second member run under a second, independent deployment: its
+own project, controller identity, Git manifest path, reconciler, broker and
+journal on that member. The two deployments share nothing but the cluster.
+
+- Bootstrap it with `incus-ops bootstrap --cluster-member <member>` (provider
+  attribute `cluster_member`) against that member's own API address. Bootstrap
+  creates the project and the roles on the member and starts the reconciler
+  with `-cluster-member`.
+- Declare the storage pool the first deployment owns as
+  `StoragePool.spec.existing: true`. It is verified and used, never marked or
+  changed.
+- Declare shared networks as `Network.spec.existing: true`.
+- Use a separate project. Instances of another member inside the project make
+  the member-scoped reconciler fail.
+
+This is the supported way to place workloads on another member until the
+member dispatcher of the [cluster deployment contract](CLUSTER-DEPLOYMENT.md)
+exists.
 
 ## 1. Hardware und Installationsentscheidung
 
