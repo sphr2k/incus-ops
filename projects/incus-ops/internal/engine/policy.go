@@ -207,6 +207,21 @@ func (c *policyController) sync(ctx context.Context) (status policyStatus) {
 }
 
 func (c *policyController) grants(ctx context.Context, desired *graph, previous []policy.Binding) ([]policy.Binding, string, error) {
+	// In cluster mode the one broker client reaches the original member's
+	// broker, so only its workloads receive grants here.
+	served := func(n node) bool {
+		member, placed := n.Member()
+		return c.members == nil || (placed && c.members.isOriginal(member))
+	}
+	return bindingGrants(ctx, c.store, c.native, desired, previous, served)
+}
+
+// bindingGrants builds the Doppler grants of one broker: those of the desired
+// bound workloads served selects, verified against the journal and the live
+// instance that native reads.
+func bindingGrants(ctx context.Context, store *journal.Journal, native policyInstanceReader, desired *graph, previous []policy.Binding,
+	served func(node) bool,
+) ([]policy.Binding, string, error) {
 	prior := make(map[manifest.Identity]policy.Binding, len(previous))
 	for _, binding := range previous {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: binding.Project, Name: binding.Instance}
@@ -218,10 +233,10 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		if n.binding == nil || n.binding.Provider != policy.Doppler {
 			continue
 		}
-		if member, placed := n.Member(); c.members != nil && (!placed || !c.members.isOriginal(member)) {
+		if !served(n) {
 			continue
 		}
-		entry, err := c.store.Get(ctx, n.key)
+		entry, err := store.Get(ctx, n.key)
 		if err != nil {
 			return nil, "", err
 		}
@@ -250,7 +265,7 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 		if entry.Pending != nil && (!inPlace || !unchanged) {
 			continue
 		}
-		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
+		live, etag, err := native.GetInstance(ctx, n.key.Name)
 		if api.StatusErrorCheck(err, http.StatusNotFound) {
 			continue
 		}
@@ -276,7 +291,7 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 			continue
 		}
 		if !unchanged && entry.Launch == nil {
-			if _, err := c.native.OCIArgv(ctx, live); err != nil {
+			if _, err := native.OCIArgv(ctx, live); err != nil {
 				if blockedReason == "" {
 					blockedReason = "policy_launch_unavailable"
 				}

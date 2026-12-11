@@ -62,17 +62,19 @@ func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.E
 	}
 	var ack policy.Ack
 	if entry.Launch != nil {
-		if !q.originalMember(entryMember(entry)) {
-			return false, errMemberLaunch
+		// Only the broker of the instance's own member proves revocation.
+		launch, err := q.launcherFor(entryMember(entry))
+		if err != nil {
+			return false, err
 		}
-		if q.launch == nil {
+		if launch == nil {
 			return false, errBinding
 		}
-		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+		prepared, err := launch.policy(ctx, q.store)
 		if err != nil || prepared.Source != rev {
 			return false, errBinding
 		}
-		ack, err = readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+		ack, err = readBrokerAck(ctx, launch.rpc, prepared.Revision)
 		if err != nil {
 			return false, errBinding
 		}

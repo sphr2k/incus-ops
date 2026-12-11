@@ -8,14 +8,19 @@
 package clusterfake
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +33,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/pkg/sftp"
 )
@@ -69,6 +75,7 @@ type Cluster struct {
 	mu              sync.Mutex
 	members         []*member
 	requests        []Request
+	operations      map[string]api.Operation
 }
 
 type member struct {
@@ -78,6 +85,24 @@ type member struct {
 	volumes    map[string]*volume
 	instances  map[string]*Instance
 	images     map[string]api.Image
+	// imports are the images a pull of a registry alias yields here.
+	imports map[string]Release
+	// offline members refuse every request.
+	offline bool
+}
+
+// Release is what importing one OCI registry alias yields on a member: the
+// image, its OCI process, and the files an instance created from it has.
+type Release struct {
+	Image   api.Image
+	Process Process
+	Files   map[string]File
+}
+
+// Process is the OCI process of an image.
+type Process struct {
+	Args     []string
+	UID, GID uint32
 }
 
 type volume struct {
@@ -92,11 +117,11 @@ func New(t testing.TB, project string, specs ...MemberSpec) *Cluster {
 	if len(specs) == 0 {
 		t.Fatal("clusterfake needs at least one member")
 	}
-	c := &Cluster{Project: project}
+	c := &Cluster{Project: project, operations: make(map[string]api.Operation)}
 	var certificates []tls.Certificate
 	for _, spec := range specs {
 		m := &member{spec: spec, enrollment: uuid.New(), volumes: make(map[string]*volume),
-			instances: make(map[string]*Instance), images: make(map[string]api.Image)}
+			instances: make(map[string]*Instance), images: make(map[string]api.Image), imports: make(map[string]Release)}
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.serve(m, w, r) }))
 		server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, Certificates: certificates}
 		server.StartTLS()
@@ -205,6 +230,44 @@ func (c *Cluster) AddImage(memberName string, image api.Image) {
 	c.member(memberName).images[image.Fingerprint] = image
 }
 
+// AddRelease makes a pull of alias on a member yield release, as a registry
+// index yields the member's architecture.
+func (c *Cluster) AddRelease(memberName, alias string, release Release) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.member(memberName).imports[alias] = release
+}
+
+// Instance returns a copy of an instance on a member.
+func (c *Cluster) Instance(memberName, name string) (Instance, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	instance := c.member(memberName).instances[name]
+	if instance == nil {
+		return Instance{}, false
+	}
+	copied := *instance
+	copied.Config, copied.ExpandedConfig = clone(instance.Config), clone(instance.ExpandedConfig)
+	return copied, true
+}
+
+// SetInstanceState sets an instance's power state, as a crash or a host
+// restart would.
+func (c *Cluster) SetInstanceState(memberName, name string, status api.StatusCode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	instance := c.member(memberName).instances[name]
+	instance.StatusCode, instance.Status = status, status.String()
+}
+
+// SetOffline makes a member refuse every request, and its record report it
+// offline.
+func (c *Cluster) SetOffline(memberName string, offline bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.member(memberName).offline = offline
+}
+
 func (c *Cluster) member(name string) *member {
 	for _, m := range c.members {
 		if m.spec.Name == name {
@@ -236,16 +299,22 @@ func (c *Cluster) serve(server *member, w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
+	offline := server.offline || (at != nil && at.offline)
 	c.mu.Unlock()
 	if at == nil {
 		replyError(w, http.StatusNotFound)
+		return
+	}
+	if offline && !strings.HasPrefix(r.URL.Path, "/1.0/cluster/") {
+		replyError(w, http.StatusServiceUnavailable)
 		return
 	}
 	if r.URL.Path == "/1.0" {
 		c.serveServer(server, w)
 		return
 	}
-	if r.URL.Path != "/1.0/projects/"+c.Project && !strings.HasPrefix(r.URL.Path, "/1.0/cluster/") && query.Get("project") != c.Project {
+	pool := strings.HasPrefix(r.URL.Path, "/1.0/storage-pools/") && strings.Count(r.URL.Path, "/") == 3
+	if r.URL.Path != "/1.0/projects/"+c.Project && !strings.HasPrefix(r.URL.Path, "/1.0/cluster/") && !pool && query.Get("project") != c.Project {
 		replyError(w, http.StatusBadRequest)
 		return
 	}
@@ -255,12 +324,30 @@ func (c *Cluster) serve(server *member, w http.ResponseWriter, r *http.Request) 
 		reply(w, api.Project{Name: c.Project, ProjectPut: api.ProjectPut{Config: map[string]string{"features.storage.volumes": "true", "features.images": "true"}}})
 	case len(parts) == 3 && parts[0] == "cluster" && parts[1] == "members":
 		c.serveMember(w, parts[2])
+	case len(parts) == 2 && parts[0] == "storage-pools" && r.Method == http.MethodGet:
+		// Every pool is a local dir pool on every member.
+		reply(w, api.StoragePool{Name: parts[1], Driver: "dir", Status: "Created", Locations: c.Names()})
+	case len(parts) == 1 && parts[0] == "instances" && r.Method == http.MethodPost:
+		c.createInstance(at, w, r)
 	case len(parts) == 1 && parts[0] == "instances":
 		c.serveInstances(w)
 	case len(parts) >= 2 && parts[0] == "instances":
 		c.serveInstance(w, r, parts[1], parts[2:])
+	case len(parts) == 1 && parts[0] == "images" && r.Method == http.MethodPost:
+		c.importImage(at, w, r)
 	case len(parts) == 2 && parts[0] == "images":
 		c.serveImage(at, w, parts[1])
+	case len(parts) == 3 && parts[0] == "images" && parts[2] == "export":
+		c.exportImage(at, w, parts[1])
+	case len(parts) == 2 && parts[0] == "operations":
+		c.mu.Lock()
+		op, ok := c.operations[parts[1]]
+		c.mu.Unlock()
+		if !ok {
+			replyError(w, http.StatusNotFound)
+			return
+		}
+		reply(w, op)
 	case len(parts) >= 4 && parts[0] == "storage-pools" && parts[2] == "volumes" && parts[3] == "custom":
 		c.serveVolumes(at, w, r, parts[1], parts[4:])
 	default:
@@ -279,7 +366,11 @@ func (c *Cluster) serveMember(w http.ResponseWriter, name string) {
 	defer c.mu.Unlock()
 	for _, m := range c.members {
 		if m.spec.Name == name {
-			reply(w, api.ClusterMember{ServerName: name, URL: m.url, Status: "Online", Architecture: m.spec.Architecture,
+			status := "Online"
+			if m.offline {
+				status = "Offline"
+			}
+			reply(w, api.ClusterMember{ServerName: name, URL: m.url, Status: status, Architecture: m.spec.Architecture,
 				ClusterMemberPut: api.ClusterMemberPut{Config: map[string]string{EnrollmentKey: m.enrollment.String()}}})
 			return
 		}
@@ -315,20 +406,211 @@ func (c *Cluster) serveInstance(w http.ResponseWriter, r *http.Request, name str
 	}
 	c.mu.Unlock()
 	switch {
-	case instance == nil || r.Method != http.MethodGet:
+	case instance == nil:
 		replyError(w, http.StatusNotFound)
-	case len(rest) == 0:
+	case len(rest) == 0 && r.Method == http.MethodGet:
+		w.Header().Set("ETag", instanceETag(copied.Instance))
 		reply(w, copied.Instance)
-	case len(rest) == 1 && rest[0] == "files":
+	case len(rest) == 0 && r.Method == http.MethodPut:
+		var put api.InstancePut
+		if err := json.NewDecoder(r.Body).Decode(&put); err != nil {
+			replyError(w, http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		if match := r.Header.Get("If-Match"); match != "" && match != instanceETag(instance.Instance) {
+			c.mu.Unlock()
+			replyError(w, http.StatusPreconditionFailed)
+			return
+		}
+		instance.Config, instance.Devices, instance.Profiles = clone(put.Config), cloneDevices(put.Devices), slices.Clone(put.Profiles)
+		instance.ExpandedConfig, instance.ExpandedDevices = clone(put.Config), cloneDevices(put.Devices)
+		c.mu.Unlock()
+		c.accept(w, nil)
+	case len(rest) == 1 && rest[0] == "state" && r.Method == http.MethodPut:
+		var state api.InstanceStatePut
+		if err := json.NewDecoder(r.Body).Decode(&state); err != nil {
+			replyError(w, http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		switch state.Action {
+		case "start":
+			instance.StatusCode, instance.Status = api.Running, "Running"
+			// Incus records the start marker in the instance's onStart hook.
+			instance.Config["volatile.last_state.power"] = "RUNNING"
+		case "stop":
+			instance.StatusCode, instance.Status = api.Stopped, "Stopped"
+			instance.Config["volatile.last_state.power"] = "STOPPED"
+		}
+		instance.ExpandedConfig["volatile.last_state.power"] = instance.Config["volatile.last_state.power"]
+		c.mu.Unlock()
+		c.accept(w, nil)
+	case len(rest) == 1 && rest[0] == "files" && r.Method == http.MethodGet:
 		file, ok := copied.Files[r.URL.Query().Get("path")]
 		if !ok {
 			replyError(w, http.StatusNotFound)
 			return
 		}
 		writeFile(w, &file)
+	case len(rest) == 1 && rest[0] == "files" && r.Method == http.MethodPost:
+		uid, gid, mode, kind, _ := api.ParseFileHeaders(r.Header)
+		data, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		if instance.Files == nil {
+			instance.Files = make(map[string]File)
+		}
+		instance.Files[r.URL.Query().Get("path")] = File{Directory: kind == "directory", UID: max(uid, 0), GID: max(gid, 0), Mode: mode, Data: data}
+		c.mu.Unlock()
+		reply(w, nil)
 	default:
 		replyError(w, http.StatusNotFound)
 	}
+}
+
+func instanceETag(instance api.Instance) string {
+	data, _ := json.Marshal(instance)
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func cloneDevices(devices map[string]map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(devices))
+	for name, device := range devices {
+		out[name] = clone(device)
+	}
+	return out
+}
+
+// accept answers with a finished asynchronous operation.
+func (c *Cluster) accept(w http.ResponseWriter, metadata map[string]any) {
+	id := uuid.NewString()
+	op := api.Operation{ID: id, Class: "task", StatusCode: api.Success, Status: "Success", Metadata: metadata}
+	c.mu.Lock()
+	c.operations[id] = op
+	c.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	running := op
+	running.StatusCode, running.Status = api.Running, "Running"
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "async", "status_code": 100, "operation": "/1.0/operations/" + id, "metadata": running})
+}
+
+// createInstance creates a stopped instance on at from a local image or an
+// imported OCI alias.
+func (c *Cluster) createInstance(at *member, w http.ResponseWriter, r *http.Request) {
+	var post api.InstancesPost
+	if err := json.NewDecoder(r.Body).Decode(&post); err != nil || post.Name == "" {
+		replyError(w, http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	for _, m := range c.members {
+		if m.instances[post.Name] != nil {
+			c.mu.Unlock()
+			replyError(w, http.StatusConflict)
+			return
+		}
+	}
+	config := clone(post.Config)
+	config["volatile.uuid"] = uuid.NewString()
+	files := map[string]File{}
+	if fingerprint := post.Source.Fingerprint; fingerprint != "" {
+		image, ok := at.images[fingerprint]
+		if !ok {
+			c.mu.Unlock()
+			replyError(w, http.StatusNotFound)
+			return
+		}
+		config["volatile.base_image"] = fingerprint
+		if image.Properties["type"] == "oci" {
+			config["image.type"] = "oci"
+		}
+		for _, release := range at.imports {
+			if release.Image.Fingerprint == fingerprint {
+				for name, file := range release.Files {
+					file.Data = slices.Clone(file.Data)
+					files[name] = file
+				}
+			}
+		}
+	} else if post.Source.Protocol == "oci" {
+		// A pull while creating: a registered alias records its image and
+		// the OCI defaults Incus writes into the instance.
+		config["image.type"] = "oci"
+		if release, ok := at.imports[post.Source.Alias]; ok {
+			at.images[release.Image.Fingerprint] = release.Image
+			config["volatile.base_image"] = release.Image.Fingerprint
+			for key, value := range map[string]string{"oci.entrypoint": shellquote.Join(release.Process.Args...),
+				"oci.uid": strconv.FormatUint(uint64(release.Process.UID), 10), "oci.gid": strconv.FormatUint(uint64(release.Process.GID), 10)} {
+				if _, set := config[key]; !set {
+					config[key] = value
+				}
+			}
+		}
+	}
+	instance := &Instance{Instance: api.Instance{Name: post.Name, Project: c.Project, Type: string(post.Type), Location: at.spec.Name,
+		StatusCode: api.Stopped, Status: "Stopped",
+		InstancePut: api.InstancePut{Architecture: at.spec.Architecture, Config: config, Devices: cloneDevices(post.Devices),
+			Profiles: slices.Clone(post.Profiles)},
+		ExpandedConfig: clone(config), ExpandedDevices: cloneDevices(post.Devices)}, Files: files}
+	at.instances[post.Name] = instance
+	c.mu.Unlock()
+	c.accept(w, nil)
+}
+
+// importImage pulls a registered OCI alias on at.
+func (c *Cluster) importImage(at *member, w http.ResponseWriter, r *http.Request) {
+	var post api.ImagesPost
+	if err := json.NewDecoder(r.Body).Decode(&post); err != nil || post.Source == nil {
+		replyError(w, http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	release, ok := at.imports[post.Source.Alias]
+	if ok {
+		at.images[release.Image.Fingerprint] = release.Image
+	}
+	c.mu.Unlock()
+	if !ok {
+		replyError(w, http.StatusNotFound)
+		return
+	}
+	c.accept(w, map[string]any{"fingerprint": release.Image.Fingerprint})
+}
+
+// exportImage serves an OCI image's metadata part, which holds its process.
+func (c *Cluster) exportImage(at *member, w http.ResponseWriter, fingerprint string) {
+	c.mu.Lock()
+	var process *Process
+	for _, release := range at.imports {
+		if release.Image.Fingerprint == fingerprint {
+			process = &release.Process
+		}
+	}
+	_, imported := at.images[fingerprint]
+	c.mu.Unlock()
+	if process == nil || !imported {
+		replyError(w, http.StatusNotFound)
+		return
+	}
+	config, _ := json.Marshal(map[string]any{"process": map[string]any{"args": process.Args, "cwd": "/",
+		"user": map[string]any{"uid": process.UID, "gid": process.GID}}})
+	var archive bytes.Buffer
+	zipped := gzip.NewWriter(&archive)
+	tarball := tar.NewWriter(zipped)
+	_ = tarball.WriteHeader(&tar.Header{Name: "config.json", Mode: 0644, Size: int64(len(config)), Typeflag: tar.TypeReg})
+	_, _ = tarball.Write(config)
+	_ = tarball.Close()
+	_ = zipped.Close()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, _ := form.CreateFormFile("metadata", "metadata.tar.gz")
+	_, _ = part.Write(archive.Bytes())
+	_ = form.Close()
+	w.Header().Set("X-Incus-Type", "oci")
+	w.Header().Set("Content-Type", form.FormDataContentType())
+	_, _ = w.Write(body.Bytes())
 }
 
 func (c *Cluster) serveImage(at *member, w http.ResponseWriter, fingerprint string) {

@@ -68,8 +68,14 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 		return true, err
 	}
 	return true, pruner.Prune(ctx, target, rev, retained, func() error {
-		if entry.Launch != nil && q.launch == nil {
-			return errBinding
+		if entry.Launch != nil {
+			launch, err := q.launcherFor(entryMember(entry))
+			if err != nil {
+				return err
+			}
+			if launch == nil {
+				return errBinding
+			}
 		}
 		_, err := q.revokeBound(ctx, entry.Key, rev, false)
 		return err

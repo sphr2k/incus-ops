@@ -24,7 +24,7 @@ var (
 	// inventory check. Waiting does not fix it.
 	errMemberRejected = errors.New("cluster member is rejected")
 	// errMemberLaunch holds a secret-bound workload on a member other than
-	// the original one. Its launch volumes and broker exist only there.
+	// the original one that has no member broker of this reconciler.
 	errMemberLaunch = errors.New("secret-bound launch on this member is unavailable")
 	// errMemberImage holds a workload on a member other than the original
 	// one whose image needs the original member's import worker or broker.
@@ -252,15 +252,18 @@ func entryMember(entry journal.Entry) string {
 }
 
 // memberHold names what a node on a non-original member still needs from
-// its own member before it can be dispatched, or nil.
+// its own member before it can be dispatched, or nil. A bound workload needs
+// its member's broker: the reconciler runs one on every enrolled member when
+// it holds the internal issuer, and the bound launch then waits for that
+// broker's acknowledgment and material, never the original member's.
 func (q *workQueue) memberHold(n node) error {
 	if q.onOriginal(n) {
 		return nil
 	}
-	switch {
-	case n.binding != nil || n.bound:
+	if (n.binding != nil || n.bound) && q.brokers.broker(n.memberID()) == nil {
 		return errMemberLaunch
-	case n.diskImage != nil || (n.instance != nil && n.instance.Spec.RegistryTarget != nil):
+	}
+	if n.diskImage != nil || (n.instance != nil && n.instance.Spec.RegistryTarget != nil) {
 		return errMemberImage
 	}
 	return nil

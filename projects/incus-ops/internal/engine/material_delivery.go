@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +16,43 @@ import (
 	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+// bindingRetention shares one authority between the material deliveries of
+// several brokers. Each delivery reports the bindings of its own broker; the
+// authority keeps the state of every binding some broker still serves, so one
+// member's round never drops another member's counters.
+type bindingRetention struct {
+	authority *material.Authority
+
+	mu     sync.Mutex
+	active map[string]map[string]bool
+}
+
+func newBindingRetention(authority *material.Authority) *bindingRetention {
+	return &bindingRetention{authority: authority, active: make(map[string]map[string]bool)}
+}
+
+// delivery returns the material delivery of the broker named lane, or nil
+// while the reconciler is not the material authority.
+func (r *bindingRetention) delivery(lane string) *materialDelivery {
+	if r == nil || r.authority == nil {
+		return nil
+	}
+	d := newMaterialDelivery(r.authority)
+	d.retention, d.lane = r, lane
+	return d
+}
+
+func (r *bindingRetention) retain(lane string, active map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.active[lane] = maps.Clone(active)
+	union := make(map[string]bool)
+	for _, bindings := range r.active {
+		maps.Copy(union, bindings)
+	}
+	r.authority.RetainBindings(union)
+}
 
 // Material delivery reasons reported by the policy controller.
 const (
@@ -32,6 +70,10 @@ const (
 type materialDelivery struct {
 	authority *material.Authority
 	now       func() time.Time
+	// retention is set when several brokers' deliveries share the
+	// authority; lane names this delivery's broker in it.
+	retention *bindingRetention
+	lane      string
 
 	mu     sync.Mutex
 	issued map[string]issuedMaterial
@@ -165,7 +207,11 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 			reason = worseDelivery(reason, failure)
 		}
 	}
-	d.authority.RetainBindings(active)
+	if d.retention != nil {
+		d.retention.retain(d.lane, active)
+	} else {
+		d.authority.RetainBindings(active)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for id := range d.retry {

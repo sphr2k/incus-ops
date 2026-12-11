@@ -1,6 +1,6 @@
 # ADR-041 — Internal certificate issuer
 
-**Status:** Accepted (2026-12-11). Stage 1 (issuer, status, broker credentials function) is implemented under [#500](https://github.com/sphr2k/incus-ops/issues/500); runtime wiring and CA rotation are follow-up work there and in [#440](https://github.com/sphr2k/incus-ops/issues/440). Refines the broker transport trust of [ADR-031](031-incus-cluster-placement.md) and [CLUSTER-DEPLOYMENT.md §4](../architecture/CLUSTER-DEPLOYMENT.md#4-broker-control-and-member-scoped-security-state): control-plane trust comes from the reconciler, not from the operator.
+**Status:** Accepted (2026-12-11). Stage 1 (issuer, status, broker credentials function) is implemented under [#500](https://github.com/sphr2k/incus-ops/issues/500), and so is the runtime wiring of stage 2 for member brokers: the reconciler opens the control issuer, publishes its status, issues and stages each member broker's credentials and needs no operator pins for them. Rotation with an overlap is follow-up work there and in [#440](https://github.com/sphr2k/incus-ops/issues/440). Refines the broker transport trust of [ADR-031](031-incus-cluster-placement.md) and [CLUSTER-DEPLOYMENT.md §4](../architecture/CLUSTER-DEPLOYMENT.md#4-broker-control-and-member-scoped-security-state): control-plane trust comes from the reconciler, not from the operator.
 
 ## Context
 

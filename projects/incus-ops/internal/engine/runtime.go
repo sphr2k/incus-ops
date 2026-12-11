@@ -25,6 +25,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
+	"github.com/sphr2k/incus-ops/internal/issuer"
 	"github.com/sphr2k/incus-ops/internal/journal"
 
 	"github.com/sphr2k/incus-ops/internal/management"
@@ -78,9 +79,11 @@ type Runtime struct {
 	management *managementLifecycle
 	store      *journal.Journal
 	broker     *brokercontrol.Client
-	launch     *reconcile.LaunchVolumes
-	metrics    *telemetry.Reconcile
-	status     *statusPublisher
+	// brokers are the brokers of the other enrolled members.
+	brokers *memberBrokers
+	launch  *reconcile.LaunchVolumes
+	metrics *telemetry.Reconcile
+	status  *statusPublisher
 	// authority resolves every provider credential inside the reconciler.
 	authority *material.Authority
 	trigger   *sourceTrigger
@@ -92,7 +95,13 @@ type Runtime struct {
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.Cluster != nil {
-		if err := cfg.Cluster.Validate(cfg.ControllerID); err != nil {
+		// A reconciler that runs member brokers issues their control
+		// identities itself; otherwise the operator's pins are required.
+		validate := cfg.Cluster.Validate
+		if cfg.memberBrokers() {
+			validate = cfg.Cluster.ValidateIssued
+		}
+		if err := validate(cfg.ControllerID); err != nil {
 			return nil, fmt.Errorf("invalid cluster enrollment: %w", err)
 		}
 		// A connection scoped to one member hides the other members.
@@ -160,6 +169,16 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 	return result, nil
+}
+
+// memberBrokers reports whether the reconciler runs a broker on every
+// enrolled member besides the original one: in cluster mode with apply, a
+// broker and launch volumes of its own, the management identity that marks
+// what it creates, and the retained certificate storage that keeps its
+// internal issuer (ADR-041).
+func (cfg Config) memberBrokers() bool {
+	return cfg.Cluster != nil && cfg.Cluster.StandaloneMember != "" && cfg.Apply && cfg.Certificates.Enabled() &&
+		cfg.BrokerPolicy.enabled() && cfg.Launch.Enabled() && cfg.ManagementIdentity != ""
 }
 
 func journalBinding(cfg Config) (journal.Binding, error) {
@@ -285,6 +304,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		certMgr   *certs.Manager
 		authority *material.Authority
 		delivery  *materialDelivery
+		retention *bindingRetention
 	)
 	if cfg.Certificates.Enabled() && cfg.Apply {
 		certMgr, err = certs.NewManager(certs.Config{
@@ -306,6 +326,12 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 		delivery = newMaterialDelivery(authority)
+		if cfg.memberBrokers() {
+			// Every member's broker receives material from the same
+			// authority; each keeps only its own bindings resident.
+			retention = newBindingRetention(authority)
+			delivery = retention.delivery("original")
+		}
 		r.authority = authority
 	}
 	if cfg.PrivateRegistry.enabled() {
@@ -382,6 +408,11 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			q.launch = &boundLauncher{native: w, volumes: r.launch, rpc: r.broker,
 				epoch: cfg.BrokerPolicy.Epoch, options: options, material: delivery}
 		}
+		if cfg.memberBrokers() {
+			if err := r.startMemberBrokers(ctx, cfg, q, members, options, retention); err != nil {
+				return err
+			}
+		}
 		controller := &policyController{store: r.store, native: w, rpc: r.broker, st: r.st, epoch: cfg.BrokerPolicy.Epoch, material: delivery, members: members}
 		if err := r.engine.RegisterController(controller); err != nil {
 			return err
@@ -417,6 +448,36 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
 	}
 	return r.engine.RegisterQController(q)
+}
+
+// startMemberBrokers opens the internal issuer in the retained certificate
+// storage, publishes its status, and registers the controller that runs a
+// broker on every other enrolled member whose approved pools include the
+// launch pool. A member without one keeps holding its bound workloads.
+func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQueue, members *memberDispatch,
+	options reconcile.Options, retention *bindingRetention,
+) error {
+	iss, err := issuer.Open(brokercontrol.ControlIssuerConfig(cfg.Certificates.StorageDir, cfg.ControllerID))
+	if err != nil {
+		return fmt.Errorf("open the internal certificate issuer: %w", err)
+	}
+	if err := r.engine.RegisterController(&issuerStatusController{issuers: []issuerMetadata{iss}}); err != nil {
+		return err
+	}
+	cluster := *cfg.Cluster
+	cluster.Members = slices.DeleteFunc(slices.Clone(cluster.Members), func(member ClusterMember) bool {
+		return !slices.Contains(member.Pools, cfg.Launch.Pool)
+	})
+	launch := cfg.Launch
+	launch.Init, launch.ContractDir = nil, ""
+	brokerConfig := memberBrokerConfig{deployment: cfg.ControllerID, identity: cfg.ManagementIdentity, launch: launch,
+		localMember: cfg.Cluster.StandaloneMember, options: options}
+	brokers, err := newMemberBrokers(ctx, brokerConfig, iss, &cluster, members, r.store, retention)
+	if err != nil || brokers == nil {
+		return err
+	}
+	r.brokers, q.brokers = brokers, brokers
+	return r.engine.RegisterController(&memberBrokerController{brokers: brokers, st: r.st})
 }
 
 // PrepareBootstrap seeds the exact authorized source in the journal before the
@@ -473,6 +534,7 @@ func (r *Runtime) Close() error {
 	if r.broker != nil {
 		r.broker.Close()
 	}
+	r.brokers.Close()
 	if r.launch != nil {
 		result = errors.Join(result, r.launch.Close())
 	}

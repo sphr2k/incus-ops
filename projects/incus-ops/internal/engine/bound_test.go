@@ -53,7 +53,7 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	bound := node{key: key, binding: &manifest.InstanceBinding{
 		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
 	}}
-	if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
+	if _, _, err := queue.readyGrant(ctx, queue.launch, bound, revision); !errors.Is(err, errBinding) {
 		t.Fatal("launch allowed without an acknowledgment")
 	}
 	ack := policy.Ack{Version: policy.Version, Revision: prepared.Revision, Ready: []string{bindingID}, RefreshedAt: time.Now()}
@@ -65,17 +65,17 @@ func TestBoundLaunchRequiresExactFreshAcknowledgment(t *testing.T) {
 	missing.Ready = []string{}
 	for _, bad := range []policy.Ack{stale, equivocated, missing} {
 		writeAck(bad)
-		if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
+		if _, _, err := queue.readyGrant(ctx, queue.launch, bound, revision); !errors.Is(err, errBinding) {
 			t.Fatal("launch allowed with the wrong acknowledgment")
 		}
 	}
 	writeAck(ack)
-	grant, gotRevision, err := queue.readyGrant(ctx, bound, revision)
+	grant, gotRevision, err := queue.readyGrant(ctx, queue.launch, bound, revision)
 	if err != nil || grant.ID != bindingID || gotRevision != prepared.Revision {
 		t.Fatal("launch refused despite exact broker acknowledgment")
 	}
 	bound.binding.Env["APP_KEY"] = "REPLACED_KEY"
-	if _, _, err := queue.readyGrant(ctx, bound, revision); !errors.Is(err, errBinding) {
+	if _, _, err := queue.readyGrant(ctx, queue.launch, bound, revision); !errors.Is(err, errBinding) {
 		t.Fatal("launch allowed with an acknowledged obsolete mapping")
 	}
 }

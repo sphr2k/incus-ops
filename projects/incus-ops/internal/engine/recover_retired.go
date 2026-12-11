@@ -69,17 +69,18 @@ func (q *workQueue) settleRetired(ctx context.Context, entry journal.Entry, rev 
 	}
 	var ack policy.Ack
 	if entry.Launch != nil {
-		if q.launch == nil {
+		launch, err := q.launcherFor(entryMember(entry))
+		if launch == nil && err == nil {
 			return false, errBinding
 		}
-		if !q.originalMember(entryMember(entry)) {
-			return false, errMemberLaunch
+		if err != nil {
+			return false, err
 		}
-		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+		prepared, err := launch.policy(ctx, q.store)
 		if err != nil || prepared.Source != rev {
 			return false, errBinding
 		}
-		ack, err = readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+		ack, err = readBrokerAck(ctx, launch.rpc, prepared.Revision)
 		if err != nil {
 			return false, errBinding
 		}

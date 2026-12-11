@@ -118,14 +118,15 @@ func (m secretRefreshControl) liveApplied(ctx context.Context) error {
 // authorized is named explicitly: the instance keeps running with the
 // configuration of its last start.
 func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Revision) (string, *deploymentstatus.ConfigurationDelivery) {
-	if q.launch == nil || n.instance.Spec.PowerState != "Running" {
+	launch, err := q.launcherFor(n.memberID())
+	if err != nil || launch == nil || n.instance.Spec.PowerState != "Running" {
 		return "", nil
 	}
-	grant, publication, err := q.readyGrant(ctx, n, rev)
+	grant, publication, err := q.readyGrant(ctx, launch, n, rev)
 	if err != nil {
 		return "", nil
 	}
-	manager := secretRefreshControl{rpc: q.launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+	manager := secretRefreshControl{rpc: launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 	report, current := manager.report(ctx)
 	if !current {
 		return "", nil
@@ -133,7 +134,7 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 	// The evidence describes the last known change even after its claim
 	// window has passed: a pending restart stays pending.
 	result := manager.named(report.Results[grant.ID])
-	authorized := reconcile.RestartAuthorized(n.instance.Spec, q.launch.options.AllowPower)
+	authorized := reconcile.RestartAuthorized(n.instance.Spec, launch.options.AllowPower)
 	delivery := configurationDelivery(result, scopesOf(grant), authorized)
 	if result.State == policy.RefreshChanged {
 		return changedReason(result, authorized), &delivery

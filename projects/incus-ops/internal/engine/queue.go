@@ -87,16 +87,18 @@ type workQueue struct {
 	// without an original member; node and record work uses members.
 	native *incusapi.Writer
 	// members routes node and record work by member in cluster mode.
-	members                  *memberDispatch
-	poolApprovals            []string
-	controller               uuid.UUID
-	managementIdentity       string
-	statusDirectory          string
-	st                       state.State
-	store                    *journal.Journal
-	applier                  *reconcile.Applier
-	stager                   bindingStager
-	launch                   *boundLauncher
+	members            *memberDispatch
+	poolApprovals      []string
+	controller         uuid.UUID
+	managementIdentity string
+	statusDirectory    string
+	st                 state.State
+	store              *journal.Journal
+	applier            *reconcile.Applier
+	stager             bindingStager
+	launch             *boundLauncher
+	// brokers are the member brokers of a cluster with the internal issuer.
+	brokers                  *memberBrokers
 	retainer                 *reconcile.Applier
 	pruner                   *reconcile.Applier
 	adopter                  *reconcile.Applier
@@ -127,7 +129,7 @@ func (q *workQueue) Settings() controller.QSettings {
 		Outputs:     []controller.Output{{Type: statusType, Kind: controller.OutputExclusive}},
 	}
 	for _, kind := range []resource.Type{
-		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.NetworkType, observer.CoverageType, statusType, brokerPolicyType,
+		sourceType, observer.InstanceType, observer.VolumeType, observer.ProfileType, observer.NetworkType, observer.CoverageType, statusType, brokerPolicyType, memberBrokerType,
 	} {
 		settings.Inputs = append(settings.Inputs, controller.Input{Namespace: observer.Namespace, Type: kind, Kind: controller.InputQMapped})
 	}
@@ -149,6 +151,15 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	if inputKind == brokerPolicyType {
 		for id, node := range active.graph.nodes {
 			if (node.binding != nil && q.launch != nil) || (node.instance != nil && node.instance.Spec.RegistryTarget != nil) {
+				mapped = append(mapped, metadata(intentType, id))
+			}
+		}
+		return mapped, nil
+	}
+	if inputKind == memberBrokerType {
+		// A member broker's progress concerns only its member's workloads.
+		for id, node := range active.graph.nodes {
+			if node.binding != nil && node.memberID() == input.ID() {
 				mapped = append(mapped, metadata(intentType, id))
 			}
 		}
@@ -279,7 +290,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		// Retrying does not change the enrollment or what the member lacks.
 		return nil
 	}
-	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil) && !errors.Is(err, errPaused) &&
+	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil || q.brokers != nil) && !errors.Is(err, errPaused) &&
 		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
 		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
@@ -531,6 +542,8 @@ func statusReason(err error) string {
 		return "member_rejected"
 	case errors.Is(err, errMemberLaunch):
 		return "member_launch_unavailable"
+	case errors.Is(err, errMemberBroker):
+		return "member_broker_pending"
 	case errors.Is(err, errMemberImage):
 		return "member_image_unavailable"
 	case errors.Is(err, errManagementUnavailable):

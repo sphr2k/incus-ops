@@ -489,7 +489,8 @@ func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revi
 	if err != nil {
 		return err
 	}
-	current := h.brokerPolicy()
+	// Only the broker of the launch's own member can prove its revocation.
+	current := h.policyOf(recordMember(entry))
 	if current == nil || current.Source != rev || current.Revision.Generation < entry.Launch.Generation ||
 		!ack.Current(current.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
 		return ErrPending

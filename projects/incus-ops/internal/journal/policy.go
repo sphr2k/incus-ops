@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/google/uuid"
@@ -38,40 +39,133 @@ func validatePolicyHeader(h *header) error {
 		seen[key] = true
 	}
 	// A migrated journal keeps the standalone broker's refresh claims with
-	// the policy its original member inherited.
-	publication := h.brokerPolicy()
-	if publication == nil {
-		if len(h.RefreshClaims) != 0 {
+	// the policy its original member inherited; another member's claims
+	// belong to that member's own broker policy.
+	if publication := h.brokerPolicy(); publication != nil {
+		current, err := policy.DecodeBundle(publication.Data)
+		source := publication.Source
+		if err != nil || current.Revision != publication.Revision || source.Generation == 0 ||
+			source.Generation > h.Active.Generation {
 			return ErrWrongJournal
 		}
-		return nil
-	}
-	current, err := policy.DecodeBundle(publication.Data)
-	source := publication.Source
-	if err != nil || current.Revision != publication.Revision || source.Generation == 0 ||
-		source.Generation > h.Active.Generation {
-		return ErrWrongJournal
-	}
-	commit := h.Active.Commit
-	if source.Generation != h.Active.Generation {
-		commit = h.Retired[source.Generation-1]
-	}
-	if source.Commit != commit {
-		return ErrWrongJournal
-	}
-	active := make(map[string]bool, len(current.Bundle.Bindings))
-	for _, grant := range current.Bundle.Bindings {
-		active[grant.ID] = grant.RefreshInterval > 0
-		if !seen[policyTarget(grant)] {
+		commit := h.Active.Commit
+		if source.Generation != h.Active.Generation {
+			commit = h.Retired[source.Generation-1]
+		}
+		if source.Commit != commit {
 			return ErrWrongJournal
 		}
+		for _, grant := range current.Bundle.Bindings {
+			if !seen[policyTarget(grant)] {
+				return ErrWrongJournal
+			}
+		}
+	}
+	owners, err := h.refreshOwners()
+	if err != nil {
+		return ErrWrongJournal
 	}
 	for id, claim := range h.RefreshClaims {
-		if !active[id] || !claim.valid() || claim.Revision.Epoch != publication.Revision.Epoch || claim.Revision.Generation > publication.Revision.Generation || (claim.Revision.Generation == publication.Revision.Generation && claim.Revision != publication.Revision) {
+		owner, ok := owners[id]
+		if !ok || !owner.refresh || !claim.valid() || claim.Revision.Epoch != owner.revision.Epoch ||
+			claim.Revision.Generation > owner.revision.Generation ||
+			(claim.Revision.Generation == owner.revision.Generation && claim.Revision != owner.revision) {
 			return ErrWrongJournal
 		}
 	}
 	return nil
+}
+
+// claimOwner is the policy revision that grants a binding, and whether that
+// grant refreshes.
+type claimOwner struct {
+	revision policy.Revision
+	refresh  bool
+}
+
+// refreshOwners maps every binding ID of every broker's policy to its owner.
+func (h *header) refreshOwners() (map[string]claimOwner, error) {
+	owners := make(map[string]claimOwner)
+	for _, p := range h.policies() {
+		snapshot, err := policy.DecodeBundle(p.Data)
+		if err != nil {
+			return nil, err
+		}
+		for _, grant := range snapshot.Bundle.Bindings {
+			owners[grant.ID] = claimOwner{revision: p.Revision, refresh: grant.RefreshInterval > 0}
+		}
+	}
+	return owners, nil
+}
+
+// policies are the policies of every broker: the standalone one or, in a
+// cluster journal, one per member.
+func (h *header) policies() []PolicyPublication {
+	var out []PolicyPublication
+	if h.Policy != nil {
+		out = append(out, *h.Policy)
+	}
+	for _, member := range slices.SortedFunc(maps.Keys(h.MemberPolicies), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }) {
+		out = append(out, h.MemberPolicies[member])
+	}
+	return out
+}
+
+// policyOf is the policy of the broker that serves member, an enrollment ID
+// as journal records carry it: the inherited or standalone broker's policy
+// for the original member or a record without a member, otherwise that
+// member's own broker policy. The result must not be modified.
+func (h *header) policyOf(member string) *PolicyPublication {
+	if member == "" || (h.OriginalMember != uuid.Nil && member == h.OriginalMember.String()) {
+		return h.brokerPolicy()
+	}
+	id, err := uuid.Parse(member)
+	if err != nil {
+		return nil
+	}
+	if p, ok := h.MemberPolicies[id]; ok {
+		return &p
+	}
+	return nil
+}
+
+// policyByEpoch is the one broker policy of epoch. Epochs are unique per
+// broker, so a refresh claim names its broker by the revision it carries.
+func (h *header) policyByEpoch(epoch uuid.UUID) *PolicyPublication {
+	for _, p := range h.policies() {
+		if p.Revision.Epoch == epoch {
+			return &p
+		}
+	}
+	return nil
+}
+
+// grantsKey reports whether any broker's policy grants key.
+func (h *header) grantsKey(key manifest.Identity) (bool, error) {
+	for _, p := range h.policies() {
+		snapshot, err := policy.DecodeBundle(p.Data)
+		if err != nil {
+			return false, ErrWrongJournal
+		}
+		for _, grant := range snapshot.Bundle.Bindings {
+			if policyTarget(grant) == key {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// recordMember is the member a record's launch belongs to: the member of its
+// pending operation, else of its applied state. Empty when standalone.
+func recordMember(entry *Entry) string {
+	if entry.Pending != nil && entry.Pending.Member != "" {
+		return entry.Pending.Member
+	}
+	if entry.Applied != nil {
+		return entry.Applied.Member
+	}
+	return ""
 }
 
 func policyTarget(grant policy.Binding) manifest.Identity {
@@ -139,6 +233,30 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Revision, epoch uuid.UUID,
 	grants []policy.Binding, registries []policy.RegistryGrant, dns map[string]policy.DNSGrant,
 ) (PolicyPublication, error) {
+	return j.preparePolicy(ctx, expected, uuid.Nil, epoch, grants, registries, dns)
+}
+
+// PrepareMemberPolicy records the complete policy of the broker on member, an
+// enrolled member other than the original one, before its publication. It
+// shares the original broker's preparer: binding IDs come from the same
+// allocator and stay unique across members, an unchanged grant keeps its ID,
+// and identical bytes keep their generation. It keeps only grants of
+// workloads applied on member and placed there by the accepted snapshot. DNS
+// and registry grants never reach another member's broker.
+func (j *Journal) PrepareMemberPolicy(ctx context.Context, expected Revision, member, epoch uuid.UUID, grants []policy.Binding) (PolicyPublication, error) {
+	if _, ok := j.EnrolledMember(member); !ok {
+		return PolicyPublication{}, ErrUnsafe
+	}
+	unlock := j.lockMemberPolicy(member)
+	defer unlock()
+	return j.preparePolicy(ctx, expected, member, epoch, grants, nil, nil)
+}
+
+// preparePolicy prepares the original or standalone broker's policy when
+// member is nil, otherwise the policy of member's own broker.
+func (j *Journal) preparePolicy(ctx context.Context, expected Revision, member, epoch uuid.UUID,
+	grants []policy.Binding, registries []policy.RegistryGrant, dns map[string]policy.DNSGrant,
+) (PolicyPublication, error) {
 	if epoch == uuid.Nil || expected.Generation == 0 {
 		return PolicyPublication{}, ErrUnsafe
 	}
@@ -150,18 +268,37 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 		if h == nil {
 			return ErrWrongJournal
 		}
-		// A cluster journal keeps broker policy per member. Only the original
+		// A cluster journal keeps broker policy per member. The original
 		// member, whose broker the runtime's one broker client reaches,
-		// continues its inherited policy here; starting a single policy would
+		// continues its inherited policy; starting a single policy would
 		// restart the generation of that epoch.
 		original := h.OriginalMember
-		if j.enrollment != nil && original == uuid.Nil {
+		if member == uuid.Nil && j.enrollment != nil && original == uuid.Nil {
+			return ErrUnsafe
+		}
+		if member != uuid.Nil && (j.enrollment == nil || member == original) {
 			return ErrUnsafe
 		}
 		if h.Active != expected {
 			return ErrStale
 		}
+		// target keys the prepared policy in the outbox; its grants are
+		// limited to workloads applied on that member.
+		target := original
 		current := h.brokerPolicy()
+		var placed map[manifest.Identity]bool
+		if member != uuid.Nil {
+			target, current = member, nil
+			if p, ok := h.MemberPolicies[member]; ok {
+				current = &p
+			}
+			if len(grants) != 0 {
+				var err error
+				if placed, err = j.placedOn(h, member); err != nil {
+					return err
+				}
+			}
+		}
 		var before policy.Snapshot
 		if current != nil {
 			if current.Revision.Epoch != epoch {
@@ -202,8 +339,13 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 				// Drop this grant without delaying independent revocations.
 				continue
 			}
-			if original != uuid.Nil && entry.Applied.Member != original.String() {
-				// Another member's workload is not the original broker's.
+			if target != uuid.Nil && entry.Applied.Member != target.String() {
+				// Another member's workload is not this broker's.
+				continue
+			}
+			if placed != nil && !placed[key] {
+				// Ownership records outlive their declarations; only the
+				// accepted snapshot places a workload on this member.
 				continue
 			}
 			existing := prior[key]
@@ -228,14 +370,14 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 			next.Bindings = append(next.Bindings, grant)
 		}
 		store := func(publication PolicyPublication) error {
-			if original == uuid.Nil {
+			if target == uuid.Nil {
 				h.Policy = &publication
 				return nil
 			}
 			if h.MemberPolicies == nil {
 				h.MemberPolicies = make(map[uuid.UUID]PolicyPublication)
 			}
-			h.MemberPolicies[original] = publication
+			h.MemberPolicies[target] = publication
 			return j.validateMemberPolicies(h)
 		}
 		if current != nil {
@@ -261,12 +403,14 @@ func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Rev
 		if err := store(result); err != nil {
 			return err
 		}
-		active := make(map[string]bool, len(next.Bindings))
-		for _, grant := range next.Bindings {
-			active[grant.ID] = grant.RefreshInterval > 0
+		// Drop the claims of grants no broker's policy refreshes any more;
+		// another broker's claims stay.
+		owners, err := h.refreshOwners()
+		if err != nil {
+			return ErrWrongJournal
 		}
 		for id := range h.RefreshClaims {
-			if !active[id] {
+			if !owners[id].refresh {
 				delete(h.RefreshClaims, id)
 			}
 		}
