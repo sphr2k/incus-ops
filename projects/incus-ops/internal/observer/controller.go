@@ -77,11 +77,11 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 	}
 
 	c.scopes = []inventoryScope{
-		newScope(Scope{project, InstanceType, ""}, "", client.ListInstances, client.GetInstance,
+		newScope(Scope{Project: project, Kind: InstanceType, Pool: ""}, "", client.ListInstances, client.GetInstance,
 			func(i api.Instance) string { return i.Name }, instanceItem),
-		newScope(Scope{project, ProfileType, ""}, "features.profiles", client.ListProfiles, client.GetProfile,
+		newScope(Scope{Project: project, Kind: ProfileType, Pool: ""}, "features.profiles", client.ListProfiles, client.GetProfile,
 			func(p api.Profile) string { return p.Name }, profileItem),
-		newScope(Scope{project, NetworkType, ""}, "features.networks", c.listNetworks, client.GetNetwork,
+		newScope(Scope{Project: project, Kind: NetworkType, Pool: ""}, "features.networks", c.listNetworks, client.GetNetwork,
 			func(n api.Network) string { return n.Name }, networkItem),
 	}
 	pools := slices.Clone(options.Pools)
@@ -90,7 +90,7 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 		if !validSegment(pool) {
 			return nil, errors.New("invalid Incus storage pool name")
 		}
-		c.scopes = append(c.scopes, newScope(Scope{project, VolumeType, pool}, "features.storage.volumes",
+		c.scopes = append(c.scopes, newScope(Scope{Project: project, Kind: VolumeType, Pool: pool}, "features.storage.volumes",
 			func(ctx context.Context) ([]api.StorageVolume, error) {
 				return client.ListCustomVolumes(ctx, pool)
 			},
