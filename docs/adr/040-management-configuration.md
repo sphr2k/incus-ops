@@ -63,7 +63,7 @@ The slots are the management input contract: bootstrap writes the operator's inp
 - Every volume in `spec.volumes` is a protected management volume as a whole. The protected-credential model (`manifest.ProtectedCredentials`) receives these volumes as its only management source; no workload `Configuration`, DNS provider, registry pull credential or `localFile` provider may read from them.
 - A slot cannot use `value`, `gitPath`, `secretRef` or `certificateRef`: the root of trust does not come from Git or from a provider it authenticates (no circularity), and it has no `Live` activation.
 - `Instance.spec.configurationRefs` select only `Configuration`. Referencing a `ManagementConfiguration` there is a validation error.
-- Every Doppler provider listed in `IncusOps.spec.brokerProviders` needs a `providers.<name>.token` slot, and a slot needs such a provider.
+- Every Doppler provider needs a `providers.<name>.token` slot and therefore lives in the project of `IncusOps`; every slot names a declared Doppler provider.
 
 **What is removed.** `IncusOps.spec.credentials` and `SecretProvider.spec.doppler.tokenRef` are removed. A `localFile` `SecretProvider` remains a workload secret source only; it may not name a management volume. `IncusOps.spec.brokerProviders` keeps its meaning (the providers the reconciler serves).
 
@@ -72,7 +72,7 @@ The slots are the management input contract: bootstrap writes the operator's inp
 **Delivery is expand, then contract.** A reconciler stages a handoff only for a Git revision it can decode (ADR-039), and every release rejects unknown kinds. A single release that both introduces the kind and removes the old fields would therefore leave a running deployment with no revision that both the old and the new release accept. The change ships in two consecutive releases:
 
 1. **Expand (minor release).** The release accepts `ManagementConfiguration`. A set uses either the new kind or the old fields, never both; the old fields are deprecated. Both forms compile to the same internal management credential model, so bootstrap, admission, the protected-credential model, the provider-credential volumes of the cutover and the material authority have one code path.
-2. **Migrate.** A deployment running the expand release replaces its old fields and management-only `localFile` providers with a `ManagementConfiguration` that names the same volumes and keys. The changed authored input changes the management identity and stages a regular same-release handoff; the role layout stays identical.
+2. **Migrate.** A deployment running the expand release replaces its old fields and management-only `localFile` providers with a `ManagementConfiguration` that names the same volumes and keys. The changed authored input changes the management identity. The management transition compares both revisions with their credential declarations replaced by the files they compile to; when those match, it accepts the change as a handoff on the same image without settings changes, and the plan records it (`CredentialsMigrated`). The worker stops and starts both roles with their unchanged layout and writes the new identity. A declaration that compiles to different files still requires a new bootstrap.
 3. **Contract (breaking release).** The release removes the old fields and the old compilation path. Its predecessor is the expand release, so the promotion path enforces the migration order; a deployment that still uses the old fields is rejected before staging and keeps its running release.
 
 ## Consequences
