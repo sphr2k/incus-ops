@@ -9,11 +9,15 @@ func TestDNSProviderDirectTokenAndACMEOnlyOptionalTarget(t *testing.T) {
 	// ACME-only DNSProvider may omit target and owner when only referenced by Certificate.
 	acmeOnly := `
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata: { name: tokens, project: prod }
+kind: ManagementConfiguration
+metadata: { name: management, project: prod }
 spec:
-  type: localFile
-  localFile: { volume: ops-tokens, directory: tokens }
+  volumes: { ops-tokens: { directory: tokens } }
+  incus:
+    clientCertificate: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.crt } } }
+    clientKey: { valueFrom: { volumeRef: { volume: ops-tokens, key: client.key } } }
+  providers:
+    dns-secrets: { token: { valueFrom: { volumeRef: { volume: ops-tokens, key: doppler.token } } } }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -23,7 +27,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider

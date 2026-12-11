@@ -65,8 +65,10 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 	}
 
 	managed := set.ManagementConfiguration != nil
-	if managed && set.IncusOps == nil {
-		return nil, nil, errors.New("a ManagementConfiguration requires an IncusOps resource")
+	if managed {
+		if _, err := set.ManagementCredentialFiles(); err != nil {
+			return nil, nil, err
+		}
 	}
 	// A ManagementConfiguration holds provider tokens on its own protected
 	// volumes; the deprecated form selects them with a Doppler tokenRef.

@@ -12,9 +12,12 @@ import (
 // managementRoleManifests(a…a). Changing it breaks staged handoffs.
 const scheme1Golden = "57947e38cb3474802508f054bd00182a2c1ec1b15c4bce56deb3b3b7af5ba89c"
 
+// decodeManagement decodes the fixture in the credential form of the
+// releases before ADR-040, whose identities and snapshots this release still
+// reproduces.
 func decodeManagement(t *testing.T, doc string) Set {
 	t.Helper()
-	set, err := Decode("project", strings.NewReader(doc))
+	set, err := DecodeRemovedCredentialForm("project", strings.NewReader(doc))
 	if err != nil {
 		t.Fatal(err)
 	}

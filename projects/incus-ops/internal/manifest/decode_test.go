@@ -364,7 +364,7 @@ spec:
     type: container
     source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
 `
-	set, err := Decode("project", strings.NewReader(manifests))
+	set, err := DecodeRemovedCredentialForm("project", strings.NewReader(manifests))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ spec:
 func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	manifests := managementRoleManifests(digest)
-	set, err := Decode("project", strings.NewReader(manifests))
+	set, err := DecodeRemovedCredentialForm("project", strings.NewReader(manifests))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
 
 func TestManagementIdentityIgnoresReleaseDerivedRestart(t *testing.T) {
 	digest := strings.Repeat("a", 64)
-	set, err := Decode("project", strings.NewReader(managementRoleManifests(digest)))
+	set, err := DecodeRemovedCredentialForm("project", strings.NewReader(managementRoleManifests(digest)))
 	if err != nil {
 		t.Fatal(err)
 	}

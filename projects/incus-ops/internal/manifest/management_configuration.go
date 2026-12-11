@@ -140,10 +140,14 @@ type ManagementFile struct {
 	Key    string
 }
 
-// ManagementCredentialFiles is the compiled management input. Both authored
-// forms, ManagementConfiguration and the deprecated IncusOps.spec.credentials
-// with localFile providers and Doppler tokenRefs, compile to it, so bootstrap,
-// admission and the material authority read one model.
+// ManagementCredentialFiles is the compiled management input that bootstrap,
+// admission, the provider credential volumes and the material authority read.
+// Git revisions declare it with a ManagementConfiguration. Journal snapshots
+// and handoff plans written by releases before ADR-040 use the removed
+// IncusOps.spec.credentials with localFile providers and Doppler tokenRefs;
+// they compile to the same model, so this release can execute the handoff a
+// previous release staged and keep that revision active until Git provides
+// a ManagementConfiguration.
 type ManagementCredentialFiles struct {
 	ClientCertificate ManagementFile
 	ClientKey         ManagementFile
@@ -158,26 +162,28 @@ type ManagementCredentialFiles struct {
 
 var errManagementCredentials = errors.New("management credentials must select direct same-project localFile keys")
 
-// ManagementCredentialFiles compiles the management input of a set with an
-// IncusOps resource.
+// ManagementCredentialFiles compiles the management input of a set.
 func (set Set) ManagementCredentialFiles() (ManagementCredentialFiles, error) {
-	if set.IncusOps == nil {
-		return ManagementCredentialFiles{}, errors.New("management credentials require an IncusOps resource")
-	}
-	if set.ManagementConfiguration != nil {
+	switch {
+	case set.ManagementConfiguration != nil:
 		return set.compileManagementConfiguration()
+	case set.IncusOps != nil:
+		return set.compileLegacyManagementCredentials()
+	default:
+		return ManagementCredentialFiles{}, errors.New("management credentials require a ManagementConfiguration")
 	}
-	return set.compileLegacyManagementCredentials()
 }
 
 func (set Set) compileManagementConfiguration() (ManagementCredentialFiles, error) {
 	config := set.ManagementConfiguration
-	project := set.IncusOps.Metadata.Project
-	if config.Metadata.Project != project {
-		return ManagementCredentialFiles{}, errors.New("ManagementConfiguration must be in the project of IncusOps")
-	}
-	if set.IncusOps.Spec.Credentials != nil {
-		return ManagementCredentialFiles{}, errors.New("IncusOps.spec.credentials cannot be combined with a ManagementConfiguration")
+	project := config.Metadata.Project
+	if set.IncusOps != nil {
+		if set.IncusOps.Metadata.Project != project {
+			return ManagementCredentialFiles{}, errors.New("ManagementConfiguration must be in the project of IncusOps")
+		}
+		if set.IncusOps.Spec.Credentials != nil {
+			return ManagementCredentialFiles{}, errors.New("IncusOps.spec.credentials cannot be combined with a ManagementConfiguration")
+		}
 	}
 	file := func(value ManagementValue) ManagementFile {
 		ref, _ := value.ref()
@@ -232,8 +238,8 @@ func (set Set) compileManagementConfiguration() (ManagementCredentialFiles, erro
 	return result, nil
 }
 
-// compileLegacyManagementCredentials compiles the deprecated form. It keeps
-// the rules of the releases before ManagementConfiguration.
+// compileLegacyManagementCredentials compiles the removed form, which only
+// journal snapshots of earlier releases contain. It keeps their rules.
 func (set Set) compileLegacyManagementCredentials() (ManagementCredentialFiles, error) {
 	project := set.IncusOps.Metadata.Project
 	credentials := set.IncusOps.Spec.Credentials
@@ -283,14 +289,15 @@ func (set Set) compileLegacyManagementCredentials() (ManagementCredentialFiles, 
 	return result, nil
 }
 
-// dopplerToken returns the token file of a Doppler provider. Sets without an
-// IncusOps resource can only use the deprecated tokenRef form.
+// dopplerToken returns the token file of a Doppler provider. Journal
+// snapshots of earlier releases without an IncusOps resource select it with
+// the removed tokenRef.
 func (set Set) dopplerToken(key MetadataKey, providers map[MetadataKey]SecretProviderSpec) (ManagementFile, bool) {
 	spec, ok := providers[key]
 	if !ok || spec.Doppler == nil {
 		return ManagementFile{}, false
 	}
-	if set.IncusOps != nil {
+	if set.ManagementConfiguration != nil || set.IncusOps != nil {
 		files, err := set.ManagementCredentialFiles()
 		if err != nil {
 			return ManagementFile{}, false
@@ -306,4 +313,22 @@ func (set Set) dopplerToken(key MetadataKey, providers map[MetadataKey]SecretPro
 		return ManagementFile{}, false
 	}
 	return ManagementFile{Source: *token.LocalFile, Key: spec.Doppler.TokenRef.Key}, true
+}
+
+// rejectRemovedCredentials enforces ADR-040 for Git revisions: the removed
+// credential fields are rejected, and a deployment declares its management
+// credentials with a ManagementConfiguration.
+func (set Set) rejectRemovedCredentials() error {
+	if set.IncusOps != nil && set.IncusOps.Spec.Credentials != nil {
+		return errors.New("IncusOps.spec.credentials was removed: declare the management credentials in a ManagementConfiguration (ADR-040)")
+	}
+	for _, provider := range set.Providers {
+		if provider.Spec.Doppler != nil && provider.Spec.Doppler.TokenRef != nil {
+			return errors.New("SecretProvider.spec.doppler.tokenRef was removed: declare the token in a ManagementConfiguration providers slot (ADR-040)")
+		}
+	}
+	if set.IncusOps != nil && set.ManagementConfiguration == nil {
+		return errors.New("IncusOps requires a ManagementConfiguration (ADR-040)")
+	}
+	return nil
 }

@@ -87,6 +87,9 @@ type decodeMode uint8
 const (
 	decodeLive decodeMode = iota
 	decodeJournal
+	// decodeRemovedForm decodes a Git revision like decodeLive but accepts
+	// the credential fields removed by ADR-040, as releases before it did.
+	decodeRemovedForm
 )
 
 func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
@@ -142,13 +145,18 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := sources.normalize(set, defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := set.validate(members, mode == decodeLive); err != nil {
+	if mode == decodeLive {
+		if err := set.rejectRemovedCredentials(); err != nil {
+			return Set{}, err
+		}
+	}
+	if err := set.validate(members, mode != decodeJournal); err != nil {
 		return Set{}, err
 	}
 	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
 	}
-	if mode == decodeLive && set.IncusOps != nil {
+	if mode != decodeJournal && set.IncusOps != nil {
 		// Sets without both declared roles have no management identity.
 		set.management, _ = set.buildManagementInput(sources.authored)
 	}
@@ -216,7 +224,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
 	}
-	if mode == decodeLive {
+	if mode != decodeJournal {
 		preview.captureAuthored(env.Kind, env.Metadata, env.Spec)
 	}
 

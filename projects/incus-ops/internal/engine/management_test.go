@@ -142,15 +142,18 @@ spec:
     ipv6.address: none
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
+kind: ManagementConfiguration
 metadata:
-  name: local-files
+  name: incus-ops
   project: test
 spec:
-  type: localFile
-  localFile:
-    volume: ops-inputs
-    directory: management
+  volumes:
+    ops-inputs: {directory: management}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-inputs, key: git-token}}}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -174,10 +177,6 @@ spec:
   brokerRef:
     name: broker
   brokerProviders: [broker-files]
-  credentials:
-    incusClientCertificate: {provider: local-files, key: client.crt}
-    incusClientKey: {provider: local-files, key: client.key}
-    gitToken: {provider: local-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance
@@ -938,5 +937,104 @@ func TestSuccessorReadmitsRevisionStagedWithPreviousScheme(t *testing.T) {
 	}
 	if _, err := upgraded.ManagementIdentity(); err != nil {
 		t.Fatalf("the journal snapshot did not gain the authored input: %v", err)
+	}
+}
+
+// legacyManagementManifestYAML is managementManifestYAML in the credential
+// form that ADR-040 removed, as a release before it staged and activated it.
+func legacyManagementManifestYAML(t *testing.T, digest string) string {
+	t.Helper()
+	doc := managementManifestYAML(digest, true)
+	const managed = `kind: ManagementConfiguration
+metadata:
+  name: incus-ops
+  project: test
+spec:
+  volumes:
+    ops-inputs: {directory: management}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-inputs, key: git-token}}}
+`
+	if !strings.Contains(doc, managed) || !strings.Contains(doc, "  brokerProviders: [broker-files]\n") {
+		t.Fatal("fixture credentials changed")
+	}
+	doc = strings.Replace(doc, managed, `kind: SecretProvider
+metadata:
+  name: local-files
+  project: test
+spec:
+  type: localFile
+  localFile:
+    volume: ops-inputs
+    directory: management
+`, 1)
+	return strings.Replace(doc, "  brokerProviders: [broker-files]\n", `  brokerProviders: [broker-files]
+  credentials:
+    incusClientCertificate: {provider: local-files, key: client.crt}
+    incusClientKey: {provider: local-files, key: client.key}
+    gitToken: {provider: local-files, key: git-token}
+`, 1)
+}
+
+// A release with ADR-040 that took over a revision in the removed credential
+// form keeps that revision active: reading the same commit from Git rejects
+// it without staging a handoff. The migrated revision on the same image is a
+// management handoff.
+func TestSuccessorKeepsRemovedFormRevisionUntilGitMigrates(t *testing.T) {
+	ctx := t.Context()
+	commit, migrated := strings.Repeat("2", 40), strings.Repeat("3", 40)
+	digest := strings.Repeat("a", 64)
+	legacyDoc := legacyManagementManifestYAML(t, digest)
+	if _, err := manifest.Decode("test", strings.NewReader(legacyDoc)); err == nil {
+		t.Fatal("Git admission accepted the removed credential form")
+	}
+	legacy, err := manifest.DecodeRemovedCredentialForm("test", strings.NewReader(legacyDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := legacy.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, rev := openTestJournalWithActive(t, commit, legacy)
+	git := &fakeSnapshotSource{result: gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit, "test", [][]byte{[]byte(legacyDoc)}),
+		FetchedRevision: commit, Fresh: true,
+	}}
+	coord := &fakeManagementCoordinator{}
+	sc := &sourceController{git: git, store: store, project: "test", pools: []string{"local"}, managementIdentity: identity,
+		handoff: &managementLifecycle{coordinator: coord, store: store, dir: t.TempDir(), identity: identity}}
+	active, err := sc.restore(ctx)
+	if err != nil || active.graph == nil {
+		t.Fatalf("restore of the removed-form journal snapshot: %+v, %v", active, err)
+	}
+	modifier := &recordingModifier{st: state.WrapCore(inmem.NewState())}
+	got := sc.poll(ctx, modifier, nil, active, "")
+	if got.Revision != rev || got.Reason != "candidate_invalid" || coord.scheduleCalls != 0 {
+		t.Fatalf("the unchanged removed-form revision: %+v (schedules %d)", got, coord.scheduleCalls)
+	}
+
+	migratedDoc := managementManifestYAML(digest, true)
+	git.result = gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(migrated, "test", [][]byte{[]byte(migratedDoc)}),
+		FetchedRevision: migrated, Fresh: true,
+	}
+	var transition manifest.ManagementTransition
+	coord.onSchedule = func(_, next string, previous, desired manifest.Set) error {
+		if next != migrated {
+			t.Fatalf("staged %s, want %s", next, migrated)
+		}
+		transition, err = desired.ManagementTransition(previous)
+		return err
+	}
+	got = sc.poll(ctx, modifier, nil, got, "")
+	if coord.scheduleCalls != 1 || got.Reason != "management_upgrade_pending" {
+		t.Fatalf("the migrated revision did not stage a handoff: %+v (schedules %d)", got, coord.scheduleCalls)
+	}
+	if !transition.CredentialsMigrated || transition.ImageChanged {
+		t.Fatalf("unexpected transition %+v", transition)
 	}
 }

@@ -87,7 +87,15 @@ func decodeDocuments(t *testing.T, documents []string) (Set, error) {
 
 func legacyManagementSet(t *testing.T) Set {
 	t.Helper()
-	set, err := decodeDocuments(t, fixtureDocuments(t, func(_, content string) string { return content }))
+	documents := fixtureDocuments(t, func(_, content string) string { return content })
+	if _, err := decodeDocuments(t, documents); err == nil {
+		t.Fatal("Git admission accepted the removed credential form")
+	}
+	var joined strings.Builder
+	for _, document := range documents {
+		joined.WriteString("---\n" + document + "\n")
+	}
+	set, err := DecodeRemovedCredentialForm("monitoring", strings.NewReader(joined.String()))
 	if err != nil {
 		t.Fatalf("legacy fixture: %v", err)
 	}
@@ -311,5 +319,48 @@ func TestManagementConfigurationMigrationIsATransition(t *testing.T) {
 	}
 	if _, err := moved.ManagementTransition(legacy); err == nil {
 		t.Fatal("a moved provider token was a transition")
+	}
+}
+
+// Git revisions cannot use the credential form ADR-040 removed, while a
+// journal snapshot that a previous release wrote with it still decodes.
+func TestGitRejectsTheRemovedCredentialForm(t *testing.T) {
+	legacy := legacyManagementSet(t)
+	for name, edit := range map[string]func(string, string) string{
+		"IncusOps.spec.credentials": func(file, content string) string { return content },
+		"Doppler tokenRef only": func(file, content string) string {
+			switch file {
+			case "management.yaml":
+				return strings.Replace(content, legacyManagementCredentials, "", 1)
+			case "providers.yaml":
+				return content + "\n---\n" + managementConfiguration
+			}
+			return content
+		},
+		"no ManagementConfiguration": func(file, content string) string {
+			switch file {
+			case "management.yaml":
+				return strings.Replace(content, legacyManagementCredentials, "", 1)
+			case "providers.yaml":
+				return managedDoppler
+			}
+			return content
+		},
+	} {
+		_, err := decodeDocuments(t, fixtureDocuments(t, edit))
+		if err == nil || !strings.Contains(err.Error(), "ADR-040") {
+			t.Errorf("%s: Git admission returned %v", name, err)
+		}
+	}
+	snapshot, err := EncodeSnapshot(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatalf("a journal snapshot in the removed form no longer decodes: %v", err)
+	}
+	if _, err := restored.ManagementCredentialFiles(); err != nil {
+		t.Fatalf("the removed form no longer compiles: %v", err)
 	}
 }

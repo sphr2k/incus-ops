@@ -140,15 +140,16 @@ spec:
   existing: true
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
+kind: ManagementConfiguration
 metadata:
-  name: local-files
+  name: incus-ops
   project: test
 spec:
-  type: localFile
-  localFile:
-    volume: ops-inputs
-    directory: management
+  volumes:
+    ops-inputs: {directory: management}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.key}}}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -172,9 +173,6 @@ spec:
   brokerRef:
     name: secrets
   brokerProviders: [broker-files]
-  credentials:
-    incusClientCertificate: {provider: local-files, key: client.crt}
-    incusClientKey: {provider: local-files, key: client.key}
 ` + role("controller", "reconcile") + role("secrets", "broker")
 }
 

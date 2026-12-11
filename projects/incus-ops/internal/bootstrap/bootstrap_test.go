@@ -131,7 +131,7 @@ func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
 	if edited("victoriametrics.yaml", "powerState: Running", "powerState: Stopped") != original {
 		t.Fatal("workload changes must keep the management authorization")
 	}
-	if edited("management.yaml", "    gitToken: {provider: reconcile-files, key: git-token}\n", "") == original {
+	if edited("providers.yaml", "key: git-token}", "key: git-token-2}") == original {
 		t.Fatal("management credential changes must require a new authorization")
 	}
 }
@@ -390,15 +390,11 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 		t.Fatalf("expected optional ACME flags in reconciler entrypoint: %s", entry)
 	}
 
-	// Verify credential providers cannot collide with ops-certs or ops-cert-export.
+	// Verify credential volumes cannot collide with ops-certs or ops-cert-export.
 	for _, reserved := range []string{certStorageVolume, certExportVolume} {
-		colliding := monitoringSnapshot(t)
-		for i := range colliding.Providers {
-			if colliding.Providers[i].Spec.LocalFile != nil {
-				colliding.Providers[i].Spec.LocalFile.Volume = reserved
-				break
-			}
-		}
+		colliding := monitoringSnapshotWith(t, map[string]func(string) string{"providers.yaml": func(doc string) string {
+			return strings.ReplaceAll(doc, "ops-broker-keys", reserved)
+		}})
 		plan2, err := colliding.PlanBootstrap(true)
 		if err != nil {
 			t.Fatal(err)
@@ -430,51 +426,67 @@ func TestBootstrapRoleMatchesIgnoresManagedBootDrift(t *testing.T) {
 	}
 }
 
-// A ManagementConfiguration that names the volumes and keys of the deprecated
-// credential form stages the same files and produces the same role layout,
-// apart from the management identity (ADR-040).
+// A deployment bootstrapped with the credential form that ADR-040 removed
+// keeps its role layout once its Git revision declares the same files with a
+// ManagementConfiguration: the same files are staged and the role commands
+// and devices are identical apart from the management identity.
 func TestBootstrapLayoutFromManagementConfiguration(t *testing.T) {
-	const managementConfiguration = `
+	const legacyProviders = `apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: reconcile-files}
+spec:
+  type: localFile
+  localFile: {volume: ops-reconcile-keys, directory: private, uid: 65532, gid: 65532}
 ---
 apiVersion: incus-ops.io/v1alpha1
-kind: ManagementConfiguration
-metadata:
-  name: incus-ops
+kind: SecretProvider
+metadata: {name: broker-files}
 spec:
-  volumes:
-    ops-reconcile-keys: {directory: private, uid: 65532, gid: 65532}
-    ops-broker-keys: {directory: private, uid: 65532, gid: 65532}
-  incus:
-    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}
-    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}
-  git:
-    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}
-  providers:
-    doppler:
-      token: {valueFrom: {volumeRef: {volume: ops-broker-keys, key: doppler-token}}}
+  type: localFile
+  localFile: {volume: ops-broker-keys, directory: private, uid: 65532, gid: 65532}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: monitoring, config: example, tokenRef: {provider: broker-files, key: doppler-token}}
 `
-	legacy := monitoringSnapshot(t)
-	managed := monitoringSnapshotWith(t, map[string]func(string) string{
-		"management.yaml": func(content string) string {
-			start := strings.Index(content, "  credentials:\n")
-			end := strings.Index(content, "    gitToken: {provider: reconcile-files, key: git-token}\n")
-			if start < 0 || end < start {
-				t.Fatal("example credentials changed")
-			}
-			return content[:start] + content[end+len("    gitToken: {provider: reconcile-files, key: git-token}\n"):]
-		},
-		"providers.yaml": func(content string) string {
-			start := strings.Index(content, "kind: SecretProvider\nmetadata:\n  name: doppler\n")
-			if start < 0 {
-				t.Fatal("example Doppler provider changed")
-			}
-			doppler := strings.Replace("apiVersion: incus-ops.io/v1alpha1\n"+content[start:],
-				"    tokenRef: {provider: broker-files, key: doppler-token}\n", "", 1)
-			return doppler + managementConfiguration
-		},
-	})
-	if managed.ManagementConfiguration == nil || managed.IncusOps.Spec.Credentials != nil || len(managed.Providers) != 1 {
-		t.Fatal("the example was not migrated")
+	const legacyCredentials = `  credentials:
+    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
+    incusClientKey: {provider: reconcile-files, key: incus-client.key}
+    gitToken: {provider: reconcile-files, key: git-token}
+`
+	managed := monitoringSnapshot(t)
+	root := "../../examples/monitoring/gitops"
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs []io.Reader
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".yaml" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch entry.Name() {
+		case "providers.yaml":
+			data = []byte(legacyProviders)
+		case "management.yaml":
+			data = []byte(strings.Replace(string(data), "  brokerProviders: [doppler]\n",
+				"  brokerProviders: [doppler]\n"+legacyCredentials, 1))
+		}
+		docs = append(docs, bytes.NewReader(data))
+	}
+	legacy, err := manifest.DecodeRemovedCredentialForm("", docs...)
+	if err != nil || legacy.IncusOps.Spec.Credentials == nil {
+		t.Fatalf("legacy form of the example: %v", err)
+	}
+	if managed.ManagementConfiguration == nil || managed.IncusOps.Spec.Credentials != nil {
+		t.Fatal("the example does not declare a ManagementConfiguration")
 	}
 	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
 		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}

@@ -17,35 +17,13 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-const legacyCredentials = `  credentials:
-    incusClientCertificate: {provider: local-files, key: client.crt}
-    incusClientKey: {provider: local-files, key: client.key}
-`
-
-const localFilesProvider = `apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata:
-  name: local-files
-  project: test
-spec:
-  type: localFile
-  localFile:
-    volume: ops-inputs
-    directory: management
----
-`
-
-// migratedManagementYAML declares the credentials of managementYAML with a
-// ManagementConfiguration on the same files (ADR-040).
-func migratedManagementYAML(t *testing.T, key string) string {
+// legacyManagementYAML declares the credentials of managementYAML in the
+// form that ADR-040 removed: a localFile provider and IncusOps.credentials on
+// the same files, as a journal written by an earlier release holds them.
+func legacyManagementYAML(t *testing.T, key string) manifest.Set {
 	t.Helper()
 	doc := managementYAML("bridge", "")
-	if !strings.Contains(doc, legacyCredentials) || !strings.Contains(doc, localFilesProvider) {
-		t.Fatal("fixture credentials changed")
-	}
-	doc = strings.Replace(doc, legacyCredentials, "", 1)
-	doc = strings.Replace(doc, localFilesProvider, `apiVersion: incus-ops.io/v1alpha1
-kind: ManagementConfiguration
+	const managed = `kind: ManagementConfiguration
 metadata:
   name: incus-ops
   project: test
@@ -54,19 +32,44 @@ spec:
     ops-inputs: {directory: management}
   incus:
     clientCertificate: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.crt}}}
-    clientKey: {valueFrom: {volumeRef: {volume: ops-inputs, key: `+key+`}}}
----
+    clientKey: {valueFrom: {volumeRef: {volume: ops-inputs, key: client.key}}}
+`
+	if !strings.Contains(doc, managed) || !strings.Contains(doc, "  brokerProviders: [broker-files]\n") {
+		t.Fatal("fixture credentials changed")
+	}
+	doc = strings.Replace(doc, managed, `kind: SecretProvider
+metadata:
+  name: local-files
+  project: test
+spec:
+  type: localFile
+  localFile:
+    volume: ops-inputs
+    directory: management
 `, 1)
-	return doc
+	doc = strings.Replace(doc, "  brokerProviders: [broker-files]\n", `  brokerProviders: [broker-files]
+  credentials:
+    incusClientCertificate: {provider: local-files, key: client.crt}
+    incusClientKey: {provider: local-files, key: `+key+`}
+`, 1)
+	if _, err := manifest.Decode("test", strings.NewReader(doc)); err == nil {
+		t.Fatal("Git admission accepted the removed credential form")
+	}
+	set, err := manifest.DecodeRemovedCredentialForm("test", strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
 }
 
-// Moving the credential declarations to a ManagementConfiguration that names
-// the same files is a supported handoff on the same release: it changes the
-// identity, keeps the image and settings, and the worker completes it
-// without rebuilding or rewiring the roles.
+// After a release with ADR-040 took over a revision in the removed form, the
+// migrated Git revision that declares the same files with a
+// ManagementConfiguration is a handoff on the same image: it changes the
+// identity, keeps image and settings, and the worker completes it without
+// rebuilding or rewiring the roles.
 func TestCredentialMigrationIsASameReleaseHandoff(t *testing.T) {
-	previous := decodeSet(t, managementYAML("bridge", ""))
-	desired := decodeSet(t, migratedManagementYAML(t, "client.key"))
+	previous := legacyManagementYAML(t, "client.key")
+	desired := decodeSet(t, managementYAML("bridge", ""))
 	transition, err := desired.ManagementTransition(previous)
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +85,8 @@ func TestCredentialMigrationIsASameReleaseHandoff(t *testing.T) {
 	if _, err := previous.ManagementTransition(previous); err == nil {
 		t.Fatal("an unchanged revision was a handoff")
 	}
-	moved := decodeSet(t, migratedManagementYAML(t, "other.key"))
-	if _, err := moved.ManagementTransition(previous); err == nil {
+	moved := legacyManagementYAML(t, "other.key")
+	if _, err := desired.ManagementTransition(moved); err == nil {
 		t.Fatal("a migration to different files was a handoff")
 	}
 	if _, err := desired.ManagementUpgrade(previous); err == nil {
