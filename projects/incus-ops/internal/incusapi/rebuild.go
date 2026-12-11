@@ -3,6 +3,7 @@ package incusapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -71,7 +72,8 @@ func (w *Writer) LocalOCIImage(ctx context.Context, fingerprint, architecture st
 	}
 	if architecture != "" && image.Architecture != architecture ||
 		architecture == "" && !slices.Contains(w.architectures, image.Architecture) {
-		return ErrOCIImage
+		return fmt.Errorf("%w: the imported image is %s, declared %q, server supports %v",
+			ErrOCIImage, image.Architecture, architecture, w.architectures)
 	}
 	return nil
 }
@@ -87,7 +89,7 @@ func (w *Writer) ImportOCIImage(ctx context.Context, source api.InstanceSource, 
 		return "", ErrUnsafeMutation
 	}
 	if local, err := w.ProjectImages(ctx); err != nil || !local {
-		return "", ErrOCIImage
+		return "", fmt.Errorf("%w: the project does not keep its own images (features.images)", ErrOCIImage)
 	}
 	request := api.ImagesPost{Source: &api.ImagesPostSource{
 		Mode: "pull", Type: "image", ImageSource: api.ImageSource{
@@ -98,15 +100,21 @@ func (w *Writer) ImportOCIImage(ctx context.Context, source api.InstanceSource, 
 	defer cancel()
 	id, err := operationID(w.server.WithContext(ctx).CreateImage(request, nil))
 	if err != nil {
-		return "", ErrOCIImage
+		return "", fmt.Errorf("%w: the import was not accepted: %w", ErrOCIImage, err)
 	}
 	op, err := w.WaitOperation(ctx, id)
-	if err != nil || op.StatusCode != api.Success {
-		return "", ErrOCIImage
+	if err != nil {
+		return "", fmt.Errorf("%w: waiting for the import: %w", ErrOCIImage, err)
+	}
+	if op.StatusCode != api.Success {
+		return "", fmt.Errorf("%w: the import ended as %s: %s", ErrOCIImage, op.Status, op.Err)
 	}
 	fingerprint, _ := op.Metadata["fingerprint"].(string)
 	if err := w.LocalOCIImage(ctx, fingerprint, architecture, replacement); err != nil {
-		return "", ErrOCIImage
+		if errors.Is(err, ErrOCIImage) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: reading the imported image: %w", ErrOCIImage, err)
 	}
 	return fingerprint, nil
 }
