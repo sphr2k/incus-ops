@@ -57,6 +57,15 @@ func (s Scope) memberSuffix() string {
 	return "@" + s.Member
 }
 
+// inScope reports whether an observation ID of the scope's kind belongs to
+// it. A kind has either member scopes only (cluster instances and volumes)
+// or one unattributed scope, so a scope without a member takes every ID
+// under its prefix, as before member scopes existed.
+func inScope(id resource.ID, scope Scope) bool {
+	return strings.HasPrefix(id, scope.Project+"/"+scope.Pool+"/") &&
+		(scope.Member == "" || strings.HasSuffix(id, scope.memberSuffix()))
+}
+
 // Observation identifies the live object and records changes to its effective
 // reconciliation inputs. Only the digest of the writable fields enters COSI.
 type Observation struct {

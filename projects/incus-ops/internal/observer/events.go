@@ -8,34 +8,46 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 )
 
+// invalidations collects what events made stale: single keys, whole member
+// lists (indices into Controller.lists) or everything.
 type invalidations struct {
-	keys map[Key]struct{}
-	full bool
+	keys  map[Key]struct{}
+	lists map[int]struct{}
+	full  bool
 }
 
+func (d invalidations) empty() bool { return len(d.keys) == 0 && len(d.lists) == 0 }
+
 func (c *Controller) addEvent(dirty *invalidations, event api.Event) error {
-	keys, full := c.route(event)
+	keys, lists, full := c.route(event)
 	dirty.full = dirty.full || full
 	if dirty.full {
 		clear(dirty.keys)
+		clear(dirty.lists)
 		return nil
 	}
 	for _, key := range keys {
 		dirty.keys[key] = struct{}{}
 	}
-	if len(dirty.keys) > c.queueSize {
+	for _, list := range lists {
+		if dirty.lists == nil {
+			dirty.lists = make(map[int]struct{})
+		}
+		dirty.lists[list] = struct{}{}
+	}
+	if len(dirty.keys)+len(dirty.lists) > c.queueSize {
 		return errDirtyOverflow
 	}
 	return nil
 }
 
-func (c *Controller) route(event api.Event) ([]Key, bool) {
+func (c *Controller) route(event api.Event) ([]Key, []int, bool) {
 	if event.Type != api.EventTypeLifecycle || (event.Project != "" && event.Project != c.project) {
-		return nil, false
+		return nil, nil, false
 	}
 	var lifecycle api.EventLifecycle
 	if err := json.Unmarshal(event.Metadata, &lifecycle); err != nil || lifecycle.Action == "" {
-		return nil, true
+		return nil, nil, true
 	}
 
 	// File reads are reported as lifecycle events in Incus 7.7. They do
@@ -43,26 +55,26 @@ func (c *Controller) route(event api.Event) ([]Key, bool) {
 	// contract must not invalidate the read authority for its own start.
 	switch lifecycle.Action {
 	case api.EventLifecycleInstanceFileRetrieved, api.EventLifecycleStorageVolumeFileRetrieved:
-		return nil, false
+		return nil, nil, false
 	}
 
 	source, err := url.Parse(lifecycle.Source)
 	if err != nil || source.IsAbs() || source.Host != "" || source.Fragment != "" {
-		return nil, true
+		return nil, nil, true
 	}
 	query, err := url.ParseQuery(source.RawQuery)
 	if err != nil || len(query["project"]) > 1 {
-		return nil, true
+		return nil, nil, true
 	}
 	sourceProject := query.Get("project")
 	for _, reported := range []string{sourceProject, lifecycle.Project} {
 		if reported != "" && reported != c.project {
-			return nil, true
+			return nil, nil, true
 		}
 	}
 	parts := strings.Split(source.Path, "/")
 	if len(parts) < 3 || parts[0] != "" || parts[1] != "1.0" {
-		return nil, true
+		return nil, nil, true
 	}
 
 	scope := Scope{Project: c.project}
@@ -75,47 +87,60 @@ func (c *Controller) route(event api.Event) ([]Key, bool) {
 		scope.Kind = NetworkType
 	case "storage-pools":
 		if len(parts) >= 6 && parts[4] == "volumes" && parts[5] != "custom" {
-			return nil, false
+			return nil, nil, false
 		}
 		if len(parts) < 7 || parts[4] != "volumes" || !validSegment(parts[3]) {
-			return nil, true
+			return nil, nil, true
 		}
 		scope.Kind, scope.Pool = VolumeType, parts[3]
 		parts = parts[3:]
 	case "images", "image-aliases", "certificates", "operations", "storage-buckets", "warnings":
-		return nil, false
+		return nil, nil, false
 	default:
 		// Project features, cluster topology and unfamiliar events may affect
 		// what an inventory can authoritatively represent.
-		return nil, true
+		return nil, nil, true
 	}
-	if _, watched := c.byScope[scope]; !watched {
-		return nil, false
+	if !c.kinds[scope] {
+		return nil, nil, false
+	}
+	if c.members != nil && (scope.Kind == InstanceType || scope.Kind == VolumeType) {
+		// An event's location does not prove where an instance is: a move
+		// or a request forwarded by another member can name either side.
+		// So the event only marks the kind and pool for a reread. The
+		// project-wide list through the endpoint attributes every entry by
+		// its own location, follows moves, and never waits on a member.
+		if _, enrolled := c.members[event.Location]; !enrolled && scope.Kind == VolumeType && validSegment(event.Location) {
+			// Volume names are per member: one on an unenrolled member is
+			// outside coverage. An instance there still claims its name.
+			return nil, nil, false
+		}
+		return nil, []int{c.memberLists[scope]}, false
 	}
 	if len(parts) < 4 || !validSegment(parts[3]) {
-		return nil, true
+		return nil, nil, true
 	}
 	// The outer project and the native source URL are the only project
 	// evidence available for several volume events on Incus 7.7.
 	if event.Project == "" && sourceProject == "" && c.project != api.ProjectDefaultName {
-		return nil, true
+		return nil, nil, true
 	}
 	key := Key{scope, parts[3]}
 	if len(parts) == 4 && !knownObjectAction(lifecycle.Action) {
-		return nil, true
+		return nil, nil, true
 	}
 	if !strings.HasSuffix(lifecycle.Action, "-renamed") {
-		return []Key{key}, false
+		return []Key{key}, nil, false
 	}
 	if len(parts) > 4 {
 		// A snapshot or backup rename does not rename its parent.
-		return []Key{key}, false
+		return []Key{key}, nil, false
 	}
 	old, ok := lifecycle.Context["old_name"].(string)
 	if !ok || !validSegment(old) || old == key.Name {
-		return nil, true
+		return nil, nil, true
 	}
-	return []Key{key, {scope, old}}, false
+	return []Key{key, {scope, old}}, nil, false
 }
 
 func knownObjectAction(action string) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,8 +55,18 @@ func (w *Writer) CreateInstance(ctx context.Context, payload api.InstancesPost) 
 		return uuid.Nil, ErrUnsafeMutation
 	}
 	if w.member != "" {
-		if _, err := w.ListInstances(ctx); err != nil {
+		// Instance names are project-wide. A member of a Cluster checks the
+		// name against every member's instances, not only its own, so a
+		// conflict stops here instead of being refused after dispatch.
+		all, err := listInventory[api.Instance](ctx, w.Client, "/1.0/instances", true)
+		if err == nil {
+			_, err = memberItems(w.Client, all, func(item api.Instance) string { return item.Location })
+		}
+		if err != nil {
 			return uuid.Nil, errors.Join(ErrNotDispatched, err)
+		}
+		if w.shared && slices.ContainsFunc(all, func(item api.Instance) bool { return item.Name == payload.Name }) {
+			return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation)
 		}
 	}
 	return operationID(w.server.WithContext(ctx).CreateInstance(payload))
