@@ -105,6 +105,12 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.standaloneEnrollment() {
 			return nil, errors.New("broker control member must be the enrollment of the standalone member")
 		}
+		// The original broker keeps the policy epoch it has; an epoch in its
+		// enrollment must be that one.
+		if original := cfg.Cluster.member(cfg.Cluster.StandaloneMember); original != nil && cfg.BrokerPolicy.enabled() &&
+			original.Broker.Epoch != uuid.Nil && original.Broker.Epoch != cfg.BrokerPolicy.Epoch {
+			return nil, errors.New("standalone member's broker epoch differs from the policy epoch")
+		}
 		cfg.Git.ClusterMembers = cfg.Cluster.MemberNames()
 		// Adoption and journal recovery plan across the whole graph with one
 		// writer; they do not route by member yet.

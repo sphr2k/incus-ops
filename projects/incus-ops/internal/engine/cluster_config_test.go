@@ -84,6 +84,44 @@ func TestClusterConfigRejectsSharedOrMisboundEnrollments(t *testing.T) {
 	}
 }
 
+// unixOriginalJSON is the enrollment of a deployment whose original member
+// keeps its broker on the Unix control socket: node-a declares no broker.
+const unixOriginalJSON = `{
+  "standaloneMember": "node-a",
+  "members": [
+    {"name": "node-a", "enrollment": "aaaaaaaa-0000-4000-8000-000000000001", "pools": ["local"]},
+    {"name": "node-b", "enrollment": "bbbbbbbb-0000-4000-8000-000000000002", "pools": ["local"],
+     "broker": {"origin": "https://192.0.2.11:7443", "epoch": "eeeeeeee-0000-4000-8000-00000000000b",
+                "pins": ["2222222222222222222222222222222222222222222222222222222222222222"]}}
+  ]
+}`
+
+func TestClusterConfigLetsOnlyTheStandaloneMemberKeepItsUnixSocketBroker(t *testing.T) {
+	cfg, err := ParseClusterConfig(strings.NewReader(unixOriginalJSON), clusterDeployment)
+	if err != nil {
+		t.Fatalf("standalone member without a TCP broker refused: %v", err)
+	}
+	if peers := cfg.Peers(); len(peers) != 1 || peers[0].Enrollment != cfg.Members[1].Enrollment {
+		t.Fatalf("TCP peers: %+v", peers)
+	}
+	other := strings.Replace(unixOriginalJSON, `"standaloneMember": "node-a"`, `"standaloneMember": "node-b"`, 1)
+	if _, err := ParseClusterConfig(strings.NewReader(other), clusterDeployment); err == nil {
+		t.Fatal("a member other than the standalone one accepted without a broker")
+	}
+	// The original broker stays on the Unix control socket: no TCP client,
+	// control member or pin is required in cluster mode.
+	unix := Config{Cluster: cfg, ControllerID: clusterDeployment, JournalPath: "unused", Apply: true,
+		BrokerPolicy: BrokerPolicyConfig{ControlDir: "/ops-broker-control", Epoch: uuid.New()}}
+	if _, err := New(t.Context(), unix); err == nil || strings.Contains(err.Error(), "broker") {
+		t.Fatalf("cluster mode with the Unix-socket broker refused for its broker: %v", err)
+	}
+	declared := parsedClusterConfig(t)
+	unix.Cluster = declared
+	if _, err := New(t.Context(), unix); err == nil || !strings.Contains(err.Error(), "epoch") {
+		t.Fatalf("standalone member's declared broker epoch not checked against the policy epoch: %v", err)
+	}
+}
+
 func TestParseClusterConfigRejectsMalformedFiles(t *testing.T) {
 	cases := map[string]string{
 		"unknown field":         strings.Replace(clusterConfigJSON, `"standaloneMember"`, `"deployment": "x", "standaloneMember"`, 1),
