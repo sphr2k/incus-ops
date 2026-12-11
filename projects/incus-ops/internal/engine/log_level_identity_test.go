@@ -22,6 +22,8 @@ import (
 func TestLogLevelStaysOutOfManagementIdentity(t *testing.T) {
 	yaml := managementManifestYAML(strings.Repeat("a", 64), false)
 	set, identity := decodeManagementFixture(t, yaml)
+	// Guard: the identity is a digest of the authored manifests only and
+	// must never start reading the process environment.
 	t.Setenv(logging.EnvLevel, "debug")
 	if again, err := set.ManagementIdentity(); err != nil || again != identity {
 		t.Fatalf("log level changed the management identity: %s -> %s (%v)", identity, again, err)

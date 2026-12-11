@@ -27,17 +27,17 @@ func TestLevelPrefersFlagOverEnvironment(t *testing.T) {
 		{"error", "debug", zapcore.ErrorLevel},
 		{"warn", "", zapcore.WarnLevel},
 	} {
-		got, err := Level(tc.flag, env(map[string]string{EnvLevel: tc.env}))
+		got, err := Level("-log-level", tc.flag, env(map[string]string{EnvLevel: tc.env}))
 		if err != nil || got != tc.want {
 			t.Fatalf("Level(%q, %q) = %v, %v; want %v", tc.flag, tc.env, got, err, tc.want)
 		}
 	}
 	for _, tc := range []struct{ flag, env, source string }{
-		{"verbose", "", "-log-level"},
+		{"verbose", "", "the -log-level flag"},
 		{"", "panic", EnvLevel},
-		{"fatal", "debug", "-log-level"},
+		{"fatal", "debug", "the -log-level flag"},
 	} {
-		if _, err := Level(tc.flag, env(map[string]string{EnvLevel: tc.env})); err == nil || !strings.Contains(err.Error(), tc.source) {
+		if _, err := Level("-log-level", tc.flag, env(map[string]string{EnvLevel: tc.env})); err == nil || !strings.Contains(err.Error(), tc.source) {
 			t.Fatalf("Level(%q, %q) accepted or misattributed: %v", tc.flag, tc.env, err)
 		}
 	}
@@ -79,5 +79,33 @@ func TestNewRedactsSecrets(t *testing.T) {
 	_ = logger.Sync()
 	if text := out.String(); strings.Contains(text, sentinel) || !strings.Contains(text, "REDACTED") {
 		t.Fatalf("secret reached the log: %s", text)
+	}
+}
+
+type privateKey struct {
+	Name   string
+	Secret string `json:"-"`
+	hidden string
+}
+
+func (k privateKey) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	enc.AddString("name", k.Name)
+	return nil
+}
+
+type nilError struct{}
+
+func (*nilError) Error() string { panic("nil receiver") }
+
+func TestStructuredFieldsKeepTheirEncodingAndNilErrorsDoNotPanic(t *testing.T) {
+	var out bytes.Buffer
+	var typedNil *nilError
+	logger := New(&out, zapcore.DebugLevel)
+	key := privateKey{Name: "visible", Secret: sentinel, hidden: sentinel}
+	logger.Warn("structured", zap.Object("object", key), zap.Reflect("reflected", key), zap.Error(typedNil))
+	_ = logger.Sync()
+	text := out.String()
+	if strings.Contains(text, sentinel) || !strings.Contains(text, "visible") || !strings.Contains(text, `"error":"<nil>"`) {
+		t.Fatalf("unexpected structured output: %s", text)
 	}
 }

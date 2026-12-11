@@ -45,7 +45,7 @@ func newObserveCommand(state *cliState) *cobra.Command {
 			if err != nil {
 				return charmcli.Usage(err)
 			}
-			level, err := logging.Level(logLevel, os.Getenv)
+			level, err := logging.Level("--log-level", logLevel, os.Getenv)
 			if err != nil {
 				return charmcli.Usage(err)
 			}

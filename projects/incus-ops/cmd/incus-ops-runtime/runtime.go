@@ -137,7 +137,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	level, err := logging.Level(*logLevel, os.Getenv)
+	level, err := logging.Level("-log-level", *logLevel, os.Getenv)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2

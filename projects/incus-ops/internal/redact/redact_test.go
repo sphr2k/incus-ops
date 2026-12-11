@@ -18,14 +18,25 @@ func TestTextRemovesSecretMaterial(t *testing.T) {
 		"token=" + sentinel + " rejected",
 		`client_secret: "` + sentinel + ` with space"`,
 		"DOPPLER_TOKEN=" + sentinel,
+		`{"password":"` + sentinel + `"}`,
+		`response {"token": "` + sentinel + `", "ok": false}`,
+		"secret_key_base=" + sentinel,
+		"PrivateKey: " + sentinel,
+		"x-api-key: " + sentinel,
+		"Cookie: session=" + sentinel,
+		"token " + sentinel + "0123456789",
 	} {
 		if got := Text(input); strings.Contains(got, sentinel) || !strings.Contains(got, "REDACTED") {
 			t.Fatalf("Text(%q) = %q", input, got)
 		}
 	}
-	plain := "management identity changes from 38dbf108 to 779f82b6"
-	if got := Text(plain); got != plain {
-		t.Fatalf("Text changed plain text: %q", got)
+	for _, plain := range []string{
+		"management identity changes from 38dbf108 to 779f82b6",
+		"token validation failed for the configured authentication endpoint",
+	} {
+		if got := Text(plain); got != plain {
+			t.Fatalf("Text changed plain text: %q", got)
+		}
 	}
 }
 

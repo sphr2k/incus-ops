@@ -14,16 +14,26 @@ const MaxDetail = 512
 var (
 	pemBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|$)`)
 	userinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
-	scheme   = regexp.MustCompile(`(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	assigned = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:token|password|passwd|secret|apikey|api_key|private_key|credential)s?)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)`)
+	scheme   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	// A bare "token <value>" is redacted only for a credential-like value,
+	// so that prose such as "token validation failed" keeps its meaning.
+	bareToken = regexp.MustCompile(`(?i)\b(token)\s+([A-Za-z0-9._~+/=-]{16,})`)
+	assigned  = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|client[_-]?key|credential|cookie)[a-z0-9_-]*)("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
 )
 
 // Text replaces PEM blocks, URL credentials, authorization values and
-// key=value assignments of secret-like names in s.
+// key=value or JSON "key": value pairs of secret-like names in s.
 func Text(s string) string {
 	s = pemBlock.ReplaceAllString(s, "[REDACTED PEM]")
 	s = userinfo.ReplaceAllString(s, "${1}[REDACTED]@")
 	s = scheme.ReplaceAllString(s, "${1} [REDACTED]")
+	s = bareToken.ReplaceAllStringFunc(s, func(match string) string {
+		parts := bareToken.FindStringSubmatch(match)
+		if !strings.ContainsAny(parts[2], "0123456789") {
+			return match
+		}
+		return parts[1] + " [REDACTED]"
+	})
 	return assigned.ReplaceAllString(s, "${1}${2}[REDACTED]")
 }
 

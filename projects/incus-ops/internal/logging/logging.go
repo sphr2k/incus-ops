@@ -6,6 +6,7 @@
 package logging
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -26,10 +27,11 @@ const DefaultLevel = zapcore.WarnLevel
 // FlagUsage describes the -log-level flag of every command.
 const FlagUsage = "Log level for stderr diagnostics: debug, info, warn or error (default warn, or " + EnvLevel + ")"
 
-// Level resolves the log level. A non-empty flag wins over the environment.
-func Level(flag string, getenv func(string) string) (zapcore.Level, error) {
+// Level resolves the log level. A non-empty flag value wins over the
+// environment. flagName is the flag as the command spells it, for errors.
+func Level(flagName, flag string, getenv func(string) string) (zapcore.Level, error) {
 	value := strings.TrimSpace(flag)
-	source := "-log-level"
+	source := "the " + flagName + " flag"
 	if value == "" && getenv != nil {
 		value, source = strings.TrimSpace(getenv(EnvLevel)), EnvLevel
 	}
@@ -38,7 +40,7 @@ func Level(flag string, getenv func(string) string) (zapcore.Level, error) {
 	}
 	switch level, err := zapcore.ParseLevel(strings.ToLower(value)); {
 	case err != nil, level < zapcore.DebugLevel, level > zapcore.ErrorLevel:
-		return DefaultLevel, fmt.Errorf("%s must be debug, info, warn or error", source)
+		return DefaultLevel, fmt.Errorf("invalid log level %q in %s: use debug, info, warn or error", value, source)
 	default:
 		return level, nil
 	}
@@ -83,28 +85,46 @@ func redactFields(fields []zapcore.Field) []zapcore.Field {
 			field = zap.String(field.Key, redact.Text(string(field.Interface.([]byte))))
 		case zapcore.ErrorType:
 			if err, ok := field.Interface.(error); ok && err != nil {
-				field = zap.String(field.Key, redact.Text(err.Error()))
+				field = zap.String(field.Key, redact.Text(safeString(err.Error)))
 			}
 		case zapcore.StringerType:
 			if value, ok := field.Interface.(fmt.Stringer); ok && value != nil {
-				field = zap.String(field.Key, redact.Text(safeString(value)))
+				field = zap.String(field.Key, redact.Text(safeString(value.String)))
 			}
 		case zapcore.ReflectType, zapcore.ObjectMarshalerType, zapcore.ArrayMarshalerType, zapcore.InlineMarshalerType:
-			// Structured values could carry secrets in nested strings; keep
-			// only their redacted textual form.
-			field = zap.String(field.Key, redact.Text(fmt.Sprintf("%+v", field.Interface)))
+			// Structured values could carry secrets in nested strings. Encode
+			// them as their own marshaler or JSON encoding would, then keep
+			// only the redacted text.
+			field = zap.String(field.Key, redact.Text(structured(field)))
 		}
 		result[i] = field
 	}
 	return result
 }
 
-// safeString tolerates a Stringer that panics on a nil receiver, as zap does.
-func safeString(value fmt.Stringer) (text string) {
+// structured renders a field through zap's map encoder, which honors the
+// value's MarshalLogObject or JSON encoding instead of dumping its fields.
+func structured(field zapcore.Field) (text string) {
+	defer func() {
+		if recover() != nil {
+			text = "<unencodable>"
+		}
+	}()
+	encoder := zapcore.NewMapObjectEncoder()
+	field.AddTo(encoder)
+	data, err := json.Marshal(encoder.Fields)
+	if err != nil {
+		return "<unencodable>"
+	}
+	return string(data)
+}
+
+// safeString tolerates a value that panics on a nil receiver, as zap does.
+func safeString(value func() string) (text string) {
 	defer func() {
 		if recover() != nil {
 			text = "<nil>"
 		}
 	}()
-	return value.String()
+	return value()
 }
