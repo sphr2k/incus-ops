@@ -44,6 +44,7 @@ type MemberSpec struct {
 // File is a file or directory in a volume or an instance.
 type File struct {
 	Directory bool
+	Symlink   bool
 	UID, GID  int64
 	Mode      int
 	Data      []byte
@@ -436,8 +437,11 @@ func (c *Cluster) serveVolumeFile(v *volume, w http.ResponseWriter, r *http.Requ
 
 func writeFile(w http.ResponseWriter, file *File) {
 	kind := "file"
-	if file.Directory {
+	switch {
+	case file.Directory:
 		kind = "directory"
+	case file.Symlink:
+		kind = "symlink"
 	}
 	w.Header().Set("X-Incus-uid", strconv.FormatInt(file.UID, 10))
 	w.Header().Set("X-Incus-gid", strconv.FormatInt(file.GID, 10))

@@ -123,8 +123,14 @@ func OpenLaunchVolumes(cfg LaunchConfig) (*LaunchVolumes, error) {
 // init wrapper are written and read back through the volume file API, and
 // the wrapper is the verified payload for the member's architecture. Without
 // that payload the member cannot launch: the legacy wrapper is refused there.
-func OpenMemberLaunchVolumes(cfg LaunchConfig, member *incusapi.Writer) (*LaunchVolumes, error) {
-	if !cfg.validVolumes() || member == nil || !member.MemberScoped() {
+// localMember names the reconciler's own member, which stages through
+// OpenLaunchVolumes and its writer-locked mount and is refused here.
+//
+// The remote path needs no writer lock: every contract and wrapper lives in
+// a content-addressed directory, is written to a temporary name and renamed
+// into place, and an existing file with other bytes is never replaced.
+func OpenMemberLaunchVolumes(cfg LaunchConfig, member *incusapi.Writer, localMember string) (*LaunchVolumes, error) {
+	if !cfg.validVolumes() || member == nil || !member.MemberScoped() || localMember == "" || member.ServerName() == localMember {
 		return nil, ErrLaunch
 	}
 	init := cfg.Init[member.Architecture()]

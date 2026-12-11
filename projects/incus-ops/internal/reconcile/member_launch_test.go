@@ -70,7 +70,7 @@ func memberContract(t *testing.T, wrapper journal.Digest) (journal.Launch, []byt
 
 func TestRemoteMemberStagesContractAndArchitectureWrapperThroughItsFileAPI(t *testing.T) {
 	fake, writer := remoteMember(t)
-	volumes, err := OpenMemberLaunchVolumes(memberLaunchConfig(), writer)
+	volumes, err := OpenMemberLaunchVolumes(memberLaunchConfig(), writer, "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +81,12 @@ func TestRemoteMemberStagesContractAndArchitectureWrapperThroughItsFileAPI(t *te
 	}
 	if root, _ := fake.VolumeFile("node-b", "local", "ops-launch-contracts", "/"); root.UID != 0 || root.GID != 0 || root.Mode != 0755 {
 		t.Fatalf("contract root is %+v, want root-owned 0755", root)
+	}
+	if root, _ := fake.VolumeFile("node-b", "local", "ops-sockets", "/"); root.UID != 1000 || root.GID != 1000 || root.Mode != 0700 {
+		t.Fatalf("socket root is %+v, want the broker's 0700", root)
+	}
+	if root, _ := fake.VolumeFile("node-b", "local", "ops-launch-wrapper", "/"); root.UID != 0 || root.GID != 0 || root.Mode != 0755 {
+		t.Fatalf("wrapper root is %+v, want root-owned 0755", root)
 	}
 	// The caller's writer is ignored: the member's own writer is used.
 	digest, err := volumes.provisionWrapper(ctx, nil)
@@ -133,7 +139,7 @@ func TestRemoteMemberStagesContractAndArchitectureWrapperThroughItsFileAPI(t *te
 
 func TestRemoteMemberRefusesTheLegacyWrapper(t *testing.T) {
 	_, writer := remoteMember(t)
-	volumes, err := OpenMemberLaunchVolumes(memberLaunchConfig(), writer)
+	volumes, err := OpenMemberLaunchVolumes(memberLaunchConfig(), writer, "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +161,17 @@ func TestRemoteMemberWithoutAPayloadForItsArchitectureCannotLaunch(t *testing.T)
 	_, writer := remoteMember(t)
 	cfg := memberLaunchConfig()
 	delete(cfg.Init, "aarch64")
-	if _, err := OpenMemberLaunchVolumes(cfg, writer); !errors.Is(err, initartifact.ErrArtifact) {
+	if _, err := OpenMemberLaunchVolumes(cfg, writer, "node-a"); !errors.Is(err, initartifact.ErrArtifact) {
 		t.Fatalf("x86_64 payload accepted for an aarch64 member: %v", err)
+	}
+}
+
+func TestOpenMemberLaunchVolumesRefusesTheReconcilersOwnMember(t *testing.T) {
+	_, writer := remoteMember(t)
+	for _, local := range []string{"node-b", ""} {
+		if _, err := OpenMemberLaunchVolumes(memberLaunchConfig(), writer, local); !errors.Is(err, ErrLaunch) {
+			t.Fatalf("own member %q opened without its local mount: %v", local, err)
+		}
 	}
 }
 

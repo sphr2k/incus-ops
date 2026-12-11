@@ -144,12 +144,16 @@ func TestEnsureLaunchVolumesRejectsAnInvalidIdentityBeforeAnyRequest(t *testing.
 	}
 }
 
-// addRelease places a running management container of the release image on
-// node-b, with the init executable and its packaged digest.
+// addRelease places a created, never-started management container of the
+// release image on node-b, owned by launchOwner, with the init executable
+// and its packaged digest.
 func addRelease(fake *clusterfake.Cluster, binary []byte, digest string, edit func(*clusterfake.Instance, *api.Image)) {
 	instance := clusterfake.Instance{
-		Instance: api.Instance{Name: "ops-broker", Type: "container", Status: "Running", StatusCode: api.Running,
-			InstancePut: api.InstancePut{Architecture: "aarch64", Config: map[string]string{"volatile.base_image": releaseImage, "volatile.uuid": uuid.NewString()}}},
+		Instance: api.Instance{Name: "ops-broker", Type: "container", Status: "Stopped", StatusCode: api.Stopped,
+			InstancePut: api.InstancePut{Architecture: "aarch64", Config: map[string]string{
+				"volatile.base_image": releaseImage, "volatile.uuid": uuid.NewString(),
+				BootstrapOwnerKey: launchOwner.String(), BootstrapIdentityKey: launchIdentity,
+			}}},
 		Files: map[string]clusterfake.File{
 			initartifact.Path:       {Mode: 0755, Data: binary},
 			initartifact.DigestPath: {Mode: 0644, Data: []byte(digest + "\n")},
@@ -163,12 +167,12 @@ func addRelease(fake *clusterfake.Cluster, binary []byte, digest string, edit fu
 	fake.AddImage("node-b", image)
 }
 
-func TestReadReleaseInitReturnsTheVerifiedBinaryOfTheMemberArchitecture(t *testing.T) {
+func TestReadReleaseInitReturnsTheVerifiedBinaryOfANeverStartedOwnedContainer(t *testing.T) {
 	fake, writer := newLaunchCluster(t)
 	binary := []byte("synthetic aarch64 init")
 	sum := sha256.Sum256(binary)
 	addRelease(fake, binary, hex.EncodeToString(sum[:]), nil)
-	architecture, got, err := writer.ReadReleaseInit(t.Context(), "ops-broker", releaseImage)
+	architecture, got, err := writer.ReadReleaseInit(t.Context(), "ops-broker", launchOwner, releaseImage)
 	if err != nil || architecture != "aarch64" || string(got) != string(binary) {
 		t.Fatalf("read %q %q: %v", architecture, got, err)
 	}
@@ -179,25 +183,42 @@ func TestReadReleaseInitRejectsAnUnverifiableRelease(t *testing.T) {
 	binary := []byte("synthetic aarch64 init")
 	sum := sha256.Sum256(binary)
 	digest := hex.EncodeToString(sum[:])
+	oversized := make([]byte, initartifact.MaxBytes+1)
+	oversizedSum := sha256.Sum256(oversized)
 	for _, test := range []struct {
 		name   string
 		digest string
 		edit   func(*clusterfake.Instance, *api.Image)
 	}{
 		{"digest mismatch", strings.Repeat("0", 64), nil},
+		{"missing digest file", digest, func(i *clusterfake.Instance, _ *api.Image) { delete(i.Files, initartifact.DigestPath) }},
+		{"oversized binary", hex.EncodeToString(oversizedSum[:]), func(i *clusterfake.Instance, _ *api.Image) {
+			i.Files[initartifact.Path] = clusterfake.File{Mode: 0755, Data: oversized}
+		}},
+		{"symlinked init", digest, func(i *clusterfake.Instance, _ *api.Image) {
+			i.Files[initartifact.Path] = clusterfake.File{Symlink: true, Mode: 0777, Data: binary}
+		}},
+		{"not executable", digest, func(i *clusterfake.Instance, _ *api.Image) {
+			i.Files[initartifact.Path] = clusterfake.File{Mode: 0644, Data: binary}
+		}},
+		{"running", digest, func(i *clusterfake.Instance, _ *api.Image) {
+			i.Status, i.StatusCode = "Running", api.Running
+			i.Config["volatile.last_state.power"] = "RUNNING"
+		}},
+		{"stopped after an earlier start", digest, func(i *clusterfake.Instance, _ *api.Image) {
+			i.Config["volatile.last_state.power"] = "STOPPED"
+		}},
+		{"foreign owner", digest, func(i *clusterfake.Instance, _ *api.Image) { i.Config[BootstrapOwnerKey] = uuid.NewString() }},
+		{"no identity marker", digest, func(i *clusterfake.Instance, _ *api.Image) { delete(i.Config, BootstrapIdentityKey) }},
 		{"other base image", digest, func(i *clusterfake.Instance, _ *api.Image) { i.Config["volatile.base_image"] = strings.Repeat("e", 64) }},
 		{"image of another architecture", digest, func(_ *clusterfake.Instance, image *api.Image) { image.Architecture = "x86_64" }},
 		{"instance of another architecture", digest, func(i *clusterfake.Instance, _ *api.Image) { i.Architecture = "x86_64" }},
 		{"not an OCI image", digest, func(_ *clusterfake.Instance, image *api.Image) { image.Properties = nil }},
-		{"stopped", digest, func(i *clusterfake.Instance, _ *api.Image) { i.StatusCode = api.Stopped }},
-		{"not executable", digest, func(i *clusterfake.Instance, _ *api.Image) {
-			i.Files[initartifact.Path] = clusterfake.File{Mode: 0644, Data: binary}
-		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake, writer := newLaunchCluster(t)
 			addRelease(fake, binary, test.digest, test.edit)
-			if _, got, err := writer.ReadReleaseInit(t.Context(), "ops-broker", releaseImage); !errors.Is(err, initartifact.ErrArtifact) || got != nil {
+			if _, got, err := writer.ReadReleaseInit(t.Context(), "ops-broker", launchOwner, releaseImage); !errors.Is(err, initartifact.ErrArtifact) || got != nil {
 				t.Fatalf("accepted: %v", err)
 			}
 		})
@@ -205,9 +226,10 @@ func TestReadReleaseInitRejectsAnUnverifiableRelease(t *testing.T) {
 	t.Run("instance on another member", func(t *testing.T) {
 		fake, writer := newLaunchCluster(t)
 		addRelease(fake, binary, digest, nil)
-		fake.AddInstance("node-a", clusterfake.Instance{Instance: api.Instance{Name: "ops-reconciler", Type: "container", StatusCode: api.Running,
-			InstancePut: api.InstancePut{Architecture: "aarch64", Config: map[string]string{"volatile.base_image": releaseImage, "volatile.uuid": uuid.NewString()}}}})
-		if _, _, err := writer.ReadReleaseInit(t.Context(), "ops-reconciler", releaseImage); !errors.Is(err, ErrClusterMember) {
+		fake.AddInstance("node-a", clusterfake.Instance{Instance: api.Instance{Name: "ops-reconciler", Type: "container", StatusCode: api.Stopped,
+			InstancePut: api.InstancePut{Architecture: "aarch64", Config: map[string]string{"volatile.base_image": releaseImage, "volatile.uuid": uuid.NewString(),
+				BootstrapOwnerKey: launchOwner.String(), BootstrapIdentityKey: launchIdentity}}}})
+		if _, _, err := writer.ReadReleaseInit(t.Context(), "ops-reconciler", launchOwner, releaseImage); !errors.Is(err, ErrClusterMember) {
 			t.Fatalf("foreign member's instance accepted: %v", err)
 		}
 	})

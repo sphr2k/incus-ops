@@ -62,18 +62,32 @@ func (w *Writer) EnsureLaunchVolumes(ctx context.Context, pool string, owner uui
 	return nil
 }
 
+// neverStartedKey is the marker of a started instance. Incus records it in
+// the instance's onStart hook on every start of a container or VM and only
+// rewrites it on stop, so its absence proves that the instance never ran.
+// Only a client of the Incus API can change it, not the guest.
+const neverStartedKey = "volatile.last_state.power"
+
 // ReadReleaseInit reads the init executable of the writer's member's
-// platform from instance, a running management container of the pinned
-// release on that member. The container must run the image fingerprint, a
-// local OCI image of the member's architecture, and the executable must match
-// the digest packaged in the same image. Nothing runs in the guest. It
-// returns the architecture and the verified bytes.
-func (w *Writer) ReadReleaseInit(ctx context.Context, instance, fingerprint string) (string, []byte, error) {
+// platform from instance, a management container of the pinned release on
+// that member, owned by owner, that is stopped and has never been started.
+// Only then do its files prove the image's content: root in a running or
+// once-started container could rewrite both the executable and its packaged
+// digest. The intended flow is to create the member's broker, read its init,
+// record the digest for (fingerprint, architecture) and only then start it.
+//
+// fingerprint must come from ImportOCIImage of the pinned release reference
+// on that member, never from the container's own volatile.base_image. The
+// container must have been created from it, a local OCI image of the
+// member's architecture, and the executable must match the digest packaged
+// in the same image. Nothing runs in the guest. It returns the architecture
+// and the verified bytes.
+func (w *Writer) ReadReleaseInit(ctx context.Context, instance string, owner uuid.UUID, fingerprint string) (string, []byte, error) {
 	architecture := w.Architecture()
-	if architecture == "" || !ociFingerprint.MatchString(fingerprint) {
+	if architecture == "" || owner == uuid.Nil || !ociFingerprint.MatchString(fingerprint) {
 		return "", nil, initartifact.ErrArtifact
 	}
-	before, err := w.releaseInstance(ctx, instance, fingerprint, architecture)
+	before, err := w.releaseInstance(ctx, instance, owner, fingerprint, architecture)
 	if err != nil {
 		return "", nil, err
 	}
@@ -84,8 +98,10 @@ func (w *Writer) ReadReleaseInit(ctx context.Context, instance, fingerprint stri
 	if err != nil {
 		return "", nil, err
 	}
-	// The files must come from the incarnation checked above.
-	after, err := w.releaseInstance(ctx, instance, fingerprint, architecture)
+	// A start during the reads would leave the start marker behind, and a
+	// replacement would carry another volatile.uuid: rechecking both proves
+	// that the files were read from the never-started incarnation above.
+	after, err := w.releaseInstance(ctx, instance, owner, fingerprint, architecture)
 	if err != nil {
 		return "", nil, err
 	}
@@ -95,13 +111,17 @@ func (w *Writer) ReadReleaseInit(ctx context.Context, instance, fingerprint stri
 	return architecture, binary, nil
 }
 
-func (w *Writer) releaseInstance(ctx context.Context, name, fingerprint, architecture string) (*api.Instance, error) {
+func (w *Writer) releaseInstance(ctx context.Context, name string, owner uuid.UUID, fingerprint, architecture string) (*api.Instance, error) {
 	live, _, err := w.GetInstance(ctx, name)
 	if err != nil {
 		return nil, errors.Join(initartifact.ErrArtifact, err)
 	}
-	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Running ||
-		live.Architecture != architecture || live.Config["volatile.base_image"] != fingerprint || live.Config["volatile.uuid"] == "" {
+	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Stopped ||
+		live.Architecture != architecture || live.Config["volatile.base_image"] != fingerprint || live.Config["volatile.uuid"] == "" ||
+		live.Config[BootstrapOwnerKey] != owner.String() || !ociFingerprint.MatchString(live.Config[BootstrapIdentityKey]) {
+		return nil, initartifact.ErrArtifact
+	}
+	if _, started := live.Config[neverStartedKey]; started {
 		return nil, initartifact.ErrArtifact
 	}
 	return live, nil
