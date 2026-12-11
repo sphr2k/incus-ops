@@ -69,6 +69,8 @@ type sourceController struct {
 	launch             reconcile.LaunchConfig
 	managementIdentity string
 	handoff            managementHandoff
+	// stagedPoll limits Git polls while a staged plan waits for its helper.
+	stagedPoll time.Time
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -119,9 +121,10 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger
 }
 
 func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *zap.Logger, last sourceSpec, verifiedCommit string) sourceSpec {
+	var staged string
 	if s.handoff != nil {
-		pending, err := s.handoff.Maintain(ctx)
-		if err != nil || pending {
+		state, err := s.handoff.Maintain(ctx)
+		if err != nil || state.Pending {
 			last.Fresh, last.Reason = false, "management_upgrade_pending"
 			if err != nil {
 				last.Reason = "management_upgrade_blocked"
@@ -129,11 +132,39 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 					logger.Warn("management handoff maintain blocked", zap.Error(err))
 				}
 			}
-			return last
+			// A staged plan is not binding. Keep watching Git for a newer
+			// revision at the normal interval (#453).
+			if err != nil || state.Staged == "" || time.Since(s.stagedPoll) < s.interval {
+				return last
+			}
+			staged, s.stagedPoll = state.Staged, time.Now()
 		}
 	}
 	result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
 	last.Candidate = result.FetchedRevision
+	if staged != "" {
+		if err != nil || !result.Fresh || result.Snapshot.Revision == staged {
+			return last
+		}
+		// An invalid revision must not cancel a valid staged plan.
+		set, err := result.Snapshot.Manifests()
+		if err != nil {
+			return last
+		}
+		if _, err := compileGraph(set, s.project, s.pools, s.launch); err != nil {
+			return last
+		}
+		// Retire the staged plan and its helper before the newer revision
+		// can activate or stage its own plan.
+		if err := s.handoff.Supersede(ctx, result.Snapshot.Revision); err != nil {
+			if logger != nil {
+				logger.Warn("management handoff supersede blocked", zap.Error(err),
+					zap.String("staged", staged), zap.String("candidate", result.Snapshot.Revision))
+			}
+			return last
+		}
+		last.Fresh, last.Reason = false, ""
+	}
 	switch {
 	case err != nil || !result.Fresh:
 		last.Fresh, last.Reason = false, "source_unverified"
@@ -190,11 +221,12 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 		return active, nil
 	}
 	if s.managementIdentity != "" {
-		identity, err := set.ManagementIdentity()
-		if err != nil {
-			return active, nil
-		}
-		if identity != s.managementIdentity {
+		// The active identity may use the previous scheme until the next
+		// management handoff.
+		if _, same := set.MatchManagementIdentity(s.managementIdentity); !same {
+			if _, err := set.ManagementIdentity(); err != nil {
+				return active, nil
+			}
 			if s.handoff != nil {
 				active.Reason = "management_upgrade_candidate"
 				return active, &handoffCandidate{
@@ -240,8 +272,7 @@ func (s *sourceController) compile(set manifest.Set) (*graph, error) {
 	if err != nil || s.managementIdentity == "" {
 		return g, err
 	}
-	identity, err := set.ManagementIdentity()
-	if err != nil || identity != s.managementIdentity {
+	if _, same := set.MatchManagementIdentity(s.managementIdentity); !same {
 		return nil, errManagementUnavailable
 	}
 	g.handedOff = true

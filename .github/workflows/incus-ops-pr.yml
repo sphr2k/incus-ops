@@ -38,6 +38,8 @@ jobs:
         run: |
           go build ./...
           go test -short ./...
+      - name: Stage a management handoff with the previous release and execute it
+        run: bash .ci/cross-release/run.sh
       - name: Verify generated Ingress traffic on pinned standalone Envoy
         run: bash .ci/ingress/run.sh
       - name: Run a native Incus scenario for runtime changes

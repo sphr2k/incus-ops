@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,10 @@ func (m *recordingModifier) Modify(ctx context.Context, r resource.Resource, fn 
 
 type fakeManagementCoordinator struct {
 	maintainPending bool
+	maintainStaged  string
 	maintainErr     error
+	superseded      []string
+	supersedeErr    error
 	maintainCalls   int
 	scheduleCalls   int
 	scheduleErr     error
@@ -80,9 +84,17 @@ type fakeManagementCoordinator struct {
 	settled         bool
 }
 
-func (f *fakeManagementCoordinator) Maintain(context.Context) (bool, error) {
+func (f *fakeManagementCoordinator) Maintain(context.Context) (management.HandoffState, error) {
 	f.maintainCalls++
-	return f.maintainPending, f.maintainErr
+	return management.HandoffState{Pending: f.maintainPending, Staged: f.maintainStaged}, f.maintainErr
+}
+
+func (f *fakeManagementCoordinator) Supersede(_ context.Context, commit string) error {
+	f.superseded = append(f.superseded, commit)
+	if f.supersedeErr == nil {
+		f.maintainPending, f.maintainStaged = false, ""
+	}
+	return f.supersedeErr
 }
 
 func (f *fakeManagementCoordinator) Schedule(_ context.Context, previousCommit, commit string, previous, desired manifest.Set) error {
@@ -515,6 +527,7 @@ func writeTestPlan(t *testing.T, dir string, owner uuid.UUID, bootstrapCommit, p
 		"BrokerSpec":     strings.Repeat("f", 64),
 		"Snapshot":       json.RawMessage(snapshot),
 		"Phase":          phase,
+		"IdentityScheme": manifest.ManagementIdentityScheme,
 	}
 	if phase == "broker" || phase == "released" || phase == "complete" {
 		payload["BrokerStopped"] = time.Now().UTC().Add(-time.Second)
@@ -774,5 +787,156 @@ func TestSuccessorActivationRejectsMismatchedIdentityOrJournal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "management-online")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("mismatched source identity wrote management-online: %v", err)
+	}
+}
+
+// A plan that has not fenced must not lock out a newer revision (#453).
+func TestNewerRevisionSupersedesStagedHandoff(t *testing.T) {
+	ctx := t.Context()
+	commit1, commit2, commit3 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	digest1, digest2, digest3 := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	baseSet, id1 := decodeManagementFixture(t, managementManifestYAML(digest1, false))
+	store, rev1 := openTestJournalWithActive(t, commit1, baseSet)
+	mod := &recordingModifier{st: state.WrapCore(inmem.NewState())}
+	coord := &fakeManagementCoordinator{maintainPending: true, maintainStaged: commit2}
+	var scheduled []string
+	coord.onSchedule = func(_, commit string, _, _ manifest.Set) error {
+		scheduled = append(scheduled, commit)
+		return nil
+	}
+	git := &fakeSnapshotSource{result: gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit2, "test", [][]byte{[]byte(managementManifestYAML(digest2, false))}),
+		FetchedRevision: commit2, Fresh: true,
+	}}
+	sc := &sourceController{git: git, store: store, project: "test", pools: []string{"local"}, managementIdentity: id1,
+		handoff: &managementLifecycle{coordinator: coord, store: store, dir: t.TempDir(), identity: id1}}
+	active, err := sc.restore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The staged revision is still the newest one: keep waiting.
+	waiting := sc.poll(ctx, mod, nil, active, commit1)
+	if waiting.Fresh || waiting.Reason != "management_upgrade_pending" || len(coord.superseded) != 0 || len(scheduled) != 0 {
+		t.Fatalf("staged revision re-planned: %+v superseded=%v scheduled=%v", waiting, coord.superseded, scheduled)
+	}
+	// Git polls follow the normal interval while staged.
+	sc.interval = time.Hour
+	polls := git.polls
+	sc.poll(ctx, mod, nil, waiting, commit1)
+	if git.polls != polls {
+		t.Fatal("staged handoff polled Git faster than the source interval")
+	}
+	sc.interval, sc.stagedPoll = 0, time.Time{}
+
+	// An invalid revision keeps the staged plan.
+	git.result = gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit3, "test", [][]byte{[]byte("kind: Broken\n")}),
+		FetchedRevision: commit3, Fresh: true,
+	}
+	if kept := sc.poll(ctx, mod, nil, waiting, commit1); len(coord.superseded) != 0 || kept.Reason != "management_upgrade_pending" {
+		t.Fatalf("invalid revision superseded the staged plan: %+v %v", kept, coord.superseded)
+	}
+	sc.stagedPoll = time.Time{}
+
+	// A fix release lands. It replaces the staged plan before it is staged.
+	git.result = gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit3, "test", [][]byte{[]byte(managementManifestYAML(digest3, false))}),
+		FetchedRevision: commit3, Fresh: true,
+	}
+	next := sc.poll(ctx, mod, nil, waiting, commit1)
+	if !slices.Equal(coord.superseded, []string{commit3}) || !slices.Equal(scheduled, []string{commit3}) ||
+		next.Reason != "management_upgrade_pending" || next.Revision != rev1 {
+		t.Fatalf("fix release did not replace the staged plan: %+v superseded=%v scheduled=%v", next, coord.superseded, scheduled)
+	}
+
+	// A revert to the active identity activates without a handoff.
+	coord.maintainPending, coord.maintainStaged, coord.superseded, scheduled = true, commit3, nil, nil
+	revert := strings.Repeat("4", 40)
+	git.result = gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(revert, "test", [][]byte{[]byte(managementManifestYAML(digest1, true))}),
+		FetchedRevision: revert, Fresh: true,
+	}
+	reverted := sc.poll(ctx, mod, nil, next, commit1)
+	if !slices.Equal(coord.superseded, []string{revert}) || len(scheduled) != 0 || !reverted.Fresh || reverted.Revision.Commit != revert {
+		t.Fatalf("revert was not admitted after superseding: %+v superseded=%v scheduled=%v", reverted, coord.superseded, scheduled)
+	}
+}
+
+// A binding plan keeps the old reconciler fenced when superseding fails.
+func TestFailedSupersedeKeepsStagedHandoffPending(t *testing.T) {
+	ctx := t.Context()
+	commit1, commit2, commit3 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	baseSet, id1 := decodeManagementFixture(t, managementManifestYAML(strings.Repeat("a", 64), false))
+	store, rev1 := openTestJournalWithActive(t, commit1, baseSet)
+	coord := &fakeManagementCoordinator{maintainPending: true, maintainStaged: commit2, supersedeErr: errManagementUnavailable}
+	git := &fakeSnapshotSource{result: gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit3, "test", [][]byte{[]byte(managementManifestYAML(strings.Repeat("a", 64), true))}),
+		FetchedRevision: commit3, Fresh: true,
+	}}
+	sc := &sourceController{git: git, store: store, project: "test", pools: []string{"local"}, managementIdentity: id1,
+		handoff: &managementLifecycle{coordinator: coord, store: store, dir: t.TempDir(), identity: id1}}
+	active, err := sc.restore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, nil, active, commit1)
+	if got.Fresh || got.Reason != "management_upgrade_pending" || got.Revision != rev1 || coord.scheduleCalls != 0 {
+		t.Fatalf("revision admitted although the plan stayed: %+v", got)
+	}
+}
+
+// The first successor after a handoff staged by a release before identity
+// scheme 2 activated a snapshot without authored input. It must accept the
+// same Git revision, which now carries that input.
+func TestSuccessorReadmitsRevisionStagedWithPreviousScheme(t *testing.T) {
+	ctx := t.Context()
+	commit := strings.Repeat("2", 40)
+	doc := managementManifestYAML(strings.Repeat("a", 64), true)
+	set, _ := decodeManagementFixture(t, doc)
+	data, err := manifest.EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatal(err)
+	}
+	delete(env, "managementInput")
+	legacyData, _ := json.Marshal(env)
+	legacy, err := manifest.DecodeSnapshot(legacyData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := legacy.ManagementIdentityOf(manifest.PreviousManagementIdentityScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, rev := openTestJournalWithActive(t, commit, legacy)
+	git := &fakeSnapshotSource{result: gitsource.Result{
+		Snapshot:        gitsource.SnapshotFromFiles(commit, "test", [][]byte{[]byte(doc)}),
+		FetchedRevision: commit, Fresh: true,
+	}}
+	coord := &fakeManagementCoordinator{}
+	sc := &sourceController{git: git, store: store, project: "test", pools: []string{"local"}, managementIdentity: identity,
+		handoff: &managementLifecycle{coordinator: coord, store: store, dir: t.TempDir(), identity: identity}}
+	active, err := sc.restore(ctx)
+	if err != nil || active.graph == nil {
+		t.Fatalf("restore: %+v, %v", active, err)
+	}
+	got := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, nil, active, "")
+	if !got.Fresh || got.Reason != "" || got.Revision != rev || coord.scheduleCalls != 0 {
+		t.Fatalf("successor did not readmit its revision: %+v (schedules %d)", got, coord.scheduleCalls)
+	}
+	_, stored, err := store.ActiveSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := manifest.DecodeSnapshot(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upgraded.ManagementIdentity(); err != nil {
+		t.Fatalf("the journal snapshot did not gain the authored input: %v", err)
 	}
 }

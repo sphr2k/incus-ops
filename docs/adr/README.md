@@ -39,3 +39,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-036 — Unified Ingress authoring for native gateway routes](036-unified-ingress.md)
 - [ADR-037 — Power policy owns host-start semantics](037-power-policy-host-start.md)
 - [ADR-038 — Operator control API over ConnectRPC with OIDC and mTLS](038-operator-control-api.md)
+- [ADR-039 — Management identity binds authored input](039-authored-management-identity.md)

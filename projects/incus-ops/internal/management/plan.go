@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -18,11 +20,16 @@ import (
 )
 
 const (
-	workerName   = "ops-management-upgrade"
-	workerKey    = "user.incus-ops.upgrade-revision"
-	planFile     = "management-upgrade.json"
-	onlineFile   = "management-online"
-	maxPlanBytes = 10 * manifest.MaxInputBytes
+	workerName = "ops-management-upgrade"
+	workerKey  = "user.incus-ops.upgrade-revision"
+	planFile   = "management-upgrade.json"
+	// transitionLock serializes fencing by the helper with superseding by
+	// the old reconciler. Both mount the handoff volume.
+	transitionLock = "management-upgrade.lock"
+	onlineFile     = "management-online"
+	maxPlanBytes   = 10 * manifest.MaxInputBytes
+	// maxReason bounds the recorded cause of an aborted plan.
+	maxReason = 512
 )
 
 var (
@@ -33,7 +40,10 @@ var (
 type phase string
 
 const (
-	staged   phase = "staged"
+	staged phase = "staged"
+	// aborted ends a plan that the target release could not reproduce
+	// before fencing. The old roles kept running; a new candidate replaces it.
+	aborted  phase = "aborted"
 	fenced   phase = "fenced"
 	broker   phase = "broker"
 	released phase = "released"
@@ -62,6 +72,19 @@ type Plan struct {
 	// Settings holds the network and handoff configuration changes per role.
 	// Plans written by releases without settings support omit the field.
 	Settings map[string]SettingsChange `json:",omitempty"`
+	// IdentityScheme is the management identity scheme of To. Plans written
+	// by releases before scheme 2 omit it and use scheme 1.
+	IdentityScheme int `json:",omitempty"`
+	// Reason records why an aborted plan could not be executed.
+	Reason string `json:",omitempty"`
+}
+
+// scheme returns the identity scheme of To.
+func (p Plan) scheme() int {
+	if p.IdentityScheme == 0 {
+		return manifest.PreviousManagementIdentityScheme
+	}
+	return p.IdentityScheme
 }
 
 // SettingsChange records the reviewed role settings before and after the
@@ -89,11 +112,19 @@ func (p Plan) valid() bool {
 	if p.FromImage == p.ToImage && len(p.Settings) == 0 {
 		return false
 	}
-	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged)) {
+	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged || p.Phase == aborted)) {
+		return false
+	}
+	switch p.IdentityScheme {
+	case 0, manifest.PreviousManagementIdentityScheme, manifest.ManagementIdentityScheme:
+	default:
+		return false
+	}
+	if (p.Phase == aborted) != (p.Reason != "") || len(p.Reason) > maxReason || !utf8.ValidString(p.Reason) {
 		return false
 	}
 	switch p.Phase {
-	case staged, fenced:
+	case staged, aborted, fenced:
 		return p.BrokerStopped.IsZero()
 	case broker, released, complete:
 		return !p.BrokerStopped.IsZero()
@@ -139,16 +170,35 @@ func digest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Desired decodes the staged snapshot and proves that this release reproduces
+// the plan's target identity under the plan's identity scheme.
 func (p Plan) Desired() (manifest.Set, error) {
 	set, err := manifest.DecodeSnapshot(p.Snapshot)
 	if err != nil {
-		return manifest.Set{}, errUpgrade
+		return manifest.Set{}, fmt.Errorf("%w: this release cannot decode the staged snapshot", errUpgrade)
 	}
-	id, err := set.ManagementIdentity()
-	if err != nil || id != p.To {
-		return manifest.Set{}, errUpgrade
+	id, err := set.ManagementIdentityOf(p.scheme())
+	if err != nil {
+		return manifest.Set{}, fmt.Errorf("%w: management identity scheme %d: %v", errUpgrade, p.scheme(), err)
+	}
+	if id != p.To {
+		return manifest.Set{}, fmt.Errorf("%w: this release computes management identity %s for the staged snapshot, the plan expects %s (scheme %d)",
+			errUpgrade, id, p.To, p.scheme())
 	}
 	return set, nil
+}
+
+// abortReason bounds an error for the plan checkpoint.
+func abortReason(err error) string {
+	reason := err.Error()
+	for len(reason) > maxReason {
+		_, size := utf8.DecodeLastRuneInString(reason)
+		reason = reason[:len(reason)-size]
+	}
+	if reason == "" {
+		reason = errUpgrade.Error()
+	}
+	return reason
 }
 
 // MayOpenJournal excludes the retiring process even if the host restarts it
@@ -167,7 +217,7 @@ func MayOpenJournal(dir string, owner uuid.UUID, identity string) error {
 		return errUpgrade
 	}
 	switch {
-	case p.From == identity && p.Phase == staged:
+	case p.From == identity && (p.Phase == staged || p.Phase == aborted):
 		return nil
 	case p.To == identity && (p.Phase == released || p.Phase == complete):
 		return nil

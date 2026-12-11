@@ -11,7 +11,8 @@ import (
 )
 
 type managementCoordinator interface {
-	Maintain(ctx context.Context) (bool, error)
+	Maintain(ctx context.Context) (management.HandoffState, error)
+	Supersede(ctx context.Context, commit string) error
 	Schedule(ctx context.Context, previousCommit, commit string, previous, desired manifest.Set) error
 	HandoffSettled() bool
 }
@@ -25,7 +26,8 @@ type handoffCandidate struct {
 }
 
 type managementHandoff interface {
-	Maintain(ctx context.Context) (bool, error)
+	Maintain(ctx context.Context) (management.HandoffState, error)
+	Supersede(ctx context.Context, commit string) error
 	Schedule(ctx context.Context, candidate handoffCandidate) error
 }
 
@@ -53,8 +55,12 @@ func (m *managementLifecycle) HandoffSettled() bool {
 	return m.coordinator.HandoffSettled()
 }
 
-func (m *managementLifecycle) Maintain(ctx context.Context) (bool, error) {
+func (m *managementLifecycle) Maintain(ctx context.Context) (management.HandoffState, error) {
 	return m.coordinator.Maintain(ctx)
+}
+
+func (m *managementLifecycle) Supersede(ctx context.Context, commit string) error {
+	return m.coordinator.Supersede(ctx, commit)
 }
 
 func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCandidate) error {

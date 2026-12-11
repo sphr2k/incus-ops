@@ -38,21 +38,16 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		return err
 	}
 	image := transition.Image
-	from, err := previous.ManagementIdentity()
-	if err != nil {
-		return err
-	}
-	if from != c.Identity {
+	// The active identity may still use the previous scheme.
+	if _, ok := previous.MatchManagementIdentity(c.Identity); !ok {
 		return fmt.Errorf("%w: active identity does not match coordinator", errUpgrade)
 	}
-	to, err := desired.ManagementIdentity()
+	from := c.Identity
+	next, err := StagePlan(desired)
 	if err != nil {
 		return err
 	}
-	snapshot, err := manifest.EncodeSnapshot(desired)
-	if err != nil {
-		return err
-	}
+	to := next.To
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
 		return err
@@ -63,13 +58,23 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return err
-	case p.Owner != c.Owner || p.Phase != complete || p.To != from:
+	case p.Owner != c.Owner:
+		return fmt.Errorf("%w: prior plan is incompatible", errUpgrade)
+	case p.Phase == complete && p.To == from:
+	case p.Phase == aborted && p.From == from && p.Commit == commit && p.To == to && !strings.HasPrefix(p.Reason, supersededReason):
+		// The target release already refused this exact plan.
+		return fmt.Errorf("%w: the handoff to revision %s was aborted: %s", errUpgrade, commit, p.Reason)
+	case (p.Phase == staged || p.Phase == aborted) && p.From == from:
+		if err := c.supersede(ctx, root, commit); err != nil {
+			return err
+		}
+	default:
 		return fmt.Errorf("%w: prior plan is incompatible", errUpgrade)
 	}
 	layout := desired.IncusOps.Spec
-	p = Plan{Owner: c.Owner, Bootstrap: c.Bootstrap, From: from, To: to,
-		PreviousCommit: previousCommit, Commit: commit, Snapshot: snapshot, Architecture: image.Architecture,
-		Reconciler: layout.ReconcilerRef.Name, Broker: layout.BrokerRef.Name, Phase: staged}
+	p = next
+	p.Owner, p.Bootstrap, p.From, p.PreviousCommit, p.Commit = c.Owner, c.Bootstrap, from, previousCommit, commit
+	p.Architecture, p.Reconciler, p.Broker, p.Phase = image.Architecture, layout.ReconcilerRef.Name, layout.BrokerRef.Name, staged
 	reconciler, _, err := c.Writer.GetInstance(ctx, p.Reconciler)
 	if err != nil {
 		return err
@@ -153,33 +158,106 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	return c.ensureWorker(ctx, p)
 }
 
-// Maintain resumes a staged handoff or retires a completed helper. An old
-// controller must never accept another Git snapshot while a cutover is armed.
-func (c Coordinator) Maintain(ctx context.Context) (bool, error) {
+// supersededReason prefixes the reason of a plan that a newer revision
+// replaced before it fenced.
+const supersededReason = "superseded by revision "
+
+// StagePlan computes the part of a plan that the target release must
+// reproduce: the desired snapshot and its identity under the current scheme.
+// A set without authored input uses the previous scheme. The cross-release
+// test stages fixtures through this function of the previous release.
+func StagePlan(desired manifest.Set) (Plan, error) {
+	snapshot, err := manifest.EncodeSnapshot(desired)
+	if err != nil {
+		return Plan{}, err
+	}
+	p := Plan{Snapshot: snapshot, IdentityScheme: manifest.ManagementIdentityScheme}
+	if p.To, err = desired.ManagementIdentity(); err != nil {
+		p.IdentityScheme = 0
+		p.To, err = desired.ManagementIdentityOf(manifest.PreviousManagementIdentityScheme)
+	}
+	return p, err
+}
+
+// HandoffState is the old reconciler's view of the handoff checkpoint.
+type HandoffState struct {
+	// Pending stops Git admission until the handoff completes.
+	Pending bool
+	// Staged names the revision of a plan that has not fenced. A newer
+	// revision may supersede it; fenced and later phases are binding.
+	Staged string
+}
+
+// Maintain resumes a staged handoff or retires a completed or aborted helper.
+// An old controller must never accept another Git snapshot after a cutover
+// has fenced it.
+func (c Coordinator) Maintain(ctx context.Context) (HandoffState, error) {
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
-		return false, err
+		return HandoffState{}, err
 	}
 	defer func() { _ = root.Close() }()
 	p, err := ReadPlan(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return HandoffState{}, nil
 	}
 	if err != nil || p.Owner != c.Owner || p.Bootstrap != c.Bootstrap {
-		return false, errUpgrade
+		return HandoffState{}, errUpgrade
 	}
 	switch {
 	case p.From == c.Identity && p.Phase == staged:
-		return true, c.ensureWorker(ctx, p)
+		return HandoffState{Pending: true, Staged: p.Commit}, c.ensureWorker(ctx, p)
+	case p.From == c.Identity && p.Phase == aborted:
+		// Nothing was fenced. Remove the idle helper and keep reconciling.
+		return HandoffState{}, c.removeWorker(ctx, p)
 	case p.From == c.Identity:
-		return true, nil
+		return HandoffState{Pending: true}, nil
 	case p.To == c.Identity && p.Phase == released:
-		return true, nil
+		return HandoffState{Pending: true}, nil
 	case p.To == c.Identity && p.Phase == complete:
-		return false, c.removeWorker(ctx, p)
+		return HandoffState{}, c.removeWorker(ctx, p)
 	default:
-		return false, errUpgrade
+		return HandoffState{}, errUpgrade
 	}
+}
+
+// Supersede aborts a plan that has not fenced, so that a newer revision can
+// be admitted. It fails if the plan is binding.
+func (c Coordinator) Supersede(ctx context.Context, commit string) error {
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return c.supersede(ctx, root, commit)
+}
+
+func (c Coordinator) supersede(ctx context.Context, root *os.Root, commit string) error {
+	lock, err := policy.LockFile(root, transitionLock)
+	if err != nil {
+		return fmt.Errorf("%w: the handoff helper holds the transition lock", errUpgrade)
+	}
+	p, err := ReadPlan(root)
+	if errors.Is(err, os.ErrNotExist) {
+		_ = lock.Close()
+		return nil
+	}
+	switch {
+	case err != nil || p.Owner != c.Owner || p.Bootstrap != c.Bootstrap || p.From != c.Identity:
+		err = errUpgrade
+	case p.Phase == staged:
+		p.Phase, p.Reason = aborted, supersededReason+commit
+		err = writePlan(root, p)
+	case p.Phase != aborted:
+		err = fmt.Errorf("%w: the staged plan has fenced and is binding", errUpgrade)
+	}
+	_ = lock.Close()
+	if err != nil {
+		return err
+	}
+	// The helper re-reads the plan under the lease before it fences, so it
+	// stays idle once the plan is aborted.
+	return c.removeWorker(ctx, p)
 }
 
 func (c Coordinator) ensureWorker(ctx context.Context, p Plan) error {

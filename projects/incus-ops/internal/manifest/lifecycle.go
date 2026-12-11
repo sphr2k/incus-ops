@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,8 +35,9 @@ type LifecycleMigration struct {
 }
 
 type lifecycleSources struct {
-	images []Object[ImageSpec]
-	refs   map[int]NamedReference
+	images   []Object[ImageSpec]
+	refs     map[int]NamedReference
+	authored map[authoredKey]json.RawMessage
 }
 
 func (sources lifecycleSources) normalize(set Set, project string) error {

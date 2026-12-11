@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"maps"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -146,6 +147,9 @@ type fakeNative struct {
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {
+	if n.instances[name] == nil {
+		return nil, "", api.StatusErrorf(http.StatusNotFound, "not found")
+	}
 	live := *n.instances[name]
 	live.Config = maps.Clone(live.Config)
 	return &live, "observed", nil
