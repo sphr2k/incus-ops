@@ -22,7 +22,8 @@ func TestProveProjectInstanceAbsent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fingerprint := strings.Repeat("a", 64)
 			cfg := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Has("target") {
+				// Only the connection probe of the scoped member is targeted.
+				if r.URL.Query().Has("target") && r.URL.Path != "/1.0" {
 					t.Errorf("absence lookup scoped to a member: %s", r.URL)
 				}
 				switch r.URL.Path {
