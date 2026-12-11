@@ -71,6 +71,9 @@ func (statusExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 type statusResource = typed.Resource[actionStatus, statusExtension]
 
 type workQueue struct {
+	// imageCauses holds the last logged image import failure per resource,
+	// so a retried import logs its cause once and again only when it changes.
+	imageCauses              sync.Map
 	fileOperations           sync.RWMutex
 	keyLocks                 keyLocker
 	slowOnce                 sync.Once
@@ -183,7 +186,7 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	return mapped, nil
 }
 
-func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.QRuntime, input resource.Pointer) (resultErr error) {
+func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt controller.QRuntime, input resource.Pointer) (resultErr error) {
 	started := time.Now()
 	attempted, ready := false, false
 	defer func() { q.metrics.Attempt(started, ready && resultErr == nil, attempted || resultErr != nil) }()
@@ -242,6 +245,7 @@ func (q *workQueue) Reconcile(ctx context.Context, _ *zap.Logger, rt controller.
 		if result.Reason == "" {
 			result.Reason = statusReason(err)
 		}
+		q.logImageCause(logger, id, err)
 		var recovery *reconcile.RecoveryError
 		if errors.As(err, &recovery) {
 			result.Recovery = recovery.Status()
@@ -466,6 +470,20 @@ func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
 	}
 	coverage := value.(*observer.Coverage).TypedSpec()
 	return coverage.Scope == scope && coverage.Connected && coverage.Complete
+}
+
+// logImageCause names why a native image could not be staged. The status
+// carries one reason code for a wrong architecture, a registry failure and a
+// timeout alike. The error holds registry names and architectures, no secret.
+func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error) {
+	if logger == nil || (!errors.Is(err, incusapi.ErrOCIImage) && !errors.Is(err, incusapi.ErrDiskImage)) {
+		return
+	}
+	cause := err.Error()
+	if previous, logged := q.imageCauses.Swap(id, cause); logged && previous == cause {
+		return
+	}
+	logger.Warn("image import failed", zap.String("resource", id), zap.Error(err))
 }
 
 func statusReason(err error) string {
