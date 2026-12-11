@@ -51,13 +51,13 @@ type Config struct {
 	ControllerID       uuid.UUID
 	// Cluster enrolls members for cluster mode. Nil keeps the standalone
 	// journal and runtime unchanged.
-	Cluster *ClusterConfig
-	PollInterval       time.Duration
-	InitializeJournal  bool
-	Apply              bool
-	AllowPower         bool
-	DiskWorker         incusapi.DiskWorkerConfig
-	PrivateRegistry    PrivateRegistryConfig
+	Cluster                  *ClusterConfig
+	PollInterval             time.Duration
+	InitializeJournal        bool
+	Apply                    bool
+	AllowPower               bool
+	DiskWorker               incusapi.DiskWorkerConfig
+	PrivateRegistry          PrivateRegistryConfig
 	RebuildApprovals         []journal.Digest
 	PlanAdoption             bool
 	AdoptionApprovals        []journal.Digest
@@ -67,12 +67,12 @@ type Config struct {
 }
 
 type Runtime struct {
-	st         state.State
-	engine     *cosi.Runtime
+	st     state.State
+	engine *cosi.Runtime
 	// client reads the whole project: the standalone or single-member
 	// client, or the cluster's endpoint, which cluster owns.
-	client  *incusapi.Client
-	cluster *incusapi.Cluster
+	client     *incusapi.Client
+	cluster    *incusapi.Cluster
 	git        *gitsource.Source
 	source     *sourceController
 	management *managementLifecycle
@@ -83,8 +83,8 @@ type Runtime struct {
 	status     *statusPublisher
 	// authority resolves every provider credential inside the reconciler.
 	authority *material.Authority
-	trigger    *sourceTrigger
-	events     *controlapi.Hub
+	trigger   *sourceTrigger
+	events    *controlapi.Hub
 	// controlStateDir is the reconciler-private persistent directory that
 	// holds the control API server key.
 	controlStateDir string
@@ -372,13 +372,13 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	if certMgr != nil {
 		if err := r.engine.RegisterController(&certificateController{
-			store:      r.store,
-			st:         r.st,
-			rpc:        r.broker,
-			epoch:      cfg.BrokerPolicy.Epoch,
-			manager:    certMgr,
-			authority:  authority,
-			metrics:    cfg.Metrics,
+			store:     r.store,
+			st:        r.st,
+			rpc:       r.broker,
+			epoch:     cfg.BrokerPolicy.Epoch,
+			manager:   certMgr,
+			authority: authority,
+			metrics:   cfg.Metrics,
 		}); err != nil {
 			return err
 		}
@@ -646,12 +646,12 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	case *statusResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {
-			Kind             string
-			ID               string
-			Revision         string
-			Ready            bool
-			Retained         bool
-			Reason           string
+			Kind                    string
+			ID                      string
+			Revision                string
+			Ready                   bool
+			Retained                bool
+			Reason                  string
 			AdoptionApproval        journal.Digest           `json:",omitempty"`
 			RebuildApproval         journal.Digest           `json:",omitempty"`
 			RebuildFrom             string                   `json:",omitempty"`

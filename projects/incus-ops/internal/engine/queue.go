@@ -73,15 +73,15 @@ type statusResource = typed.Resource[actionStatus, statusExtension]
 type workQueue struct {
 	// imageCauses holds the last logged image import failure per resource,
 	// so a retried import logs its cause once and again only when it changes.
-	imageCauses              sync.Map
-	fileOperations           sync.RWMutex
-	keyLocks                 keyLocker
-	slowOnce                 sync.Once
-	slowSlots                *capacityGate
-	ordinaryConcurrency      uint
-	slowConcurrency          uint
-	handlers                 map[targetKind]nativeHandler
-	filePools                []string
+	imageCauses         sync.Map
+	fileOperations      sync.RWMutex
+	keyLocks            keyLocker
+	slowOnce            sync.Once
+	slowSlots           *capacityGate
+	ordinaryConcurrency uint
+	slowConcurrency     uint
+	handlers            map[targetKind]nativeHandler
+	filePools           []string
 	// native is the standalone writer. In cluster mode it is the original
 	// member's writer for project-wide objects and management roles, or nil
 	// without an original member; node and record work uses members.
