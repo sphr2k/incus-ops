@@ -239,7 +239,8 @@ func (set Set) compileManagementConfiguration() (ManagementCredentialFiles, erro
 }
 
 // compileLegacyManagementCredentials compiles the removed form, which only
-// journal snapshots of earlier releases contain. It keeps their rules.
+// journal snapshots of earlier releases contain. It keeps their rules and is
+// removed after one release window (#486).
 func (set Set) compileLegacyManagementCredentials() (ManagementCredentialFiles, error) {
 	project := set.IncusOps.Metadata.Project
 	credentials := set.IncusOps.Spec.Credentials

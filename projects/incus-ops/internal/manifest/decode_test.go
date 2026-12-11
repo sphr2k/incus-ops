@@ -513,6 +513,28 @@ func TestManagementIdentityIgnoresReleaseDerivedRestart(t *testing.T) {
 	}
 }
 
+// managedRoleManifests is managementRoleManifests with its management
+// credentials declared in a ManagementConfiguration (ADR-040).
+func managedRoleManifests(digest string) string {
+	manifests := managementRoleManifests(digest)
+	for _, edit := range [][2]string{
+		{"kind: SecretProvider\nmetadata: {name: reconcile-files}\nspec:\n  type: localFile\n  localFile: {volume: ops-reconcile-keys, directory: keys}\n",
+			"kind: ManagementConfiguration\nmetadata: {name: incus-ops}\nspec:\n  volumes: {ops-reconcile-keys: {directory: keys}}\n" +
+				"  incus:\n    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}\n" +
+				"    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}\n" +
+				"  git:\n    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}\n"},
+		{"  credentials:\n    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}\n" +
+			"    incusClientKey: {provider: reconcile-files, key: incus-client.key}\n" +
+			"    gitToken: {provider: reconcile-files, key: git-token}\n", ""},
+	} {
+		if !strings.Contains(manifests, edit[0]) {
+			panic("management fixture changed")
+		}
+		manifests = strings.Replace(manifests, edit[0], edit[1], 1)
+	}
+	return manifests
+}
+
 func managementRoleManifests(digest string) string {
 	return `
 apiVersion: incus-ops.io/v1alpha1

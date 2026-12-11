@@ -11,7 +11,7 @@ import "io"
 // It exists to reproduce state that a previous release wrote: the journal
 // snapshots and handoff plans this release still reads (cross-release
 // fixtures and tests). Admission never uses it; Decode rejects the removed
-// fields.
+// fields. The old form is read for one release window; #486 removes it.
 func DecodeRemovedCredentialForm(defaultProject string, inputs ...io.Reader) (Set, error) {
 	return decodeWithinLimit(defaultProject, MaxInputBytes, decodeRemovedForm, inputs...)
 }
