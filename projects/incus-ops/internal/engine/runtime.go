@@ -19,6 +19,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/certs"
+	"github.com/sphr2k/incus-ops/internal/controlapi"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -75,6 +76,11 @@ type Runtime struct {
 	status     *statusPublisher
 	// authority resolves every provider credential inside the reconciler.
 	authority *material.Authority
+	trigger    *sourceTrigger
+	events     *controlapi.Hub
+	// controlStateDir is the reconciler-private persistent directory that
+	// holds the control API server key.
+	controlStateDir string
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
@@ -247,6 +253,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		}
 		s.handoff = r.management
 	}
+	r.trigger, r.events, r.controlStateDir = newSourceTrigger(), controlapi.NewHub(0), filepath.Dir(cfg.JournalPath)
+	s.trigger = r.trigger
 	r.source = s
 	if err := r.engine.RegisterController(o); err != nil {
 		return err
@@ -418,6 +426,26 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	}
 	if output == nil {
 		return r.engine.Run(ctx)
+	}
+	if r.events == nil {
+		r.events = controlapi.NewHub(0)
+	}
+	locked := &lockedWriter{w: output}
+	output = io.MultiWriter(locked, r.events)
+	if r.status != nil {
+		audit := func(event map[string]any) {
+			r.events.PublishValue(event)
+			_ = json.NewEncoder(locked).Encode(event)
+		}
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			r.serveControlAPI(ctx, audit)
+		}()
+		defer func() {
+			cancel()
+			<-served
+		}()
 	}
 	updates := make(chan state.Event)
 	for _, kind := range []resource.Metadata{

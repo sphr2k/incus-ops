@@ -71,6 +71,7 @@ type sourceController struct {
 	handoff            managementHandoff
 	// stagedPoll limits Git polls while a staged plan waits for its helper.
 	stagedPoll time.Time
+	trigger    *sourceTrigger
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -93,7 +94,14 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger
 	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
+	var wake chan struct{}
+	if s.trigger != nil {
+		wake = s.trigger.wake
+	}
 	for {
+		if s.trigger != nil {
+			s.trigger.begin()
+		}
 		last = s.poll(ctx, r, logger, last, verifiedCommit)
 		if ctx.Err() != nil {
 			return nil
@@ -106,6 +114,9 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger
 			return err
 		}
 		s.metrics.Source(last.Fresh, time.Now())
+		if s.trigger != nil {
+			s.trigger.finish(last)
+		}
 		r.ResetRestartBackoff()
 		var handoff <-chan time.Time
 		if last.Reason == "management_upgrade_pending" {
@@ -116,6 +127,7 @@ func (s *sourceController) Run(ctx context.Context, r controller.Runtime, logger
 			return nil
 		case <-ticker.C:
 		case <-handoff:
+		case <-wake:
 		}
 	}
 }

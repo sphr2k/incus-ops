@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lxc/incus/v7/shared/api"
 	"github.com/spf13/cobra"
 	"github.com/sphr2k/charmcli"
 	"github.com/sphr2k/charmcli/output"
 	"github.com/sphr2k/charmcli/render"
 	"github.com/sphr2k/charmcli/ui"
 
+	controlv1 "github.com/sphr2k/incus-ops/internal/controlapi/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/management"
@@ -37,22 +37,48 @@ type readbackFlags struct {
 	clientCert string
 	clientKey  string
 	statusFile string
+
+	control controlFlags
+	// api is set by validate when the command reads the control API.
+	api bool
+	// expectRevision and expectDigest request the server-side native check.
+	expectRevision, expectDigest string
+	// scope, when set, lists resources through ListResources.
+	scope *deploymentstatus.Scope
+	// resource, when set, reads one resource through GetResource.
+	resource *[3]string
+	// native is the server's native verification result.
+	native *deploymentstatus.Condition
 }
 
 func (f *readbackFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.endpoint, "endpoint", "", "Incus HTTPS origin")
 	cmd.Flags().StringVar(&f.project, "project", "", "Incus project")
-	cmd.Flags().StringVar(&f.reconciler, "reconciler", "", "Reconciler instance for operator File API retrieval")
-	cmd.Flags().StringVar(&f.serverCert, "server-cert", "", "Pinned server certificate file")
-	cmd.Flags().StringVar(&f.clientCert, "client-cert", "", "Incus client certificate file")
-	cmd.Flags().StringVar(&f.clientKey, "client-key", "", "Incus client private key file")
-	cmd.Flags().StringVar(&f.statusFile, "status-file", "", "Status from a trusted read-only export")
+	cmd.Flags().StringVar(&f.reconciler, "reconciler", "", "Deprecated: reconciler instance for operator File API retrieval")
+	cmd.Flags().StringVar(&f.serverCert, "server-cert", "", "Pinned server certificate file (Incus, or the control API)")
+	cmd.Flags().StringVar(&f.clientCert, "client-cert", "", "TLS client certificate file (Incus, or control API mTLS)")
+	cmd.Flags().StringVar(&f.clientKey, "client-key", "", "TLS client private key file (Incus, or control API mTLS)")
+	cmd.Flags().StringVar(&f.statusFile, "status-file", "", "Deprecated: status from a trusted read-only export")
+	f.control.serverCert, f.control.clientCert, f.control.clientKey = &f.serverCert, &f.clientCert, &f.clientKey
+	f.control.addFlags(cmd)
 }
 
-func (f *readbackFlags) validate(strict bool) (bool, error) {
-	if f.statusFile == "" && f.reconciler == "" {
-		return false, errors.New("either --status-file or --reconciler is required")
+func (f *readbackFlags) validate(cmd *cobra.Command, strict bool) (bool, error) {
+	legacy := f.statusFile != "" || f.reconciler != ""
+	if legacy && f.control.explicit() {
+		return false, errors.New("cannot combine the control API with --status-file or --reconciler")
 	}
+	if !legacy {
+		if !f.control.explicit() && !f.control.configured() {
+			return false, errors.New("select the control API with incus-ops remote add, --remote or --control-url (or the deprecated --status-file/--reconciler)")
+		}
+		if f.endpoint != "" || f.project != "" {
+			return false, errors.New("--endpoint and --project apply only to the deprecated --status-file/--reconciler readback")
+		}
+		f.api = true
+		return false, nil
+	}
+	deprecated(cmd, "--status-file/--reconciler")
 	if f.statusFile != "" && f.reconciler != "" {
 		return false, errors.New("cannot combine --status-file with --reconciler")
 	}
@@ -85,7 +111,47 @@ func (f *readbackFlags) validate(strict bool) (bool, error) {
 	return needLive, nil
 }
 
+func (f *readbackFlags) loadAPI(ctx context.Context) (deploymentstatus.Deployment, error) {
+	client, err := f.control.client()
+	if err != nil {
+		return deploymentstatus.Deployment{}, err
+	}
+	var data []byte
+	switch {
+	case f.resource != nil:
+		resp, err := client.GetResource(ctx, &controlv1.GetResourceRequest{Kind: f.resource[0], Name: f.resource[1], Pool: f.resource[2]})
+		if err != nil {
+			return deploymentstatus.Deployment{}, apiError(err)
+		}
+		data = resp.GetDeploymentJson()
+	case f.scope != nil:
+		resp, err := client.ListResources(ctx, &controlv1.ListResourcesRequest{IncludeRetained: f.scope.IncludeRetained, IncludeHistory: f.scope.IncludeHistory})
+		if err != nil {
+			return deploymentstatus.Deployment{}, apiError(err)
+		}
+		data = resp.GetDeploymentJson()
+	default:
+		resp, err := client.GetStatus(ctx, &controlv1.GetStatusRequest{ExpectRevision: f.expectRevision, ExpectDigest: f.expectDigest})
+		if err != nil {
+			return deploymentstatus.Deployment{}, apiError(err)
+		}
+		data = resp.GetDeploymentJson()
+		if check := resp.GetNativeVerification(); check != nil {
+			f.native = &deploymentstatus.Condition{State: check.GetState(), Reason: check.GetReason()}
+		}
+	}
+	report, err := decodeDocument(data)
+	if err != nil {
+		return deploymentstatus.Deployment{}, err
+	}
+	return summarizeEvidence(report), nil
+}
+
 func (f *readbackFlags) load(ctx context.Context, needLive bool) (deploymentstatus.Deployment, *incusapi.Client, error) {
+	if f.api {
+		report, err := f.loadAPI(ctx)
+		return report, nil, err
+	}
 	var client *incusapi.Client
 	if needLive {
 		cfg := incusapi.Config{Endpoint: f.endpoint, Project: f.project}
@@ -200,9 +266,12 @@ func newStatusCommand(state *cliState) *cobra.Command {
 					return charmcli.Usage(errors.New("--expect-digest requires a valid sha256:<hex> digest"))
 				}
 			}
-			needLive, err := rf.validate(strict)
+			needLive, err := rf.validate(cmd, strict)
 			if err != nil {
 				return charmcli.Usage(err)
+			}
+			if strict {
+				rf.expectRevision, rf.expectDigest = expectedRevision, expectedDigest
 			}
 			ctx, cancel := state.commandContext(cmd.Context(), 20*time.Second)
 			defer cancel()
@@ -216,7 +285,16 @@ func newStatusCommand(state *cliState) *cobra.Command {
 			if strict {
 				check := report.Evaluate(time.Now(), expectedRevision, expectedDigest)
 				if check.State == deploymentstatus.Verified {
-					check = verifyNativeStatus(ctx, client, report, expectedRevision, expectedDigest)
+					switch {
+					case client != nil:
+						check = management.VerifyNativeStatus(ctx, client, report, expectedRevision, expectedDigest)
+					case rf.native != nil:
+						// The reconciler checked its own native readback of
+						// the roles; see the trust note in CONTROL-API.md.
+						check = *rf.native
+					case rf.api:
+						check = deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "live_inventory_unverified"}
+					}
 				}
 				// The strict result replaces the weaker overall summary so
 				// one report never carries two verdicts.
@@ -279,26 +357,28 @@ func summarizeKinds(resources []deploymentstatus.Resource) []kindSummary {
 
 func newGetCommand(state *cliState) *cobra.Command {
 	var (
-		rf   readbackFlags
-		pool string
+		rf    readbackFlags
+		pool  string
+		scope deploymentstatus.Scope
 	)
 	selector := output.NewSelector(output.Human, output.Human, output.JSON, output.YAML)
 
 	cmd := &cobra.Command{
 		Use:   "get [kind] [name]",
-		Short: "List accepted resources and their sync state",
+		Short: "List the current status quo: accepted resources and active blockers",
 		Args:  cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := selector.Format()
 			if err != nil {
 				return charmcli.Usage(err)
 			}
-			needLive, err := rf.validate(false)
+			needLive, err := rf.validate(cmd, false)
 			if err != nil {
 				return charmcli.Usage(err)
 			}
 			ctx, cancel := state.commandContext(cmd.Context(), 20*time.Second)
 			defer cancel()
+			rf.scope = &scope
 			report, client, err := rf.load(ctx, needLive)
 			if err != nil {
 				return charmcli.Failure(err)
@@ -306,6 +386,8 @@ func newGetCommand(state *cliState) *cobra.Command {
 			if client != nil {
 				defer client.Close()
 			}
+			// The status quo hides settled history unless requested.
+			report.Resources = scope.Filter(report.Resources)
 
 			var kind, name string
 			if len(args) == 0 {
@@ -404,6 +486,8 @@ func newGetCommand(state *cliState) *cobra.Command {
 	rf.addFlags(cmd)
 	selector.AddFlags(cmd)
 	cmd.Flags().StringVar(&pool, "pool", "", "Select a StorageVolume in this pool")
+	cmd.Flags().BoolVar(&scope.IncludeRetained, "include-retained", false, "Include out-of-Git resources the reconciler retains")
+	cmd.Flags().BoolVar(&scope.IncludeHistory, "include-history", false, "Include settled history such as proven-absent orphans")
 	return cmd
 }
 
@@ -423,12 +507,17 @@ func newDescribeCommand(state *cliState) *cobra.Command {
 			if err != nil {
 				return charmcli.Usage(err)
 			}
-			needLive, err := rf.validate(false)
+			needLive, err := rf.validate(cmd, false)
 			if err != nil {
 				return charmcli.Usage(err)
 			}
 			ctx, cancel := state.commandContext(cmd.Context(), 20*time.Second)
 			defer cancel()
+			if len(args) == 2 {
+				if kind, known, kindErr := normalizeResourceKind(args[0]); kindErr == nil && known && statusName.MatchString(args[1]) {
+					rf.resource = &[3]string{kind, args[1], pool}
+				}
+			}
 			report, client, err := rf.load(ctx, needLive)
 			if err != nil {
 				return charmcli.Failure(err)
@@ -595,7 +684,7 @@ func newDiffCommand(state *cliState) *cobra.Command {
 				return charmcli.Usage(errors.New("--pool can only be used with StorageVolume <name>"))
 			}
 
-			needLive, err := rf.validate(false)
+			needLive, err := rf.validate(cmd, false)
 			if err != nil {
 				return charmcli.Usage(err)
 			}
@@ -1162,36 +1251,4 @@ func readStatusFile(file string) (deploymentstatus.Deployment, error) {
 		return deploymentstatus.Deployment{}, err
 	}
 	return deploymentstatus.Decode(bytes.NewReader(data))
-}
-
-type statusInventory interface {
-	ListInstances(context.Context) ([]api.Instance, error)
-}
-
-func verifyNativeStatus(ctx context.Context, live statusInventory, report deploymentstatus.Deployment, rev, digest string) deploymentstatus.Condition {
-	instances, err := live.ListInstances(ctx)
-	if err != nil {
-		return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "live_inventory_unverified"}
-	}
-	if management.HandoffWorkerPresent(instances) {
-		return deploymentstatus.Condition{State: deploymentstatus.Pending, Reason: "live_handoff_unverified"}
-	}
-	byName := make(map[string]*api.Instance, len(instances))
-	for i := range instances {
-		if byName[instances[i].Name] != nil {
-			return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "live_inventory_unverified"}
-		}
-		byName[instances[i].Name] = &instances[i]
-	}
-	for _, role := range report.Release.Roles {
-		if !statusName.MatchString(role.Name) {
-			return deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "roles_unverified"}
-		}
-		current := management.RoleObservation(byName[role.Name], role.Role, role.Name, report.Project, report.ControllerID, report.Release.ManagementIdentity)
-		if current.State != "Running" || current.Architecture != role.Architecture || current.Fingerprint != role.Fingerprint ||
-			!current.StartedAt.Equal(role.StartedAt) {
-			return deploymentstatus.Condition{State: deploymentstatus.Unhealthy, Reason: "live_role_changed"}
-		}
-	}
-	return report.Evaluate(time.Now(), rev, digest)
 }

@@ -274,7 +274,9 @@ Exit codes are 0 for a successful display or verified exact rollout, 1 for an un
 
 Retired Instance entries remain visible while the instance still exists, absence is unverified, or recovery has not settled. Once the reconcile queue confirms project-wide native absence and verifies that no unresolved operation or broker binding remains, it removes the operational journal entry; subsequent snapshots no longer list the instance. See [ADR-033](../adr/033-retired-instance-finalization.md).
 
-Target design for live operator introspection, sanitized activity streaming, explicit reconcile triggers (`incus-ops sync`) and Incus-like CLI remotes (ConnectRPC with OIDC Device Authorization Grant and direct mTLS fallback) is specified in [ADR-038](../adr/038-operator-control-api.md) and the [operator control API contract](CONTROL-API.md) (tracked in [#350](https://github.com/sphr2k/incus-ops/issues/350)). Once implemented and migrated in CI (via GitHub Actions OIDC Workload Identity Federation with a `readonly` role) and deployments, that ConnectRPC interface deprecates and replaces the file-based `status.json` / `statusConsumerRef` / Incus File API readback path and removes the need for a self-hosted status runner.
+### Control API
+
+The reconciler serves this read model, the journal, a sanitized event stream and a reconcile trigger through the authenticated [operator control API](CONTROL-API.md) ([ADR-038](../adr/038-operator-control-api.md)) once the accepted revision declares `IncusOps.spec.controlAPI`. Operators add a remote (`incus-ops remote add <name> <url> --auth-type oidc|tls`); CI verifies rollouts with a GitHub Actions workload identity and a `readonly` rule (`incus-ops status --control-url … --server-pin … --oidc-github-actions --oidc-audience … --expect-revision … --expect-digest … -o json`) instead of a self-hosted status runner. The `status.json` file readback above, `statusConsumerRef`, `--status-file` and `--reconciler` are deprecated and will be removed after deployments and CI have cut over.
 
 ## Product releases
 

@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package incusops.control.v1;
+
+option go_package = "github.com/sphr2k/incus-ops/internal/controlapi/wire/v1;controlv1";
+
+// ControlService is the authenticated operator and CI interface of the
+// reconciler (ADR-038). Read methods need the readonly role, TriggerReconcile
+// needs admin. Status documents travel as the JSON encoding of the canonical,
+// versioned deployment status read model; they carry their own schemaVersion.
+service ControlService {
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
+  rpc GetResource(GetResourceRequest) returns (GetResourceResponse);
+  rpc ListJournal(ListJournalRequest) returns (ListJournalResponse);
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
+  rpc TriggerReconcile(TriggerReconcileRequest) returns (TriggerReconcileResponse);
+}
+
+// Condition mirrors the read model's state and reason pair.
+message Condition {
+  string state = 1;
+  string reason = 2;
+}
+
+message GetStatusRequest {
+  // When both are set, the reconciler checks the exact rollout, including its
+  // own native readback of the management roles.
+  string expect_revision = 1;
+  string expect_digest = 2;
+}
+
+message GetStatusResponse {
+  // The latest sampled deployment status document (JSON).
+  bytes deployment_json = 1;
+  // Present only when an expectation was requested.
+  Condition native_verification = 2;
+}
+
+message ListResourcesRequest {
+  string kind = 1;
+  string name = 2;
+  string pool = 3;
+  // Include out-of-Git resources the reconciler retains.
+  bool include_retained = 4;
+  // Include settled history such as proven-absent orphans.
+  bool include_history = 5;
+}
+
+message ListResourcesResponse {
+  // A deployment status document whose resources are the selected subset.
+  bytes deployment_json = 1;
+}
+
+message GetResourceRequest {
+  string kind = 1;
+  string name = 2;
+  string pool = 3;
+}
+
+message GetResourceResponse {
+  // A deployment status document holding exactly the requested resource.
+  bytes deployment_json = 1;
+}
+
+message ListJournalRequest {
+  // Include settled, retired and applied records in addition to pending ones.
+  bool include_history = 1;
+  uint32 limit = 2;
+}
+
+message ListJournalResponse {
+  // Sanitized journal records (JSON array).
+  bytes entries_json = 1;
+  uint32 pending = 2;
+  bool truncated = 3;
+}
+
+message WatchEventsRequest {
+  // Replay up to this many buffered events before following new ones.
+  uint32 tail = 1;
+  // Stop after replaying instead of following.
+  bool no_follow = 2;
+}
+
+message WatchEventsResponse {
+  uint64 sequence = 1;
+  int64 time_unix_nano = 2;
+  // One sanitized reconcile event (JSON object).
+  bytes event_json = 3;
+  // Events this subscriber missed because it fell behind the buffer.
+  uint64 dropped = 4;
+}
+
+message TriggerReconcileRequest {
+  // Wait until the triggered source poll has completed.
+  bool wait = 1;
+}
+
+message TriggerReconcileResponse {
+  uint64 run_id = 1;
+  // The trigger joined a poll that was already requested.
+  bool coalesced = 2;
+  bool completed = 3;
+  bool source_fresh = 4;
+  string active_revision = 5;
+  string candidate_revision = 6;
+  string reason = 7;
+}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,14 +33,26 @@ type statusPublisher struct {
 	image   manifest.OCIImageSource
 	arch    string
 	mapping ocipull.PublicIdentity
+	// latest is the last sampled document, served by the control API.
+	latest atomic.Pointer[deploymentstatus.Deployment]
+}
+
+// Latest returns the last sampled status document.
+func (p *statusPublisher) Latest() (deploymentstatus.Deployment, bool) {
+	current := p.latest.Load()
+	if current == nil {
+		return deploymentstatus.Deployment{}, false
+	}
+	return *current, true
 }
 
 func (p *statusPublisher) run(ctx context.Context) {
+	// The control API serves the sampled document even when the legacy
+	// status file cannot be written.
 	root, err := openStatusDirectory(p.runtime.management.Dir())
-	if err != nil {
-		return
+	if err == nil {
+		defer func() { _ = root.Close() }()
 	}
-	defer func() { _ = root.Close() }()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -54,7 +67,8 @@ func (p *statusPublisher) run(ctx context.Context) {
 			status.Conditions = []deploymentstatus.Condition{status.Observation}
 			raw, err = json.Marshal(status)
 		}
-		if err == nil {
+		p.latest.Store(&status)
+		if err == nil && root != nil {
 			_ = policy.WriteFile(root, deploymentstatus.Filename, raw, 0644)
 		}
 		select {
