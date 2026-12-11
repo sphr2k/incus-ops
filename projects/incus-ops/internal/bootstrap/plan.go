@@ -65,6 +65,9 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 		})
 		observations = append(observations, observed.Live)
 	}
+	// The reconciler binds its journal to this ID. Bootstrap keeps a valid
+	// existing ID and creates it only when it is absent.
+	add("ClusterID", incusapi.ClusterIDKey, "server", d.writer.ObserveClusterID(ctx))
 	scope := set.Project.Metadata.Name
 	project := set.Project.Spec.Incus
 	projectState := d.writer.ObserveBootstrapProject(ctx, scope, d.state.Owner,

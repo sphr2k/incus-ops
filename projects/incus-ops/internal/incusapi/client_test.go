@@ -35,8 +35,10 @@ func newTestMethodServer(t *testing.T, extraMethod string, handler http.HandlerF
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		project := r.URL.Query().Get("project")
+		// Server configuration is global; a raw PATCH /1.0 carries no project.
+		serverConfig := r.URL.Path == "/1.0" && (project == testProject || project == "")
 		poolRead := r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/1.0/storage-pools/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/1.0/storage-pools/"), "/") && (project == "default" || project == "")
-		if (r.Method != http.MethodGet && r.Method != extraMethod) || (project != testProject && !poolRead) ||
+		if (r.Method != http.MethodGet && r.Method != extraMethod) || (project != testProject && !poolRead && !serverConfig) ||
 			r.URL.Query().Has("all-projects") || r.Header.Get("X-Incus-authenticated") != "true" {
 			t.Errorf("unexpected request: %s %s (auth required: %q)", r.Method, r.URL, r.Header.Get("X-Incus-authenticated"))
 			w.WriteHeader(http.StatusBadRequest)

@@ -257,6 +257,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 			return err
 		}
 	}
+	if _, err := d.writer.EnsureClusterID(ctx, uuid.New()); err != nil {
+		return err
+	}
 	if err := d.platform(ctx, set, plan, cfg); err != nil {
 		return err
 	}

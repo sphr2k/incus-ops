@@ -640,3 +640,40 @@ func validNativeUUID(key manifest.Identity, value string) bool {
 	id, err := uuid.Parse(value)
 	return key.Kind == manifest.InstanceKind && err == nil && id != uuid.Nil && value == id.String()
 }
+
+// MigrateServerBinding switches a journal from one server identity to
+// another. It opens the journal under the old binding first, so the whole
+// journal must validate against the current identity. Entries, revisions and
+// snapshots are kept; only the header binding changes.
+func MigrateServerBinding(ctx context.Context, path string, from, to Binding) error {
+	if from.Server == to.Server || from.Controller != to.Controller || from.Source != to.Source ||
+		to.Server == uuid.Nil {
+		return ErrUnsafe
+	}
+	j, err := Open(ctx, path, from)
+	if err != nil {
+		return err
+	}
+	j.fence.Lock()
+	j.mu.Lock()
+	err = j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		if doc.Header == nil || doc.Header.Binding != from {
+			return ErrWrongJournal
+		}
+		doc.Header.Binding = to
+		return nil
+	})
+	j.mu.Unlock()
+	j.fence.Unlock()
+	if closeErr := j.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	migrated, err := Open(ctx, path, to)
+	if err != nil {
+		return err
+	}
+	return migrated.Close()
+}

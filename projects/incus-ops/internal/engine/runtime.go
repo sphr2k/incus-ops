@@ -121,6 +121,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	return result, nil
 }
 
+// journalBinding returns the version 1 binding to the pinned server key.
+// The runtime binds the journal to the cluster ID instead and uses this
+// binding only to verify a journal before migrating it.
 func journalBinding(cfg Config) (journal.Binding, error) {
 	server, err := incusapi.ServerIdentity(cfg.Incus.ServerCertPEM)
 	if err != nil {
@@ -152,11 +155,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	if cfg.InitializeJournal {
-		r.store, err = journal.Initialize(ctx, cfg.JournalPath, binding)
-	} else {
-		r.store, err = journal.Open(ctx, cfg.JournalPath, binding)
-	}
+	r.store, err = openJournal(ctx, w, cfg, binding)
 	if err != nil {
 		return err
 	}
@@ -320,7 +319,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	if r.management != nil && cfg.Apply {
 		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
-		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
+		r.status = &statusPublisher{runtime: r, queue: q, binding: r.store.Binding(), serverID: binding.Server,
+			project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
 	}
 	return r.engine.RegisterQController(q)
 }
@@ -575,4 +575,53 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	default:
 		return nil
 	}
+}
+
+// openJournal binds the journal to the cluster ID read over the verified
+// connection. Normal reconciliation never creates the ID. The one-time
+// migration of a journal still bound to the pinned server key creates a
+// missing ID, but only after that journal validates under the key binding.
+func openJournal(ctx context.Context, w *incusapi.Writer, cfg Config, key journal.Binding) (*journal.Journal, error) {
+	cluster, err := w.ClusterID(ctx)
+	if errors.Is(err, incusapi.ErrClusterIDMissing) && !cfg.InitializeJournal {
+		legacy, openErr := journal.Open(ctx, cfg.JournalPath, key)
+		if openErr != nil {
+			return nil, errors.Join(err, openErr)
+		}
+		if err := legacy.Close(); err != nil {
+			return nil, err
+		}
+		if cluster, err = w.EnsureClusterID(ctx, uuid.New()); err != nil {
+			return nil, err
+		}
+		// Incus checks the ETag outside its update transaction. Read the
+		// ID again so a concurrent writer's value cannot split the journals.
+		again, err := w.ClusterID(ctx)
+		if err != nil || again != cluster {
+			return nil, errors.New("the Incus cluster ID changed while it was created; restart to migrate the journal")
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return openClusterJournal(ctx, cfg.JournalPath, cfg.InitializeJournal, key, cluster)
+}
+
+// openClusterJournal migrates a journal still bound to the pinned server key
+// to the cluster ID. The migration first validates the whole journal under
+// the key binding, so a journal of another server or cluster fails closed.
+func openClusterJournal(ctx context.Context, path string, initialize bool, key journal.Binding, cluster uuid.UUID) (*journal.Journal, error) {
+	binding := key
+	binding.Server = cluster
+	if initialize {
+		return journal.Initialize(ctx, path, binding)
+	}
+	store, err := journal.Open(ctx, path, binding)
+	if !errors.Is(err, journal.ErrWrongJournal) {
+		return store, err
+	}
+	if err := journal.MigrateServerBinding(ctx, path, key, binding); err != nil {
+		return nil, err
+	}
+	return journal.Open(ctx, path, binding)
 }
