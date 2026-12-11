@@ -81,6 +81,30 @@ func TestManagementPoolsResolveClusterVolumeMembers(t *testing.T) {
 	}
 }
 
+func TestVolumePlacementTransitionRejectsRelocationButAllowsIndependentDeclarations(t *testing.T) {
+	volume := func(pool, member string) StorageVolume {
+		return StorageVolume{Metadata: Metadata{Name: "data", Project: "lab"}, Spec: StorageVolumeSpec{Pool: pool, Placement: &Placement{Member: member}}}
+	}
+	previous := Set{StorageVolumes: []StorageVolume{volume("local", "node-a")}}
+	for _, tc := range []struct {
+		name   string
+		next   []StorageVolume
+		reject bool
+	}{
+		{"unchanged", []StorageVolume{volume("local", "node-a")}, false},
+		{"moved to another member", []StorageVolume{volume("local", "node-b")}, true},
+		{"same name added on another member", []StorageVolume{volume("local", "node-a"), volume("local", "node-b")}, false},
+		{"removed", nil, false},
+		{"other pool on another member", []StorageVolume{volume("other", "node-b")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckVolumePlacementTransition(previous, Set{StorageVolumes: tc.next}); (err != nil) != tc.reject {
+				t.Fatalf("reject = %v, want %v: %v", err != nil, tc.reject, err)
+			}
+		})
+	}
+}
+
 func TestInstancePlacementTransition(t *testing.T) {
 	instance := func(project, member string) Instance {
 		return Instance{Metadata: Metadata{Name: "app", Project: project}, Spec: InstanceSpec{Placement: &Placement{Member: member}}}

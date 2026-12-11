@@ -434,9 +434,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		if err != nil {
 			return errDependency
 		}
-		dependencyKind := manifest.InstanceKind
-		switch dep.Kind {
-		case observer.ProfileType:
+		if dep.Kind == observer.ProfileType {
 			profile, ok := live.(*observer.ObservedProfile)
 			if !ok {
 				return errDependency
@@ -445,10 +443,11 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 				return errManagementStorage
 			}
 			continue
-		case observer.VolumeType:
-			dependencyKind = manifest.StorageVolumeKind
 		}
-		id := nativeID(manifest.Identity{Kind: dependencyKind, Project: dep.Project, Pool: dep.Pool, Name: dep.Name})
+		id, native := dependencyID(dep)
+		if !native {
+			continue
+		}
 		if _, declared := active.graph.nodes[id]; declared {
 			action, err := q.st.Get(ctx, metadata(statusType, id))
 			if err != nil {

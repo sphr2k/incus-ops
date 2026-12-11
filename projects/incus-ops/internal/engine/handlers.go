@@ -158,7 +158,7 @@ func (q *workQueue) needsSlowSlot(ctx context.Context, target reconcileTarget) b
 	// Existing observed instances only run ordinary updates/power changes unless
 	// they have not yet been applied or are undergoing a pending image rebuild.
 	if q.st != nil {
-		if _, err := q.st.Get(ctx, observation(target.node.key).Pointer()); err == nil {
+		if _, err := q.st.Get(ctx, target.node.observation().Pointer()); err == nil {
 			if q.store == nil {
 				return false
 			}
@@ -251,7 +251,7 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	n := target.node
 	// Identify the COSI observation that triggered this attempt. If
 	// reconciliation races a later event, dependents wait for its pass.
-	if seen, readErr := q.st.Get(ctx, observation(n.key).Pointer()); readErr == nil {
+	if seen, readErr := q.st.Get(ctx, n.observation().Pointer()); readErr == nil {
 		result.Observed = seen.Metadata().Version().Value()
 	}
 	var err error

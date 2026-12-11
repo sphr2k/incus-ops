@@ -64,6 +64,10 @@ type sourceController struct {
 	store              *journal.Journal
 	project            string
 	pools              []string
+	// members is the exact enrollment in cluster mode and empty otherwise.
+	// Runtime New refuses cluster configuration until a member-aware
+	// dispatcher exists (#440), so only tests set it today.
+	members            []manifest.MemberEnrollment
 	interval           time.Duration
 	metrics            *telemetry.Reconcile
 	launch             reconcile.LaunchConfig
@@ -163,7 +167,7 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 		if err != nil {
 			return last
 		}
-		if _, err := compileGraph(set, s.project, s.pools, s.launch); err != nil {
+		if _, err := s.compileGraph(set); err != nil {
 			return last
 		}
 		// Retire the staged plan and its helper before the newer revision
@@ -228,8 +232,12 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
-	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	g, err := s.compileGraph(set)
 	if err != nil {
+		return active, nil
+	}
+	if err := s.checkPlacementTransition(ctx, active.Revision, set); err != nil {
+		active.Reason = "placement_change_rejected"
 		return active, nil
 	}
 	if s.managementIdentity != "" {
@@ -275,12 +283,45 @@ func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit
 	if rev.Commit != previousCommit && rev.Commit != commit {
 		return errManagementUnavailable
 	}
+	if err := s.checkPlacementTransition(ctx, rev, set); err != nil {
+		return err
+	}
 	_, err = s.store.ActivateDesiredSnapshot(ctx, rev, commit, set, g.bindingTargets())
 	return err
 }
 
+func (s *sourceController) compileGraph(set manifest.Set) (*graph, error) {
+	return compileMemberGraph(set, s.project, s.pools, s.launch, s.members)
+}
+
+// checkPlacementTransition rejects moving an owned instance or local volume
+// to another member in place. The predecessor is the journal's accepted
+// snapshot, not the in-memory graph, so a cold restart cannot skip it. The
+// journal's revision fence still guards the activation itself.
+func (s *sourceController) checkPlacementTransition(ctx context.Context, expected journal.Revision, next manifest.Set) error {
+	if len(s.members) == 0 {
+		return nil
+	}
+	revision, data, err := s.store.ActiveSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if revision != expected {
+		return journal.ErrStale
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	previous, err := s.store.DecodeSnapshot(data)
+	if err != nil {
+		return err
+	}
+	return errors.Join(manifest.CheckInstancePlacementTransition(previous, next),
+		manifest.CheckVolumePlacementTransition(previous, next))
+}
+
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {
-	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	g, err := s.compileGraph(set)
 	if err != nil || s.managementIdentity == "" {
 		return g, err
 	}

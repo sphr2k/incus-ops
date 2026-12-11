@@ -113,3 +113,31 @@ func CheckInstancePlacementTransition(previous, next Set) error {
 	}
 	return nil
 }
+
+// CheckVolumePlacementTransition rejects relocating a declared local volume:
+// a declaration that leaves its member in the same snapshot in which the same
+// (project, pool, name) first appears on another member. Relocation is not
+// deletion plus create. Removing a declaration, or declaring an independent
+// same-named volume on another member while the original stays, is valid.
+func CheckVolumePlacementTransition(previous, next Set) error {
+	type local struct{ project, pool, name, member string }
+	declared := func(set Set) map[local]bool {
+		volumes := make(map[local]bool, len(set.StorageVolumes))
+		for _, volume := range set.StorageVolumes {
+			volumes[local{volume.Metadata.Project, volume.Spec.Pool, volume.Metadata.Name, placementMember(volume.Spec.Placement)}] = true
+		}
+		return volumes
+	}
+	before, after := declared(previous), declared(next)
+	for left := range before {
+		if after[left] {
+			continue
+		}
+		for arrived := range after {
+			if arrived.project == left.project && arrived.pool == left.pool && arrived.name == left.name && !before[arrived] {
+				return fmt.Errorf("storage volume %s/%s/%s cannot change cluster placement in place", left.project, left.pool, left.name)
+			}
+		}
+	}
+	return nil
+}

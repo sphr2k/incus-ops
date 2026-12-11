@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
@@ -28,6 +30,39 @@ type node struct {
 	files     []desiredFile
 	filePool  string
 	pools     []string
+	// member is the enrollment the node is placed on in cluster mode.
+	member manifest.MemberEnrollment
+}
+
+// Member returns the enrollment a cluster-mode node is placed on. It reports
+// false for standalone nodes, which have no member and must not be routed by
+// one. A dispatcher targets exactly this member and never another.
+func (n node) Member() (manifest.MemberEnrollment, bool) {
+	return n.member, n.member.ID != uuid.Nil
+}
+
+// observation is the node's own observation key. A cluster instance keeps its
+// project-wide key but is observed in its member's inventory.
+func (n node) observation() observer.Key {
+	key := observation(n.key)
+	if member, placed := n.Member(); placed {
+		key.Member = member.ID.String()
+	}
+	return key
+}
+
+// memberID scopes member-local requirements; it is empty in standalone mode.
+func (n node) memberID() string {
+	if member, placed := n.Member(); placed {
+		return member.ID.String()
+	}
+	return ""
+}
+
+func (n *node) requireVolume(project, pool, name string) {
+	n.addRequirement(observer.Key{Scope: observer.Scope{
+		Kind: observer.VolumeType, Project: project, Pool: pool, Member: n.memberID(),
+	}, Name: name})
 }
 
 type eventKey struct {
@@ -64,8 +99,15 @@ func (g *graph) managementRole(key manifest.Identity) bool {
 		(key.Name == g.incusOps.Spec.ReconcilerRef.Name || key.Name == g.incusOps.Spec.BrokerRef.Name)
 }
 
+// nativeID keys a node. Cluster volume keys carry the member enrollment ID,
+// so same-named local volumes on different members are distinct nodes.
+// Instance keys stay project-wide.
 func nativeID(key manifest.Identity) resource.ID {
-	return string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name
+	id := string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name
+	if key.Member != "" {
+		id += "@" + key.Member
+	}
+	return id
 }
 
 func observation(key manifest.Identity) observer.Key {
@@ -73,19 +115,49 @@ func observation(key manifest.Identity) observer.Key {
 	if key.Kind == manifest.StorageVolumeKind {
 		kind = observer.VolumeType
 	}
-	return observer.Key{Scope: observer.Scope{Kind: kind, Project: key.Project, Pool: key.Pool}, Name: key.Name}
+	return observer.Key{Scope: observer.Scope{Kind: kind, Project: key.Project, Pool: key.Pool, Member: key.Member}, Name: key.Name}
 }
 
-func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
-	// This graph still keys native resources without an enrolled member.
-	for _, instance := range set.Instances {
-		if instance.Spec.Placement != nil {
-			return nil, errSnapshotScope
-		}
+// dependencyID maps a native requirement back to the node that declares it.
+// Volume requirements keep their member; instance nodes are project-wide.
+func dependencyID(dependency observer.Key) (resource.ID, bool) {
+	key := manifest.Identity{Project: dependency.Project, Pool: dependency.Pool, Name: dependency.Name}
+	switch dependency.Kind {
+	case observer.InstanceType:
+		key.Kind = manifest.InstanceKind
+	case observer.VolumeType:
+		key.Kind, key.Member = manifest.StorageVolumeKind, dependency.Member
+	default:
+		return "", false
 	}
-	for _, volume := range set.StorageVolumes {
-		if volume.Spec.Placement != nil {
-			return nil, errSnapshotScope
+	return nativeID(key), true
+}
+
+// compileGraph compiles a standalone snapshot, which must not carry placement.
+func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
+	return compileMemberGraph(set, project, pools, launch, nil)
+}
+
+// compileMemberGraph keys the graph by member when members are enrolled.
+// Every instance and volume then needs placement on an enrolled member and
+// there is no default member; without enrollment placement is rejected.
+func compileMemberGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig, members []manifest.MemberEnrollment) (*graph, error) {
+	var placed *clusterPlacement
+	if len(members) == 0 {
+		for _, instance := range set.Instances {
+			if instance.Spec.Placement != nil {
+				return nil, errSnapshotScope
+			}
+		}
+		for _, volume := range set.StorageVolumes {
+			if volume.Spec.Placement != nil {
+				return nil, errSnapshotScope
+			}
+		}
+	} else {
+		var err error
+		if placed, err = resolveClusterPlacement(set, members); err != nil {
+			return nil, errors.Join(errSnapshotScope, err)
 		}
 	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
@@ -161,6 +233,9 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	for _, instance := range set.Instances {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 		n := node{key: key, instance: &instance}
+		if placed != nil {
+			n.member = placed.instances[key]
+		}
 		if image, ok := instance.Spec.ImportImage(); ok {
 			if source := image.Source.OCI; source != nil {
 				native := *source
@@ -196,7 +271,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 		if err := n.selectFiles(pools); err != nil {
 			return nil, err
 		}
-		if err := n.references(instance.Spec.DependsOn, project, pools); err != nil {
+		if err := n.references(instance.Spec.DependsOn, project, pools, placed); err != nil {
 			return nil, err
 		}
 		profiles := []string{"default"}
@@ -218,9 +293,8 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 					if g.protectedVolume(device["pool"], device["source"]) {
 						return nil, errManagementStorage
 					}
-					n.addRequirement(observer.Key{Scope: observer.Scope{
-						Kind: observer.VolumeType, Project: project, Pool: device["pool"],
-					}, Name: device["source"]})
+					// A mount resolves on the instance's own member only.
+					n.requireVolume(project, device["pool"], device["source"])
 				}
 			}
 		}
@@ -251,9 +325,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			if !slices.Contains(n.pools, launch.Pool) {
 				n.pools = append(n.pools, launch.Pool)
 			}
-			n.addRequirement(observer.Key{Scope: observer.Scope{
-				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
-			}, Name: volume})
+			n.requireVolume(project, launch.Pool, volume)
 		}
 		if set.IncusOps != nil && set.IncusOps.Spec.AuthorizesScrapeConsumer(key.Name) {
 			devices := make(map[string]map[string]string)
@@ -269,9 +341,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			if !slices.Contains(n.pools, launch.Pool) {
 				n.pools = append(n.pools, launch.Pool)
 			}
-			n.addRequirement(observer.Key{Scope: observer.Scope{
-				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
-			}, Name: volume})
+			n.requireVolume(project, launch.Pool, volume)
 		}
 		if set.IncusOps != nil && set.IncusOps.Spec.StatusConsumer != nil &&
 			key.Name == set.IncusOps.Spec.StatusConsumer.Name {
@@ -287,9 +357,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 			if !slices.Contains(n.pools, launch.Pool) {
 				n.pools = append(n.pools, launch.Pool)
 			}
-			n.addRequirement(observer.Key{Scope: observer.Scope{
-				Kind: observer.VolumeType, Project: project, Pool: launch.Pool,
-			}, Name: manifest.HandoffVolume})
+			n.requireVolume(project, launch.Pool, manifest.HandoffVolume)
 		}
 		if err := g.addNode(n, project); err != nil {
 			return nil, err
@@ -298,14 +366,20 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	for _, volume := range set.StorageVolumes {
 		key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: volume.Metadata.Project,
 			Pool: volume.Spec.Pool, Name: volume.Metadata.Name}
+		var member manifest.MemberEnrollment
+		if placed != nil {
+			// Local volume identity is (project, member enrollment, pool, name).
+			member = placed.volumeMember(volume)
+			key.Member = member.ID.String()
+		}
 		if !slices.Contains(pools, key.Pool) {
 			return nil, errSnapshotScope
 		}
 		if g.protectedVolume(key.Pool, key.Name) {
 			return nil, errManagementStorage
 		}
-		n := node{key: key, volume: &volume, pools: []string{key.Pool}}
-		if err := n.references(volume.Spec.DependsOn, project, pools); err != nil {
+		n := node{key: key, volume: &volume, pools: []string{key.Pool}, member: member}
+		if err := n.references(volume.Spec.DependsOn, project, pools, placed); err != nil {
 			return nil, err
 		}
 		if err := g.addNode(n, project); err != nil {
@@ -316,7 +390,11 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	return g, nil
 }
 
-func (n *node) references(refs []manifest.Reference, project string, pools []string) error {
+// references adds typed dependencies. In cluster mode they come from the
+// resolved placement: a volume dependency resolves on the node's member
+// unless the reference names another one, and an instance dependency is
+// observed on the member that instance is placed on.
+func (n *node) references(refs []manifest.Reference, project string, pools []string, placed *clusterPlacement) error {
 	for _, ref := range refs {
 		if ref.Project != "" && ref.Project != project {
 			return errSnapshotScope
@@ -326,7 +404,14 @@ func (n *node) references(refs []manifest.Reference, project string, pools []str
 		if !key.IsNativeResource() || (ref.Kind == manifest.StorageVolumeKind && !slices.Contains(pools, ref.Pool)) {
 			return errSnapshotScope
 		}
-		n.addRequirement(observation(key))
+		if placed == nil {
+			n.addRequirement(observation(key))
+		}
+	}
+	if placed != nil {
+		for _, dependency := range placed.dependencies[n.key] {
+			n.addRequirement(placed.observation(dependency))
+		}
 	}
 	return nil
 }
@@ -364,7 +449,7 @@ func (g *graph) addNode(n node, project string) error {
 		return errSnapshotScope
 	}
 	g.nodes[id] = n
-	g.routeObservation(observation(n.key), id)
+	g.routeObservation(n.observation(), id)
 	g.routeRequirements(n, id)
 	for _, name := range n.pools {
 		if _, exists := g.pools[name]; exists {
@@ -377,15 +462,7 @@ func (g *graph) addNode(n node, project string) error {
 func (g *graph) routeRequirements(n node, id resource.ID) {
 	for _, dependency := range n.requires {
 		g.routeObservation(dependency, id)
-		var kind manifest.Kind
-		switch dependency.Kind {
-		case observer.InstanceType:
-			kind = manifest.InstanceKind
-		case observer.VolumeType:
-			kind = manifest.StorageVolumeKind
-		}
-		if kind != "" {
-			dependencyID := nativeID(manifest.Identity{Kind: kind, Project: dependency.Project, Pool: dependency.Pool, Name: dependency.Name})
+		if dependencyID, native := dependencyID(dependency); native {
 			g.route(eventKey{statusType, dependencyID}, id)
 		}
 	}

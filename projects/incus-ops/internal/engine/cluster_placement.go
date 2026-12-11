@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
 )
 
 var errClusterDispatcherUnavailable = errors.New("multi-member placement requires a member-aware reconcile dispatcher")
@@ -14,10 +15,26 @@ var errClusterDispatcherUnavailable = errors.New("multi-member placement require
 // clusterPlacement resolves the native graph's placement edges without
 // giving the legacy dispatcher authority to write cluster resources.
 type clusterPlacement struct {
+	members      map[string]manifest.MemberEnrollment
 	instances    map[manifest.Identity]manifest.MemberEnrollment
 	volumes      map[manifest.Identity]manifest.MemberEnrollment
 	mounts       map[manifest.Identity]map[string]manifest.Identity
 	dependencies map[manifest.Identity][]manifest.Identity
+}
+
+// volumeMember returns the enrollment of a volume that resolve accepted.
+func (g *clusterPlacement) volumeMember(volume manifest.StorageVolume) manifest.MemberEnrollment {
+	return g.members[volume.Spec.Placement.Member]
+}
+
+// observation scopes a resolved dependency to the inventory of the member it
+// is placed on. Volume keys already carry their enrollment ID.
+func (g *clusterPlacement) observation(dependency manifest.Identity) observer.Key {
+	key := observation(dependency)
+	if dependency.Kind == manifest.InstanceKind {
+		key.Member = g.instances[dependency].ID.String()
+	}
+	return key
 }
 
 func resolveClusterPlacement(set manifest.Set, members []manifest.MemberEnrollment) (*clusterPlacement, error) {
@@ -29,7 +46,7 @@ func resolveClusterPlacement(set manifest.Set, members []manifest.MemberEnrollme
 	for _, member := range members {
 		byName[member.Name] = member
 	}
-	g := &clusterPlacement{instances: make(map[manifest.Identity]manifest.MemberEnrollment), volumes: make(map[manifest.Identity]manifest.MemberEnrollment), mounts: make(map[manifest.Identity]map[string]manifest.Identity)}
+	g := &clusterPlacement{members: byName, instances: make(map[manifest.Identity]manifest.MemberEnrollment), volumes: make(map[manifest.Identity]manifest.MemberEnrollment), mounts: make(map[manifest.Identity]map[string]manifest.Identity)}
 	for _, volume := range set.StorageVolumes {
 		if volume.Spec.Placement == nil {
 			return nil, errSnapshotScope
