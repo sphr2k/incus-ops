@@ -932,10 +932,6 @@ func (set Set) compileOneInstance(
 					return CompiledInstanceConfig{}, err
 				}
 				if secretProj != nil {
-					sel := secretProj.Selector()
-					binding.Files[target] = sel
-					binding.FileActivations[target] = activation
-					binding.Outputs[sel] = *secretProj
 					result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 						Target:      target,
 						Activation:  activation,
@@ -966,12 +962,7 @@ func (set Set) compileOneInstance(
 				}
 				absSecret := make(map[string]policy.Projection, len(secretMap))
 				for rel, proj := range secretMap {
-					absPath := path.Join(target, rel)
-					absSecret[absPath] = proj
-					sel := proj.Selector()
-					binding.Files[absPath] = sel
-					binding.FileActivations[absPath] = activation
-					binding.Outputs[sel] = proj
+					absSecret[path.Join(target, rel)] = proj
 				}
 				result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 					Target:      target,
@@ -991,6 +982,16 @@ func (set Set) compileOneInstance(
 		}
 	}
 
+	// The binding's file grants are derived from the compiled secret mounts,
+	// which are the one record of what each outer projection delivers.
+	for _, sf := range result.SecretFiles {
+		for target, projection := range sf.SecretFiles {
+			selector := projection.Selector()
+			binding.Files[target] = selector
+			binding.FileActivations[target] = sf.Activation
+			binding.Outputs[selector] = projection
+		}
+	}
 	if len(binding.Env)+len(binding.Files) > 0 {
 		mountRootSet := make(map[string]bool)
 		for _, sf := range result.SecretFiles {
