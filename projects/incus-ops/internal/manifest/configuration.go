@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/lxc/incus/v7/shared/api"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -43,14 +42,6 @@ type AssetEntry struct {
 
 func validFileContent(content string) bool {
 	return len(content) <= MaxFileBytes && utf8.ValidString(content) && !strings.ContainsRune(content, 0)
-}
-
-func (spec *StoragePoolSpec) normalize() error {
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.DeletionPolicy != "Retain" || spec.Incus.Driver != "dir" {
-		return errors.New("unsupported pool lifecycle or driver")
-	}
-	return nil
 }
 
 // ValidAssetRoot validates the configurable repo-relative asset root prefix (default "assets").
@@ -119,7 +110,9 @@ func validTreeChildName(name string) bool {
 	return true
 }
 
-func (vf *ValueFrom) normalize(allowDir bool) error {
+// normalize validates the reference itself. Whether a gitPath may name a
+// directory depends on the bound asset and is decided in BindAssets.
+func (vf *ValueFrom) normalize() error {
 	count := 0
 	if vf.GitPath != "" {
 		count++
@@ -161,7 +154,6 @@ func (vf *ValueFrom) normalize(allowDir bool) error {
 			return errors.New("valueFrom certificateRef requires valid name and part (Chain or PrivateKey)")
 		}
 	}
-	_ = allowDir
 	return nil
 }
 
@@ -185,7 +177,7 @@ func (spec *ConfigurationSpec) normalize() error {
 			}
 		}
 		if proj.ValueFrom != nil {
-			if err := proj.ValueFrom.normalize(false); err != nil {
+			if err := proj.ValueFrom.normalize(); err != nil {
 				return err
 			}
 		}
@@ -209,10 +201,7 @@ func (spec *ConfigurationSpec) normalize() error {
 		if proj.Activation == "" {
 			proj.Activation = policy.ActivationRestart
 		}
-		entry := TreeEntry{
-			Value: proj.Value, ValueFrom: proj.ValueFrom,
-			YAML: proj.YAML, JSON: proj.JSON, Tree: proj.Tree,
-		}
+		entry := proj.entry()
 		if err := entry.normalize(0); err != nil {
 			return err
 		}
@@ -259,7 +248,7 @@ func (e *TreeEntry) normalize(depth int) error {
 		return errors.New("file literal value must be bounded valid UTF-8 without NUL")
 	}
 	if e.ValueFrom != nil {
-		if err := e.ValueFrom.normalize(true); err != nil {
+		if err := e.ValueFrom.normalize(); err != nil {
 			return err
 		}
 	}
@@ -322,7 +311,7 @@ func walkStructuredDoc(node any, depth int, onValueFrom func(ValueFrom) error) e
 				if err := decodeStrict(data, &vf); err != nil {
 					return errors.New("invalid valueFrom expression in structured document")
 				}
-				if err := vf.normalize(false); err != nil {
+				if err := vf.normalize(); err != nil {
 					return err
 				}
 				if onValueFrom != nil {
@@ -349,18 +338,52 @@ func walkStructuredDoc(node any, depth int, onValueFrom func(ValueFrom) error) e
 	return nil
 }
 
-// ReferencedGitPaths returns all unique gitPath references declared across all
-// Configurations in the Set, sorted canonically.
-func (set Set) ReferencedGitPaths() []string {
-	paths := make(map[string]bool)
-	addVF := func(vf *ValueFrom) {
-		if vf != nil && vf.GitPath != "" {
-			paths[vf.GitPath] = true
+// entry is the projection as the root of its tree; a file projection carries
+// the activation its whole tree shares.
+func (p FileProjection) entry() TreeEntry {
+	return TreeEntry{Value: p.Value, ValueFrom: p.ValueFrom, YAML: p.YAML, JSON: p.JSON, Tree: p.Tree}
+}
+
+// valueSite says where a valueFrom reference stands, which decides what its
+// source may be.
+type valueSite int
+
+const (
+	// envSite: the value of an environment variable.
+	envSite valueSite = iota
+	// fileSite: a whole file, or a directory when the source is one.
+	fileSite
+	// structuredSite: one value embedded in a YAML or JSON document.
+	structuredSite
+)
+
+// valueRef is one valueFrom reference of a Configuration.
+type valueRef struct {
+	site valueSite
+	// env names the variable of an envSite reference.
+	env  string
+	from ValueFrom
+}
+
+// eachValueFrom visits every valueFrom reference of the Configuration: the
+// environment, then every file projection through its trees and structured
+// documents. It is the one traversal behind reference gathering and asset
+// binding. The order is unspecified; visit must not depend on it.
+func (spec ConfigurationSpec) eachValueFrom(visit func(valueRef) error) error {
+	for name, env := range spec.Env {
+		if env.ValueFrom != nil {
+			if err := visit(valueRef{site: envSite, env: name, from: *env.ValueFrom}); err != nil {
+				return err
+			}
 		}
 	}
-	var walkTree func(e TreeEntry)
-	walkTree = func(e TreeEntry) {
-		addVF(e.ValueFrom)
+	var walk func(e TreeEntry) error
+	walk = func(e TreeEntry) error {
+		if e.ValueFrom != nil {
+			if err := visit(valueRef{site: fileSite, from: *e.ValueFrom}); err != nil {
+				return err
+			}
+		}
 		for _, raw := range []json.RawMessage{e.YAML, e.JSON} {
 			if len(raw) == 0 {
 				continue
@@ -368,27 +391,42 @@ func (set Set) ReferencedGitPaths() []string {
 			var doc any
 			dec := json.NewDecoder(bytes.NewReader(raw))
 			dec.UseNumber()
-			if dec.Decode(&doc) == nil {
-				_ = walkStructuredDoc(doc, 0, func(vf ValueFrom) error {
-					addVF(&vf)
-					return nil
-				})
+			if dec.Decode(&doc) != nil {
+				// Normalization already rejected documents that do not decode.
+				continue
+			}
+			if err := walkStructuredDoc(doc, 0, func(vf ValueFrom) error {
+				return visit(valueRef{site: structuredSite, from: vf})
+			}); err != nil {
+				return err
 			}
 		}
 		for _, child := range e.Tree {
-			walkTree(child)
+			if err := walk(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, file := range spec.Files {
+		if err := walk(file.entry()); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// ReferencedGitPaths returns all unique gitPath references declared across all
+// Configurations in the Set, sorted canonically.
+func (set Set) ReferencedGitPaths() []string {
+	paths := make(map[string]bool)
 	for _, cfg := range set.Configurations {
-		for _, env := range cfg.Spec.Env {
-			addVF(env.ValueFrom)
-		}
-		for _, file := range cfg.Spec.Files {
-			walkTree(TreeEntry{
-				Value: file.Value, ValueFrom: file.ValueFrom,
-				YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
-			})
-		}
+		_ = cfg.Spec.eachValueFrom(func(ref valueRef) error {
+			if ref.from.GitPath != "" {
+				paths[ref.from.GitPath] = true
+			}
+			return nil
+		})
 	}
 	return slices.Sorted(maps.Keys(paths))
 }
@@ -439,61 +477,36 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 		}
 		bound[ref] = entry
 	}
-	// Validate env/structured gitPath references are regular files (never directories)
-	// and encoding: Base64 is never used on a directory.
+	// What a gitPath may name depends on where it stands: an environment
+	// value and a value embedded in a structured document need a regular
+	// file, and a directory is never Base64-encoded.
 	for _, cfg := range set.Configurations {
-		for name, env := range cfg.Spec.Env {
-			if env.ValueFrom != nil && env.ValueFrom.GitPath != "" {
-				entry := bound[env.ValueFrom.GitPath]
+		if err := cfg.Spec.eachValueFrom(func(ref valueRef) error {
+			if ref.from.GitPath == "" {
+				return nil
+			}
+			entry := bound[ref.from.GitPath]
+			switch ref.site {
+			case envSite:
 				if entry.IsDir {
-					return fmt.Errorf("env %q cannot reference gitPath directory %q", name, env.ValueFrom.GitPath)
+					return fmt.Errorf("env %q cannot reference gitPath directory %q", ref.env, ref.from.GitPath)
 				}
-				val, err := formatStaticScalar(entry.Data, env.ValueFrom.Encoding)
-				if err != nil || len(name)+1+len(val) >= policy.MaxExecString {
-					return fmt.Errorf("env %q gitPath %q is not a valid bounded UTF-8 env value", name, env.ValueFrom.GitPath)
+				val, err := formatStaticScalar(entry.Data, ref.from.Encoding)
+				if err != nil || len(ref.env)+1+len(val) >= policy.MaxExecString {
+					return fmt.Errorf("env %q gitPath %q is not a valid bounded UTF-8 env value", ref.env, ref.from.GitPath)
 				}
-			}
-		}
-		var checkTree func(e TreeEntry) error
-		checkTree = func(e TreeEntry) error {
-			if e.ValueFrom != nil && e.ValueFrom.GitPath != "" {
-				entry := bound[e.ValueFrom.GitPath]
-				if entry.IsDir && e.ValueFrom.Encoding == policy.EncodingBase64 {
-					return fmt.Errorf("gitPath directory %q cannot use Base64 encoding", e.ValueFrom.GitPath)
+			case fileSite:
+				if entry.IsDir && ref.from.Encoding == policy.EncodingBase64 {
+					return fmt.Errorf("gitPath directory %q cannot use Base64 encoding", ref.from.GitPath)
 				}
-			}
-			for _, raw := range []json.RawMessage{e.YAML, e.JSON} {
-				if len(raw) == 0 {
-					continue
-				}
-				var doc any
-				dec := json.NewDecoder(bytes.NewReader(raw))
-				dec.UseNumber()
-				if dec.Decode(&doc) == nil {
-					if err := walkStructuredDoc(doc, 0, func(vf ValueFrom) error {
-						if vf.GitPath != "" && bound[vf.GitPath].IsDir {
-							return fmt.Errorf("structured document cannot embed gitPath directory %q", vf.GitPath)
-						}
-						return nil
-					}); err != nil {
-						return err
-					}
-				}
-			}
-			for _, child := range e.Tree {
-				if err := checkTree(child); err != nil {
-					return err
+			case structuredSite:
+				if entry.IsDir {
+					return fmt.Errorf("structured document cannot embed gitPath directory %q", ref.from.GitPath)
 				}
 			}
 			return nil
-		}
-		for _, file := range cfg.Spec.Files {
-			if err := checkTree(TreeEntry{
-				Value: file.Value, ValueFrom: file.ValueFrom,
-				YAML: file.YAML, JSON: file.JSON, Tree: file.Tree,
-			}); err != nil {
-				return err
-			}
+		}); err != nil {
+			return err
 		}
 	}
 	candidate := *set
@@ -909,10 +922,7 @@ func (set Set) compileOneInstance(
 			claimedPaths = append(claimedPaths, target)
 			fp := cfg.Files[target]
 			activation := defaultString(fp.Activation, policy.ActivationRestart)
-			entry := TreeEntry{
-				Value: fp.Value, ValueFrom: fp.ValueFrom,
-				YAML: fp.YAML, JSON: fp.JSON, Tree: fp.Tree,
-			}
+			entry := fp.entry()
 
 			// Determine whether this outer target is a directory tree or single file.
 			isTree := entry.Tree != nil || (entry.ValueFrom != nil && entry.ValueFrom.GitPath != "" && set.Assets[entry.ValueFrom.GitPath].IsDir)
@@ -922,10 +932,6 @@ func (set Set) compileOneInstance(
 					return CompiledInstanceConfig{}, err
 				}
 				if secretProj != nil {
-					sel := secretProj.Selector()
-					binding.Files[target] = sel
-					binding.FileActivations[target] = activation
-					binding.Outputs[sel] = *secretProj
 					result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 						Target:      target,
 						Activation:  activation,
@@ -956,12 +962,7 @@ func (set Set) compileOneInstance(
 				}
 				absSecret := make(map[string]policy.Projection, len(secretMap))
 				for rel, proj := range secretMap {
-					absPath := path.Join(target, rel)
-					absSecret[absPath] = proj
-					sel := proj.Selector()
-					binding.Files[absPath] = sel
-					binding.FileActivations[absPath] = activation
-					binding.Outputs[sel] = proj
+					absSecret[path.Join(target, rel)] = proj
 				}
 				result.SecretFiles = append(result.SecretFiles, SecretMountProjection{
 					Target:      target,
@@ -981,6 +982,16 @@ func (set Set) compileOneInstance(
 		}
 	}
 
+	// The binding's file grants are derived from the compiled secret mounts,
+	// which are the one record of what each outer projection delivers.
+	for _, sf := range result.SecretFiles {
+		for target, projection := range sf.SecretFiles {
+			selector := projection.Selector()
+			binding.Files[target] = selector
+			binding.FileActivations[target] = sf.Activation
+			binding.Outputs[selector] = projection
+		}
+	}
 	if len(binding.Env)+len(binding.Files) > 0 {
 		mountRootSet := make(map[string]bool)
 		for _, sf := range result.SecretFiles {
@@ -1165,7 +1176,7 @@ func (set Set) compileLeaf(
 					if err := decodeStrict(data, &vf); err != nil {
 						return nil, err
 					}
-					if err := vf.normalize(false); err != nil {
+					if err := vf.normalize(); err != nil {
 						return nil, err
 					}
 					switch {
@@ -1257,6 +1268,3 @@ func (set Set) compileLeaf(
 func pathsOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
-
-// Keep yaml import available for deterministic checks if needed.
-var _ = yaml.Node{}
