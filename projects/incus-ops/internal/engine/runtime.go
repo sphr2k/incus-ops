@@ -73,8 +73,6 @@ type Runtime struct {
 	// client, or the cluster's endpoint, which cluster owns.
 	client     *incusapi.Client
 	cluster    *incusapi.Cluster
-	// connectWindow overrides incusConnectWindow; zero keeps it.
-	connectWindow time.Duration
 	git        *gitsource.Source
 	source     *sourceController
 	management *managementLifecycle
@@ -204,13 +202,6 @@ func connectIncus[T any](ctx context.Context, connect func() (T, error), window,
 	}
 }
 
-func (r *Runtime) incusWindow() time.Duration {
-	if r.connectWindow > 0 {
-		return r.connectWindow
-	}
-	return incusConnectWindow
-}
-
 // connect opens the runtime's Incus access. Standalone and single-member
 // runtimes get one client and its writer. In cluster mode the client is the
 // unscoped endpoint for project-wide reads, the members route node work, and
@@ -251,7 +242,7 @@ func (r *Runtime) connect(ctx context.Context, cfg Config) (*incusapi.Writer, *m
 		}
 		members = dispatch
 		return cluster, nil
-	}, r.incusWindow(), incusConnectPause)
+	}, incusConnectWindow, incusConnectPause)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("could not connect to the pinned Incus cluster: %w", err)
 	}
