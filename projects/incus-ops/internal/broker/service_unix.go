@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,8 +49,6 @@ type service struct {
 	resolver            *Resolver
 	listeners           map[string]*socketListener
 	session             uuid.UUID
-	dnsServer           *http.Server
-	dnsDone             chan struct{}
 	mu                  sync.Mutex
 	fenced              bool
 	fatal               error
@@ -73,8 +70,8 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 		defer stop()
 	}
 	if cfg.BootstrapIdentity != "" {
-		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(ctx, cfg.BootstrapIdentity) {
-			return errors.New("broker could not verify its bootstrap provider credentials and readiness")
+		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(cfg.BootstrapIdentity) {
+			return errors.New("broker could not record its bootstrap readiness")
 		}
 	}
 
@@ -116,7 +113,7 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	if (cfg.RegistrySocketDir == "") != (cfg.RegistryAllowlist == "") {
 		return nil, errVolumes
 	}
-	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "" && cfg.TCPControl == nil) {
+	if cfg.Epoch == uuid.Nil {
 		return nil, errHighWater
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}
@@ -192,29 +189,14 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	return s, nil
 }
 
-func (s *service) bootstrapReady(ctx context.Context, identity string) bool {
+// bootstrapReady records that this broker started for the given management
+// configuration. The broker holds no provider credential; the reconciler
+// verifies the declared providers with its own.
+func (s *service) bootstrapReady(identity string) bool {
 	marker := identity + "\n"
 	raw, err := policy.ReadFile(s.stateDir, bootstrap.ReadyFile, 128)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err == nil && string(raw) == marker
-	}
-	raw, err = policy.ReadFile(s.stateDir, bootstrap.ProvidersFile, 64<<10)
-	var providers []policy.DopplerSource
-	if err != nil || policy.DecodeStrict(raw, &providers) != nil || len(providers) == 0 || len(providers) > 64 {
-		return false
-	}
-	for i := range providers {
-		source := policy.ProviderSource{Doppler: &providers[i]}
-		const configKey = "DOPPLER_CONFIG"
-		const projectKey = "DOPPLER_PROJECT"
-		projection := policy.Projection{Source: source, Key: configKey}
-		if _, err := projection.Plan(); err != nil {
-			return false
-		}
-		values, err := s.resolver.readSource(ctx, source, []string{configKey, projectKey})
-		if err != nil || values[configKey] != providers[i].Config || values[projectKey] != providers[i].Project {
-			return false
-		}
 	}
 	return policy.WriteFile(s.stateDir, bootstrap.ReadyFile, []byte(marker), 0600) == nil
 }
@@ -227,10 +209,6 @@ func pathsOverlap(a, b string) bool {
 }
 
 func (s *service) close() {
-	if s.dnsServer != nil {
-		_ = s.dnsServer.Close()
-		<-s.dnsDone
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.stopAll()

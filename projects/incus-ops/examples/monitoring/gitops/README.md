@@ -5,7 +5,7 @@ Dieses Beispiel zeigt die GitOps-Quelle für ein Incus-Projekt. Der veröffentli
 - [project.yaml](project.yaml) deklariert das verwaltete Projekt und seine Incus-Features.
 - [network.yaml](network.yaml) deklariert die gemeinsame, von Incus verwaltete Bridge. Beide Management-Rollen und VictoriaMetrics referenzieren das Objekt über `networkRef`. Incus vergibt die Adressen per DHCP.
 - [storage.yaml](storage.yaml) deklariert den Pool und das persistente Daten-Volume.
-- [providers.yaml](providers.yaml) trennt die Credentials für Reconciler und Broker. Der Doppler-Provider referenziert den für ihn freigegebenen Service Token aus dem geschützten localFile-Volume.
+- [providers.yaml](providers.yaml) hält Management- und Provider-Credentials auf getrennten Volumes; beide gehören dem Reconciler, der Broker erhält keines. Der Doppler-Provider referenziert den für ihn freigegebenen Service Token aus dem geschützten localFile-Volume.
 - [management.yaml](management.yaml) enthält das gemeinsame `Image` und die zwei `Instance`-Manifeste für Reconciler und Broker. `IncusOps` ordnet ihnen die Rollen zu und referenziert Broker-Provider und Credentials. Der Digest im `Image` muss im privaten Deployment durch den verifizierten Release-Digest ersetzt werden.
 - [victoriametrics.yaml](victoriametrics.yaml) enthält das gepinnte Image, die Scrape-Datei, das TLS-Secret sowie die Instanz und ihre Mounts.
 

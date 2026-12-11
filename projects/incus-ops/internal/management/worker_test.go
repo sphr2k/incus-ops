@@ -16,6 +16,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -25,8 +26,16 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		Owner: uuid.New(), Bootstrap: strings.Repeat("a", 40), PreviousCommit: strings.Repeat("b", 40),
 		Commit: strings.Repeat("c", 40), From: strings.Repeat("a", 64), To: strings.Repeat("b", 64),
 		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
-		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Snapshot: []byte("[]"), Phase: staged,
+		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Phase: staged,
 	}
+	// The desired management declares its provider credentials on the volume
+	// ops-broker-inputs, which this deployment still mounts in the broker.
+	snapshot, err := manifest.EncodeSnapshot(decodeSet(t, managementYAML("bridge", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Snapshot = snapshot
+	const credentials = "ops-broker-inputs"
 	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
@@ -43,9 +52,11 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
 			Devices: api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}},
 		}}
+		if r.mode == "broker" {
+			n.instances[r.name].Devices[credentials] = credentialDevice("local", credentials)
+		}
 	}
 	n.owner = p.Owner
-	var err error
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +130,16 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			live.Config[incusapi.BootstrapIdentityKey] != p.To || live.StatusCode != api.Running {
 			t.Fatalf("role %s did not converge", r.name)
 		}
+	}
+	// The upgrade moved the provider credentials to the reconciler, which
+	// names its credential root; the broker mounts none.
+	reconciler, secrets := n.instances[p.Reconciler], n.instances[p.Broker]
+	if !maps.Equal(reconciler.Devices[credentials], credentialDevice("local", credentials)) ||
+		!strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir /ops-credentials") {
+		t.Fatalf("reconciler did not receive the provider credentials: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
+	}
+	if _, mounted := secrets.Devices[credentials]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
+		t.Fatalf("broker still holds provider credentials: %v", secrets.Devices)
 	}
 	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
 		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||

@@ -4,12 +4,9 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
-	"net"
-	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +19,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -67,7 +65,20 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 			Cloudflare: &manifest.CloudflareDNSSpec{ZoneID: zoneID, Zone: "example.net", Target: "192.0.2.1", Owner: "fixture"}},
 		publications: []instancedns.Publication{{Hostname: "web.example.net", Project: "example", Instance: "web"}},
 	}
-	snapshot := sourceSpec{Revision: revision, Fresh: true, graph: &graph{dnsPlans: map[string]dnsPlan{"public": plan}}}
+	// The reconciler resolves the token itself, from its own credentials.
+	credentials := t.TempDir()
+	tokenDir := filepath.Join(credentials, "ops-credentials", "dns")
+	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := policy.DNSGrant{ZoneID: zoneID, Token: policy.Projection{Key: "token",
+		Source: policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-credentials", Directory: "dns"}}}}
+	snapshot := sourceSpec{Revision: revision, Fresh: true, graph: &graph{
+		dnsPlans: map[string]dnsPlan{"public": plan}, dns: map[string]policy.DNSGrant{"public": grant}}}
 	cache := state.WrapCore(inmem.NewState())
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), snapshot)); err != nil {
 		t.Fatal(err)
@@ -77,7 +88,7 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	zone := new(dnsTestZone)
-	controller := dnsController{store: store, st: cache, rpc: client, epoch: epoch, controlDir: controlDir,
+	controller := dnsController{store: store, st: cache, rpc: client, epoch: epoch, authority: authority,
 		newProvider: func(id, name, token string) dnsProviderClient {
 			if id != zoneID || name != "example.net" || token != "fixture-token" {
 				t.Error("provider received invalid scope or token")
@@ -102,27 +113,10 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	writeACK(time.Now())
 	check("dns_credential_unavailable", 0)
 
-	listener, err := net.Listen("unix", filepath.Join(controlDir, policy.DNSCredentialSocket))
-	if err != nil {
+	// The token appears in the reconciler's credentials; no broker is asked.
+	if err := os.WriteFile(filepath.Join(tokenDir, "token"), []byte("fixture-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var available atomic.Bool
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req policy.DNSCredentialRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Revision != prepared.Revision ||
-			req.Provider != "public" || req.ZoneID != zoneID {
-			t.Error("unexpected broker request")
-		}
-		if !available.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte("fixture-token"))
-	})}
-	defer func() { _ = server.Close() }()
-	go func() { _ = server.Serve(listener) }()
-	check("dns_credential_unavailable", 0)
-	available.Store(true)
 	check("dns_ready", 1)
 	check("dns_ready", 1)
 }

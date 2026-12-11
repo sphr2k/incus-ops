@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -195,4 +197,63 @@ func compileDirectProjection(project string, ref DirectSecretRef, encoding strin
 		return policy.Projection{}, err
 	}
 	return projection, nil
+}
+
+// DopplerSources lists every declared Doppler provider whose token comes from
+// a declared localFile provider of the same project.
+func (set Set) DopplerSources() []policy.DopplerSource {
+	local := make(map[MetadataKey]LocalFileSpec)
+	for _, provider := range set.Providers {
+		if provider.Spec.LocalFile != nil {
+			local[MetadataKey{provider.Metadata.Project, provider.Metadata.Name}] = *provider.Spec.LocalFile
+		}
+	}
+	var sources []policy.DopplerSource
+	for _, provider := range set.Providers {
+		doppler := provider.Spec.Doppler
+		if doppler == nil {
+			continue
+		}
+		token, ok := local[MetadataKey{provider.Metadata.Project, doppler.TokenRef.Provider}]
+		if !ok {
+			continue
+		}
+		sources = append(sources, policy.DopplerSource{Project: doppler.Project, Config: doppler.Config,
+			Token: policy.LocalSource(token), TokenKey: doppler.TokenRef.Key})
+	}
+	return sources
+}
+
+// ProviderCredentialVolumes lists the volumes that hold the credentials of
+// the management's declared providers: a localFile provider's own volume, or
+// the volume of a Doppler provider's token. They are mounted in the
+// reconciler, which alone resolves provider material.
+func (set Set) ProviderCredentialVolumes() []string {
+	if set.IncusOps == nil {
+		return nil
+	}
+	local := func(project, name string) *LocalFileSpec {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Name == name && provider.Metadata.Project == project {
+				return provider.Spec.LocalFile
+			}
+		}
+		return nil
+	}
+	volumes := map[string]bool{}
+	for _, name := range set.IncusOps.Spec.BrokerProviders {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Name != name || provider.Metadata.Project != set.IncusOps.Metadata.Project {
+				continue
+			}
+			source := provider.Spec.LocalFile
+			if provider.Spec.Doppler != nil {
+				source = local(provider.Metadata.Project, provider.Spec.Doppler.TokenRef.Provider)
+			}
+			if source != nil {
+				volumes[source.Volume] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(volumes))
 }

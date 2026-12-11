@@ -51,6 +51,8 @@ type graph struct {
 	handedOff     bool
 	// protected lists the credential sources no workload may project.
 	protected material.ProtectedIndex
+	// dopplerProviders are the declared Doppler configs with their tokens.
+	dopplerProviders []policy.DopplerSource
 }
 
 func (g *graph) managementPending() bool {
@@ -88,7 +90,7 @@ func compileGraph(set manifest.Set, project string, pools []string, launch recon
 	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
 		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps,
-		protected: material.BuildProtectedIndex(set)}
+		protected: material.BuildProtectedIndex(set), dopplerProviders: set.DopplerSources()}
 	if g.project != nil && g.project.Metadata.Name != project {
 		return nil, errSnapshotScope
 	}

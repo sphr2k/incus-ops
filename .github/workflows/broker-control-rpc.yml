@@ -84,6 +84,23 @@ jobs:
       - name: Build the all-in-one management baseline
         working-directory: .legacy-management/projects/incus-ops
         run: scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-before"
+      # The last source before the reconciler took over provider credentials.
+      # Its CLI bootstraps the deployment that the upgrade fixture then moves.
+      - name: Check out the bootstrap CLI from before the credential cutover
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: bbeb649c7774dcbf09c8371694fe482940697320
+          path: .pre-cutover
+          persist-credentials: false
+      - name: Build the bootstrap CLI from before the credential cutover
+        working-directory: .pre-cutover/projects/incus-ops
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          version=$(git rev-parse HEAD)
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops-pre-cutover"
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops-runtime-pre-cutover" incus-ops-runtime
+          scripts/build "$version" "$RUNNER_TEMP/incus-ops-init-pre-cutover" incus-ops-init
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         if: github.event_name == 'workflow_dispatch' && (inputs.release_tag != '' || inputs.source_revision != '')
         with:
@@ -123,7 +140,8 @@ jobs:
           fi
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/broker-rpc-fixtures.tgz" "${receipt[@]}" \
             incus-ops incus-ops-runtime incus-ops-init apply-policy probe-broker \
-            lifecycle-services fixture-workload incus-ops-legacy incus-ops-before
+            lifecycle-services fixture-workload incus-ops-legacy incus-ops-before incus-ops-pre-cutover \
+            incus-ops-runtime-pre-cutover incus-ops-init-pre-cutover
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: broker-rpc-fixtures
@@ -179,6 +197,28 @@ jobs:
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: bash .ci/broker-control-rpc/lifecycle/run
+  # The management upgrade from the last release before the reconciler took
+  # over provider credentials must move them and keep secret delivery working.
+  credential-cutover:
+    needs: prepare-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: broker-rpc-fixtures
+          path: ${{ runner.temp }}
+      - name: Restore fixture binaries
+        run: tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/broker-rpc-fixtures.tgz"
+      - name: Install Incus 7.7 and verify the broker RPC baseline
+        env:
+          SCENARIO: fresh
+        run: bash .ci/broker-control-rpc/shifted-volume.sh
+      - name: Move provider credentials in a management upgrade
+        run: bash .ci/broker-control-rpc/cutover/run
   artifact-comparison:
     needs: plan
     if: needs.plan.outputs.artifacts == 'true'

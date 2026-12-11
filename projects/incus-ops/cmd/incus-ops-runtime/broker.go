@@ -21,7 +21,7 @@ import (
 
 func runBroker(args []string, stdout, stderr io.Writer) int {
 	var config broker.ServiceConfig
-	var epoch, token string
+	var epoch string
 	var control tcpControlFlags
 	flags := flag.NewFlagSet("broker run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -31,12 +31,14 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&config.ImportPolicyDir, "import-policy-dir", "", "explicit read-only legacy policy import for RPC migration")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
-	flags.StringVar(&config.RegistrySocketDir, "registry-socket-dir", "", "private management-only RegistryAuth socket volume")
-	flags.StringVar(&config.RegistryAllowlist, "registry-allowlist", "", "private operator allowlist for RegistryAuth projections")
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
-	flags.StringVar(&token, "token-file", "", "absolute path to the private Doppler service token file")
-	flags.StringVar(&config.CredentialsDir, "credentials-dir", "", "Absolute root with read-only mounts named by declared credential volume")
-	flags.StringVar(&config.CertExportDir, "cert-export-dir", "", "Absolute read-only certificate export directory mounted from reconcile")
+	// The broker holds no provider credential and serves only material the
+	// reconciler pushed. A role started before the credential cutover still
+	// carries these arguments; they are accepted and ignored.
+	var retired string
+	for _, name := range []string{"token-file", "credentials-dir", "cert-export-dir", "registry-socket-dir", "registry-allowlist"} {
+		flags.StringVar(&retired, name, "", "Ignored; the reconciler holds every provider credential")
+	}
 	flags.BoolVar(&config.InitializeState, "initialize-state", false, "bootstrap an empty private state and socket volume")
 	flags.StringVar(&config.BootstrapIdentity, "bootstrap-identity", "", "Record broker readiness for this management configuration")
 	if err := flags.Parse(args); err != nil {
@@ -55,12 +57,6 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if (!control.anySet() && token == "" && config.CredentialsDir == "") || (token != "" && !filepath.IsAbs(token)) ||
-		(config.CredentialsDir != "" && !filepath.IsAbs(config.CredentialsDir)) ||
-		(config.CertExportDir != "" && !filepath.IsAbs(config.CertExportDir)) {
-		_, _ = fmt.Fprintln(stderr, "broker requires an absolute credential root, Doppler token file, or TCP mTLS control")
-		return 2
-	}
 	var err error
 	config.Epoch, err = uuid.Parse(epoch)
 	if flags.NArg() != 0 || err != nil || config.Epoch == uuid.Nil {
@@ -72,22 +68,13 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	var provider broker.Provider
-	if token != "" {
-		doppler, err := broker.OpenDoppler(token)
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-			return 1
-		}
-		provider = doppler
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if *metricsAddress != "" {
 		config.Metrics = telemetry.NewBroker()
 		defer telemetry.Start(ctx, *metricsAddress, config.Metrics.Handler(), stderr)()
 	}
-	err = broker.Run(ctx, config, provider, func(status string) {
+	err = broker.Run(ctx, config, nil, func(status string) {
 		_, _ = fmt.Fprintln(stdout, status)
 	})
 	if err != nil {

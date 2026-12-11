@@ -72,6 +72,11 @@ func serve(dir, address, scenario string) error {
 	if scenario == "status" {
 		versions = append(versions, "prune-before", "prune-after")
 	}
+	if scenario == "cutover" {
+		// A split management release from before the credential cutover,
+		// the candidate, and the workload that needs its secret to start.
+		versions = []string{"cutover-before", "after", "workload"}
+	}
 	for _, version := range versions {
 		image, err := fixtureImage(dir, version, scenario == "status")
 		if err != nil {
@@ -116,6 +121,16 @@ func serve(dir, address, scenario string) error {
 		}
 	}
 	digestFile := filepath.Join(dir, "digests")
+	if scenario == "cutover" {
+		lines := digests["cutover-before"] + "\n" + digests["after"] + "\n" + digests["workload"] + "\n"
+		if err := os.WriteFile(digestFile+".tmp", []byte(lines), 0644); err != nil {
+			return err
+		}
+		if err := os.Rename(digestFile+".tmp", digestFile); err != nil {
+			return err
+		}
+		return <-served
+	}
 	if err := os.WriteFile(digestFile+".tmp", []byte(digests["before"]+"\n"+digests["after"]+"\n"+digests["workload"]+"\n"+digests["bad-init"]+"\n"+digests["nonroot"]+"\n"), 0644); err != nil {
 		return err
 	}
@@ -128,10 +143,15 @@ func serve(dir, address, scenario string) error {
 func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 	entrypoint := "/ko-app/incus-ops"
 	binaryName := "incus-ops-before"
+	// A split release carries a dedicated init next to its runtime.
+	initName := ""
 	switch version {
 	case "after", "bad-init":
 		entrypoint = "/ko-app/incus-ops-runtime"
-		binaryName = "incus-ops-runtime"
+		binaryName, initName = "incus-ops-runtime", "incus-ops-init"
+	case "cutover-before":
+		entrypoint = "/ko-app/incus-ops-runtime"
+		binaryName, initName = "incus-ops-runtime-pre-cutover", "incus-ops-init-pre-cutover"
 	case "workload", "nonroot", "prune-before", "prune-after":
 		entrypoint = "/fixture-workload"
 		binaryName = "fixture-workload"
@@ -174,8 +194,8 @@ func fixtureImage(dir, version string, labelRelease bool) (v1.Image, error) {
 		{"etc/group", 0644, []byte("fixture:x:" + gid + ":\n")},
 		{"fixture-version", 0644, []byte(version + "\n")},
 	}
-	if version == "after" || version == "bad-init" {
-		init, err := os.ReadFile(filepath.Join(dir, "incus-ops-init"))
+	if initName != "" {
+		init, err := os.ReadFile(filepath.Join(dir, initName))
 		if err != nil {
 			return nil, err
 		}

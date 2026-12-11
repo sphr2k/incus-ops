@@ -89,13 +89,19 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 			return "", err
 		}
 	}
+	// Hash the role as it was before the credential cutover, so the staged
+	// hash still identifies it once the worker has moved the credentials.
+	volumes, err := credentialVolumes(p)
+	if err != nil {
+		return "", err
+	}
+	argv, devices := beforeCredentialMove(mode, argv, live.Devices, volumes)
 	config["oci.entrypoint"] = shellquote.Join(argv...)
 	config[incusapi.BootstrapIdentityKey] = p.From
-	devices := live.Devices
 	if change, ok := p.Settings[live.Name]; ok {
 		// Hash the role with its previous settings, so the staged hash still
 		// identifies the role after the worker has applied the new settings.
-		devices, err = applySettings(config, live.Devices, change.From, change.To)
+		devices, err = applySettings(config, devices, change.From, change.To)
 		if err != nil {
 			return "", err
 		}

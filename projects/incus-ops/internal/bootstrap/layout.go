@@ -16,7 +16,6 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
-	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const maxInput = 1 << 20
@@ -60,7 +59,6 @@ type layout struct {
 	roles     [2]api.InstancesPost
 	image     manifest.ImageSpec
 	files     [2][]stagedFile
-	providers []policy.DopplerSource
 }
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
@@ -151,15 +149,11 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		if doppler == nil {
 			return l, errors.New("bootstrap currently requires Doppler as the broker provider")
 		}
-		if err := l.addCredential(1, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
-			return l, fmt.Errorf("broker provider %s: %w", name, err)
+		// Provider credentials belong to the reconciler, which resolves all
+		// material itself. The broker receives none.
+		if err := l.addCredential(0, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
+			return l, fmt.Errorf("provider %s: %w", name, err)
 		}
-		token, err := findCredential(set, doppler.TokenRef)
-		if err != nil {
-			return l, err
-		}
-		l.providers = append(l.providers, policy.DopplerSource{Project: doppler.Project, Config: doppler.Config,
-			Token: policy.LocalSource(token.local), TokenKey: token.key})
 	}
 	for alias := range cfg.BrokerTokens {
 		if !slices.Contains(spec.BrokerProviders, alias) {

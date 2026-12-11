@@ -37,21 +37,25 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.files[0]) != 3 || len(l.files[1]) != 1 || len(l.providers) != 1 {
-		t.Fatalf("unexpected input assignment: %d reconciler, %d broker, %d providers", len(l.files[0]), len(l.files[1]), len(l.providers))
+	// Every credential, the provider token included, belongs to the
+	// reconciler. The broker receives none.
+	if len(l.files[0]) != 4 || len(l.files[1]) != 0 {
+		t.Fatalf("unexpected input assignment: %d reconciler, %d broker", len(l.files[0]), len(l.files[1]))
 	}
 	d := deployment{layout: l}
 	d.commands(cfg, set, strings.Repeat("b", 64))
 	reconciler := d.layout.roles[0]
 	broker := d.layout.roles[1]
-	if reconciler.Devices["ops-reconcile-keys"]["readonly"] != "true" || broker.Devices["ops-broker-keys"]["readonly"] != "true" {
-		t.Fatal("management credential mounts must be read only")
+	for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys"} {
+		if mount := reconciler.Devices[volume]; mount["readonly"] != "true" || mount["path"] != credentialTarget+"/"+volume {
+			t.Fatalf("reconciler must mount %s read only under its credential root, got %v", volume, mount)
+		}
+		if _, found := broker.Devices[volume]; found {
+			t.Fatalf("credential volume %s was attached to the broker", volume)
+		}
 	}
-	if _, found := broker.Devices["ops-reconcile-keys"]; found {
-		t.Fatal("reconciler credentials were attached to the broker")
-	}
-	if _, found := reconciler.Devices["ops-broker-keys"]; found {
-		t.Fatal("broker credentials were attached to the reconciler")
+	if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+credentialTarget) {
+		t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
 	}
 	if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
 		t.Fatalf("wrong assigned network: %s", got)

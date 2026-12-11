@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Credential cutover on real Incus.
+#
+# Bootstraps a deployment with the CLI and the management image from before
+# the reconciler took over provider credentials: the broker mounts the provider
+# token. The management upgrade to the candidate must move the token to the
+# reconciler, leave the running workload untouched, and afterwards deliver the
+# workload's secret from the reconciler when the workload restarts.
+#
+# Requires Incus as installed by shifted-volume.sh in the same job.
+set -euo pipefail
+
+incus() { sudo incus "$@"; }
+project=rpc-cutover
+bridge=rpc-cutover-net
+address=172.29.198.1
+fixture=$(mktemp -d "$RUNNER_TEMP/rpc-cutover.XXXXXX")
+origin="https://$address"
+endpoint="$origin:8443"
+root_dir=$PWD
+reconciler=incus-ops-reconcile
+broker=incus-ops-broker
+failure() {
+  result=$?
+  if ((result != 0)); then
+    incus list --project "$project" || true
+    for role in "$broker" "$reconciler" ops-management-upgrade app; do
+      echo "--- $role"
+      incus config show "$role" --project "$project" 2>/dev/null | sed -n '/^devices:/,/^ephemeral:/p' || true
+      incus config get "$role" oci.entrypoint --project "$project" 2>/dev/null || true
+      incus info "$role" --project "$project" --show-log 2>/dev/null | tail -45 || true
+      incus console "$role" --project "$project" --show-log 2>/dev/null | tail -60 || true
+    done
+    incus file pull --project "$project" "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null |
+      jq 'del(.Snapshot)' || true
+    echo "--- policy, material and workload status reported by the reconciler"
+    incus console "$reconciler" --project "$project" --show-log 2>/dev/null |
+      grep -E '"Kind":"broker_policy"|//app"' | tail -20 || true
+    tail -40 "$fixture/service.log" 2>/dev/null || true
+  fi
+}
+trap failure EXIT
+
+incus network create "$bridge" ipv4.address="$address/24" ipv4.nat=false ipv6.address=none \
+  raw.dnsmasq="address=/api.doppler.com/$address"
+incus config set core.https_address "$address:8443"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=incus-cutover-fixture-ca -addext basicConstraints=critical,CA:TRUE \
+  -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -subj /CN=incus-cutover-fixture -keyout "$fixture/server.key" -out "$fixture/server.csr"
+printf 'subjectAltName=IP:%s,DNS:api.doppler.com\nextendedKeyUsage=serverAuth\n' "$address" > "$fixture/server.ext"
+openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
+  -CAcreateserial -days 1 -extfile "$fixture/server.ext" -out "$fixture/server.crt"
+sudo install -m 0644 "$fixture/ca.crt" /usr/local/share/ca-certificates/incus-cutover-fixture.crt
+sudo update-ca-certificates
+sudo systemctl restart incus
+incus admin waitready --timeout 30
+sudo cat /var/lib/incus/server.crt > "$fixture/incus.crt"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=incus-cutover-fixture-client -keyout "$fixture/client.key" -out "$fixture/client.crt"
+incus config trust add-certificate "$fixture/client.crt"
+
+printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
+chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
+for artifact in incus-ops-runtime-pre-cutover incus-ops-init-pre-cutover incus-ops-runtime incus-ops-init fixture-workload; do
+  cp "$RUNNER_TEMP/$artifact" "$fixture/$artifact"
+done
+mkdir "$fixture/repos"
+git init -q --bare --initial-branch=main "$fixture/repos/desired.git"
+sudo "$RUNNER_TEMP/lifecycle-services" "$fixture" "$address" cutover > "$fixture/service.log" 2>&1 &
+for try in $(seq 1 30); do
+  test ! -f "$fixture/digests" || break
+  sleep 1
+done
+readarray -t digests < "$fixture/digests"
+[[ ${#digests[@]} == 3 && ${digests[0]} != "${digests[1]}" ]]
+before_image=${digests[0]}
+after_image=${digests[1]}
+workload_image=${digests[2]}
+
+git init -q --initial-branch=main "$fixture/desired"
+cd "$fixture/desired"
+git config user.name "Incus CI fixture"
+git config user.email "fixture@example.test"
+cat > project.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: Project
+metadata: {name: $project}
+spec:
+  incus:
+    config:
+      restricted.devices.disk: managed
+      restricted.networks.access: $bridge
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: StoragePool
+metadata: {name: rpc-cutover-pool}
+spec:
+  incus: {driver: dir}
+YAML
+sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
+  "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
+sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
+  -e 's@sha256:0\{64\}@'"$before_image"'@g' -e '/networkRef:/d' -e 's/storagePool: metrics/storagePool: rpc-cutover-pool/' \
+  -e '/^    gitToken:/d' "$root_dir/examples/monitoring/gitops/management.yaml" > management.yaml
+# The workload starts only with the secret the declared provider holds.
+workload_manifest() {
+  local round=$1
+  cat > workload.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: {name: fixture-workload}
+spec:
+  env:
+    FIXTURE_ROUND:
+      value: "$round"
+    FIXTURE_SECRET:
+      valueFrom:
+        secretRef: {provider: doppler, key: FIXTURE_SECRET}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: app}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "$workload_image"}
+  storagePool: rpc-cutover-pool
+  powerState: Running
+  allowRestart: true
+  configurationRefs:
+    - name: fixture-workload
+  incus:
+    type: container
+    architecture: x86_64
+YAML
+}
+workload_manifest 1
+git add .
+git commit -qm bootstrap
+revision=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+
+# Bootstrap as the previous release did: the provider token goes to the broker.
+bootstrap_cli="$RUNNER_TEMP/incus-ops-pre-cutover"
+bootstrap_args=(--url "$origin/git/desired.git" --ref refs/heads/main
+  --ca-file "$fixture/ca.crt" --revision "$revision" --state-dir "$fixture/checkpoint" --network "$bridge"
+  --endpoint "$endpoint" --server-cert "$fixture/incus.crt" --client-cert "$fixture/client.crt"
+  --client-key "$fixture/client.key" --broker-token-file "doppler=$fixture/doppler-token")
+reviewed=$("$bootstrap_cli" plan bootstrap "${bootstrap_args[@]}" -o json | jq -er .digest)
+"$bootstrap_cli" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" -o json |
+  jq -e --arg revision "$revision" '.revision == $revision and .status == "handed-off"' >/dev/null
+
+incus_project() { incus --project "$project" "$@"; }
+app_pid() {
+  incus_project list "$1" --format=json | jq -er '.[0] | select(.status == "Running") | .state.pid | select(. > 0)'
+}
+wait_app() {
+  for try in $(seq 1 120); do
+    if app_pid app >/dev/null 2>&1 && [[ $(incus_project file pull "app/fixture-ready/authorized" - 2>/dev/null) == ready ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+token_volume=ops-broker-keys
+token_path="ops-credentials/$token_volume/private/doppler-token"
+
+wait_app
+old_app_pid=$(app_pid app)
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project file pull "$role/fixture-version" -)" = cutover-before
+done
+# Before the upgrade the broker mounts the provider token and the reconciler does not.
+test "$(incus_project config device get "$broker" "$token_volume" path)" = "/ops-credentials/$token_volume"
+if incus_project config device get "$reconciler" "$token_volume" path >/dev/null 2>&1; then
+  echo "The fixture did not start from the layout before the cutover." >&2
+  exit 1
+fi
+[[ "$(incus_project config get "$reconciler" oci.entrypoint)" != *"-credentials-dir"* ]]
+old_image=$(incus_project config get "$reconciler" volatile.base_image)
+echo "Bootstrapped the layout from before the cutover; the workload received its secret from the broker's provider."
+
+# Upgrade the management roles to the candidate through Git.
+sed -i "s/$before_image/$after_image/g" management.yaml
+git add management.yaml
+git commit -qm "upgrade to the candidate"
+upgrade=$(git rev-parse HEAD)
+git push -q "$fixture/repos/desired.git" main
+plan=
+for try in $(seq 1 180); do
+  plan=$(incus_project file pull "$reconciler/ops-handoff/management-upgrade.json" - 2>/dev/null || true)
+  if jq -e --arg revision "$upgrade" '.Phase == "complete" and .Commit == $revision' <<<"$plan" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+jq -e --arg revision "$upgrade" --arg image "$old_image" '
+  .Commit == $revision and .Phase == "complete" and .FromImage == $image and .ToImage != $image
+' <<<"$plan" >/dev/null
+new_image=$(jq -er .ToImage <<<"$plan")
+for role in "$reconciler" "$broker"; do
+  test "$(incus_project config get "$role" volatile.base_image)" = "$new_image"
+  test "$(incus_project file pull "$role/fixture-version" -)" = after
+  test "$(incus_project list "$role" --format=json | jq -er '.[0].status')" = Running
+done
+
+# The upgrade moved the provider token volume to the reconciler, which names
+# its credential root as its last argument. The broker holds no credential.
+test "$(incus_project config device get "$reconciler" "$token_volume" path)" = "/ops-credentials/$token_volume"
+test "$(incus_project config device get "$reconciler" "$token_volume" readonly)" = true
+if incus_project config device get "$broker" "$token_volume" path >/dev/null 2>&1; then
+  echo "The broker still mounts the provider token volume after the upgrade." >&2
+  exit 1
+fi
+[[ "$(incus_project config get "$reconciler" oci.entrypoint)" == *" -credentials-dir /ops-credentials" ]]
+incus_project file pull "$reconciler/$token_path" - | cmp "$fixture/doppler-token"
+if incus_project file pull "$broker/$token_path" - >/dev/null 2>&1; then
+  echo "The broker can still read a provider token after the upgrade." >&2
+  exit 1
+fi
+# The running workload was not touched by the upgrade.
+test "$(app_pid app)" = "$old_app_pid"
+echo "Verified the credential move: the reconciler mounts the token, the broker none, the workload kept running."
+
+# A start needs the secret again. Only the reconciler can provide it now: the
+# broker has no provider, and its restart dropped everything it held.
+set_power() {
+  sed -i "s/powerState: .*/powerState: $1/" workload.yaml
+  git add workload.yaml
+  git commit -qm "set the workload to $1"
+  git push -q "$fixture/repos/desired.git" main
+}
+set_power Stopped
+app_state=
+for try in $(seq 1 120); do
+  app_state=$(incus_project list app --format=json | jq -er '.[0].status')
+  [[ "$app_state" == Stopped ]] && break
+  sleep 2
+done
+test "$app_state" = Stopped
+# The marker of the first start must not pass for the next one.
+incus_project file delete app/fixture-ready/authorized
+set_power Running
+wait_app
+new_app_pid=$(app_pid app)
+test "$new_app_pid" != "$old_app_pid"
+# The workload exits at once without its secret; it must stay up.
+sleep 6
+test "$(app_pid app)" = "$new_app_pid"
+echo "Verified that the restarted workload received its secret through material pushed by the reconciler."
