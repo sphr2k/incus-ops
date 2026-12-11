@@ -390,17 +390,20 @@ func TestEventsDoNotBlockPublishers(t *testing.T) {
 	hub := NewHub(4)
 	release := make(chan struct{})
 	received := make(chan uint64, 64)
+	stalled := make(chan struct{}, 2048)
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	hub.Publish([]byte(`{"Kind":"first"}`))
 	go func() {
 		done <- hub.Watch(ctx, 1, true, func(_ Event, dropped uint64) error {
+			stalled <- struct{}{}
 			<-release // a stalled subscriber
 			received <- dropped
 			return nil
 		})
 	}()
+	<-stalled // the subscriber holds its first event before anything else is published
 	finished := make(chan struct{})
 	go func() {
 		for i := 0; i < 1000; i++ {
