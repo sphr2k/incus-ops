@@ -19,8 +19,10 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
@@ -99,7 +101,9 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		result = append(result, item)
 	}
 	for _, declaration := range set.Providers {
-		result = append(result, configurationStatus(manifest.SecretProviderKind, declaration.Metadata))
+		item := configurationStatus(manifest.SecretProviderKind, declaration.Metadata)
+		p.provider(&item, declaration.Spec, active.Revision, time.Now())
+		result = append(result, item)
 	}
 	for _, provider := range set.DNSProviders {
 		item := configurationStatus(manifest.DNSProviderKind, provider.Metadata)
@@ -160,6 +164,48 @@ func configurationStatus(kind manifest.Kind, metadata manifest.Metadata) deploym
 	item.Reconciliation = condition(deploymentstatus.Verified, "configuration_accepted")
 	item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "no_direct_native_resource"}
 	return item
+}
+
+// provider replaces the acceptance of a SecretProvider declaration with what
+// the reconciler's last read of that source showed. A provider nothing reads
+// stays accepted: there is no evidence either way, and nothing depends on it.
+func (p *statusPublisher) provider(item *deploymentstatus.Resource, spec manifest.SecretProviderSpec, rev journal.Revision, now time.Time) {
+	if p.runtime.authority == nil {
+		return
+	}
+	var source policy.ProviderSource
+	switch {
+	case spec.LocalFile != nil:
+		local := policy.LocalSource(*spec.LocalFile)
+		source.LocalFile = &local
+	case spec.Doppler != nil:
+		source.Doppler = &policy.DopplerSource{Project: spec.Doppler.Project, Config: spec.Doppler.Config}
+	}
+	read, ok := p.runtime.authority.LastRead(source)
+	item.Reconciliation = providerCondition(read, ok, now)
+	if item.Reconciliation.State == deploymentstatus.Verified && ok {
+		item.AppliedRevision = rev.Commit
+	}
+}
+
+// providerMaxAge bounds how long a read speaks for a provider. Material is
+// renewed at half of its freshness window, which is at most the default
+// refresh interval.
+const providerMaxAge = 2 * manifest.DefaultRefreshInterval
+
+func providerCondition(read material.SourceRead, known bool, now time.Time) deploymentstatus.Condition {
+	switch {
+	case !known:
+		return condition(deploymentstatus.Verified, "provider_unread")
+	case errors.Is(read.Err, material.ErrSourceDenied) || errors.Is(read.Err, material.ErrSourceMissing):
+		return condition(deploymentstatus.Unhealthy, "provider_denied")
+	case read.Err != nil:
+		return condition(deploymentstatus.Pending, "provider_unavailable")
+	case now.Sub(read.At) > providerMaxAge:
+		return condition(deploymentstatus.Pending, "provider_read_stale")
+	default:
+		return condition(deploymentstatus.Verified, "provider_read")
+	}
 }
 
 // certificate replaces the acceptance of a Certificate declaration with its
