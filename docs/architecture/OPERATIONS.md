@@ -26,7 +26,8 @@ Workloads on a second member run under a second, independent deployment: its
 own project, controller identity, Git manifest path, reconciler, broker and
 journal on that member. The two deployments share nothing but the cluster.
 
-- Bootstrap it with `incus-ops bootstrap --cluster-member <member>` (provider
+- Bootstrap it with `incus-ops plan bootstrap` and `incus-ops apply bootstrap`,
+  both with `--cluster-member <member>` (provider
   attribute `cluster_member`) against that member's own API address. Bootstrap
   creates the project and the roles on the member and starts the reconciler
   with `-cluster-member`.
