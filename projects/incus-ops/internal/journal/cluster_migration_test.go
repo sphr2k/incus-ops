@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 var (
@@ -24,12 +27,14 @@ func clusterMigration() ClusterMigration {
 }
 
 // standaloneFixture is a populated standalone journal: two revisions, a
-// desired snapshot, an applied instance with its native incarnation, a
-// pending intent, a retired intent, an applied local volume and a prune
-// target whose incarnation is already gone.
+// desired snapshot with a bound instance, an applied instance with its native
+// incarnation, a broker policy with DNS grants, a refresh claim, a launch
+// record, a staged image, a disk import, a pending and a retired intent, an
+// applied local volume and a prune target whose incarnation is already gone.
 type standaloneFixture struct {
 	path     string
 	active   Revision
+	header   *header
 	instance Entry
 	volume   Entry
 }
@@ -46,7 +51,7 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, err := j.ActivateDesiredSnapshot(ctx, first, revisionTwo, set, nil)
+	active, err := j.ActivateDesiredSnapshot(ctx, first, revisionTwo, set, []manifest.Identity{testKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +62,38 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 	live := marked("instance")
 	live.NativeUUID = uuid.NewString()
 	if err := j.RecoverApplied(ctx, testKey, active, live, nil, Hash([]byte("post")), "", Persistent); err != nil {
+		t.Fatal(err)
+	}
+	grant := policy.Binding{Project: testKey.Project, Instance: testKey.Name, ResourceID: live.Marker.Resource,
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"}, RefreshInterval: time.Minute}
+	dns := map[string]policy.DNSGrant{"public": {ZoneID: strings.Repeat("a", 32), Token: policy.Projection{Key: "token",
+		Source: policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-credentials", Directory: "dns"}}}}}
+	// Two generations, so the inherited high-water lies above generation 1.
+	epoch := uuid.New()
+	if _, err := j.PreparePolicyWithCredentials(ctx, active, epoch, []policy.Binding{grant}, nil, dns); err != nil {
+		t.Fatal(err)
+	}
+	grant.Env = map[string]string{"APP_KEY": "FIXTURE_TWO"}
+	pub, err := j.PreparePolicyWithCredentials(ctx, active, epoch, []policy.Binding{grant}, nil, dns)
+	if err != nil || pub.Revision.Generation != 2 {
+		t.Fatalf("fixture policy generation: %+v, %v", pub.Revision, err)
+	}
+	bundle, err := policy.DecodeBundle(pub.Data)
+	if err != nil || len(bundle.Bundle.Bindings) != 1 {
+		t.Fatalf("fixture policy: %v", err)
+	}
+	binding := bundle.Bundle.Bindings[0].ID
+	if _, err := j.PrepareRefreshClaim(ctx, active, binding, pub.Revision, uuid.New(), uuid.New(), uuid.New(), policy.ActivationRestart); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.RecordLaunch(ctx, testKey, active, pub.Revision, Launch{ResourceID: live.Marker.Resource, BindingID: binding,
+		Generation: pub.Revision.Generation, Contract: Hash([]byte("contract")), Origin: Hash([]byte("origin"))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.RecordStagedImage(ctx, active, Hash([]byte("image source")), Hash([]byte("image native"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.ReserveDiskImport(ctx, active, Hash([]byte("disk source")), Hash([]byte("disk native"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.editEntry(ctx, testKey, func(entry *Entry) error {
@@ -81,6 +118,9 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 		t.Fatal(err)
 	}
 	fixture := standaloneFixture{path: path, active: active, instance: readEntry(t, j)}
+	if fixture.header, _, err = j.export(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if fixture.volume, err = j.Get(ctx, migrationVolume); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +137,19 @@ func fileBytes(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, item := range items {
+		names = append(names, item.Name())
+	}
+	return names
 }
 
 func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *testing.T) {
@@ -139,6 +192,9 @@ func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *test
 		instance.RetiredIntents[0].IntentID != before.RetiredIntents[0].IntentID || instance.RetiredIntents[0].Revision != before.RetiredIntents[0].Revision {
 		t.Fatalf("retired intent not kept on the original member: %+v", instance.RetiredIntents)
 	}
+	if instance.Launch == nil || *instance.Launch != *before.Launch {
+		t.Fatalf("launch record not kept: %+v", instance.Launch)
+	}
 
 	if _, err := j.Get(ctx, migrationVolume); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("unplaced volume key still readable: %v", err)
@@ -173,15 +229,143 @@ func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *test
 	}
 }
 
+func TestMigrateToClusterMovesTheBrokerPolicyClaimsAndHeaderRecordsToTheOriginalMember(t *testing.T) {
+	ctx := t.Context()
+	fixture := newStandaloneFixture(t)
+	j, _, err := OpenOrMigrateCluster(ctx, fixture.path, testBinding, clusterMigration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	after, _, err := j.export(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fixture.header
+	inherited, err := j.MemberPolicy(ctx, migrationOriginal.ID)
+	if err != nil || before.Policy == nil || inherited.Source != before.Policy.Source || inherited.Revision != before.Policy.Revision || !bytes.Equal(inherited.Data, before.Policy.Data) {
+		t.Fatalf("broker policy not inherited byte for byte by the original member: %+v, %v", inherited.Revision, err)
+	}
+	if added, err := j.MemberPolicy(ctx, migrationAdded.ID); err != nil || added.Revision.Valid() {
+		t.Fatalf("added member inherited a policy: %+v, %v", added.Revision, err)
+	}
+	if after.Policy != nil || after.OriginalMember != migrationOriginal.ID {
+		t.Fatalf("standalone policy left beside the member policy: %+v", after.Policy)
+	}
+	same := func(a, b document) bool {
+		ok, err := sameContent(a, b)
+		return err == nil && ok
+	}
+	for name, kept := range map[string]bool{
+		"refresh claims": same(document{Header: &header{RefreshClaims: before.RefreshClaims}}, document{Header: &header{RefreshClaims: after.RefreshClaims}}),
+		"bound":          slices.Equal(before.Bound, after.Bound),
+		"images":         same(document{Header: &header{Images: before.Images}}, document{Header: &header{Images: after.Images}}),
+		"disk imports":   same(document{Header: &header{DiskImports: before.DiskImports}}, document{Header: &header{DiskImports: after.DiskImports}}),
+	} {
+		if !kept {
+			t.Errorf("%s changed in migration", name)
+		}
+	}
+	if len(before.RefreshClaims) != 1 || len(before.Bound) != 1 || len(before.Images) != 1 || len(before.DiskImports) != 1 {
+		t.Fatal("fixture lacks header records")
+	}
+	// The single-policy writer cannot restart the inherited generation.
+	if _, err := j.PreparePolicy(ctx, fixture.active, before.Policy.Revision.Epoch, nil); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("standalone policy writer accepted on a cluster journal: %v", err)
+	}
+	// The inherited high-water rejects an older generation of the same epoch.
+	snapshot, err := policy.DecodeBundle(before.Policy.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := snapshot.Bundle
+	older.Generation = before.Policy.Revision.Generation - 1
+	data, revision, err := older.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.StageMemberPolicy(ctx, migrationOriginal.ID, PolicyPublication{Source: fixture.active, Revision: revision, Data: data}); !errors.Is(err, ErrRegression) {
+		t.Fatalf("original member accepted an older generation: %v", err)
+	}
+	if err := j.StageMemberPolicy(ctx, migrationOriginal.ID, inherited); err != nil {
+		t.Fatalf("original member rejected its inherited policy with DNS grants: %v", err)
+	}
+}
+
+func TestMigrateToClusterDisablesPruneInTheStoredSnapshotSoTheNextRevisionActivates(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := Initialize(ctx, path, testBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruning := pruneSnapshot(t, true, true)
+	if !pruning.PruneEnabled() {
+		t.Fatal("fixture does not prune")
+	}
+	active, err := j.ActivateDesiredSnapshot(ctx, Revision{}, revisionOne, pruning, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migration := clusterMigration()
+	for _, volume := range pruning.StorageVolumes {
+		if !slices.Contains(migration.Pools, volume.Spec.Pool) {
+			migration.Pools = append(migration.Pools, volume.Spec.Pool)
+		}
+	}
+	j, migrated, err := OpenOrMigrateCluster(ctx, path, testBinding, migration)
+	if err != nil || !migrated {
+		t.Fatalf("pruning journal not migrated: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	_, data, err := j.ActiveSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := j.DecodeSnapshot(data)
+	if err != nil || stored.PruneEnabled() {
+		t.Fatalf("stored snapshot still prunes: %v", err)
+	}
+	next := pruneSnapshot(t, true, false)
+	for i := range next.Instances {
+		next.Instances[i].Spec.Placement = &manifest.Placement{Member: migrationOriginal.Name}
+	}
+	for i := range next.StorageVolumes {
+		next.StorageVolumes[i].Spec.Placement = &manifest.Placement{Member: migrationOriginal.Name}
+	}
+	if _, err := j.ActivateDesiredSnapshot(ctx, active, revisionTwo, next, nil); err != nil {
+		t.Fatalf("next revision cannot activate after migration: %v", err)
+	}
+}
+
+func TestMigrateToClusterFailsWithoutChangeWhenTheActiveRevisionHasNoStoredSnapshot(t *testing.T) {
+	ctx := t.Context()
+	j, path, _ := newJournal(t)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := fileBytes(t, path)
+	if _, _, err := OpenOrMigrateCluster(ctx, path, testBinding, clusterMigration()); !errors.Is(err, ErrClusterMigration) || !strings.Contains(err.Error(), "no stored snapshot") {
+		t.Fatalf("legacy journal without a snapshot migrated: %v", err)
+	}
+	if !bytes.Equal(fileBytes(t, path), before) || len(dirNames(t, filepath.Dir(path))) != 1 {
+		t.Fatal("failed migration changed the journal directory")
+	}
+}
+
 func TestMigrateToClusterSecondRunLeavesTheClusterJournalUnchanged(t *testing.T) {
 	ctx := t.Context()
 	fixture := newStandaloneFixture(t)
-	if err := MigrateToCluster(ctx, fixture.path, testBinding, clusterMigration()); err != nil {
+	if _, err := MigrateToCluster(ctx, fixture.path, testBinding, clusterMigration()); err != nil {
 		t.Fatal(err)
 	}
 	migrated := fileBytes(t, fixture.path)
-	if err := MigrateToCluster(ctx, fixture.path, testBinding, clusterMigration()); err != nil {
-		t.Fatalf("second run failed: %v", err)
+	report, err := MigrateToCluster(ctx, fixture.path, testBinding, clusterMigration())
+	if err != nil || !report.AlreadyCluster {
+		t.Fatalf("second run = %+v, %v", report, err)
 	}
 	j, again, err := OpenOrMigrateCluster(ctx, fixture.path, testBinding, clusterMigration())
 	if err != nil || again {
@@ -192,6 +376,20 @@ func TestMigrateToClusterSecondRunLeavesTheClusterJournalUnchanged(t *testing.T)
 	}
 	if !bytes.Equal(fileBytes(t, fixture.path), migrated) {
 		t.Fatal("second run changed the cluster journal")
+	}
+}
+
+func TestOpenOrMigrateClusterNamesAChangedEnrollmentAfterMigration(t *testing.T) {
+	ctx := t.Context()
+	fixture := newStandaloneFixture(t)
+	if _, err := MigrateToCluster(ctx, fixture.path, testBinding, clusterMigration()); err != nil {
+		t.Fatal(err)
+	}
+	changed := clusterMigration()
+	changed.Members = []manifest.MemberEnrollment{migrationOriginal, {Name: "node-c", ID: uuid.New()}}
+	_, _, err := OpenOrMigrateCluster(ctx, fixture.path, testBinding, changed)
+	if !errors.Is(err, ErrEnrollmentChanged) || !errors.Is(err, ErrWrongJournal) || !strings.Contains(err.Error(), "added: [node-c]") || !strings.Contains(err.Error(), "removed: [node-b]") {
+		t.Fatalf("changed enrollment not named: %v", err)
 	}
 }
 
@@ -264,10 +462,43 @@ func TestMigrateToClusterRejectsAJournalOfAnotherEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := fileBytes(t, path)
-	if _, _, err := OpenOrMigrateCluster(ctx, path, testBinding, clusterMigration()); !errors.Is(err, ErrWrongJournal) {
+	if _, _, err := OpenOrMigrateCluster(ctx, path, testBinding, clusterMigration()); !errors.Is(err, ErrEnrollmentChanged) {
 		t.Fatalf("foreign cluster journal accepted: %v", err)
 	}
 	if !bytes.Equal(fileBytes(t, path), before) {
 		t.Fatal("foreign cluster journal changed")
+	}
+}
+
+func TestDryRunClusterMigrationReportsTheResultAndWritesNothingBesideTheInput(t *testing.T) {
+	ctx := t.Context()
+	fixture := newStandaloneFixture(t)
+	before, names := fileBytes(t, fixture.path), dirNames(t, filepath.Dir(fixture.path))
+	report, err := DryRunClusterMigration(ctx, fixture.path, testBinding.Controller, clusterMigration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Member != migrationOriginal.Name || report.AlreadyCluster || report.Instances != 1 || report.Volumes != 1 ||
+		report.PendingIntents != 1 || report.AppliedRecords != 2 || report.RetiredIntents != 1 || report.Launches != 1 ||
+		report.SnapshotInstances != 1 || report.SnapshotVolumes != 1 || report.DroppedPruneTargets != 1 || !report.PolicyMoved ||
+		report.RefreshClaims != 1 || report.Bound != 1 || report.Images != 1 || report.DiskImports != 1 || len(report.Problems) != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if !bytes.Equal(fileBytes(t, fixture.path), before) || !slices.Equal(dirNames(t, filepath.Dir(fixture.path)), names) {
+		t.Fatal("dry run wrote beside its input")
+	}
+	if _, err := DryRunClusterMigration(ctx, fixture.path, uuid.New(), clusterMigration()); !errors.Is(err, ErrWrongJournal) {
+		t.Fatalf("dry run accepted another controller: %v", err)
+	}
+}
+
+func TestDryRunClusterMigrationListsEveryProblem(t *testing.T) {
+	ctx := t.Context()
+	fixture := newStandaloneFixture(t,
+		manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "sandbox", Pool: "scratch", Name: "one"},
+		manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "sandbox", Pool: "scratch", Name: "two"})
+	report, err := DryRunClusterMigration(ctx, fixture.path, testBinding.Controller, clusterMigration())
+	if !errors.Is(err, ErrClusterMigration) || len(report.Problems) != 2 {
+		t.Fatalf("problems not listed together: %+v, %v", report.Problems, err)
 	}
 }

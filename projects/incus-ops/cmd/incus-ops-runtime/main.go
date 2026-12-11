@@ -19,6 +19,7 @@ const usage = `Usage: incus-ops-runtime <command>
 Commands:
   reconcile run              Reconcile Incus resources from Git
   reconcile recover-cluster  Recover recorded creates without Incus writes
+  reconcile migrate-cluster  Rehearse the cluster journal migration on a copy (-dry-run)
   broker run      Resolve and serve authorized workload secrets
 
 Options:
@@ -72,6 +73,8 @@ func runRole(role string, args []string, stdout, stderr io.Writer) int {
 		switch {
 		case role == "reconcile" && args[0] == "recover-cluster":
 			return runClusterRecovery(args[1:], stdout, stderr)
+		case role == "reconcile" && args[0] == "migrate-cluster":
+			return runClusterMigration(args[1:], stdout, stderr)
 		case role == "reconcile" && args[0] == "run":
 			return runReconcile(args[1:], stdout, stderr)
 		case role == "broker" && args[0] == "run":

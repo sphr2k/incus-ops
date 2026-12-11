@@ -24,7 +24,9 @@ import (
 // pools and the one broker on that member.
 type ClusterConfig struct {
 	// StandaloneMember names the member whose enrollment receives every record
-	// of a standalone journal. It is only read when such a journal is migrated.
+	// of a standalone journal. A migration requires it, and a runtime with a
+	// TCP broker client requires it on every start: that client must stay the
+	// broker of this member's enrollment.
 	StandaloneMember string
 	Members          []ClusterMember
 }
@@ -114,6 +116,16 @@ func (c *ClusterConfig) standaloneEnrollment() uuid.UUID {
 		return member.Enrollment
 	}
 	return uuid.Nil
+}
+
+// Migration maps a standalone journal to the standalone member's enrollment
+// and approved pools.
+func (c *ClusterConfig) Migration() journal.ClusterMigration {
+	migration := journal.ClusterMigration{Members: c.Enrollments(), Original: c.StandaloneMember}
+	if original := c.member(c.StandaloneMember); original != nil {
+		migration.Pools = slices.Clone(original.Pools)
+	}
+	return migration
 }
 
 // Enrollments returns the member name to incarnation bindings.
@@ -224,10 +236,6 @@ func openJournal(ctx context.Context, cfg Config, binding journal.Binding) (*jou
 	if cfg.InitializeJournal {
 		return journal.InitializeCluster(ctx, cfg.JournalPath, binding, members)
 	}
-	migration := journal.ClusterMigration{Members: members, Original: cfg.Cluster.StandaloneMember}
-	if original := cfg.Cluster.member(cfg.Cluster.StandaloneMember); original != nil {
-		migration.Pools = slices.Clone(original.Pools)
-	}
-	store, _, err := journal.OpenOrMigrateCluster(ctx, cfg.JournalPath, binding, migration)
+	store, _, err := journal.OpenOrMigrateCluster(ctx, cfg.JournalPath, binding, cfg.Cluster.Migration())
 	return store, err
 }

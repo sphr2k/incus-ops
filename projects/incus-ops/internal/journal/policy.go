@@ -37,15 +37,21 @@ func validatePolicyHeader(h *header) error {
 		}
 		seen[key] = true
 	}
-	if h.Policy == nil {
+	// A migrated journal keeps the standalone broker's refresh claims with
+	// the policy its original member inherited.
+	publication := h.Policy
+	if inherited, ok := h.MemberPolicies[h.OriginalMember]; publication == nil && h.OriginalMember != uuid.Nil && ok {
+		publication = &inherited
+	}
+	if publication == nil {
 		if len(h.RefreshClaims) != 0 {
 			return ErrWrongJournal
 		}
 		return nil
 	}
-	current, err := policy.DecodeBundle(h.Policy.Data)
-	source := h.Policy.Source
-	if err != nil || current.Revision != h.Policy.Revision || source.Generation == 0 ||
+	current, err := policy.DecodeBundle(publication.Data)
+	source := publication.Source
+	if err != nil || current.Revision != publication.Revision || source.Generation == 0 ||
 		source.Generation > h.Active.Generation {
 		return ErrWrongJournal
 	}
@@ -64,7 +70,7 @@ func validatePolicyHeader(h *header) error {
 		}
 	}
 	for id, claim := range h.RefreshClaims {
-		if !active[id] || !claim.valid() || claim.Revision.Epoch != h.Policy.Revision.Epoch || claim.Revision.Generation > h.Policy.Revision.Generation || (claim.Revision.Generation == h.Policy.Revision.Generation && claim.Revision != h.Policy.Revision) {
+		if !active[id] || !claim.valid() || claim.Revision.Epoch != publication.Revision.Epoch || claim.Revision.Generation > publication.Revision.Generation || (claim.Revision.Generation == publication.Revision.Generation && claim.Revision != publication.Revision) {
 			return ErrWrongJournal
 		}
 	}
@@ -118,7 +124,9 @@ func (j *Journal) PreparePolicy(ctx context.Context, expected Revision, epoch uu
 func (j *Journal) PreparePolicyWithCredentials(ctx context.Context, expected Revision, epoch uuid.UUID,
 	grants []policy.Binding, registries []policy.RegistryGrant, dns map[string]policy.DNSGrant,
 ) (PolicyPublication, error) {
-	if epoch == uuid.Nil || expected.Generation == 0 {
+	// A cluster journal keeps broker policy per member. Starting a single
+	// policy here would restart the generation of an inherited epoch.
+	if epoch == uuid.Nil || expected.Generation == 0 || j.enrollment != nil {
 		return PolicyPublication{}, ErrUnsafe
 	}
 	j.mu.Lock()
