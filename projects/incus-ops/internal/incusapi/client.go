@@ -42,8 +42,9 @@ type Client struct {
 	// dialAt opens the same pinned identity at another address of the cluster.
 	dialAt func(context.Context, string) (*incus.ProtocolIncus, error)
 	// memberURL is the scoped member's own API address when the endpoint is
-	// another member. Incus runs an image import on the member that receives
-	// it, in that member's architecture.
+	// another member. Everything but inventory reads goes there directly:
+	// Incus imports images on the member that receives the request, and
+	// volume files and instance operations live on that member.
 	memberURL     string
 	project       string
 	clustered     bool
@@ -78,22 +79,28 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		client.inventory = client.server
 		client.server, _ = client.inventory.UseTarget(client.member).(*incus.ProtocolIncus)
 		// The endpoint may be any member, for example the database leader,
-		// which answers inventory reads from its local database. The member
-		// itself must answer through it and report its own architectures.
-		target, _, err := client.server.GetServer()
-		if err != nil || target == nil || target.Environment.ServerName != client.member {
-			client.Close()
-			return nil, errors.Join(ErrClusterMember, err)
-		}
-		client.serverName, client.architectures = target.Environment.ServerName, target.Environment.Architectures
+		// which answers inventory reads from its local database. Writes and
+		// single reads go to the scoped member's own address.
 		if info.Environment.ServerName != client.member {
 			own, _, err := client.inventory.GetClusterMember(client.member)
 			if err != nil || own == nil || own.URL == "" {
 				client.Close()
 				return nil, errors.Join(ErrClusterMember, err)
 			}
+			direct, err := client.dialAt(ctx, own.URL)
+			if err != nil {
+				client.Close()
+				return nil, errors.Join(ErrClusterMember, err)
+			}
 			client.memberURL = own.URL
+			client.server, _ = direct.UseTarget(client.member).(*incus.ProtocolIncus)
 		}
+		target, _, err := client.server.GetServer()
+		if err != nil || target == nil || target.Environment.ServerName != client.member {
+			client.Close()
+			return nil, errors.Join(ErrClusterMember, err)
+		}
+		client.serverName, client.architectures = target.Environment.ServerName, target.Environment.Architectures
 	}
 	return client, nil
 }
@@ -194,6 +201,9 @@ func newProjectClient(ctx context.Context, config Config, pin *x509.Certificate)
 
 func (c *Client) Close() {
 	c.server.Disconnect()
+	if c.memberURL != "" {
+		c.inventory.Disconnect()
+	}
 }
 
 // Project returns the project attached to every request made by this client.

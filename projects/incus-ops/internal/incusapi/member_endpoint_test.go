@@ -12,9 +12,11 @@ import (
 func TestMemberScopeThroughAnotherClusterMember(t *testing.T) {
 	const endpoint, member = "node-a", "node-b"
 	known := true
+	var own string
+	var direct int
 	cfg := newTestMethodServer(t, http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/1.0/cluster/members/"+member {
-			reply(w, map[string]any{"server_name": member, "url": "https://192.0.2.2:8443"})
+			reply(w, map[string]any{"server_name": member, "url": own})
 			return
 		}
 		if r.URL.Path != "/1.0" {
@@ -25,6 +27,9 @@ func TestMemberScopeThroughAnotherClusterMember(t *testing.T) {
 		switch r.URL.Query().Get("target") {
 		case "":
 		case member:
+			// Both addresses are this fixture. The member is asked about
+			// itself once, at its own address.
+			direct++
 			if !known {
 				replyError(w, http.StatusNotFound)
 				return
@@ -36,6 +41,7 @@ func TestMemberScopeThroughAnotherClusterMember(t *testing.T) {
 		reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage", "projects", "clustering"},
 			"environment": map[string]any{"server_clustered": true, "server_name": name, "architectures": architectures}})
 	})
+	own = cfg.Endpoint
 	cfg.ClusterMember = member
 	client, err := Connect(t.Context(), cfg)
 	if err != nil {
@@ -45,8 +51,8 @@ func TestMemberScopeThroughAnotherClusterMember(t *testing.T) {
 	if client.member != member || !slices.Equal(client.architectures, []string{"aarch64"}) {
 		t.Fatalf("member %q architectures %v", client.member, client.architectures)
 	}
-	if client.memberURL != "https://192.0.2.2:8443" {
-		t.Fatalf("images would be imported at %q", client.memberURL)
+	if client.memberURL != own || direct != 1 {
+		t.Fatalf("member address %q, member asked about itself %d times", client.memberURL, direct)
 	}
 	if _, err := NewWriter(client); err != nil {
 		t.Fatal(err)

@@ -99,27 +99,11 @@ func (w *Writer) ImportOCIImage(ctx context.Context, source api.InstanceSource, 
 	// A member far from the database leader records an import slowly.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	// Incus imports on the member that receives the request and ignores the
-	// target. Through another member the image would have that member's
-	// architecture, so the scoped member imports at its own address.
-	importer, read := w.server.WithContext(ctx), w.Operation
-	if w.memberURL != "" {
-		own, err := w.dialAt(ctx, w.memberURL)
-		if err != nil {
-			return "", fmt.Errorf("%w: the member's own address is unreachable: %w", ErrOCIImage, err)
-		}
-		defer own.Disconnect()
-		importer = own.WithContext(ctx)
-		read = func(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
-			op, _, err := own.WithContext(ctx).GetOperation(id.String())
-			return op, err
-		}
-	}
-	id, err := operationID(importer.CreateImage(request, nil))
+	id, err := operationID(w.server.WithContext(ctx).CreateImage(request, nil))
 	if err != nil {
 		return "", fmt.Errorf("%w: the import was not accepted: %w", ErrOCIImage, err)
 	}
-	op, err := waitOperation(ctx, id, read)
+	op, err := w.WaitOperation(ctx, id)
 	if err != nil {
 		return "", fmt.Errorf("%w: waiting for the import: %w", ErrOCIImage, err)
 	}
