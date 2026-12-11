@@ -78,6 +78,23 @@ func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enroll
 	return member, nil
 }
 
+// MemberEnrollment returns the enrollment marker of a cluster member, read
+// through this client whether or not it is scoped to a member. An unmarked
+// member returns "".
+func (c *Client) MemberEnrollment(ctx context.Context, name string) (string, error) {
+	if !c.clustered || !validMember.MatchString(name) {
+		return "", ErrClusterMember
+	}
+	member, _, err := c.server.WithContext(ctx).GetClusterMember(name)
+	if err != nil {
+		return "", err
+	}
+	if member == nil || member.ServerName != name {
+		return "", ErrClusterMember
+	}
+	return member.Config[enrollmentKey], nil
+}
+
 // ListEnrolledMemberCustomVolumes checks the enrollment on both sides of the
 // inventory read. Even an empty response is discarded if membership changes
 // during the read. This is observation evidence, not a mutation fence.

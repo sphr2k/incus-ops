@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -185,6 +186,11 @@ func reconcilerSourceMatches(entrypoint string, cfg Options, project string, own
 	}
 	want := map[string]string{"-project": project, "-url": cfg.Git.URL, "-ref": cfg.Git.Ref,
 		"-path": cfg.Git.Path, "-controller-id": owner.String(), "-cluster-member": cfg.ClusterMember}
+	if slices.Contains(args, "-cluster-config") && !slices.Contains(args, "-cluster-member") {
+		// A cluster-mode reconciler reads its enrollment from a file; the
+		// role was found on the configured member.
+		delete(want, "-cluster-member")
+	}
 	seen := map[string]int{}
 	for i, arg := range args {
 		if _, ok := want[arg]; ok {

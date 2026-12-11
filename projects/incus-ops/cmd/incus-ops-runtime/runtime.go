@@ -213,6 +213,11 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			cfg.Launch.Init = map[string]*reconcile.InitPayload{reconcile.LocalArchitecture(): {Owner: cfg.ControllerID, Binary: binary}}
 		}
 		if *upgradeWorker {
+			// The management roles live on the standalone member. A worker
+			// started from a cluster-mode reconciler writes only there.
+			if cfg.Cluster != nil {
+				cfg.Incus.ClusterMember = cfg.Cluster.StandaloneMember
+			}
 			cli, err := incusapi.Connect(ctx, cfg.Incus)
 			if err == nil {
 				defer cli.Close()

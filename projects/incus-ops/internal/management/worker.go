@@ -191,6 +191,9 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if err := w.checkNetworks(ctx, p); err != nil {
 			return p.Phase, err
 		}
+		if err := w.checkCluster(ctx, p); err != nil {
+			return p.Phase, err
+		}
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
 		if _, _, err := w.current(ctx); err != nil {
@@ -313,10 +316,23 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		if err != nil {
 			return nil, err
 		}
+		cluster, err := desiredCluster(p)
+		if err != nil {
+			return nil, err
+		}
 		if r.mode == "reconcile" {
 			argv, err = replaceArg(argv, "-management-identity", p.From, p.To)
 			if err != nil {
 				return nil, err
+			}
+			// Stage the enrollment before the reconciler can read it.
+			if argv, err = switchToCluster(argv, cluster); err != nil {
+				return nil, err
+			}
+			if cluster != nil {
+				if err := w.stageClusterConfig(cluster); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// The reconciler holds every provider credential and the broker none.
@@ -346,7 +362,7 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
 		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) ||
-			!credentialsMoved(live, r.mode, volumes) {
+			!credentialsMoved(live, r.mode, volumes) || (r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
 			return nil, errUpgrade
 		}
 	}

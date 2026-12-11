@@ -236,6 +236,14 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
+	// A standalone runtime admits a cluster declaration only as the
+	// management handoff that switches it to cluster mode; it never
+	// activates a cluster snapshot itself.
+	switching := s.members == nil && set.Cluster() != nil
+	if switching && (s.managementIdentity == "" || s.handoff == nil) {
+		active.Reason = "cluster_switch_requires_management_handoff"
+		return active, nil
+	}
 	if s.managementIdentity != "" {
 		// The active identity may use the previous scheme until the next
 		// management handoff.
@@ -256,6 +264,10 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 			return active, nil
 		}
 		g.handedOff = true
+	}
+	if switching {
+		active.Reason = "cluster_switch_requires_management_handoff"
+		return active, nil
 	}
 	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
@@ -287,8 +299,21 @@ func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit
 	return err
 }
 
+// compileGraph compiles under the runtime's enrollment. A cluster
+// declaration must name exactly that enrollment. A standalone runtime
+// compiles a declaration under its own members, so that the handoff which
+// switches it to cluster mode is checked against the graph the successor
+// compiles.
 func (s *sourceController) compileGraph(set manifest.Set) (*graph, error) {
-	return compileMemberGraph(set, s.project, s.pools, s.launch, s.members)
+	members := s.members
+	if cluster := set.Cluster(); cluster != nil {
+		if members == nil {
+			members = cluster.Enrollments()
+		} else if !cluster.SameEnrollments(members) {
+			return nil, errors.Join(errSnapshotScope, errors.New("IncusOps.spec.cluster differs from the runtime's member enrollment"))
+		}
+	}
+	return compileMemberGraph(set, s.project, s.pools, s.launch, members)
 }
 
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {
