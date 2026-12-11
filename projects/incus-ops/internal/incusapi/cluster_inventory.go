@@ -72,7 +72,7 @@ func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enroll
 	if err != nil {
 		return nil, err
 	}
-	if member == nil || member.ServerName != name || member.Status != "Online" || member.Config["user.incus-ops.enrollment"] != enrollment.String() {
+	if member == nil || member.ServerName != name || member.Status != "Online" || member.Config[enrollmentKey] != enrollment.String() {
 		return nil, ErrClusterMember
 	}
 	return member, nil

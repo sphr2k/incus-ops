@@ -217,12 +217,19 @@ func startObserver(t *testing.T, f *fixture, options Options) (state.State, <-ch
 	}
 	t.Cleanup(client.Close)
 
-	observations := state.WrapCore(inmem.NewState())
-	engine, err := cosi.NewRuntime(observations, zap.NewNop())
+	obs, err := New(client, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := New(client, options)
+	return runObserver(t, ctx, cancel, obs)
+}
+
+// runObserver runs the controller and a probe of its instance outputs until
+// the test ends.
+func runObserver(t *testing.T, ctx context.Context, cancel context.CancelFunc, obs *Controller) (state.State, <-chan resource.ID) {
+	t.Helper()
+	observations := state.WrapCore(inmem.NewState())
+	engine, err := cosi.NewRuntime(observations, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}

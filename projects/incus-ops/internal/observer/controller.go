@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
+	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 	"go.uber.org/zap"
 
@@ -34,12 +36,20 @@ type Options struct {
 }
 
 // Controller is the exclusive COSI writer of live Incus observations. An
-// instance observes one project on a standalone Incus daemon.
+// instance observes one project on a standalone Incus daemon, on one cluster
+// member, or on every enrolled member of a cluster.
 type Controller struct {
-	client         *incusapi.Client
-	project        string
-	scopes         []inventoryScope
-	byScope        map[Scope]inventoryScope
+	client  *incusapi.Client
+	project string
+	// members maps each enrolled member name, as Incus reports it in a
+	// location, to the enrollment ID that keys its scopes. It is nil outside
+	// cluster mode.
+	members map[string]string
+	scopes  []inventoryScope
+	lists   []inventoryList
+	byScope map[Scope]inventoryScope
+	// kinds holds the observed scopes without their member.
+	kinds          map[Scope]bool
 	resync         time.Duration
 	networkRefresh time.Duration
 	queueSize      int
@@ -56,14 +66,118 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 	if client.Clustered() && !client.MemberScoped() {
 		return nil, errors.New("observer requires a standalone Incus server or an explicit cluster member")
 	}
+	c, pools, err := newController(client, options)
+	if err != nil {
+		return nil, err
+	}
+	project := c.project
+	addScope(c, Scope{Project: project, Kind: InstanceType}, "", client.ListInstances, client.GetInstance,
+		instanceName, instanceItem)
+	c.addProjectScopes()
+	for _, pool := range pools {
+		addScope(c, Scope{Project: project, Kind: VolumeType, Pool: pool}, "features.storage.volumes",
+			func(ctx context.Context) ([]api.StorageVolume, error) {
+				return client.ListCustomVolumes(ctx, pool)
+			},
+			func(ctx context.Context, name string) (*api.StorageVolume, string, error) {
+				return client.GetCustomVolume(ctx, pool, name)
+			},
+			volumeName, volumeItem)
+	}
+	c.index()
+	return c, nil
+}
+
+// NewCluster observes one project on every enrolled member of a cluster.
+// Each kind is listed once through the pinned endpoint, and instances and
+// custom volumes are attributed to members by location. Coverage is per
+// (member, kind, pool), so an offline member holds back only its own scopes.
+// Profiles and networks are project-wide. Events are attributed by their
+// location; an event without one rereads the whole inventory.
+func NewCluster(cluster *incusapi.Cluster, options Options) (*Controller, error) {
+	client := cluster.Endpoint()
+	if !client.Clustered() || client.MemberScoped() {
+		return nil, errors.New("cluster observer requires the unscoped cluster endpoint")
+	}
+	c, pools, err := newController(client, options)
+	if err != nil {
+		return nil, err
+	}
+	enrolled := cluster.Enrollments()
+	c.members = make(map[string]string, len(enrolled))
+	for _, member := range enrolled {
+		if !validSegment(member.Name) || member.ID == uuid.Nil {
+			return nil, errors.New("cluster observer requires enrolled members")
+		}
+		c.members[member.Name] = member.ID.String()
+	}
+	if len(c.members) == 0 || len(c.members) != len(enrolled) {
+		return nil, errors.New("cluster observer requires enrolled members")
+	}
+	project := c.project
+	// Scopes are keyed by the member name Incus reports as location.
+	scopes := func(kind resource.Type, pool string) map[string]Scope {
+		byLocation := make(map[string]Scope, len(c.members))
+		for name, id := range c.members {
+			byLocation[name] = Scope{Project: project, Kind: kind, Pool: pool, Member: id}
+		}
+		return byLocation
+	}
+	addMemberScopes(c, scopes(InstanceType, ""), "", true, client.ListInstances,
+		func(member string) func(context.Context, string) (*api.Instance, string, error) {
+			return func(ctx context.Context, name string) (*api.Instance, string, error) {
+				return client.GetInstanceOnMember(ctx, member, name)
+			}
+		},
+		instanceName, func(i api.Instance) string { return i.Location }, instanceItem)
+	c.addProjectScopes()
+	for _, pool := range pools {
+		addMemberScopes(c, scopes(VolumeType, pool), "features.storage.volumes", false,
+			func(ctx context.Context) ([]api.StorageVolume, error) {
+				return client.ListCustomVolumes(ctx, pool)
+			},
+			func(member string) func(context.Context, string) (*api.StorageVolume, string, error) {
+				return func(ctx context.Context, name string) (*api.StorageVolume, string, error) {
+					return client.GetMemberCustomVolume(ctx, member, pool, name)
+				}
+			},
+			volumeName, func(v api.StorageVolume) string { return v.Location }, volumeItem)
+	}
+	c.index()
+	return c, nil
+}
+
+func instanceName(i api.Instance) string    { return i.Name }
+func volumeName(v api.StorageVolume) string { return v.Name }
+
+// addProjectScopes observes the kinds that are project-wide in a cluster.
+func (c *Controller) addProjectScopes() {
+	client := c.client
+	addScope(c, Scope{Project: c.project, Kind: ProfileType}, "features.profiles", client.ListProfiles, client.GetProfile,
+		func(p api.Profile) string { return p.Name }, profileItem)
+	addScope(c, Scope{Project: c.project, Kind: NetworkType}, "features.networks", c.listNetworks, client.GetNetwork,
+		func(n api.Network) string { return n.Name }, networkItem)
+}
+
+func (c *Controller) index() {
+	for _, scope := range c.scopes {
+		c.byScope[scope.Scope] = scope
+		kind := scope.Scope
+		kind.Member = ""
+		c.kinds[kind] = true
+	}
+}
+
+// newController validates the options and returns the sorted pools.
+func newController(client *incusapi.Client, options Options) (*Controller, []string, error) {
 	project := client.Project()
 	if !validSegment(project) || options.NetworkRefreshInterval < 0 || options.ResyncInterval < 0 || options.EventBuffer < 0 {
-		return nil, errors.New("invalid Incus observer options")
+		return nil, nil, errors.New("invalid Incus observer options")
 	}
 	c := &Controller{
 		client: client, project: project, resync: options.ResyncInterval, queueSize: options.EventBuffer, metrics: options.Metrics,
 		retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second,
-		byScope: make(map[Scope]inventoryScope),
+		byScope: make(map[Scope]inventoryScope), kinds: make(map[Scope]bool),
 	}
 	if c.resync == 0 {
 		c.resync = defaultResync
@@ -75,34 +189,15 @@ func New(client *incusapi.Client, options Options) (*Controller, error) {
 	if c.queueSize == 0 {
 		c.queueSize = defaultQueue
 	}
-
-	c.scopes = []inventoryScope{
-		newScope(Scope{Project: project, Kind: InstanceType, Pool: ""}, "", client.ListInstances, client.GetInstance,
-			func(i api.Instance) string { return i.Name }, instanceItem),
-		newScope(Scope{Project: project, Kind: ProfileType, Pool: ""}, "features.profiles", client.ListProfiles, client.GetProfile,
-			func(p api.Profile) string { return p.Name }, profileItem),
-		newScope(Scope{Project: project, Kind: NetworkType, Pool: ""}, "features.networks", c.listNetworks, client.GetNetwork,
-			func(n api.Network) string { return n.Name }, networkItem),
-	}
 	pools := slices.Clone(options.Pools)
 	slices.Sort(pools)
-	for _, pool := range slices.Compact(pools) {
+	pools = slices.Compact(pools)
+	for _, pool := range pools {
 		if !validSegment(pool) {
-			return nil, errors.New("invalid Incus storage pool name")
+			return nil, nil, errors.New("invalid Incus storage pool name")
 		}
-		c.scopes = append(c.scopes, newScope(Scope{Project: project, Kind: VolumeType, Pool: pool}, "features.storage.volumes",
-			func(ctx context.Context) ([]api.StorageVolume, error) {
-				return client.ListCustomVolumes(ctx, pool)
-			},
-			func(ctx context.Context, name string) (*api.StorageVolume, string, error) {
-				return client.GetCustomVolume(ctx, pool, name)
-			},
-			func(v api.StorageVolume) string { return v.Name }, volumeItem))
 	}
-	for _, scope := range c.scopes {
-		c.byScope[scope.Scope] = scope
-	}
-	return c, nil
+	return c, pools, nil
 }
 
 func (c *Controller) Name() string { return "IncusObserverController" }
@@ -124,7 +219,7 @@ func (c *Controller) Run(ctx context.Context, rt controller.Runtime, logger *zap
 	for _, scope := range c.scopes {
 		coverage[scope.Scope] = CoverageSpec{Scope: scope.Scope}
 	}
-	if err := setCoverage(ctx, rt, coverage, nil, false, "connecting"); err != nil {
+	if err := setCoverage(ctx, rt, coverage, nil, false, "connecting", nil); err != nil {
 		return err
 	}
 
@@ -141,7 +236,7 @@ func (c *Controller) Run(ctx context.Context, rt controller.Runtime, logger *zap
 			}
 			coverage[scope] = report
 		}
-		if err := setCoverage(ctx, rt, coverage, nil, false, failure); err != nil {
+		if err := setCoverage(ctx, rt, coverage, nil, false, failure, nil); err != nil {
 			return err
 		}
 		// The coverage carries only a reason code. Without the cause an
@@ -258,11 +353,12 @@ func (c *Controller) observe(ctx context.Context, rt controller.Runtime, coverag
 }
 
 func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, stream *incusapi.Subscription) error {
-	if err := setCoverage(ctx, rt, coverage, nil, true, "resyncing"); err != nil {
+	if err := setCoverage(ctx, rt, coverage, nil, true, "resyncing", nil); err != nil {
 		return err
 	}
 
 	var eligible map[Scope]bool
+	held := make(map[Scope]error)
 	dirty := invalidations{full: true}
 	for batches := 0; batches <= c.queueSize; batches++ {
 		if dirty.full {
@@ -271,7 +367,8 @@ func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime,
 			if err != nil {
 				return err
 			}
-			if err := c.fullInventory(ctx, rt, eligible); err != nil {
+			clear(held)
+			if err := c.fullInventory(ctx, rt, eligible, held); err != nil {
 				return err
 			}
 		} else if err := c.refresh(ctx, rt, dirty.keys, eligible); err != nil {
@@ -284,7 +381,7 @@ func (c *Controller) resyncInventory(ctx context.Context, rt controller.Runtime,
 			return err
 		}
 		if !dirty.full && len(dirty.keys) == 0 {
-			return setCoverage(ctx, rt, coverage, eligible, true, "")
+			return setCoverage(ctx, rt, coverage, eligible, true, "", held)
 		}
 	}
 	return errDirtyOverflow
@@ -332,15 +429,23 @@ func (c *Controller) drain(events <-chan api.Event, dirty *invalidations) error 
 	return nil
 }
 
-func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, complete map[Scope]bool, connected bool, reason string) error {
+// setCoverage publishes every scope's report. held names the member scopes
+// whose own inventory failed while the rest of the read succeeded.
+func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, complete map[Scope]bool, connected bool, reason string, held map[Scope]error) error {
 	for scope, report := range coverage {
 		report.Connected = connected
 		report.Complete = complete[scope]
 		report.Reason = reason
-		if report.Complete {
+		switch {
+		case report.Complete:
 			report.LastSuccess = time.Now().UTC()
 			report.Resyncs++
-		} else if reason == "" {
+		case reason != "":
+		case errors.Is(held[scope], errUnknownLocation):
+			report.Reason = "unknown_location"
+		case held[scope] != nil:
+			report.Reason = "member_incomplete"
+		default:
 			report.Reason = "inherited_scope"
 		}
 		if err := publish(ctx, rt, NewCoverage(report)); err != nil {

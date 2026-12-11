@@ -89,8 +89,23 @@ func (c *Controller) route(event api.Event) ([]Key, bool) {
 		// what an inventory can authoritatively represent.
 		return nil, true
 	}
-	if _, watched := c.byScope[scope]; !watched {
+	if !c.kinds[scope] {
 		return nil, false
+	}
+	if c.members != nil && (scope.Kind == InstanceType || scope.Kind == VolumeType) {
+		id, enrolled := c.members[event.Location]
+		switch {
+		case enrolled:
+			scope.Member = id
+		case scope.Kind == VolumeType && validSegment(event.Location):
+			// Volume names are per member: one on an unenrolled member is
+			// outside coverage. An instance there still claims its name.
+			return nil, false
+		default:
+			// The location is the only member evidence in an event. Without
+			// it the event cannot be attributed, so the inventory is reread.
+			return nil, true
+		}
 	}
 	if len(parts) < 4 || !validSegment(parts[3]) {
 		return nil, true

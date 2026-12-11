@@ -44,12 +44,12 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 		return
 	}
 
-	instanceScope := Scope{Project: c.project, Kind: InstanceType}
 	for _, instance := range instances {
 		if ctx.Err() != nil {
 			return
 		}
-		if instance.StatusCode != api.Running || !inProject(Key{Scope: instanceScope}, instance.Project) || !validSegment(instance.Name) {
+		key, attributed := c.instanceKey(instance)
+		if instance.StatusCode != api.Running || !attributed || !inProject(key, instance.Project) || !validSegment(instance.Name) {
 			continue
 		}
 		digest, err := InstanceDigest(instance)
@@ -64,7 +64,7 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 			live = nil
 		}
 		result := networkResult{
-			key: Key{instanceScope, instance.Name}, digest: digest,
+			key: key, digest: digest,
 			network: projectNetwork(instance, live, lookup), readAt: started,
 		}
 		select {
@@ -73,6 +73,20 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 			return
 		}
 	}
+}
+
+// instanceKey returns the observation key of a listed instance. A cluster
+// observer attributes it to its member; an unenrolled one has no key.
+func (c *Controller) instanceKey(instance api.Instance) (Key, bool) {
+	scope := Scope{Project: c.project, Kind: InstanceType}
+	if c.members != nil {
+		id, enrolled := c.members[instance.Location]
+		if !enrolled {
+			return Key{}, false
+		}
+		scope.Member = id
+	}
+	return Key{scope, instance.Name}, true
 }
 
 func sendNetworkFailure(ctx context.Context, results chan<- networkResult) {
