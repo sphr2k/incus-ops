@@ -48,7 +48,7 @@ func settingsFixture(t *testing.T) (Plan, *fakeNative) {
 		Owner: uuid.New(), Bootstrap: strings.Repeat("a", 40), PreviousCommit: strings.Repeat("b", 40),
 		Commit: strings.Repeat("c", 40), From: strings.Repeat("a", 64), To: identity,
 		FromImage: image, ToImage: image, Architecture: "x86_64", Reconciler: "controller", Broker: "secrets",
-		Snapshot: snapshot, Phase: staged,
+		Snapshot: snapshot, Phase: staged, IdentityScheme: manifest.ManagementIdentityScheme,
 		Settings: map[string]SettingsChange{"controller": {From: from, To: to}, "secrets": {From: from, To: to}},
 	}
 	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int), usable: true}

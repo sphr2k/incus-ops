@@ -510,7 +510,7 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 		}
 	}
 	if h.Active.Commit == commit {
-		if len(snapshot) > 0 && len(h.Snapshot) > 0 && !bytes.Equal(h.Snapshot, snapshot) ||
+		if len(snapshot) > 0 && len(h.Snapshot) > 0 && !manifest.SameSnapshot(h.Snapshot, snapshot) ||
 			count > 0 && h.SnapshotSize != 0 && h.SnapshotSize != count {
 			return ErrWrongJournal
 		}

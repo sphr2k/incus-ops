@@ -17,6 +17,9 @@ type snapshotEnvelope struct {
 	Resources        []json.RawMessage     `json:"resources"`
 	Assets           map[string]AssetEntry `json:"assets,omitempty"`
 	ForeignDocuments []ForeignDocument     `json:"foreignDocuments,omitempty"`
+	// ManagementInput lets a later release reproduce identity scheme 2.
+	// Snapshots of releases before scheme 2 omit it.
+	ManagementInput *managementInput `json:"managementInput,omitempty"`
 }
 
 // EncodeSnapshot serializes desired resources and any bounded referenced
@@ -105,6 +108,7 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		Resources:        rawResources,
 		Assets:           set.Assets,
 		ForeignDocuments: set.ForeignDocuments,
+		ManagementInput:  set.management,
 	}
 	data, err := json.Marshal(env)
 	if err != nil || len(data) > maxSnapshotBytes {
@@ -150,10 +154,30 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 	for _, item := range resources {
 		inputs = append(inputs, bytes.NewReader(item))
 	}
-	source := Set{ForeignDocuments: env.ForeignDocuments, Assets: env.Assets}
+	if !env.ManagementInput.valid() {
+		return Set{}, errInvalidSnapshot
+	}
+	source := Set{ForeignDocuments: env.ForeignDocuments, Assets: env.Assets, management: env.ManagementInput}
 	set, err := decodeWithSource("", maxSnapshotBytes, decodeJournal, members, source, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}
 	return set, nil
+}
+
+// SameSnapshot reports whether next encodes the same revision as stored.
+// A snapshot written before identity scheme 2 has no authored management
+// input; reactivating the same revision may add it.
+func SameSnapshot(stored, next []byte) bool {
+	if bytes.Equal(stored, next) {
+		return true
+	}
+	var before, after snapshotEnvelope
+	if decodeStrict(stored, &before) != nil || decodeStrict(next, &after) != nil ||
+		before.ManagementInput != nil || after.ManagementInput == nil {
+		return false
+	}
+	after.ManagementInput = nil
+	data, err := json.Marshal(after)
+	return err == nil && bytes.Equal(stored, data)
 }

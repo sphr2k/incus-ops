@@ -1,0 +1,34 @@
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
+  name: reconcile-files
+spec:
+  type: localFile
+  localFile:
+    volume: ops-reconcile-keys
+    directory: private
+    uid: 65532
+    gid: 65532
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
+  name: broker-files
+spec:
+  type: localFile
+  localFile:
+    volume: ops-broker-keys
+    directory: private
+    uid: 65532
+    gid: 65532
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
+  name: doppler
+spec:
+  type: doppler
+  doppler:
+    project: monitoring
+    config: example
+    tokenRef: {provider: broker-files, key: doppler-token}

@@ -103,26 +103,29 @@ func TestRPCBootstrapLayout(t *testing.T) {
 }
 
 func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
-	set := monitoringSnapshot(t)
-	original, err := set.ManagementIdentity()
+	original, err := monitoringSnapshot(t).ManagementIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range set.Instances {
-		instance := &set.Instances[i]
-		if instance.Metadata.Name == set.IncusOps.Spec.ReconcilerRef.Name ||
-			instance.Metadata.Name == set.IncusOps.Spec.BrokerRef.Name {
-			continue
+	// The identity binds authored input, so each change edits the manifests.
+	edited := func(file, old, replacement string) string {
+		t.Helper()
+		set := monitoringSnapshotWith(t, map[string]func(string) string{file: func(doc string) string {
+			if !strings.Contains(doc, old) {
+				t.Fatalf("%s does not contain %q", file, old)
+			}
+			return strings.Replace(doc, old, replacement, 1)
+		}})
+		id, err := set.ManagementIdentity()
+		if err != nil {
+			t.Fatal(err)
 		}
-		instance.Spec.PowerState = "Stopped"
+		return id
 	}
-	current, err := set.ManagementIdentity()
-	if err != nil || current != original {
+	if edited("victoriametrics.yaml", "powerState: Running", "powerState: Stopped") != original {
 		t.Fatal("workload changes must keep the management authorization")
 	}
-	set.IncusOps.Spec.Credentials.GitToken = nil
-	current, err = set.ManagementIdentity()
-	if err != nil || current == original {
+	if edited("management.yaml", "    gitToken: {provider: reconcile-files, key: git-token}\n", "") == original {
 		t.Fatal("management credential changes must require a new authorization")
 	}
 }
@@ -226,6 +229,12 @@ func TestHandoffRequiresExactAuthorization(t *testing.T) {
 
 func monitoringSnapshot(t *testing.T) manifest.Set {
 	t.Helper()
+	return monitoringSnapshotWith(t, nil)
+}
+
+// monitoringSnapshotWith decodes the example after editing named files.
+func monitoringSnapshotWith(t *testing.T, edits map[string]func(string) string) manifest.Set {
+	t.Helper()
 	root := "../../examples/monitoring/gitops"
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -239,6 +248,9 @@ func monitoringSnapshot(t *testing.T) manifest.Set {
 		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if edit := edits[entry.Name()]; edit != nil {
+			data = []byte(edit(string(data)))
 		}
 		docs = append(docs, bytes.NewReader(data))
 	}

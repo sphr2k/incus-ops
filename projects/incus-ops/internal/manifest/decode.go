@@ -44,6 +44,9 @@ type Set struct {
 	Ingresses        []Ingress
 	ForeignDocuments []ForeignDocument
 	Assets           map[string]AssetEntry
+	// management is the authored input of management identity scheme 2.
+	// Decoding Git manifests records it; snapshots carry it.
+	management *managementInput
 }
 
 func (set Set) Count() int {
@@ -140,6 +143,10 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
 	}
+	if mode == decodeLive && set.IncusOps != nil {
+		// Sets without both declared roles have no management identity.
+		set.management, _ = set.buildManagementInput(sources.authored)
+	}
 	return set, nil
 }
 
@@ -203,6 +210,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	}
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
+	}
+	if mode == decodeLive {
+		preview.captureAuthored(env.Kind, env.Metadata, env.Spec)
 	}
 
 	switch env.Kind {

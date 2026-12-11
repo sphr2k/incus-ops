@@ -1,0 +1,57 @@
+package management
+
+// .ci/cross-release/run.sh injects this file into the previous release. It
+// stages each fixture as that release's Coordinator.Schedule does.
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sphr2k/incus-ops/internal/manifest"
+)
+
+func TestCrossReleaseStage(t *testing.T) {
+	fixtures, out := os.Getenv("CROSS_RELEASE_FIXTURES"), os.Getenv("CROSS_RELEASE_OUT")
+	if fixtures == "" || out == "" {
+		t.Skip("cross-release staging runs from .ci/cross-release/run.sh")
+	}
+	dirs, err := os.ReadDir(fixtures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := make(map[string]Plan)
+	for _, dir := range dirs {
+		files, err := filepath.Glob(filepath.Join(fixtures, dir.Name(), "*.yaml"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: no manifests", dir.Name())
+		}
+		var inputs []io.Reader
+		for _, file := range files {
+			f, err := os.Open(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			inputs = append(inputs, f)
+		}
+		set, err := manifest.Decode("", inputs...)
+		if err != nil {
+			t.Fatalf("%s: %v", dir.Name(), err)
+		}
+		p, err := stageFixture(set)
+		if err != nil {
+			t.Fatalf("%s: %v", dir.Name(), err)
+		}
+		staged[dir.Name()] = p
+	}
+	data, err := json.Marshal(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

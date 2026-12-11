@@ -53,14 +53,17 @@ func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uui
 	}
 	defer func() { _ = lock.Close() }()
 	p, err := ReadPlan(worker.root)
-	if err != nil || p.Owner != c.Owner || p.From != c.Identity || p.Bootstrap != c.Bootstrap || epoch == uuid.Nil {
+	if err != nil || p.Owner != c.Owner || epoch == uuid.Nil {
 		return errUpgrade
 	}
-	if _, err := c.readWorker(ctx, p); err != nil {
-		return errUpgrade
-	}
-	if _, err := p.Desired(); err != nil {
+	run, err := worker.admit(ctx, p, output)
+	if err != nil {
 		return err
+	}
+	if !run {
+		// The old reconciler removes this idle helper and plans again.
+		<-ctx.Done()
+		return nil
 	}
 	last := ""
 	for ctx.Err() == nil {
@@ -82,6 +85,12 @@ func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uui
 		if err != nil {
 			return err
 		}
+		if p.Phase == aborted {
+			// A newer revision superseded the staged plan.
+			_, _ = fmt.Fprintln(output, "management upgrade aborted:", p.Reason)
+			<-ctx.Done()
+			break
+		}
 		if changed {
 			continue
 		}
@@ -96,6 +105,49 @@ func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uui
 		}
 	}
 	return nil
+}
+
+// admit reports whether this release executes the plan. Before fencing,
+// nothing has changed on the roles. A staged plan that this release cannot
+// reproduce is aborted with its cause instead of crash-looping the helper.
+func (w upgradeWorker) admit(ctx context.Context, p Plan, output io.Writer) (bool, error) {
+	if p.Phase == aborted {
+		return false, nil
+	}
+	if _, err := w.readWorker(ctx, p); err != nil {
+		return false, errUpgrade
+	}
+	cause := w.reproduce(p)
+	if cause == nil {
+		return true, nil
+	}
+	if p.Phase != staged {
+		return false, cause
+	}
+	lock, err := policy.LockFile(w.root, transitionLock)
+	if err != nil {
+		return false, errUpgrade
+	}
+	defer func() { _ = lock.Close() }()
+	current, err := ReadPlan(w.root)
+	if err != nil || current.Phase != staged || current.Commit != p.Commit || current.To != p.To {
+		return false, errUpgrade
+	}
+	current.Phase, current.Reason = aborted, abortReason(cause)
+	if err := writePlan(w.root, current); err != nil {
+		return false, err
+	}
+	_, _ = fmt.Fprintln(output, "management upgrade aborted:", current.Reason)
+	return false, nil
+}
+
+// reproduce proves that this release can execute the plan as staged.
+func (c Coordinator) reproduce(p Plan) error {
+	if p.From != c.Identity || p.Bootstrap != c.Bootstrap {
+		return fmt.Errorf("%w: the plan was staged for another active management identity or bootstrap", errUpgrade)
+	}
+	_, err := p.Desired()
+	return err
 }
 
 func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
@@ -124,6 +176,17 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
 		if _, _, err := w.current(ctx); err != nil {
+			return p.Phase, errUpgrade
+		}
+		// The old reconciler supersedes staged plans under the same lease.
+		// Fence only the exact plan that is still staged.
+		lock, err := policy.LockFile(w.root, transitionLock)
+		if err != nil {
+			return p.Phase, errUpgrade
+		}
+		defer func() { _ = lock.Close() }()
+		current, err := ReadPlan(w.root)
+		if err != nil || current.Phase != staged || current.Commit != p.Commit || current.To != p.To {
 			return p.Phase, errUpgrade
 		}
 		return save(fenced)

@@ -68,8 +68,14 @@ func (c Coordinator) HandoffSettled() bool {
 		// Prove the initial bootstrap handoff rather than trusting absence.
 		return validBootstrapMarker(root, Plan{Owner: c.Owner, Bootstrap: c.Bootstrap, To: c.Identity}, c.Identity)
 	}
-	return err == nil && plan.Phase == complete && plan.Owner == c.Owner && plan.Bootstrap == c.Bootstrap &&
-		plan.To == c.Identity && online(root, plan)
+	if err != nil || plan.Owner != c.Owner || plan.Bootstrap != c.Bootstrap {
+		return false
+	}
+	if plan.Phase == aborted && plan.From == c.Identity {
+		// An aborted plan never fenced. The active roles remain settled.
+		return validBootstrapMarker(root, plan, c.Identity)
+	}
+	return plan.Phase == complete && plan.To == c.Identity && online(root, plan)
 }
 
 // HandoffWorkerPresent tests a fresh inventory obtained under the same

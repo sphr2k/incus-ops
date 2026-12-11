@@ -5,13 +5,67 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 )
 
-// ManagementIdentity binds the role definitions and credential declarations
-// installed by bootstrap. Workload-only revisions can keep this identity.
+// Management identity schemes. Scheme 1 hashes the decoded management
+// configuration after release defaults; releases up to v0.30 staged handoffs
+// with it. Scheme 2 hashes the authored management input plus the target
+// image, so release-derived defaults cannot change it (#453). A release
+// accepts identities of its current scheme and of the one scheme before it.
+const (
+	ManagementIdentityScheme         = 2
+	PreviousManagementIdentityScheme = 1
+)
+
+// ManagementIdentity returns the identity of the current scheme. It binds the
+// authored role definitions, their networks and credential declarations, and
+// the target image. Workload-only revisions keep this identity.
 func (set Set) ManagementIdentity() (string, error) {
+	return set.ManagementIdentityOf(ManagementIdentityScheme)
+}
+
+// ManagementIdentityOf computes the identity under an accepted scheme.
+func (set Set) ManagementIdentityOf(scheme int) (string, error) {
+	switch scheme {
+	case ManagementIdentityScheme:
+		if set.management == nil {
+			if _, err := set.managementInstances(); err != nil {
+				return "", err
+			}
+			return "", errors.New("the authored management input is unavailable")
+		}
+		data, err := json.Marshal(set.management)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:]), nil
+	case PreviousManagementIdentityScheme:
+		return set.decodedManagementIdentity()
+	default:
+		return "", fmt.Errorf("management identity scheme %d is not supported", scheme)
+	}
+}
+
+// MatchManagementIdentity reports the accepted scheme under which this set
+// reproduces identity. An installation keeps an identity of the previous
+// scheme until its next management handoff.
+func (set Set) MatchManagementIdentity(identity string) (int, bool) {
+	for _, scheme := range []int{ManagementIdentityScheme, PreviousManagementIdentityScheme} {
+		if id, err := set.ManagementIdentityOf(scheme); err == nil && id == identity {
+			return scheme, true
+		}
+	}
+	return 0, false
+}
+
+// decodedManagementIdentity is identity scheme 1. ManagementTransition also
+// uses it to compare two sets decoded by the same release.
+func (set Set) decodedManagementIdentity() (string, error) {
 	roles, err := set.managementInstances()
 	if err != nil {
 		return "", err
@@ -42,28 +96,8 @@ func (set Set) ManagementIdentity() (string, error) {
 		}
 		config.Networks[network.Metadata.Name] = network.Spec
 	}
-	includeProvider := func(name string) {
-		for _, provider := range set.Providers {
-			if provider.Metadata.Project == config.Metadata.Project && provider.Metadata.Name == name {
-				config.Providers[name] = provider.Spec
-				if provider.Spec.Doppler != nil {
-					tokenProv := provider.Spec.Doppler.TokenRef.Provider
-					for _, tp := range set.Providers {
-						if tp.Metadata.Project == config.Metadata.Project && tp.Metadata.Name == tokenProv {
-							config.Providers[tokenProv] = tp.Spec
-						}
-					}
-				}
-			}
-		}
-	}
-	for _, alias := range config.Spec.BrokerProviders {
-		includeProvider(alias)
-	}
-	includeProvider(config.Spec.Credentials.IncusClientCertificate.Provider)
-	includeProvider(config.Spec.Credentials.IncusClientKey.Provider)
-	if config.Spec.Credentials.GitToken != nil {
-		includeProvider(config.Spec.Credentials.GitToken.Provider)
+	for _, provider := range set.managementProviders() {
+		config.Providers[provider.Metadata.Name] = provider.Spec
 	}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -71,6 +105,43 @@ func (set Set) ManagementIdentity() (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// managementProviders selects the secret providers that the management roles
+// read at bootstrap, including the token provider of a Doppler provider.
+func (set Set) managementProviders() []SecretProvider {
+	project := set.IncusOps.Metadata.Project
+	selected := make(map[string]SecretProvider)
+	include := func(name string) {
+		for _, provider := range set.Providers {
+			if provider.Metadata.Project != project || provider.Metadata.Name != name {
+				continue
+			}
+			selected[name] = provider
+			if provider.Spec.Doppler != nil {
+				token := provider.Spec.Doppler.TokenRef.Provider
+				for _, tp := range set.Providers {
+					if tp.Metadata.Project == project && tp.Metadata.Name == token {
+						selected[token] = tp
+					}
+				}
+			}
+		}
+	}
+	spec := set.IncusOps.Spec
+	for _, alias := range spec.BrokerProviders {
+		include(alias)
+	}
+	include(spec.Credentials.IncusClientCertificate.Provider)
+	include(spec.Credentials.IncusClientKey.Provider)
+	if spec.Credentials.GitToken != nil {
+		include(spec.Credentials.GitToken.Provider)
+	}
+	providers := make([]SecretProvider, 0, len(selected))
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		providers = append(providers, selected[name])
+	}
+	return providers
 }
 
 // RoleSettings are the native settings of one management role that a
@@ -167,11 +238,13 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 	if !changed || len(t.To) != 2 {
 		return ManagementTransition{}, none
 	}
-	oldIdentity, err := previous.ManagementIdentity()
+	// Both sets were decoded by this release, so the decoded identity
+	// compares every other bootstrap input including derived values.
+	oldIdentity, err := previous.decodedManagementIdentity()
 	if err != nil {
 		return ManagementTransition{}, err
 	}
-	sameIdentity, err := normalized.ManagementIdentity()
+	sameIdentity, err := normalized.decodedManagementIdentity()
 	if err != nil || sameIdentity != oldIdentity {
 		return ManagementTransition{}, none
 	}

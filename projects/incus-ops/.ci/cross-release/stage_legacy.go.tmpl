@@ -1,0 +1,14 @@
+package management
+
+import "github.com/sphr2k/incus-ops/internal/manifest"
+
+// stageFixture mirrors Coordinator.Schedule of releases before StagePlan
+// (v0.30 and earlier): identity scheme 1 and no scheme field.
+func stageFixture(set manifest.Set) (Plan, error) {
+	to, err := set.ManagementIdentity()
+	if err != nil {
+		return Plan{}, err
+	}
+	snapshot, err := manifest.EncodeSnapshot(set)
+	return Plan{To: to, Snapshot: snapshot}, err
+}
