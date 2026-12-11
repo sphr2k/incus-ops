@@ -23,7 +23,8 @@ type validateResult struct {
 	Valid              bool   `json:"valid" yaml:"valid"`
 	ManifestCount      int    `json:"manifestCount,omitempty" yaml:"manifestCount,omitempty"`
 	ManagementIdentity string `json:"managementIdentity,omitempty" yaml:"managementIdentity,omitempty"`
-	// ManagementChange is unchanged, upgrade or approved with --management-base.
+	// ManagementChange is unchanged, upgrade, approved or unknown (invalid
+	// base) with --management-base.
 	ManagementChange string `json:"managementChange,omitempty" yaml:"managementChange,omitempty"`
 	Revision         string `json:"revision,omitempty" yaml:"revision,omitempty"`
 }
@@ -131,29 +132,13 @@ func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, p
 		}
 		previous, err := decodeLocal([]string{base}, project, assetRoot, members)
 		if err != nil {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "base revision:", err)
-			return charmcli.Exit(1)
-		}
-		change, err := set.ManagementChangeFrom(previous)
-		if err == nil {
-			err = change.Err()
-		}
-		if err != nil {
+			// The reconciler does not run an invalid revision either, and a
+			// failure here would also block the revision that repairs it.
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: the base revision does not validate; management changes were not compared:", err)
+			res.ManagementChange = "unknown"
+		} else if res.ManagementChange, err = compareManagement(cmd.ErrOrStderr(), set, previous); err != nil {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return charmcli.Exit(1)
-		}
-		if change.StaleApproval(set) {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s annotation does not approve this revision; remove it\n", manifest.ApproveManagementChange)
-		}
-		switch {
-		case !change.Changed():
-			res.ManagementChange = "unchanged"
-		case change.Upgrade:
-			res.ManagementChange = "upgrade"
-		default:
-			res.ManagementChange = "approved"
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "approved management identity change from %s to %s:\n  %s\n",
-				change.From, change.To, strings.Join(change.Fields, "\n  "))
 		}
 	}
 	if identity {
@@ -164,7 +149,10 @@ func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, p
 		}
 		res.ManagementIdentity = digest
 	}
+	return writeValidateResult(cmd, format, res)
+}
 
+func writeValidateResult(cmd *cobra.Command, format output.Format, res validateResult) error {
 	return output.Write(cmd.OutOrStdout(), format, res, output.Renderers[validateResult]{
 		Human: func(w io.Writer, v validateResult) error {
 			if v.ManagementIdentity != "" {
@@ -179,6 +167,31 @@ func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, p
 			return nil
 		},
 	})
+}
+
+// compareManagement classifies the management change from the base revision
+// the reconciler runs (#426) and reports notices on stderr.
+func compareManagement(stderr io.Writer, set, previous manifest.Set) (string, error) {
+	change, err := set.ManagementChangeFrom(previous)
+	if err == nil {
+		err = change.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	if change.StaleApproval(set) {
+		_, _ = fmt.Fprintf(stderr, "warning: the %s annotation does not approve this revision; remove it\n", manifest.ApproveManagementChange)
+	}
+	switch {
+	case !change.Changed():
+		return "unchanged", nil
+	case change.Upgrade:
+		return "upgrade", nil
+	default:
+		_, _ = fmt.Fprintf(stderr, "approved management identity change from %s to %s:\n  %s\n",
+			change.From, change.To, strings.Join(change.Fields, "\n  "))
+		return "approved", nil
+	}
 }
 
 // decodeLocal validates a rendered manifest directory or manifest files.

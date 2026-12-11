@@ -94,7 +94,7 @@ metadata:
     incus-ops.io/approve-management-change: "<bisherige Management-Identität>"
 ```
 
-Die Annotation gehört nicht zur Identität. Sie gilt nur für die Änderung weg von dieser Identität und ist danach wirkungslos; `validate` meldet sie dann als veraltet. Auch mit Freigabe lehnt `validate` Änderungen ab, die eine Management-Übergabe nicht ausführen kann. Ausführbar sind der Digest des gemeinsamen Images, der Netzname in `spec.networkRef` und Schlüssel mit den Präfixen `boot.` und `limits.` in `spec.incus.config` der Rollen. [ADR-039](../adr/039-authored-management-identity.md)
+Die Annotation gehört nicht zur Identität. Sie gilt nur in der Revision, die sie hinzufügt, und nur für die Änderung weg von dieser Identität. Eine Freigabe, die schon in der Basis stand oder in einer Revision ohne Identitätsänderung steht, lehnt `validate` ab. Danach ist sie wirkungslos; `validate` meldet sie als veraltet. Eine ungültige Basis vergleicht `validate` nicht und warnt nur. Ein neuerer `validate` kann Einstellungsänderungen akzeptieren, die ein älterer laufender Reconciler nicht übergeben kann; den Release vorher promoten. Auch mit Freigabe lehnt `validate` Änderungen ab, die eine Management-Übergabe nicht ausführen kann. Ausführbar sind der Digest des gemeinsamen Images, der Netzname in `spec.networkRef` und Schlüssel mit den Präfixen `boot.` und `limits.` in `spec.incus.config` der Rollen. [ADR-039](../adr/039-authored-management-identity.md)
 
 ### Zielvertrag für Mounts und Dateien
 

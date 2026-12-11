@@ -78,3 +78,14 @@ func TestValidateAcceptsReleaseUpgradeAndUnchangedManagement(t *testing.T) {
 		t.Fatalf("unchanged: code %d stdout %q", code, stdout)
 	}
 }
+
+func TestValidateSkipsAnInvalidBase(t *testing.T) {
+	base, next := managementDirs(t, func(doc string) string { return doc })
+	if err := os.WriteFile(filepath.Join(base, "broken.yaml"), []byte("apiVersion: incus-ops.io/v1alpha1\nkind: Instance\nmetadata: {name: x}\nspec: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runValidate(t, "-o", "json", "--management-base", base, next)
+	if code != 0 || !strings.Contains(stdout, `"managementChange": "unknown"`) || !strings.Contains(stderr, "base revision does not validate") {
+		t.Fatalf("invalid base: code %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}

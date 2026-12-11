@@ -26,8 +26,12 @@ type ManagementChange struct {
 	// Upgrade is a digest change of the shared image and nothing else, the
 	// regular release path. It needs no approval.
 	Upgrade bool
-	// Approved reports an approval annotation for From.
-	Approved bool
+	// Approved reports an approval annotation for From that this revision
+	// adds. Carried reports one that the base already had.
+	Approved, Carried bool
+	// Premature reports an approval for the active identity in a revision
+	// that does not change it. It would approve a later change in advance.
+	Premature bool
 	// Handoff is nil if a management handoff can execute the change.
 	Handoff error
 }
@@ -38,6 +42,10 @@ func (c ManagementChange) Changed() bool { return c.From != c.To }
 // Err rejects a change that would block the reconciler: an unapproved change
 // other than a release upgrade, or any change the handoff cannot execute.
 func (c ManagementChange) Err() error {
+	if c.Premature {
+		return fmt.Errorf("the %s annotation approves a change of management identity %s, but this revision does not change it. "+
+			"Add the approval in the revision that makes the change", ApproveManagementChange, c.From)
+	}
 	if !c.Changed() || c.Upgrade {
 		return nil
 	}
@@ -47,6 +55,11 @@ func (c ManagementChange) Err() error {
 			"A handoff changes only the shared image digest, the role network and boot.* or limits.* role config. Changed fields:%s",
 			c.From, c.To, c.Handoff, fields)
 	}
+	if c.Carried {
+		return fmt.Errorf("the management identity changes from %s to %s, and the %s annotation was already in the base revision. "+
+			"An approval applies only to the revision that adds it; remove it in a separate revision first. Changed fields:%s",
+			c.From, c.To, ApproveManagementChange, fields)
+	}
 	if !c.Approved {
 		return fmt.Errorf("the management identity changes from %s to %s. The running reconciler hands both roles over to the new settings. "+
 			"To approve, set the annotation %s: %q on the IncusOps resource. Changed fields:%s",
@@ -55,11 +68,11 @@ func (c ManagementChange) Err() error {
 	return nil
 }
 
-// StaleApproval reports an approval annotation that does not approve the
-// current change.
+// StaleApproval reports an approval annotation that approves nothing, for
+// example one left over from an earlier change.
 func (c ManagementChange) StaleApproval(set Set) bool {
 	value, ok := approval(set)
-	return ok && (!c.Changed() || c.Upgrade || value != c.From)
+	return ok && !c.Premature && (!c.Changed() || c.Upgrade || value != c.From)
 }
 
 func approval(set Set) (string, bool) {
@@ -89,12 +102,17 @@ func (set Set) ManagementChangeFrom(base Set) (ManagementChange, error) {
 		return ManagementChange{}, err
 	}
 	change := ManagementChange{From: from, To: to}
+	value, ok := approval(set)
 	if !change.Changed() {
+		change.Premature = ok && value == from
 		return change, nil
 	}
 	change.Fields = base.management.changedFields(set.management)
-	value, ok := approval(set)
-	change.Approved = ok && value == from
+	// The approval must be authored in this revision. An annotation that the
+	// base already carried would otherwise approve every later change.
+	previous, carried := approval(base)
+	change.Carried = ok && value == from && carried && previous == value
+	change.Approved = ok && value == from && !change.Carried
 	transition, err := set.ManagementTransition(base)
 	change.Handoff = err
 	if err == nil && transition.ImageChanged {

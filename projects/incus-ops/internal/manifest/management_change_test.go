@@ -73,12 +73,43 @@ func TestManagementChangeTheHandoffCannotExecuteStaysRejected(t *testing.T) {
 	}
 }
 
+func TestManagementApprovalAppliesOnlyToTheRevisionThatAddsIt(t *testing.T) {
+	base := managementRoleManifests(strings.Repeat("a", 64)) + secondNetwork
+	from := identityOf(t, decodeManagement(t, base), ManagementIdentityScheme)
+	moved := strings.ReplaceAll(base, "networkRef: {kind: Network, name: mgmt-net}", "networkRef: {kind: Network, name: mgmt-ovn}")
+
+	// An approval without a change would approve the next change in advance.
+	early := changeFrom(t, base, approved(base, from))
+	if !early.Premature || early.Err() == nil {
+		t.Fatalf("premature approval accepted: %+v", early)
+	}
+	// An approval that the base already carried does not approve this change.
+	carried := changeFrom(t, approved(base, from), approved(moved, from))
+	if carried.Approved || !carried.Carried || carried.Err() == nil || !strings.Contains(carried.Err().Error(), "already in the base") {
+		t.Fatalf("carried approval accepted: %+v %v", carried, carried.Err())
+	}
+	// A digest upgrade combined with a settings change still needs approval.
+	both := strings.ReplaceAll(moved, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	if change := changeFrom(t, base, both); change.Upgrade || change.Handoff != nil || change.Err() == nil {
+		t.Fatalf("digest plus settings change passed as an upgrade: %+v", change)
+	}
+	if change := changeFrom(t, base, approved(both, from)); change.Err() != nil {
+		t.Fatalf("approved digest plus settings change: %v", change.Err())
+	}
+	// A digest change on one role cannot be executed by any handoff.
+	if set, err := Decode("project", strings.NewReader(approved(strings.Replace(base, strings.Repeat("a", 64), strings.Repeat("b", 64), 1), from))); err == nil {
+		if change, err := set.ManagementChangeFrom(decodeManagement(t, base)); err == nil && change.Err() == nil {
+			t.Fatalf("one-role digest change accepted: %+v", change)
+		}
+	}
+}
+
 func TestManagementChangeReportsStaleApproval(t *testing.T) {
 	base := managementRoleManifests(strings.Repeat("a", 64))
-	from := identityOf(t, decodeManagement(t, base), ManagementIdentityScheme)
-	next := decodeManagement(t, approved(base, from))
+	old := strings.Repeat("0", 64)
+	next := decodeManagement(t, approved(base, old))
 	change, err := next.ManagementChangeFrom(decodeManagement(t, base))
-	if err != nil || change.Changed() || !change.StaleApproval(next) {
+	if err != nil || change.Changed() || change.Err() != nil || !change.StaleApproval(next) {
 		t.Fatalf("stale approval not reported: %+v %v", change, err)
 	}
 	if _, err := decodeManagement(t, base).ManagementChangeFrom(Set{}); err != nil {
