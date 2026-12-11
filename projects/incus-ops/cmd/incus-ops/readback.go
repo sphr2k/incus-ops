@@ -845,6 +845,9 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			brokerVal = fmt.Sprintf("%s (gen %d)", brokerVal, report.Broker.PolicyGeneration)
 		}
 		details = append(details, render.Detail{Key: "Broker", Value: brokerVal, Tone: conditionTone(string(report.Broker.State))})
+		if material := report.Broker.Material; material != (deploymentstatus.Condition{}) {
+			details = append(details, render.Detail{Key: "Material", Value: strings.TrimSpace(material.State + " " + material.Reason), Tone: conditionTone(material.State)})
+		}
 	}
 	details = append(details, render.Detail{Key: "Published", Value: report.PublishedAt.Format(time.RFC3339)})
 	for _, line := range r.DetailGridForWidth(details, width) {
