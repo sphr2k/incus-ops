@@ -118,6 +118,9 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	if set.IncusOps != nil {
 		result = append(result, configurationStatus(manifest.IncusOpsKind, set.IncusOps.Metadata))
 	}
+	if set.ManagementConfiguration != nil {
+		result = append(result, configurationStatus(manifest.ManagementConfigurationKind, set.ManagementConfiguration.Metadata))
+	}
 	for i := range result {
 		if result[i].Accepted {
 			result[i].AcceptedRevision = active.Revision.Commit

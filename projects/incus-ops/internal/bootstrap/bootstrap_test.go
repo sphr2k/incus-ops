@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,5 +427,97 @@ func TestBootstrapRoleMatchesIgnoresManagedBootDrift(t *testing.T) {
 	live.Config["oci.entrypoint"] = "/bin/other"
 	if bootstrapRoleMatches(live, expected, "") {
 		t.Fatal("a changed entrypoint still matched the bootstrap role")
+	}
+}
+
+// A ManagementConfiguration that names the volumes and keys of the deprecated
+// credential form stages the same files and produces the same role layout,
+// apart from the management identity (ADR-040).
+func TestBootstrapLayoutFromManagementConfiguration(t *testing.T) {
+	const managementConfiguration = `
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: ManagementConfiguration
+metadata:
+  name: incus-ops
+spec:
+  volumes:
+    ops-reconcile-keys: {directory: private, uid: 65532, gid: 65532}
+    ops-broker-keys: {directory: private, uid: 65532, gid: 65532}
+  incus:
+    clientCertificate: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.crt}}}
+    clientKey: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: incus-client.key}}}
+  git:
+    token: {valueFrom: {volumeRef: {volume: ops-reconcile-keys, key: git-token}}}
+  providers:
+    doppler:
+      token: {valueFrom: {volumeRef: {volume: ops-broker-keys, key: doppler-token}}}
+`
+	legacy := monitoringSnapshot(t)
+	managed := monitoringSnapshotWith(t, map[string]func(string) string{
+		"management.yaml": func(content string) string {
+			start := strings.Index(content, "  credentials:\n")
+			end := strings.Index(content, "    gitToken: {provider: reconcile-files, key: git-token}\n")
+			if start < 0 || end < start {
+				t.Fatal("example credentials changed")
+			}
+			return content[:start] + content[end+len("    gitToken: {provider: reconcile-files, key: git-token}\n"):]
+		},
+		"providers.yaml": func(content string) string {
+			start := strings.Index(content, "kind: SecretProvider\nmetadata:\n  name: doppler\n")
+			if start < 0 {
+				t.Fatal("example Doppler provider changed")
+			}
+			doppler := strings.Replace("apiVersion: incus-ops.io/v1alpha1\n"+content[start:],
+				"    tokenRef: {provider: broker-files, key: doppler-token}\n", "", 1)
+			return doppler + managementConfiguration
+		},
+	})
+	if managed.ManagementConfiguration == nil || managed.IncusOps.Spec.Credentials != nil || len(managed.Providers) != 1 {
+		t.Fatal("the example was not migrated")
+	}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
+	layout := func(set manifest.Set) (layout, []string) {
+		plan, err := set.PlanBootstrap(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+			role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+		l, err := makeLayout(set, plan, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := deployment{layout: l, identity: "identity"}
+		d.commands(cfg, set, strings.Repeat("b", 64))
+		var commands []string
+		for _, role := range d.layout.roles {
+			commands = append(commands, role.Config["oci.entrypoint"])
+		}
+		return d.layout, commands
+	}
+	want, wantCommands := layout(legacy)
+	got, gotCommands := layout(managed)
+	if !slices.Equal(gotCommands, wantCommands) {
+		t.Fatalf("role commands differ:\n got %q\nwant %q", gotCommands, wantCommands)
+	}
+	for role := range want.roles {
+		if !maps.EqualFunc(got.roles[role].Devices, want.roles[role].Devices, maps.Equal) {
+			t.Fatalf("role %d devices differ:\n got %v\nwant %v", role, got.roles[role].Devices, want.roles[role].Devices)
+		}
+		targets := func(files []stagedFile) []string {
+			var result []string
+			for _, file := range files {
+				result = append(result, file.target()+"="+string(file.data))
+			}
+			slices.Sort(result)
+			return result
+		}
+		if !slices.Equal(targets(got.files[role]), targets(want.files[role])) {
+			t.Fatalf("role %d staged files differ: %v, %v", role, targets(got.files[role]), targets(want.files[role]))
+		}
 	}
 }

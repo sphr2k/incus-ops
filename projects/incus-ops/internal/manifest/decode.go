@@ -29,21 +29,23 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
-	Instances        []Instance
-	StorageVolumes   []StorageVolume
-	Configurations   []Configuration
-	Certificates     []Certificate
-	StoragePools     []StoragePool
-	Project          *Project
-	IncusOps         *IncusOps
-	Providers        []SecretProvider
-	Networks         []Network
-	DNSProviders     []DNSProvider
-	ScrapeTargets    []ScrapeTarget
-	ManifestMappings []ManifestMapping
-	Ingresses        []Ingress
-	ForeignDocuments []ForeignDocument
-	Assets           map[string]AssetEntry
+	Instances      []Instance
+	StorageVolumes []StorageVolume
+	Configurations []Configuration
+	Certificates   []Certificate
+	StoragePools   []StoragePool
+	Project        *Project
+	IncusOps       *IncusOps
+	// ManagementConfiguration declares the management credentials (ADR-040).
+	ManagementConfiguration *ManagementConfiguration
+	Providers               []SecretProvider
+	Networks                []Network
+	DNSProviders            []DNSProvider
+	ScrapeTargets           []ScrapeTarget
+	ManifestMappings        []ManifestMapping
+	Ingresses               []Ingress
+	ForeignDocuments        []ForeignDocument
+	Assets                  map[string]AssetEntry
 	// management is the authored input of management identity scheme 2.
 	// Decoding Git manifests records it; snapshots carry it.
 	management *managementInput
@@ -57,6 +59,9 @@ func (set Set) Count() int {
 		count++
 	}
 	if set.IncusOps != nil {
+		count++
+	}
+	if set.ManagementConfiguration != nil {
 		count++
 	}
 	return count
@@ -322,6 +327,18 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return errors.New("expected exactly one valid IncusOps")
 		}
 		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
+	case ManagementConfigurationKind:
+		var spec ManagementConfigurationSpec
+		if set.ManagementConfiguration != nil || ManagementName(env.Metadata.Name) {
+			return errors.New("expected at most one ManagementConfiguration")
+		}
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid ManagementConfiguration spec: %w", err)
+		}
+		if err := spec.normalize(); err != nil {
+			return err
+		}
+		set.ManagementConfiguration = &ManagementConfiguration{env.APIVersion, env.Kind, env.Metadata, spec}
 	case SecretProviderKind:
 		var spec SecretProviderSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {

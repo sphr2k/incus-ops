@@ -112,7 +112,7 @@ func TestStatusConsumerProjectionOnlyMountsSanitizedSubtree(t *testing.T) {
 				ReconcilerRef:  manifest.NamedReference{Name: "fixture-reconciler"},
 				BrokerRef:      manifest.NamedReference{Name: "fixture-broker"},
 				StatusConsumer: &manifest.NamedReference{Name: "reader"},
-				Credentials: manifest.ManagementCredentials{
+				Credentials: &manifest.ManagementCredentials{
 					IncusClientCertificate: manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.crt"},
 					IncusClientKey:         manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.key"},
 				},

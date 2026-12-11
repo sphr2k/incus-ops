@@ -75,6 +75,7 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	p = next
 	p.Owner, p.Bootstrap, p.From, p.PreviousCommit, p.Commit = c.Owner, c.Bootstrap, from, previousCommit, commit
 	p.Architecture, p.Reconciler, p.Broker, p.Phase = image.Architecture, layout.ReconcilerRef.Name, layout.BrokerRef.Name, staged
+	p.CredentialsMigrated = transition.CredentialsMigrated
 	reconciler, _, err := c.Writer.GetInstance(ctx, p.Reconciler)
 	if err != nil {
 		return err

@@ -52,6 +52,11 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	if set.ManagementConfiguration != nil {
+		item := *set.ManagementConfiguration
+		item.Metadata = identityMetadata(item.Metadata)
+		resources = append(resources, item)
+	}
 	for _, item := range set.Providers {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)

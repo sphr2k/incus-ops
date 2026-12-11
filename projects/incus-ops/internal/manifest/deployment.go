@@ -51,20 +51,22 @@ func IncusMetricsVolume(consumer string) string {
 }
 
 type IncusOpsSpec struct {
-	Prune           *bool                 `json:"prune,omitempty"`
-	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
-	BrokerRef       NamedReference        `json:"brokerRef"`
-	BrokerProviders []string              `json:"brokerProviders"`
-	Credentials     ManagementCredentials `json:"credentials"`
-	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
-	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
-	ScrapeConsumers []NamedReference      `json:"scrapeDiscoveryConsumerRefs,omitempty"`
+	Prune           *bool                  `json:"prune,omitempty"`
+	ReconcilerRef   NamedReference         `json:"reconcilerRef"`
+	BrokerRef       NamedReference         `json:"brokerRef"`
+	BrokerProviders []string               `json:"brokerProviders"`
+	Credentials     *ManagementCredentials `json:"credentials,omitempty"`
+	StatusConsumer  *NamedReference        `json:"statusConsumerRef,omitempty"`
+	MetricsConsumer *NamedReference        `json:"metricsConsumerRef,omitempty"`
+	ScrapeConsumers []NamedReference       `json:"scrapeDiscoveryConsumerRefs,omitempty"`
 	// ControlAPI enables the authenticated operator control API on the
 	// reconciler (ADR-038). It is applied from the accepted revision
 	// without a management handoff.
 	ControlAPI *ControlAPISpec `json:"controlAPI,omitempty"`
 }
 
+// ManagementCredentials is the deprecated form of the management input. A
+// ManagementConfiguration replaces it (ADR-040).
 type ManagementCredentials struct {
 	IncusClientCertificate DirectSecretRef  `json:"incusClientCertificate"`
 	IncusClientKey         DirectSecretRef  `json:"incusClientKey"`
@@ -87,9 +89,10 @@ type LocalFileSpec struct {
 }
 
 type DopplerSpec struct {
-	Project  string          `json:"project"`
-	Config   string          `json:"config"`
-	TokenRef DirectSecretRef `json:"tokenRef"`
+	Project string `json:"project"`
+	Config  string `json:"config"`
+	// TokenRef is deprecated: a ManagementConfiguration token slot replaces it.
+	TokenRef *DirectSecretRef `json:"tokenRef,omitempty"`
 }
 
 func (ref DirectSecretRef) valid() bool {
@@ -187,8 +190,9 @@ func (spec *IncusOpsSpec) normalize() error {
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("deployment status consumer must select a workload Instance")
 	}
-	if !spec.Credentials.IncusClientCertificate.validDirect() || !spec.Credentials.IncusClientKey.validDirect() ||
-		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.validDirect()) {
+	if credentials := spec.Credentials; credentials != nil &&
+		(!credentials.IncusClientCertificate.validDirect() || !credentials.IncusClientKey.validDirect() ||
+			(credentials.GitToken != nil && !credentials.GitToken.validDirect())) {
 		return errors.New("management requires valid direct Incus client and optional Git credential references")
 	}
 	if spec.ControlAPI != nil {
@@ -240,7 +244,7 @@ func (spec *SecretProviderSpec) normalize() error {
 	case "doppler":
 		doppler := spec.Doppler
 		if spec.LocalFile == nil && doppler != nil && validName(doppler.Project) && validName(doppler.Config) &&
-			doppler.TokenRef.validDirect() {
+			(doppler.TokenRef == nil || doppler.TokenRef.validDirect()) {
 			return nil
 		}
 	}
@@ -274,6 +278,9 @@ func (set *Set) bindProject(configured string) error {
 	}
 	if set.IncusOps != nil {
 		metadata = append(metadata, &set.IncusOps.Metadata)
+	}
+	if set.ManagementConfiguration != nil {
+		metadata = append(metadata, &set.ManagementConfiguration.Metadata)
 	}
 	for _, meta := range metadata {
 		meta.Project = defaultString(meta.Project, project)

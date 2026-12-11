@@ -72,6 +72,10 @@ type Plan struct {
 	// Settings holds the network and handoff configuration changes per role.
 	// Plans written by releases without settings support omit the field.
 	Settings map[string]SettingsChange `json:",omitempty"`
+	// CredentialsMigrated marks a handoff whose only change is the form of
+	// the credential declarations (ADR-040). It keeps image and settings and
+	// rewrites the management identity of both roles.
+	CredentialsMigrated bool `json:",omitempty"`
 	// IdentityScheme is the management identity scheme of To. Plans written
 	// by releases before scheme 2 omit it and use scheme 1.
 	IdentityScheme int `json:",omitempty"`
@@ -109,7 +113,7 @@ func (p Plan) valid() bool {
 			return false
 		}
 	}
-	if p.FromImage == p.ToImage && len(p.Settings) == 0 {
+	if p.FromImage == p.ToImage && len(p.Settings) == 0 && !p.CredentialsMigrated {
 		return false
 	}
 	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged || p.Phase == aborted)) {
