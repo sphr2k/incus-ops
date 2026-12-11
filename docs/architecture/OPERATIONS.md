@@ -36,6 +36,11 @@ journal on that member. The two deployments share nothing but the cluster.
 - Declare shared networks as `Network.spec.existing: true`.
 - Use a separate project. Instances of another member inside the project make
   the member-scoped reconciler fail.
+- Give the roles and workloads names the other deployment does not use on a
+  shared network. Incus rejects a NIC with a static address when an instance of
+  the same name in any project is already on that network.
+- The Incus client certificate must be allowed to target members, and the
+  member's API address must be reachable from the reconciler.
 
 This is the supported way to place workloads on another member until the
 member dispatcher of the [cluster deployment contract](CLUSTER-DEPLOYMENT.md)

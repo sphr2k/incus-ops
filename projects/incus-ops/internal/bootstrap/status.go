@@ -51,7 +51,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	defer clear(key)
 	client, err := incusapi.Connect(ctx, incusapi.Config{
 		Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin),
-		ClientCertPEM: string(cert), ClientKeyPEM: string(key),
+		ClientCertPEM: string(cert), ClientKeyPEM: string(key), ClusterMember: cfg.ClusterMember,
 	})
 	if err != nil {
 		return false, errors.New("could not authenticate to the pinned Incus endpoint")

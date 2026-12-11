@@ -63,6 +63,9 @@ func (w *Writer) ObserveBootstrapPool(ctx context.Context, name, driver string, 
 		return BootstrapObservation{Action: "unchanged", Live: tag}
 	}
 	if api.StatusErrorCheck(err, http.StatusNotFound) && !handedOff {
+		if w.member != "" {
+			return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing pool"}
+		}
 		return BootstrapObservation{Action: "create"}
 	}
 	if err != nil {
@@ -101,6 +104,9 @@ func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.
 	if (api.StatusErrorCheck(err, http.StatusNotFound) || (projectMissing && project == w.Project())) && !declared.Spec.Existing && !handedOff {
 		if (project == api.ProjectDefaultName || client.HasExtension("projects_networks")) &&
 			(declared.Spec.Type != "ovn" || client.HasExtension("network_type_ovn")) {
+			if w.member != "" {
+				return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing network"}
+			}
 			return BootstrapObservation{Action: "create"}
 		}
 	}

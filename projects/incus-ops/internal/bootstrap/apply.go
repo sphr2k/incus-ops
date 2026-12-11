@@ -28,9 +28,7 @@ import (
 type Options struct {
 	Git                                         gitsource.Config
 	Revision, StateDir, Network                 string
-	// ClusterMember bootstraps a deployment scoped to one cluster member.
-	// Endpoint must be that member's own API address.
-	ClusterMember                               string
+	ClusterMember                               string // scope to this member; Endpoint is its own API address
 	ReviewedPlan                                string
 	Preview                                     func(LivePlan) error
 	OnReviewed                                  func(LivePlan)
@@ -173,7 +171,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	client, err := incusapi.Connect(ctx, tls)
 	if errors.Is(err, incusapi.ErrClusterMember) {
-		return errors.New("the endpoint is not the API address of the selected cluster member")
+		return errors.New("the cluster member is invalid, the server is not clustered or the endpoint is not that member's own API address")
 	}
 	if err != nil {
 		return errors.New("bootstrap could not authenticate to the pinned Incus endpoint")

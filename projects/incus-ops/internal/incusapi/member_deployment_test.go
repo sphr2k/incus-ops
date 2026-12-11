@@ -19,6 +19,9 @@ func TestMemberScopedDeploymentCreatesItsProjectAndSharesAnExistingPool(t *testi
 	var created atomic.Bool
 	var poolWrites atomic.Int32
 	cfg := newTestMethodServer(t, http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.URL.Query().Get("target") != member {
+			t.Errorf("write %s used target %q", r.URL.Path, r.URL.Query().Get("target"))
+		}
 		switch {
 		case r.URL.Path == "/1.0":
 			reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage", "projects"}, "environment": map[string]any{"server_clustered": true, "server_name": member}})
@@ -59,6 +62,9 @@ func TestMemberScopedDeploymentCreatesItsProjectAndSharesAnExistingPool(t *testi
 	}
 	guard := func() error { return nil }
 	desired := api.ProjectPut{Config: api.ConfigMap{"features.storage.volumes": "true"}}
+	if got := writer.ObserveBootstrapProject(t.Context(), testProject, owner, desired, false); got.Action != "create" {
+		t.Fatalf("plan for the missing project: %+v", got)
+	}
 	if err := writer.EnsureManagedProject(t.Context(), testProject, owner, desired, guard); err != nil || !created.Load() {
 		t.Fatalf("member-scoped project create: %v, created %v", err, created.Load())
 	}
@@ -71,6 +77,9 @@ func TestMemberScopedDeploymentCreatesItsProjectAndSharesAnExistingPool(t *testi
 	}
 	if _, err := writer.EnsureManagedPool(t.Context(), "shared", "dir", owner, false, nil, guard); !errors.Is(err, ErrManagedPool) {
 		t.Fatalf("pool of another writer taken as owned: %v", err)
+	}
+	if got := writer.ObserveBootstrapPool(t.Context(), "absent", "dir", owner, false, nil, false); got.Action != "blocked" {
+		t.Fatalf("plan offers a pool create that a member-scoped apply refuses: %+v", got)
 	}
 	for _, name := range []string{"pending", "absent"} {
 		if _, err := writer.EnsureManagedPool(t.Context(), name, "dir", owner, true, nil, guard); !errors.Is(err, ErrManagedPool) {
