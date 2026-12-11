@@ -18,7 +18,7 @@ func (j *Journal) lockMemberPolicy(member uuid.UUID) func() {
 }
 
 // StageMemberPolicy records an exact publication before transport. Management
-// grants need a separate routing contract and are not accepted here.
+// grants are accepted only for the member that inherited a standalone broker.
 func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publication PolicyPublication) error {
 	if _, ok := j.EnrolledMember(member); !ok {
 		return ErrUnsafe
@@ -36,7 +36,7 @@ func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publi
 			return ErrStale
 		}
 		snapshot, err := policy.DecodeBundle(publication.Data)
-		if err != nil || snapshot.Revision != publication.Revision || len(snapshot.Bundle.DNS) != 0 || len(snapshot.Bundle.Registries) != 0 {
+		if err != nil || snapshot.Revision != publication.Revision || !managementGrantsAllowed(h, member, snapshot) {
 			return ErrUnsafe
 		}
 		// Ownership records outlive their declarations. A retained marker is
@@ -115,7 +115,7 @@ func (j *Journal) validateMemberPolicies(h *header) error {
 			commit = h.Retired[source.Generation-1]
 		}
 		s, err := policy.DecodeBundle(p.Data)
-		if source.Commit != commit || err != nil || s.Revision != p.Revision || epochs[p.Revision.Epoch] || len(s.Bundle.DNS) != 0 || len(s.Bundle.Registries) != 0 {
+		if source.Commit != commit || err != nil || s.Revision != p.Revision || epochs[p.Revision.Epoch] || !managementGrantsAllowed(h, member, s) {
 			return ErrWrongJournal
 		}
 		epochs[p.Revision.Epoch] = true
@@ -129,6 +129,13 @@ func (j *Journal) validateMemberPolicies(h *header) error {
 		}
 	}
 	return nil
+}
+
+// managementGrantsAllowed keeps DNS and registry grants on the member that
+// inherited the standalone broker. The reconciler resolves their material
+// centrally; no other member's policy carries them.
+func managementGrantsAllowed(h *header, member uuid.UUID, s policy.Snapshot) bool {
+	return (len(s.Bundle.DNS) == 0 && len(s.Bundle.Registries) == 0) || (h.OriginalMember != uuid.Nil && member == h.OriginalMember)
 }
 
 // PublishMemberPolicy passes the exact stored bytes to a member-scoped

@@ -36,8 +36,11 @@ const schema = 1
 type header struct {
 	MemberPolicies map[uuid.UUID]PolicyPublication `json:",omitempty"`
 	Enrollment     map[string]uuid.UUID            `json:",omitempty"`
-	PruneEnabled   bool                            `json:",omitempty"`
-	PruneTargets   []PruneTarget                   `json:",omitempty"`
+	// OriginalMember is the enrollment that inherited a migrated standalone
+	// journal, including its broker policy and management grants.
+	OriginalMember uuid.UUID     `json:",omitzero"`
+	PruneEnabled   bool          `json:",omitempty"`
+	PruneTargets   []PruneTarget `json:",omitempty"`
 	Schema         int
 	Binding        Binding
 	Active         Revision
@@ -184,21 +187,10 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool,
 	if err := registerStore(); err != nil {
 		return nil, ErrUnavailable
 	}
-	backing, err := bolt.NewBackingStore(func() (*bbolt.DB, error) {
-		return bbolt.Open(path, 0o600, &bbolt.Options{
-			Timeout: 250 * time.Millisecond,
-			OpenFile: func(path string, flags int, perm os.FileMode) (*os.File, error) {
-				if create {
-					return os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, perm)
-				}
-				return openExisting(path, flags)
-			},
-		})
-	}, store.ProtobufMarshaler{})
+	st, backing, err := openState(path, create)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, err
 	}
-	st := state.WrapCore(inmem.NewStateWithOptions(inmem.WithBackingStore(backing)))
 	j := &Journal{enrollment: enrollment, state: st, store: backing, binding: binding, inFlight: make(map[uuid.UUID]bool)}
 	if create {
 		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding, Enrollment: enrollment}})
@@ -212,6 +204,24 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool,
 		return nil, err
 	}
 	return j, nil
+}
+
+func openState(path string, create bool) (state.State, *bolt.BackingStore, error) {
+	backing, err := bolt.NewBackingStore(func() (*bbolt.DB, error) {
+		return bbolt.Open(path, 0o600, &bbolt.Options{
+			Timeout: 250 * time.Millisecond,
+			OpenFile: func(path string, flags int, perm os.FileMode) (*os.File, error) {
+				if create {
+					return os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, perm)
+				}
+				return openExisting(path, flags)
+			},
+		})
+	}, store.ProtobufMarshaler{})
+	if err != nil {
+		return nil, nil, ErrUnavailable
+	}
+	return state.WrapCore(inmem.NewStateWithOptions(inmem.WithBackingStore(backing))), backing, nil
 }
 
 func openExisting(path string, flags int) (*os.File, error) {
@@ -238,6 +248,11 @@ func (j *Journal) validate(ctx context.Context) error {
 	meta, err := j.readHeader(ctx)
 	if err != nil {
 		return err
+	}
+	if meta.OriginalMember != uuid.Nil {
+		if _, ok := j.EnrolledMember(meta.OriginalMember); !ok || meta.Policy != nil {
+			return ErrWrongJournal
+		}
 	}
 	if !maps.Equal(meta.Enrollment, j.enrollment) || meta.Binding != j.binding || meta.Schema != schema ||
 		(meta.Active.Generation == 0 && (meta.Active.Commit != "" || len(meta.Retired) != 0)) ||

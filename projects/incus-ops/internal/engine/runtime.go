@@ -49,6 +49,9 @@ type Config struct {
 	Launch             reconcile.LaunchConfig
 	JournalPath        string
 	ControllerID       uuid.UUID
+	// Cluster enrolls members for cluster mode. Nil keeps the standalone
+	// journal and runtime unchanged.
+	Cluster *ClusterConfig
 	PollInterval       time.Duration
 	InitializeJournal  bool
 	Apply              bool
@@ -85,9 +88,24 @@ type Runtime struct {
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	if cfg.Cluster != nil {
+		if err := cfg.Cluster.Validate(cfg.ControllerID); err != nil {
+			return nil, fmt.Errorf("invalid cluster enrollment: %w", err)
+		}
+		// A connection scoped to one member hides the other members.
+		if cfg.Incus.ClusterMember != "" || (cfg.Git.ClusterMembers != nil && !slices.Equal(cfg.Git.ClusterMembers, cfg.Cluster.MemberNames())) {
+			return nil, errors.New("cluster enrollment excludes a single-member scope and other member lists")
+		}
+		// The original broker keeps its enrollment identity.
+		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.standaloneEnrollment() {
+			return nil, errors.New("broker control member must be the enrollment of the standalone member")
+		}
+		cfg.Git.ClusterMembers = cfg.Cluster.MemberNames()
+	}
 	// The graph keys nodes by member, but the queue still dispatches
-	// untargeted writes. Refuse cluster mode until it routes by node member.
-	if cfg.Git.ClusterMembers != nil {
+	// untargeted writes. Native writes in cluster mode wait until it routes
+	// by node member; without an enrollment there is no cluster mode at all.
+	if cfg.Git.ClusterMembers != nil && (cfg.Cluster == nil || cfg.Apply) {
 		return nil, errClusterDispatcherUnavailable
 	}
 	if cfg.JournalPath == "" || cfg.ControllerID == uuid.Nil || cfg.PollInterval < 0 ||
@@ -182,11 +200,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	if cfg.InitializeJournal {
-		r.store, err = journal.Initialize(ctx, cfg.JournalPath, binding)
-	} else {
-		r.store, err = journal.Open(ctx, cfg.JournalPath, binding)
-	}
+	r.store, err = openJournal(ctx, cfg, binding)
 	if err != nil {
 		return err
 	}

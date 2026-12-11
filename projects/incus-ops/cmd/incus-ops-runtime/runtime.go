@@ -34,6 +34,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Incus.Endpoint, "endpoint", "", "Incus HTTPS origin")
 	flags.StringVar(&cfg.Incus.Project, "project", "", "Incus project")
 	flags.StringVar(&cfg.Incus.ClusterMember, "cluster-member", "", "Opt in to single-member reconciliation on this cluster member; the endpoint may be any member of its cluster")
+	clusterConfig := flags.String("cluster-config", "", "Absolute path of the JSON member enrollment file for cluster mode")
 	serverCert := flags.String("server-cert", "", "Pinned server certificate file")
 	clientCert := flags.String("client-cert", "", "Incus client certificate file")
 	clientKey := flags.String("client-key", "", "Incus client private key file")
@@ -154,6 +155,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg.ControllerID = id
+	if *clusterConfig != "" {
+		cfg.Cluster, err = readClusterConfig(*clusterConfig, id)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" {
 		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
 		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
@@ -274,4 +282,18 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// readClusterConfig loads the member enrollment. Every broker's deployment
+// is the controller ID.
+func readClusterConfig(path string, controller uuid.UUID) (*engine.ClusterConfig, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("cluster config requires an absolute path")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("cannot read the cluster config")
+	}
+	defer func() { _ = file.Close() }()
+	return engine.ParseClusterConfig(file, controller)
 }
