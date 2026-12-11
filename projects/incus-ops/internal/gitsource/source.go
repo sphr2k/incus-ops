@@ -53,6 +53,12 @@ func SnapshotFromFiles(revision, project string, files [][]byte) Snapshot {
 	return Snapshot{Revision: revision, project: project, files: files}
 }
 
+// ClusterSnapshotFromFiles is SnapshotFromFiles validated against enrolled
+// member names, for testing cluster admission.
+func ClusterSnapshotFromFiles(revision, project string, members []string, files [][]byte) Snapshot {
+	return Snapshot{Revision: revision, project: project, clusterMembers: members, files: files}
+}
+
 // Manifests returns an independent copy of the validated manifests with bound assets.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
 	set, err := decodeFiles(snapshot.project, snapshot.clusterMembers, snapshot.files)
@@ -245,7 +251,7 @@ func (source *Source) candidate(ctx context.Context, previous string) (string, [
 		if err != nil {
 			return revision, nil, nil, err
 		}
-		if err := manifest.CheckInstancePlacementTransition(prior, set); err != nil {
+		if err := manifest.CheckPlacementTransition(prior, set); err != nil {
 			return revision, nil, nil, err
 		}
 	}

@@ -52,7 +52,8 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			continue
 		}
 		item := resourceStatus(key.Kind, key.Name, key.Project, key.Pool, false)
-		item.Observed, _ = p.observed(ctx, key)
+		target, known := g.observationOf(key, func() string { return recordedMember(entry) })
+		item.Observed, _ = p.observed(ctx, target, known)
 		p.journalResource(&item, entry, actionStatus{})
 		if item.Retained && entry.Pending == nil {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
@@ -208,7 +209,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	item := resourceStatus(n.key.Kind, n.key.Name, n.key.Project, n.key.Pool, true)
 	item.Desired = sanitizedDesired(n)
 	var observedVersion uint64
-	item.Observed, observedVersion = p.observed(ctx, n.key)
+	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
 	action := p.action(ctx, id, active.Revision)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
 	p.journalResource(&item, entry, action)
@@ -265,9 +266,10 @@ func (p *statusPublisher) action(ctx context.Context, id resource.ID, rev journa
 	return current
 }
 
-func (p *statusPublisher) observed(ctx context.Context, key manifest.Identity) (deploymentstatus.Observed, uint64) {
-	target := observation(key)
-	if !p.covered(ctx, target.Scope) {
+// observed reads back target. An unknown member, like missing coverage,
+// leaves the state Unknown rather than Missing.
+func (p *statusPublisher) observed(ctx context.Context, target observer.Key, known bool) (deploymentstatus.Observed, uint64) {
+	if !known || !p.covered(ctx, target.Scope) {
 		return deploymentstatus.Observed{State: deploymentstatus.Unknown}, 0
 	}
 	value, err := p.runtime.st.Get(ctx, target.Pointer())

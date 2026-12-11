@@ -72,6 +72,10 @@ type sourceController struct {
 	// stagedPoll limits Git polls while a staged plan waits for its helper.
 	stagedPoll time.Time
 	trigger    *sourceTrigger
+	// members is the exact enrollment in cluster mode and empty otherwise.
+	// Runtime New refuses cluster configuration until a member-aware
+	// dispatcher exists (#440), so only tests set it today.
+	members []manifest.MemberEnrollment
 }
 
 func (s *sourceController) Name() string               { return "GitSnapshotController" }
@@ -163,7 +167,7 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 		if err != nil {
 			return last
 		}
-		if _, err := compileGraph(set, s.project, s.pools, s.launch); err != nil {
+		if _, err := s.compileGraph(set); err != nil {
 			return last
 		}
 		// Retire the staged plan and its helper before the newer revision
@@ -228,7 +232,7 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
-	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	g, err := s.compileGraph(set)
 	if err != nil {
 		return active, nil
 	}
@@ -255,7 +259,11 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	}
 	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
+		// The journal checks member moves under its activation lock.
 		active.Reason = "candidate_rejected"
+		if errors.Is(err, journal.ErrPlacementTransition) {
+			active.Reason = "placement_change_rejected"
+		}
 		return active, nil
 	}
 	active.Revision, active.graph = revision, g
@@ -279,8 +287,12 @@ func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit
 	return err
 }
 
+func (s *sourceController) compileGraph(set manifest.Set) (*graph, error) {
+	return compileMemberGraph(set, s.project, s.pools, s.launch, s.members)
+}
+
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {
-	g, err := compileGraph(set, s.project, s.pools, s.launch)
+	g, err := s.compileGraph(set)
 	if err != nil || s.managementIdentity == "" {
 		return g, err
 	}

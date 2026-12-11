@@ -85,6 +85,8 @@ type Runtime struct {
 }
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
+	// The graph keys nodes by member, but the queue still dispatches
+	// untargeted writes. Refuse cluster mode until it routes by node member.
 	if cfg.Git.ClusterMembers != nil {
 		return nil, errClusterDispatcherUnavailable
 	}

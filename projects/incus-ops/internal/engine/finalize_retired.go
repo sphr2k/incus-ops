@@ -11,6 +11,20 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
+// retiredObservationAbsent reports whether the observer has no record of a
+// retired instance on the member its operation was pinned to. Without a known
+// member in cluster mode the observation cannot prove absence.
+func (q *workQueue) retiredObservationAbsent(ctx context.Context, g *graph, entry journal.Entry) (bool, error) {
+	target, known := g.observationOf(entry.Key, func() string { return recordedMember(entry) })
+	if !known {
+		return false, nil
+	}
+	if _, err := q.st.Get(ctx, target.Pointer()); !state.IsNotFoundError(err) {
+		return false, err
+	}
+	return true, nil
+}
+
 func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	key := entry.Key
 	if key.Kind != manifest.InstanceKind || entry.Pending != nil || q.native == nil ||
@@ -31,7 +45,11 @@ func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.E
 	if err := guard(); err != nil {
 		return false, err
 	}
-	if _, err := q.st.Get(ctx, observation(key).Pointer()); !state.IsNotFoundError(err) {
+	active, err := readSource(ctx, q.st)
+	if err != nil || active.graph == nil {
+		return false, reconcile.ErrGuard
+	}
+	if absent, err := q.retiredObservationAbsent(ctx, active.graph, entry); !absent {
 		return false, err
 	}
 	if !q.native.ProveProjectInstanceAbsent(ctx, key.Name) {

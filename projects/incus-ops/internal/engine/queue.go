@@ -363,7 +363,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if active.graph.managementPending() || active.graph.managementRole(key) != (intended == updateManagementLimits) {
 		return errManagementUnavailable
 	}
-	if !q.covered(ctx, observation(key).Scope) {
+	if target, known := q.observationOf(ctx, active.graph, key); !known || !q.covered(ctx, target.Scope) {
 		return reconcile.ErrGuard
 	}
 	n, desired := active.graph.nodes[nativeID(key)]
@@ -434,9 +434,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		if err != nil {
 			return errDependency
 		}
-		dependencyKind := manifest.InstanceKind
-		switch dep.Kind {
-		case observer.ProfileType:
+		if dep.Kind == observer.ProfileType {
 			profile, ok := live.(*observer.ObservedProfile)
 			if !ok {
 				return errDependency
@@ -445,10 +443,11 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 				return errManagementStorage
 			}
 			continue
-		case observer.VolumeType:
-			dependencyKind = manifest.StorageVolumeKind
 		}
-		id := nativeID(manifest.Identity{Kind: dependencyKind, Project: dep.Project, Pool: dep.Pool, Name: dep.Name})
+		id, native := dependencyID(dep)
+		if !native {
+			continue
+		}
 		if _, declared := active.graph.nodes[id]; declared {
 			action, err := q.st.Get(ctx, metadata(statusType, id))
 			if err != nil {
@@ -461,6 +460,21 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		}
 	}
 	return nil
+}
+
+// observationOf resolves key's observation through the graph and, for an
+// instance outside it, the member its journal operation was pinned to.
+func (q *workQueue) observationOf(ctx context.Context, g *graph, key manifest.Identity) (observer.Key, bool) {
+	return g.observationOf(key, func() string {
+		if q.store == nil {
+			return ""
+		}
+		entry, err := q.store.Get(ctx, key)
+		if err != nil {
+			return ""
+		}
+		return recordedMember(entry)
+	})
 }
 
 func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {

@@ -12,6 +12,10 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
+// ErrPlacementTransition reports a snapshot that moves an owned instance or
+// local volume to another member in place, which no activation accepts.
+var ErrPlacementTransition = errors.New("cluster placement cannot change in place")
+
 // CheckClusterPlacement checks a candidate against the durable predecessor,
 // even with a cold Git cache. It is a preflight, not authorization to write:
 // activation must still fence against expected and check native ownership.
@@ -37,7 +41,10 @@ func checkClusterPlacement(revision, expected Revision, data []byte, next manife
 	if err != nil {
 		return errors.Join(ErrWrongJournal, err)
 	}
-	return manifest.CheckInstancePlacementTransition(previous, next)
+	if err := manifest.CheckPlacementTransition(previous, next); err != nil {
+		return errors.Join(ErrPlacementTransition, err)
+	}
+	return nil
 }
 
 // InitializeCluster creates an empty journal bound to an exact enrollment.

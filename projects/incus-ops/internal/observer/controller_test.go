@@ -28,7 +28,7 @@ import (
 
 const projectName = "observer-test"
 
-var instanceScope = Scope{projectName, InstanceType, ""}
+var instanceScope = Scope{Project: projectName, Kind: InstanceType, Pool: ""}
 var service = Key{instanceScope, "service"}
 
 type mappedProbe struct{ keys chan resource.ID }
@@ -339,10 +339,10 @@ func TestObserverBootstrapTargetedReadsAndRecovery(t *testing.T) {
 		return coverageOf(t, st, instanceScope).Complete && powerOf(t, st, service) == api.Running
 	})
 	await(t, func() bool {
-		report := coverageOf(t, st, Scope{projectName, NetworkType, ""})
+		report := coverageOf(t, st, Scope{Project: projectName, Kind: NetworkType, Pool: ""})
 		return report.Connected && !report.Complete && report.Reason == "inherited_scope"
 	})
-	for _, scope := range []Scope{{projectName, ProfileType, ""}, {projectName, VolumeType, "test-pool"}} {
+	for _, scope := range []Scope{{Project: projectName, Kind: ProfileType}, {Project: projectName, Kind: VolumeType, Pool: "test-pool"}} {
 		await(t, func() bool { return coverageOf(t, st, scope).Complete })
 	}
 	// The first inventory or the subsequent event must enqueue the mapped
@@ -456,9 +456,9 @@ func TestObserverRejectsPartialInventoryAfterAmbiguousEvent(t *testing.T) {
 func TestObserverRejectsNullInventory(t *testing.T) {
 	for _, key := range []Key{
 		service,
-		{Scope{projectName, ProfileType, ""}, "default"},
-		{Scope{projectName, VolumeType, "test-pool"}, "scratch"},
-		{Scope{projectName, NetworkType, ""}, "isolated"},
+		{Scope{Project: projectName, Kind: ProfileType, Pool: ""}, "default"},
+		{Scope{Project: projectName, Kind: VolumeType, Pool: "test-pool"}, "scratch"},
+		{Scope{Project: projectName, Kind: NetworkType, Pool: ""}, "isolated"},
 	} {
 		t.Run(key.Kind, func(t *testing.T) {
 			f := newFixture(t)
