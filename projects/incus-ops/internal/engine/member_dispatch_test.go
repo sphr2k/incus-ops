@@ -56,12 +56,24 @@ type fakeMembers struct {
 	volumes  map[string]*api.StorageVolume
 	requests []memberRequest
 	config   incusapi.Config
+	// operations is the project's operation index.
+	operations string
+	// poolDriver overrides a member's pool driver; poolErrors fails that
+	// many of its pool reads with 503.
+	poolDriver map[string]string
+	poolErrors map[string]int
+	// lose names instances whose next create or update response is lost:
+	// a create still happens, an update does not.
+	lose map[string]bool
 }
+
+const fakeIdentity = "3333333333333333333333333333333333333333333333333333333333333333"
 
 func newFakeMembers(t *testing.T, clustered bool) *fakeMembers {
 	t.Helper()
 	f := &fakeMembers{t: t, clustered: clustered, records: make(map[string]map[string]any),
-		instances: make(map[string]*api.Instance), volumes: make(map[string]*api.StorageVolume)}
+		instances: make(map[string]*api.Instance), volumes: make(map[string]*api.StorageVolume),
+		operations: "{}", poolDriver: make(map[string]string), poolErrors: make(map[string]int), lose: make(map[string]bool)}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +144,17 @@ func (f *fakeMembers) accept(w http.ResponseWriter) {
 		"metadata": api.Operation{ID: id, StatusCode: api.Running, Status: "Running"}})
 }
 
+// drop closes the connection instead of answering, once per armed name.
+func (f *fakeMembers) drop(w http.ResponseWriter, name string) {
+	delete(f.lose, name)
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		f.t.Errorf("drop response: %v", err)
+		return
+	}
+	_ = conn.Close()
+}
+
 func (f *fakeMembers) fail(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -147,8 +170,13 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 		path := r.URL.Path
 		switch {
 		case path == "/1.0":
-			f.reply(w, map[string]any{"auth": "trusted", "api_extensions": []string{"storage", "projects", "clustering", "instances", "network"},
-				"environment": map[string]any{"server_clustered": f.clustered, "server_name": server, "architectures": []string{"x86_64"}}})
+			f.reply(w, map[string]any{"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fakeIdentity, "config": map[string]string{},
+				"api_extensions": []string{"storage", "projects", "clustering", "instances", "network"},
+				"environment":    map[string]any{"server_clustered": f.clustered, "server_name": server, "architectures": []string{"x86_64"}}})
+		case path == "/1.0/certificates/"+fakeIdentity:
+			f.reply(w, map[string]any{"type": "client", "fingerprint": fakeIdentity, "restricted": false})
+		case path == "/1.0/operations":
+			f.reply(w, json.RawMessage(f.operations))
 		case strings.HasPrefix(path, "/1.0/cluster/members/"):
 			record, known := f.records[strings.TrimPrefix(path, "/1.0/cluster/members/")]
 			if !known {
@@ -159,7 +187,16 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 		case path == "/1.0/projects/lab":
 			f.reply(w, map[string]any{"name": "lab", "config": map[string]string{"features.storage.volumes": "true"}})
 		case path == "/1.0/storage-pools/local":
-			f.reply(w, map[string]any{"name": "local", "driver": "dir", "status": "Created", "locations": []string{"node-a", "node-b"}})
+			if f.poolErrors[target] > 0 {
+				f.poolErrors[target]--
+				f.fail(w, http.StatusServiceUnavailable)
+				return
+			}
+			driver := f.poolDriver[target]
+			if driver == "" {
+				driver = "dir"
+			}
+			f.reply(w, map[string]any{"name": "local", "driver": driver, "status": "Created", "locations": []string{"node-a", "node-b"}})
 		case path == "/1.0/storage-pools/local/volumes/custom" && r.Method == http.MethodGet:
 			volumes := make([]*api.StorageVolume, 0, len(f.volumes))
 			for _, volume := range f.volumes {
@@ -201,6 +238,10 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 			}
 			f.instances[payload.Name] = &api.Instance{InstancePut: put, Name: payload.Name, Project: "lab", Type: string(payload.Type),
 				StatusCode: api.Stopped, Status: "Stopped", Location: location, ExpandedConfig: maps.Clone(config)}
+			if f.lose[payload.Name] {
+				f.drop(w, payload.Name)
+				return
+			}
 			f.accept(w)
 		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodGet:
 			instance, known := f.instances[strings.TrimPrefix(path, "/1.0/instances/")]
@@ -209,6 +250,28 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				return
 			}
 			f.reply(w, instance)
+		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodPut:
+			name := strings.TrimPrefix(path, "/1.0/instances/")
+			instance, known := f.instances[name]
+			if !known {
+				f.fail(w, http.StatusNotFound)
+				return
+			}
+			var put api.InstancePut
+			_ = json.NewDecoder(r.Body).Decode(&put)
+			if f.lose[name] {
+				f.drop(w, name)
+				return
+			}
+			config := maps.Clone(put.Config)
+			for key, value := range instance.Config {
+				if strings.HasPrefix(key, "volatile.") || key == "image.type" {
+					config[key] = value
+				}
+			}
+			put.Config = config
+			instance.InstancePut, instance.ExpandedConfig = put, maps.Clone(config)
+			f.accept(w)
 		case strings.HasPrefix(path, "/1.0/operations/"):
 			f.reply(w, api.Operation{ID: strings.TrimPrefix(path, "/1.0/operations/"), StatusCode: api.Success, Status: "Success"})
 		default:
@@ -224,19 +287,25 @@ type clusterQueue struct {
 	queue   *workQueue
 	st      state.State
 	store   *journal.Journal
+	source  *sourceController
 	runtime *Runtime
 	active  sourceSpec
+}
+
+func clusterTestConfig(f *fakeMembers) Config {
+	cfg := Config{ControllerID: uuid.New(), Apply: true, Incus: f.config, Observer: observer.Options{Pools: []string{"local"}},
+		Cluster: &ClusterConfig{StandaloneMember: "node-a"}}
+	for _, member := range memberFixture() {
+		cfg.Cluster.Members = append(cfg.Cluster.Members, ClusterMember{Name: member.Name, Enrollment: member.ID, Pools: []string{"local"}})
+	}
+	return cfg
 }
 
 func newClusterQueue(t *testing.T, f *fakeMembers, bound []string, docs ...string) *clusterQueue {
 	t.Helper()
 	ctx := t.Context()
 	members := memberFixture()
-	cfg := Config{ControllerID: uuid.New(), Apply: true, Incus: f.config, Observer: observer.Options{Pools: []string{"local"}},
-		Cluster: &ClusterConfig{StandaloneMember: "node-a"}}
-	for _, member := range members {
-		cfg.Cluster.Members = append(cfg.Cluster.Members, ClusterMember{Name: member.Name, Enrollment: member.ID, Pools: []string{"local"}})
-	}
+	cfg := clusterTestConfig(f)
 	r := &Runtime{}
 	t.Cleanup(func() { _ = r.Close() })
 	w, dispatch, _, err := r.connect(ctx, cfg)
@@ -267,12 +336,64 @@ func newClusterQueue(t *testing.T, f *fakeMembers, bound []string, docs ...strin
 		n.binding, n.bound = &manifest.InstanceBinding{Provider: policy.Doppler}, true
 		active.graph.nodes[nativeID(instanceKey(name))] = n
 	}
-	st := state.WrapCore(inmem.NewState())
 	scopes := []observer.Scope{{Project: "lab", Kind: observer.ProfileType}}
 	for _, member := range members {
 		scopes = append(scopes, observer.Scope{Project: "lab", Kind: observer.InstanceType, Member: member.ID.String()},
 			observer.Scope{Project: "lab", Kind: observer.VolumeType, Pool: "local", Member: member.ID.String()})
 	}
+	st := observedState(t, scopes)
+	q := newWorkQueue(cfg, st, store, w, dispatch)
+	if err := q.buildAppliers(cfg, reconcile.Options{AllowPower: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(bound) != 0 {
+		stager, err := q.newApplier(q.stageGuard, reconcile.Options{AllowPower: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.stager = stager
+	}
+	return &clusterQueue{queue: q, st: st, store: store, source: source, runtime: r, active: active}
+}
+
+// publish writes the active source without running the controllers, for
+// tests that call the queue's steps themselves.
+func (c *clusterQueue) publish(t *testing.T) {
+	t.Helper()
+	item := typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), c.active)
+	if current, err := c.st.Get(t.Context(), item.Metadata()); err == nil {
+		item.Metadata().SetVersion(current.Metadata().Version())
+		if err := c.st.Update(t.Context(), item); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := c.st.Create(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// advance accepts the next Git revision with docs and publishes it.
+func (c *clusterQueue) advance(t *testing.T, commit string, docs ...string) journal.Revision {
+	t.Helper()
+	rev, err := c.store.ActivateDesiredSnapshot(t.Context(), c.active.Revision, strings.Repeat(commit, 40), clusterSet(t, docs...), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.active, err = c.source.restore(t.Context()); err != nil || c.active.graph == nil {
+		t.Fatalf("restore: %v", err)
+	}
+	c.active.Fresh = true
+	c.publish(t)
+	return rev
+}
+
+// observedState is a COSI state whose observer has complete coverage of
+// scopes and has seen the default profile.
+func observedState(t *testing.T, scopes []observer.Scope) state.State {
+	t.Helper()
+	ctx := t.Context()
+	st := state.WrapCore(inmem.NewState())
 	for _, scope := range scopes {
 		coverage := observer.CoverageSpec{Scope: scope, Connected: true, Complete: true, LastSuccess: time.Now()}
 		if err := st.Create(ctx, observer.NewCoverage(coverage)); err != nil {
@@ -286,18 +407,7 @@ func newClusterQueue(t *testing.T, f *fakeMembers, bound []string, docs ...strin
 	if err := st.Create(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
-	q := newWorkQueue(cfg, st, store, w, dispatch)
-	if err := q.buildAppliers(cfg, reconcile.Options{AllowPower: true}); err != nil {
-		t.Fatal(err)
-	}
-	if len(bound) != 0 {
-		stager, err := q.newApplier(q.stageGuard, reconcile.Options{AllowPower: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		q.stager = stager
-	}
-	return &clusterQueue{queue: q, st: st, store: store, runtime: r, active: active}
+	return st
 }
 
 // run registers the queue in a COSI runtime and publishes the source.
@@ -459,26 +569,49 @@ func TestClusterApplierRejectsAnotherMembersVolumeAndUnboundUse(t *testing.T) {
 	}
 }
 
-func TestStandaloneQueueKeepsItsOneWriterAndRejectsMemberRouting(t *testing.T) {
+func TestStandaloneQueueCreatesInstanceWithItsOneWriterAndRejectsMemberRouting(t *testing.T) {
 	f := newFakeMembers(t, false)
-	client, err := incusapi.Connect(t.Context(), f.config)
-	if err != nil {
-		t.Fatal(err)
+	ctx := t.Context()
+	cfg := Config{ControllerID: uuid.New(), Apply: true, Incus: f.config, Observer: observer.Options{Pools: []string{"local"}}}
+	r := &Runtime{}
+	t.Cleanup(func() { _ = r.Close() })
+	w, dispatch, _, err := r.connect(ctx, cfg)
+	if err != nil || dispatch != nil {
+		t.Fatalf("standalone connect: %v", err)
 	}
-	t.Cleanup(client.Close)
-	w, err := incusapi.NewWriter(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := journal.Initialize(t.Context(), filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()})
+	store, err := journal.Initialize(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: cfg.ControllerID, Server: uuid.New(), Source: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	cfg := Config{Apply: true}
-	q := newWorkQueue(cfg, state.WrapCore(inmem.NewState()), store, w, nil)
-	if err := q.buildAppliers(cfg, reconcile.Options{}); err != nil {
+	doc := strings.Replace(ociInstanceDoc("app", "node-a"), "placement: {member: node-a}, ", "", 1)
+	set, err := manifest.Decode("lab", strings.NewReader(doc))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil); err != nil {
+		t.Fatal(err)
+	}
+	source := &sourceController{store: store, project: "lab", pools: []string{"local"}}
+	active, err := source.restore(ctx)
+	if err != nil || active.graph == nil {
+		t.Fatalf("restore: %v", err)
+	}
+	active.Fresh = true
+	st := observedState(t, []observer.Scope{{Project: "lab", Kind: observer.ProfileType}, {Project: "lab", Kind: observer.InstanceType}})
+	q := newWorkQueue(cfg, st, store, w, nil)
+	if err := q.buildAppliers(cfg, reconcile.Options{AllowPower: true}); err != nil {
+		t.Fatal(err)
+	}
+	c := &clusterQueue{queue: q, st: st, store: store, source: source, runtime: r, active: active}
+	c.run(t)
+	c.status(t, nativeID(manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "app"}), ready)
+	if got := f.served(isPost("/1.0/instances")); len(got) != 1 || got[0].server != "node-a" || got[0].target != "" {
+		t.Fatalf("standalone create sent as %v, want the server without a target", got)
+	}
+	entry, err := store.Get(ctx, manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "app"})
+	if err != nil || entry.Applied == nil || entry.Applied.Member != "" {
+		t.Fatalf("standalone operation recorded a member: %+v, %v", entry.Applied, err)
 	}
 	if bound, err := q.on(t.Context(), q.applier, ""); err != nil || bound != q.applier {
 		t.Fatalf("standalone applier was rebound: %v", err)
@@ -491,5 +624,183 @@ func TestStandaloneQueueKeepsItsOneWriterAndRejectsMemberRouting(t *testing.T) {
 	}
 	if !q.onOriginal(node{}) || q.memberHold(node{binding: &manifest.InstanceBinding{}}) != nil {
 		t.Fatal("standalone node held for a member")
+	}
+	if worker, err := q.workerWriter(ctx); err != nil || worker != w {
+		t.Fatalf("standalone image workers do not use the one writer: %v", err)
+	}
+}
+
+func TestClusterStartupHoldsOnlyTheMemberWhoseInventoryMismatches(t *testing.T) {
+	f := newFakeMembers(t, true)
+	f.poolDriver["node-b"] = "zfs"
+	c := newClusterQueue(t, f, nil, ociInstanceDoc("app-a", "node-a"), ociInstanceDoc("app-b", "node-b"))
+	c.run(t)
+	c.status(t, nativeID(instanceKey("app-a")), ready)
+	held := c.status(t, nativeID(instanceKey("app-b")), func(s actionStatus) bool { return s.Reason != "" })
+	if held.Ready || held.Reason != "member_rejected" {
+		t.Fatalf("instance on the mismatched member: %+v", held)
+	}
+	if got := f.served(isPost("/1.0/instances")); len(got) != 1 || got[0].target != "node-a" {
+		t.Fatalf("only member A may receive a create: %v", got)
+	}
+}
+
+func TestClusterMemberWithTransientInventoryFailureIsDeferredThenUsed(t *testing.T) {
+	f := newFakeMembers(t, true)
+	// The startup check and the first use both fail to read B's pool.
+	f.poolErrors["node-b"] = 2
+	c := newClusterQueue(t, f, nil, ociInstanceDoc("app-b", "node-b"))
+	members := memberFixture()
+	if _, err := c.queue.writerOn(t.Context(), members[1].ID.String()); !errors.Is(err, errMemberUnavailable) || errors.Is(err, errMemberRejected) {
+		t.Fatalf("failed read was not deferred: %v", err)
+	}
+	if w, err := c.queue.writerOn(t.Context(), members[1].ID.String()); err != nil || w == nil {
+		t.Fatalf("member not used after the failure passed: %v", err)
+	}
+	c.run(t)
+	c.status(t, nativeID(instanceKey("app-b")), ready)
+	if got := f.served(isPost("/1.0/instances")); len(got) != 1 || got[0].server != "node-b" || got[0].target != "node-b" {
+		t.Fatalf("create after recovery sent as %v", got)
+	}
+}
+
+func TestMemberDispatchReusesAVerifiedMemberBriefly(t *testing.T) {
+	f := newFakeMembers(t, true)
+	c := newClusterQueue(t, f, nil, ociInstanceDoc("app-b", "node-b"))
+	dispatch := c.queue.members
+	now := time.Now()
+	dispatch.now = func() time.Time { return now }
+	records := func() int {
+		return len(f.served(func(r memberRequest) bool { return r.path == "/1.0/cluster/members/node-b" }))
+	}
+	id := memberFixture()[1].ID.String()
+	before := records()
+	for range 5 {
+		if _, _, err := dispatch.writer(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if records() != before {
+		t.Fatal("member record reread for every use within the interval")
+	}
+	now = now.Add(memberRecordTTL)
+	f.set("node-b", "status", "Offline")
+	if _, _, err := dispatch.writer(t.Context(), id); !errors.Is(err, errMemberUnavailable) || records() != before+1 {
+		t.Fatalf("expired verification did not reread the member: %v", err)
+	}
+}
+
+func TestClusterOriginalMemberRunsImageWorkersAndOthersStayHeld(t *testing.T) {
+	f := newFakeMembers(t, true)
+	c := newClusterQueue(t, f, nil, ociInstanceDoc("app-a", "node-a"))
+	original, err := c.queue.writerOn(t.Context(), memberFixture()[0].ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker, err := c.queue.workerWriter(t.Context()); err != nil || worker != original {
+		t.Fatalf("image workers do not run on the original member: %v", err)
+	}
+	members := memberFixture()
+	disk := &manifest.ImageSpec{Architecture: "x86_64"}
+	if err := c.queue.memberHold(node{diskImage: disk, member: members[0]}); err != nil {
+		t.Fatalf("disk image on the original member held: %v", err)
+	}
+	if err := c.queue.memberHold(node{diskImage: disk, member: members[1]}); !errors.Is(err, errMemberImage) {
+		t.Fatalf("disk image on another member not held: %v", err)
+	}
+}
+
+func TestClusterSettlesARetiredLostCreateWithEvidenceFromItsMember(t *testing.T) {
+	f := newFakeMembers(t, true)
+	keep := ociInstanceDoc("app-a", "node-a")
+	c := newClusterQueue(t, f, nil, keep, ociInstanceDoc("app-b", "node-b"))
+	c.publish(t)
+	ctx := t.Context()
+	members := memberFixture()
+	key := instanceKey("app-b")
+	applier, err := c.queue.on(ctx, c.queue.applier, members[1].ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.lose["app-b"] = true
+	f.mu.Unlock()
+	if err := applier.Instance(ctx, *c.active.graph.nodes[nativeID(key)].instance, c.active.Revision); err == nil {
+		t.Fatal("lost create response reported success")
+	}
+	entry, err := c.store.Get(ctx, key)
+	if err != nil || entry.Pending == nil || entry.Pending.Member != members[1].ID.String() {
+		t.Fatalf("lost create not pending on member B: %+v, %v", entry.Pending, err)
+	}
+	// The instance is removed out of band and Git drops it.
+	f.mu.Lock()
+	delete(f.instances, "app-b")
+	f.mu.Unlock()
+	rev := c.advance(t, "b", keep)
+
+	f.mu.Lock()
+	f.operations = `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`
+	f.mu.Unlock()
+	if settled, err := c.queue.settleRetired(ctx, entry, rev); settled || err != nil {
+		t.Fatalf("settled while an operation was running: %v, %v", settled, err)
+	}
+	f.mu.Lock()
+	f.operations = "{}"
+	f.mu.Unlock()
+	if settled, err := c.queue.settleRetired(ctx, entry, rev); !settled || err != nil {
+		t.Fatalf("retired lost create on a cluster member not settled: %v, %v", settled, err)
+	}
+	after, err := c.store.Get(ctx, key)
+	if err != nil || after.Pending != nil || len(after.RetiredIntents) != 1 || after.RetiredIntents[0].Member != members[1].ID.String() {
+		t.Fatalf("settled record: %+v, %v", after, err)
+	}
+	for _, list := range f.served(func(r memberRequest) bool { return r.path == "/1.0/operations" }) {
+		if list.server != "node-a" || list.target != "" {
+			t.Fatalf("operation index not read project-wide at the endpoint: %v", list)
+		}
+	}
+}
+
+func TestClusterRecoversALostUpdateResponseOnItsMember(t *testing.T) {
+	f := newFakeMembers(t, true)
+	doc := func(cpu string) string {
+		return strings.Replace(ociInstanceDoc("app-b", "node-b"), "incus: {type: container, ", `incus: {type: container, config: {limits.cpu: "`+cpu+`"}, `, 1)
+	}
+	c := newClusterQueue(t, f, nil, doc("1"))
+	c.publish(t)
+	ctx := t.Context()
+	key := instanceKey("app-b")
+	applier, err := c.queue.on(ctx, c.queue.applier, memberFixture()[1].ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Instance(ctx, *c.active.graph.nodes[nativeID(key)].instance, c.active.Revision); err != nil {
+		t.Fatal(err)
+	}
+	rev := c.advance(t, "b", doc("2"))
+	desired := *c.active.graph.nodes[nativeID(key)].instance
+	f.mu.Lock()
+	f.lose["app-b"] = true
+	f.mu.Unlock()
+	if err := applier.Instance(ctx, desired, rev); err == nil {
+		t.Fatal("lost update response reported success")
+	}
+	if entry, err := c.store.Get(ctx, key); err != nil || entry.Pending == nil || entry.Pending.Action != journal.Update {
+		t.Fatalf("lost update not pending: %+v, %v", entry.Pending, err)
+	}
+	// The update never reached the instance and no operation is active, so
+	// recovery proves it unapplied instead of waiting forever.
+	recovered, err := applier.Recover(ctx, key, rev)
+	if err != nil || recovered.Pending != nil {
+		t.Fatalf("lost update on a cluster member not recovered: %+v, %v", recovered.Pending, err)
+	}
+	if err := applier.Instance(ctx, desired, rev); err != nil {
+		t.Fatalf("update after recovery: %v", err)
+	}
+	f.mu.Lock()
+	cpu := f.instances["app-b"].Config["limits.cpu"]
+	f.mu.Unlock()
+	if cpu != "2" {
+		t.Fatalf("update not applied after recovery: limits.cpu %q", cpu)
 	}
 }

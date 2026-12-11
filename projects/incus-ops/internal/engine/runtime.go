@@ -73,6 +73,8 @@ type Runtime struct {
 	// client, or the cluster's endpoint, which cluster owns.
 	client     *incusapi.Client
 	cluster    *incusapi.Cluster
+	// connectWindow overrides incusConnectWindow; zero keeps it.
+	connectWindow time.Duration
 	git        *gitsource.Source
 	source     *sourceController
 	management *managementLifecycle
@@ -196,6 +198,13 @@ func connectIncus[T any](ctx context.Context, connect func() (T, error), window,
 	}
 }
 
+func (r *Runtime) incusWindow() time.Duration {
+	if r.connectWindow > 0 {
+		return r.connectWindow
+	}
+	return incusConnectWindow
+}
+
 // connect opens the runtime's Incus access. Standalone and single-member
 // runtimes get one client and its writer. In cluster mode the client is the
 // unscoped endpoint for project-wide reads, the members route node work, and
@@ -220,18 +229,27 @@ func (r *Runtime) connect(ctx context.Context, cfg Config) (*incusapi.Writer, *m
 		o, err := observer.New(r.client, cfg.Observer)
 		return w, nil, o, err
 	}
+	// The original member's checks are retried with the connection while
+	// the network comes up; no other member's failure stops startup.
+	var members *memberDispatch
 	var err error
 	r.cluster, err = connectIncus(ctx, func() (*incusapi.Cluster, error) {
-		return incusapi.ConnectCluster(ctx, cfg.Incus, cfg.Cluster.Enrollments())
-	}, incusConnectWindow, incusConnectPause)
+		cluster, err := incusapi.ConnectCluster(ctx, cfg.Incus, cfg.Cluster.Enrollments())
+		if err != nil {
+			return nil, err
+		}
+		dispatch := newMemberDispatch(cluster, cfg.Cluster)
+		if err := dispatch.check(ctx); err != nil {
+			cluster.Close()
+			return nil, err
+		}
+		members = dispatch
+		return cluster, nil
+	}, r.incusWindow(), incusConnectPause)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("could not connect to the pinned Incus cluster: %w", err)
 	}
 	r.client = r.cluster.Endpoint()
-	members := newMemberDispatch(r.cluster, cfg.Cluster)
-	if err := members.check(ctx); err != nil {
-		return nil, nil, nil, err
-	}
 	var w *incusapi.Writer
 	if members.original.ID != uuid.Nil {
 		if w, _, err = members.writer(ctx, members.original.ID.String()); err != nil {
@@ -294,14 +312,20 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		r.authority = authority
 	}
 	if cfg.PrivateRegistry.enabled() {
-		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, w, cfg.ControllerID, cfg.BrokerPolicy.Epoch, authority)
+		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, q.workerWriter, cfg.ControllerID, cfg.BrokerPolicy.Epoch, authority)
 	}
 	if cfg.DiskWorker.Enabled() {
 		options.PrepareDisk = func(ctx context.Context, image manifest.ImageSpec, authorize func(context.Context) error) (string, func(), error) {
-			return w.PrepareDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image, authorize)
+			worker, err := q.workerWriter(ctx)
+			if err != nil {
+				return "", nil, err
+			}
+			return worker.PrepareDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image, authorize)
 		}
 		options.RemoveDiskWorker = func(ctx context.Context, image manifest.ImageSpec) {
-			w.RemovePreparedDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image)
+			if worker, err := q.workerWriter(ctx); err == nil {
+				worker.RemovePreparedDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image)
+			}
 		}
 	}
 	if err := q.buildAppliers(cfg, options); err != nil {

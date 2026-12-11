@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -47,14 +48,28 @@ type memberDispatch struct {
 	// broker, launch volumes and management roles. Zero without one.
 	original manifest.MemberEnrollment
 
-	mu sync.Mutex
-	// checked is the writer per member name whose inventory check passed.
-	checked map[string]*incusapi.Writer
+	now      func() time.Time
+	mu       sync.Mutex
+	verified map[string]verifiedWriter
+}
+
+// memberRecordTTL is how long a verified member writer is reused before the
+// member record is read again. It bounds the cluster reads to one per member
+// per interval instead of one per node. A member that goes offline or is
+// replaced within it is noticed at the next read, and every write still runs
+// its own placement preflight on the member.
+const memberRecordTTL = 5 * time.Second
+
+// verifiedWriter is a member's writer whose inventory check passed, and when
+// its member record was last read.
+type verifiedWriter struct {
+	writer *incusapi.Writer
+	at     time.Time
 }
 
 func newMemberDispatch(cluster memberWriters, cfg *ClusterConfig) *memberDispatch {
 	d := &memberDispatch{cluster: cluster, members: make(map[string]manifest.MemberEnrollment, len(cfg.Members)),
-		pools: make(map[string][]string, len(cfg.Members)), checked: make(map[string]*incusapi.Writer)}
+		pools: make(map[string][]string, len(cfg.Members)), now: time.Now, verified: make(map[string]verifiedWriter)}
 	for _, member := range cfg.Members {
 		enrollment := manifest.MemberEnrollment{Name: member.Name, ID: member.Enrollment}
 		d.members[member.Enrollment.String()] = enrollment
@@ -67,65 +82,67 @@ func newMemberDispatch(cluster memberWriters, cfg *ClusterConfig) *memberDispatc
 }
 
 // writer returns the writer of the enrolled member with enrollment ID id.
-// Each call rereads the member through the cluster, so a member that went
-// offline defers and one that was replaced is rejected. A member's first
-// writer, and any new one after a reconnect, must pass the same inventory
-// check a single-member runtime runs at startup.
+// Once its verification is older than memberRecordTTL, the member is read
+// again through the cluster, so a member that went offline defers and one
+// that was replaced is rejected. A member's first writer, and any new one
+// after a reconnect, must pass the inventory check a single-member runtime
+// runs at startup. A failed read defers; only a real mismatch rejects.
 func (d *memberDispatch) writer(ctx context.Context, id string) (*incusapi.Writer, manifest.MemberEnrollment, error) {
 	member, enrolled := d.members[id]
 	if !enrolled {
 		return nil, manifest.MemberEnrollment{}, errMemberRejected
 	}
+	d.mu.Lock()
+	cached, known := d.verified[member.Name]
+	d.mu.Unlock()
+	if known && d.now().Sub(cached.at) < memberRecordTTL {
+		return cached.writer, member, nil
+	}
 	w, err := d.cluster.ForMember(ctx, member.Name)
 	if err != nil {
 		return nil, member, memberError(err)
 	}
-	d.mu.Lock()
-	checked := d.checked[member.Name] == w
-	d.mu.Unlock()
-	if !checked {
+	if !known || cached.writer != w {
 		if err := w.CheckMemberInventory(ctx, d.pools[member.Name]); err != nil {
-			if errors.Is(err, incusapi.ErrClusterMember) {
-				return nil, member, errors.Join(errMemberRejected, err)
-			}
-			return nil, member, errors.Join(errMemberUnavailable, err)
+			return nil, member, memberError(err)
 		}
-		d.mu.Lock()
-		d.checked[member.Name] = w
-		d.mu.Unlock()
 	}
+	d.mu.Lock()
+	d.verified[member.Name] = verifiedWriter{writer: w, at: d.now()}
+	d.mu.Unlock()
 	return w, member, nil
 }
 
-// check runs each reachable member's inventory check at startup, as a
-// single-member runtime does for its member; a reachable member that fails
-// it stops startup. A member that is offline, missing or replaced does not:
-// its nodes wait or are rejected with their own reason. The original member
-// hosts the reconciler, its broker and launch volumes, so it must answer.
+// check verifies the original member at startup, which hosts the
+// reconciler, its broker, launch volumes and management roles; its failure
+// stops startup, and a transient one is retried by the caller. Every other
+// member is tried once without consequence for startup: a member that is
+// offline, fails its inventory check or was replaced only holds its own
+// nodes, with their own reason, and is verified again when they are next
+// reconciled.
 func (d *memberDispatch) check(ctx context.Context) error {
-	for _, member := range d.members {
-		w, err := d.cluster.ForMember(ctx, member.Name)
-		if err != nil {
-			if d.isOriginal(member) {
-				return fmt.Errorf("original cluster member %s: %w", member.Name, err)
-			}
-			continue
+	if d.original.ID != uuid.Nil {
+		if _, _, err := d.writer(ctx, d.original.ID.String()); err != nil {
+			return fmt.Errorf("original cluster member %s: %w", d.original.Name, err)
 		}
-		if err := w.CheckMemberInventory(ctx, d.pools[member.Name]); err != nil {
-			return fmt.Errorf("cluster member %s: %w", member.Name, err)
+	}
+	for id, member := range d.members {
+		if !d.isOriginal(member) {
+			_, _, _ = d.writer(ctx, id)
 		}
-		d.mu.Lock()
-		d.checked[member.Name] = w
-		d.mu.Unlock()
 	}
 	return nil
 }
 
+// memberError maps a cluster or inventory failure: a mismatch (missing,
+// replaced or impostor member, a pool or project out of scope) and a closed
+// cluster reject; a member that did not answer, or any read that failed,
+// defers.
 func memberError(err error) error {
-	if errors.Is(err, incusapi.ErrMemberUnavailable) {
-		return errors.Join(errMemberUnavailable, err)
+	if errors.Is(err, incusapi.ErrClusterMember) || errors.Is(err, incusapi.ErrClusterClosed) {
+		return errors.Join(errMemberRejected, err)
 	}
-	return errors.Join(errMemberRejected, err)
+	return errors.Join(errMemberUnavailable, err)
 }
 
 // isOriginal reports whether member is the member that inherited the
@@ -150,6 +167,24 @@ func (q *workQueue) writerOn(ctx context.Context, member string) (*incusapi.Writ
 		return q.native, nil
 	}
 	w, _, err := q.members.writer(ctx, member)
+	return w, err
+}
+
+// workerWriter is the writer the image import workers run on: the standalone
+// writer, or the original member's, resolved on each use. memberHold keeps
+// nodes of other members from reaching the workers until they run per
+// member.
+func (q *workQueue) workerWriter(ctx context.Context) (*incusapi.Writer, error) {
+	if q.members == nil {
+		if q.native == nil {
+			return nil, reconcile.ErrGuard
+		}
+		return q.native, nil
+	}
+	if q.members.original.ID == uuid.Nil {
+		return nil, errMemberImage
+	}
+	w, _, err := q.members.writer(ctx, q.members.original.ID.String())
 	return w, err
 }
 

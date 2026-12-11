@@ -56,12 +56,12 @@ func (cfg DiskWorkerConfig) Valid() bool {
 
 // PrepareDiskWorker uses a dedicated root volume and no inherited profiles,
 // trusting only the operator-pinned local worker image and egress network.
+// A member-scoped writer runs the worker on its member: the worker is
+// created there with the member as target, and its files, power and
+// removal go to the member's own address.
 func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, owner uuid.UUID, image manifest.ImageSpec,
 	authorize func(context.Context) error,
 ) (string, func(), error) {
-	if w.member != "" {
-		return "", nil, ErrClusterMember
-	}
 	if !cfg.Valid() || owner == uuid.Nil || authorize == nil || image.Source.Disk == nil {
 		return "", nil, ErrDiskImage
 	}
@@ -142,9 +142,6 @@ func (w *Writer) prepareImageWorker(ctx context.Context, fingerprint, name strin
 // RemovePreparedDiskWorker retires a completed worker after the journal
 // confirmed an existing native import, including after a lost response.
 func (w *Writer) RemovePreparedDiskWorker(ctx context.Context, cfg DiskWorkerConfig, owner uuid.UUID, image manifest.ImageSpec) {
-	if w.member != "" {
-		return
-	}
 	if name, put, err := w.diskWorkerPlan(cfg, owner, image); err == nil {
 		w.removeDiskWorker(ctx, name, cfg.Fingerprint, put)
 	}
@@ -169,7 +166,7 @@ func (w *Writer) diskWorkerPlan(cfg DiskWorkerConfig, owner uuid.UUID, image man
 	args := []string{BootstrapBinary, "prepare-disk", "--worker", "--staging", diskWorkerStage,
 		"--url", disk.URL, "--sha256", disk.SHA256, "--compression", disk.Compression,
 		"--architecture", image.Architecture, "--allowed-origins", strings.Join(cfg.Origins, ",")}
-	identity, err := json.Marshal([]any{w.Project(), owner, cfg, args})
+	identity, err := json.Marshal(w.workerIdentity(owner, cfg, args))
 	if err != nil {
 		return "", api.InstancePut{}, ErrDiskImage
 	}
@@ -188,6 +185,18 @@ func (w *Writer) diskWorkerPlan(cfg DiskWorkerConfig, owner uuid.UUID, image man
 		Profiles: []string{},
 	}
 	return name, put, nil
+}
+
+// workerIdentity names what a worker is for. Instance names are
+// project-wide, so a member-scoped worker also names its member: the same
+// import on two members gets two workers instead of one name that only one
+// member can hold.
+func (w *Writer) workerIdentity(parts ...any) []any {
+	identity := append([]any{w.Project()}, parts...)
+	if w.member != "" {
+		identity = append(identity, w.member)
+	}
+	return identity
 }
 
 func diskWorkerMatches(live *api.Instance, name, fingerprint string, put api.InstancePut) bool {
