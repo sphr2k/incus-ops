@@ -37,23 +37,6 @@ func (s *service) reloadRPC() error {
 	return s.applySnapshot(snapshot, s.current.Policy)
 }
 
-// Credential sockets authorize against the same active revision as control RPC.
-func (s *service) activePolicy(revision policy.Revision) (policy.Snapshot, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fenced || s.fatal != nil || s.lastReloadErr != nil || s.current.Revision != revision ||
-		len(s.listeners) != len(s.current.Bindings) {
-		return policy.Snapshot{}, false
-	}
-	for _, listener := range s.listeners {
-		if !listener.running() || listener.generation != s.current.Generation {
-			return policy.Snapshot{}, false
-		}
-	}
-	snapshot, err := policy.DecodeBundle(s.current.Policy)
-	return snapshot, err == nil && snapshot.Revision == revision
-}
-
 func (s *service) rpcStatus() (policy.Ack, policy.RefreshReport, map[string]uuid.UUID, map[string]brokercontrol.MaterialReadiness) {
 	if s.fenced || s.fatal != nil || !s.current.Valid() || len(s.listeners) != len(s.current.Bindings) {
 		return policy.Ack{}, policy.RefreshReport{}, nil, nil
