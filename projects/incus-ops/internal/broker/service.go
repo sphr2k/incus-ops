@@ -71,8 +71,6 @@ type ServiceConfig struct {
 	CertExportDir     string
 	StateDir          string
 	SocketDir         string
-	RegistrySocketDir string
-	RegistryAllowlist string
 	Epoch             uuid.UUID
 	InitializeState   bool
 	BootstrapIdentity string

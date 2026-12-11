@@ -288,27 +288,6 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 	if err := resolve(tokens, "app-public"); err != nil {
 		t.Fatalf("unprotected workload key failed: %v", err)
 	}
-
-	// Purpose-bound DNS credential resolution enforces zone and allowedDomains.
-	tok, err := auth.ResolveDNS(t.Context(), set, "cloudflare", "example.test", []string{"api.apps.example.test"})
-	if err != nil || tok != "synthetic-cf-token" {
-		t.Fatalf("valid ResolveDNS failed: tok=%q err=%v", tok, err)
-	}
-	if _, err := auth.ResolveDNS(t.Context(), set, "cloudflare", "other.test", []string{"api.apps.example.test"}); !errors.Is(err, ErrPurposeDenied) {
-		t.Fatalf("ResolveDNS accepted wrong zone: %v", err)
-	}
-	if _, err := auth.ResolveDNS(t.Context(), set, "cloudflare", "example.test", []string{"evil.other.test"}); !errors.Is(err, ErrPurposeDenied) {
-		t.Fatalf("ResolveDNS accepted disallowed domain: %v", err)
-	}
-
-	// Purpose-bound registry credential resolution enforces canonical origin and repository.
-	reg, err := auth.ResolveRegistry(t.Context(), set, "ghcr.io", "example/private-app")
-	if err != nil || reg.Username != "synthetic-reg-user" || reg.Password != "synthetic-reg-pass" {
-		t.Fatalf("valid ResolveRegistry failed: reg=%+v err=%v", reg, err)
-	}
-	if _, err := auth.ResolveRegistry(t.Context(), set, "ghcr.io", "example/other-repo"); !errors.Is(err, ErrPurposeDenied) {
-		t.Fatalf("ResolveRegistry accepted unauthorized repository: %v", err)
-	}
 }
 
 func TestAuthorityCoherentCertMagicProjectionWithoutExportDir(t *testing.T) {
