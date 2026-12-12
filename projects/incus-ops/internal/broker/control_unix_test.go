@@ -187,14 +187,13 @@ func rpcBundle(t *testing.T, cfg ServiceConfig, generation uint64, records ...po
 	return data, revision
 }
 
-func TestRPCImportPreservesHighWater(t *testing.T) {
+func TestFileTransportStateIsRefused(t *testing.T) {
 	cfg := rpcControlFixture(t)
 	record := testRecord(bindingA, "alpha")
 	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
-	stale, _ := rpcBundle(t, cfg, 1, record)
-	exact, expected := rpcBundle(t, cfg, 2)
-	// This fixture represents the persisted state of the historical file broker.
-	// Incus CI also exercises the transition from the actual pinned legacy binary.
+	_, expected := rpcBundle(t, cfg, 2)
+	// The persisted state of the historical file broker; its one-time import
+	// is retired.
 	legacy := highWater{Version: policy.Version, Revision: expected, Bindings: map[string]string{}, Retired: map[string]bool{record.ID: true}}
 	raw, err := json.Marshal(legacy)
 	if err != nil {
@@ -206,33 +205,7 @@ func TestRPCImportPreservesHighWater(t *testing.T) {
 	cfg.InitializeState = false
 	if s, err := openService(cfg, provider); err == nil {
 		s.close()
-		t.Fatal("implicit import accepted")
-	}
-	cfg.ImportPolicyDir = t.TempDir()
-	path := filepath.Join(cfg.ImportPolicyDir, policy.BundleFile)
-	if err := os.WriteFile(path, stale, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if s, err := openService(cfg, provider); err == nil {
-		s.close()
-		t.Fatal("stale import accepted")
-	}
-	if err := os.WriteFile(path, exact, 0600); err != nil {
-		t.Fatal(err)
-	}
-	converted := openBroker(t, cfg, provider)
-	if converted.current.Revision != expected || !converted.current.Retired[record.ID] {
-		t.Fatal("import lost high water")
-	}
-	if err := converted.reloadRPC(); err != nil {
-		t.Fatal(err)
-	}
-	converted.close()
-	cfg.ImportPolicyDir = ""
-	restarted := openBroker(t, cfg, provider)
-	defer restarted.close()
-	if err := restarted.reloadRPC(); err != nil {
-		t.Fatal(err)
+		t.Fatal("a file transport state was accepted")
 	}
 }
 
