@@ -35,6 +35,19 @@ func (z *dnsTestZone) List(context.Context, string) ([]instancedns.Record, error
 	}
 	return []instancedns.Record{*z.record}, nil
 }
+func (z *dnsTestZone) Owned(_ context.Context, comment string) ([]instancedns.Record, error) {
+	if z.record == nil || z.record.Comment != comment {
+		return nil, nil
+	}
+	return []instancedns.Record{*z.record}, nil
+}
+func (z *dnsTestZone) Delete(_ context.Context, id string) error {
+	z.writes++
+	if z.record != nil && z.record.ID == id {
+		z.record = nil
+	}
+	return nil
+}
 func (z *dnsTestZone) Create(_ context.Context, record instancedns.Record) error {
 	z.writes++
 	record.ID = "test-record"
@@ -64,6 +77,7 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 		config: manifest.DNSProviderSpec{Type: "cloudflare", AllowedDomains: []string{"example.net"},
 			Cloudflare: &manifest.CloudflareDNSSpec{ZoneID: zoneID, Zone: "example.net", Target: "192.0.2.1", Owner: "fixture"}},
 		publications: []instancedns.Publication{{Hostname: "web.example.net", Project: "example", Instance: "web"}},
+		projects:     []string{"example"},
 	}
 	// The reconciler resolves the token itself, from its own credentials.
 	credentials := t.TempDir()
@@ -119,4 +133,35 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	}
 	check("dns_ready", 1)
 	check("dns_ready", 1)
+
+	// The hostname is no longer published: the owned record goes.
+	plan.publications = nil
+	snapshot.graph.dnsPlans["public"] = plan
+	current, err := cache.Get(ctx, metadata(sourceType, sourceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := current.DeepCopy().(*typed.Resource[sourceSpec, sourceExtension])
+	*updated.TypedSpec() = snapshot
+	if err := cache.Update(ctx, updated); err != nil {
+		t.Fatal(err)
+	}
+	check("dns_idle", 2)
+	if zone.record != nil {
+		t.Fatalf("the unpublished record stayed: %+v", zone.record)
+	}
+	check("dns_idle", 2)
+}
+
+func TestACMEOnlyProviderStaysOutOfRecordReconciliation(t *testing.T) {
+	acme := dnsPlan{config: manifest.DNSProviderSpec{Type: "cloudflare", AllowedDomains: []string{"example.net"},
+		Cloudflare: &manifest.CloudflareDNSSpec{ZoneID: strings.Repeat("a", 32), Zone: "example.net"}}}
+	if acme.publishes() {
+		t.Fatal("an ACME-only provider reconciles address records")
+	}
+	publishing := acme
+	publishing.config.Cloudflare = &manifest.CloudflareDNSSpec{ZoneID: strings.Repeat("a", 32), Zone: "example.net", Target: "192.0.2.1", Owner: "fixture"}
+	if !publishing.publishes() {
+		t.Fatal("a publishing provider without publications does not clean up")
+	}
 }
