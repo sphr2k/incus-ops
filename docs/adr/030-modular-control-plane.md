@@ -18,8 +18,8 @@ A controller exists where an independently changing desired/observed state, excl
 
 | Role | Authority and responsibility | Exclusions |
 | --- | --- | --- |
-| External CLI / OpenTofu | Validate, plan, status; explicit bootstrap/recovery and management handoff authorization | No autonomous competing writer, no COSI requirement, no secret values in plan/state |
-| Reconcile | Accepted desired state, scheduling, dependency and operation ownership, native and external resource lifecycle | No provider bootstrap token ownership, no application request routing, no secret-bearing public status |
+| External CLI / OpenTofu | Validate, plan, status; explicit bootstrap/recovery and management handoff authorization. OpenTofu is the only writer of projects, pools, networks, ACLs, profiles and cluster configuration ([ADR-006 amendment](006-ownership.md#amendment-2026-12-12-infrastructure-ownership-boundary)) | No writes to workload resources, no COSI requirement, no secret values in plan/state |
+| Reconcile | Accepted desired state, scheduling, dependency and operation ownership, workload and external resource lifecycle; read-only verification of referenced infrastructure | No provider bootstrap token ownership, no application request routing, no secret-bearing public status |
 | Broker | Provider credentials, authorized sensitive-material resolution and certificate export, grants enforcement, cache and refresh, scoped management credential channels | No Git polling, native workload mutation, certificate issuance or gateway config ownership |
 | Init | Verify launch contract, fetch only bound outputs, private env/file materialization, exec | No permanent supervisor, COSI, Incus API, provider SDK or arbitrary secret access |
 | Bounded workers | Execute explicitly fenced image/import/handoff or other approved operation | No independent desired state or second permanent controller |
