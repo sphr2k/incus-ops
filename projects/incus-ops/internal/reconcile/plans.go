@@ -282,6 +282,7 @@ func (a *Applier) planOCIIdentity(ctx context.Context, live resourceState, spec 
 	if spec.Config == nil || live.instance == nil || !OwnedOCIInstance(live.instance) {
 		return live, nil
 	}
+	var defaults api.ConfigMap
 	for _, key := range []string{"oci.uid", "oci.gid"} {
 		wanted, requested := (*spec.Config)[key]
 		current := live.instance.Config[key]
@@ -291,11 +292,14 @@ func (a *Applier) planOCIIdentity(ctx context.Context, live resourceState, spec 
 		if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: key}) {
 			continue
 		}
-		process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
-		if err != nil {
-			return live, err
+		if defaults == nil {
+			process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
+			if err != nil {
+				return live, err
+			}
+			defaults = process.Defaults()
 		}
-		live.instance = planOCIIdentityDefault(live.instance, key, process.Defaults()[key])
+		live.instance = planOCIIdentityDefault(live.instance, key, defaults[key])
 	}
 	return live, nil
 }

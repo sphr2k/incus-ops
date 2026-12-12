@@ -40,6 +40,18 @@ var (
 // attaching the wrapper. Incus overrides the image arguments with the expanded
 // oci.entrypoint when a profile or the instance supplies that setting.
 func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string, error) {
+	return ociArgv(ctx, instance, func() (OCIProcess, error) {
+		return c.OCIImageProcess(ctx, instance.Config["volatile.base_image"])
+	})
+}
+
+// LaunchArgs validates the instance entrypoint against already-read immutable
+// process metadata for its image.
+func (p OCIProcess) LaunchArgs(ctx context.Context, instance *api.Instance) ([]string, error) {
+	return ociArgv(ctx, instance, func() (OCIProcess, error) { return p, nil })
+}
+
+func ociArgv(ctx context.Context, instance *api.Instance, imageProcess func() (OCIProcess, error)) ([]string, error) {
 	if instance == nil || instance.Type != string(api.InstanceTypeContainer) ||
 		(instance.Config["image.type"] != "oci" && !util.IsTrue(instance.ExpandedConfig["volatile.container.oci"])) {
 		return nil, ErrOCILaunch
@@ -53,7 +65,7 @@ func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string,
 		argv, err = shellquote.Split(entrypoint)
 	} else {
 		var process OCIProcess
-		process, err = c.OCIImageProcess(ctx, instance.Config["volatile.base_image"])
+		process, err = imageProcess()
 		argv = process.Args
 	}
 	if err != nil || len(argv) == 0 || argv[0] == "" {
