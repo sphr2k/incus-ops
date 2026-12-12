@@ -302,14 +302,15 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	return nil
 }
 
-// keepAppliedStatus reports whether a pass that lost a race keeps the
+// keepAppliedStatus reports whether a pass that could not run keeps the
 // resource's applied status. A guard or journal conflict means another
 // writer moved first (a material delivery, a refresh, a newer source tick);
-// the pass is retried. The resource stays applied at the same revision, and
-// readback still compares it against the native state.
+// a pending dependency means a prerequisite read did not answer in time.
+// Either way the pass is retried. The resource stays applied at the same
+// revision, and readback still compares it against the native state.
 func keepAppliedStatus(current, next actionStatus, err error) bool {
-	contended := errors.Is(err, reconcile.ErrGuard) || errors.Is(err, journal.ErrStale)
-	return contended && current.Ready && current.Revision == next.Revision
+	transient := errors.Is(err, reconcile.ErrGuard) || errors.Is(err, journal.ErrStale) || errors.Is(err, errDependency)
+	return transient && current.Ready && current.Revision == next.Revision
 }
 
 func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revision) (bool, error) {

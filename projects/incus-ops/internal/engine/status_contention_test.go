@@ -8,11 +8,11 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
-func TestALostRaceKeepsTheAppliedStatusOfItsRevision(t *testing.T) {
+func TestATransientPassKeepsTheAppliedStatusOfItsRevision(t *testing.T) {
 	rev := journal.Revision{Commit: "a", Generation: 2}
 	applied := actionStatus{Revision: rev, Ready: true}
 	failed := actionStatus{Revision: rev, Reason: "authority_unavailable"}
-	for _, err := range []error{reconcile.ErrGuard, journal.ErrStale} {
+	for _, err := range []error{reconcile.ErrGuard, journal.ErrStale, errDependency} {
 		if !keepAppliedStatus(applied, failed, err) {
 			t.Fatalf("%v replaced the applied status", err)
 		}
