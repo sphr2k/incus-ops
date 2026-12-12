@@ -423,28 +423,47 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 	if !markerMatches(live.Config, entry) {
 		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}
 	}
+	source, err := reconcile.InstanceRootSource(*n.instance, n.diskImage)
+	if err != nil {
+		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "root_source_unverified"}
+	}
+	if source != "" && source != entry.Applied.RootSource {
+		fields := []string{"source"}
+		if _, eligible := reconcile.RootRebuildCandidate(n.instance.Spec, n.key.Name, entry.Applied, live, p.runtime.allowPower); n.diskImage != nil || !eligible {
+			return deploymentstatus.Diff{State: "Blocked", Reason: statusReason(reconcile.ErrImageChanged), Fields: fields}
+		}
+		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "image_rebuild_preflight_pending", Fields: fields}
+	}
 	target := p.readOnlyFileDevices(n)
 	desired := *target.instance
+	launchChanged := false
 	if n.bound {
-		wrapped, err := reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, n.binding != nil && len(n.binding.Files) > 0, n.binding.MountRoots...)
+		if n.binding == nil {
+			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
+		}
+		var err error
+		desired, launchChanged, err = reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, len(n.binding.Files) > 0, n.binding.MountRoots...)
 		if err != nil {
 			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
 		}
-		desired = wrapped
 	}
-	planned, next, changed, err := ownership.PlanManagedInstance(*live, desired.Spec.Incus, entry.Applied.OwnedFields)
+	planned, stop, err := reconcile.PlanInstanceConfiguration(*live, target.instance.Spec, desired.Spec.Incus,
+		entry.Applied.OwnedFields, n.liveFileDevices(), p.runtime.allowPower, launchChanged)
 	if err != nil {
 		return managedDiffError(err)
 	}
 	var fields []string
-	if changed || !slices.Equal(next, entry.Applied.OwnedFields) {
-		fields = changedInstanceFields(*live, planned)
+	if planned.Changed || !slices.Equal(planned.Fields, entry.Applied.OwnedFields) {
+		fields = changedInstanceFields(*live, planned.Payload)
 		if len(fields) == 0 {
 			fields = append(fields, "ownership")
 		}
 	}
 	if power := n.instance.Spec.PowerState; power != "Unmanaged" && power != live.StatusCode.String() {
 		fields = append(fields, "power")
+	}
+	if stop {
+		return deploymentstatus.Diff{State: "Drifted", Reason: "authorized_configuration_stop", Fields: fields}
 	}
 	if len(fields) != 0 {
 		return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
@@ -499,6 +518,8 @@ func managedDiffError(err error) deploymentstatus.Diff {
 	switch {
 	case errors.As(err, &conflict):
 		return deploymentstatus.Diff{State: "Blocked", Reason: "unowned_field_conflict"}
+	case errors.Is(err, reconcile.ErrNetworkChange), errors.Is(err, reconcile.ErrFileUpdatePending), errors.Is(err, reconcile.ErrLiveFileUpdate):
+		return deploymentstatus.Diff{State: "Blocked", Reason: statusReason(err), Fields: []string{"devices"}}
 	case errors.Is(err, reconcile.ErrUnsupported), errors.Is(err, ownership.ErrImmutableChange):
 		return deploymentstatus.Diff{State: "Blocked", Reason: "lifecycle_change_required"}
 	default:

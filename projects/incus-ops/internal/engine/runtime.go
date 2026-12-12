@@ -71,8 +71,9 @@ type Config struct {
 }
 
 type Runtime struct {
-	st     state.State
-	engine *cosi.Runtime
+	allowPower bool
+	st         state.State
+	engine     *cosi.Runtime
 	// client reads the whole project: the standalone or single-member
 	// client, or the cluster's endpoint, which cluster owns.
 	client     *incusapi.Client
@@ -166,7 +167,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &Runtime{metrics: cfg.Metrics}
+	result := &Runtime{metrics: cfg.Metrics, allowPower: cfg.AllowPower}
 	if err := result.setup(ctx, cfg, binding); err != nil {
 		_ = result.Close()
 		return nil, err

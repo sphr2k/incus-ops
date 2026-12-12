@@ -70,7 +70,7 @@ func TestDeploymentDiffRespectsFieldOwnership(t *testing.T) {
 	live.Config["limits.cpu"], live.Config["environment.TOKEN"] = "1", "fixture-external-value"
 	entry := journal.Entry{Applied: &journal.Applied{Marker: marker,
 		OwnedFields: []ownership.Field{{Kind: ownership.Config, Name: "limits.cpu"}}}}
-	publisher := &statusPublisher{}
+	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
 	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "InSync" {
 		t.Fatalf("unowned native field became drift: %+v", diff)
 	}
@@ -85,6 +85,52 @@ func TestDeploymentDiffRespectsFieldOwnership(t *testing.T) {
 	if diff := publisher.instanceDiff(target, journal.Entry{}, live, false); diff.State != "Blocked" ||
 		diff.Reason != "ownership_conflict" {
 		t.Fatalf("unknown ownership became writable drift: %+v", diff)
+	}
+}
+
+func TestDeploymentDiffUsesConfigurationStopPolicy(t *testing.T) {
+	const file = "ops-file-example"
+	marker := journal.Marker{Controller: uuid.New(), Source: uuid.New(), Resource: uuid.New(), Desired: journal.Hash([]byte("fixture"))}
+	entry := journal.Entry{Applied: &journal.Applied{Marker: marker,
+		OwnedFields: []ownership.Field{{Kind: ownership.Device, Name: file}},
+	}}
+	live := &api.Instance{Type: string(api.InstanceTypeContainer), StatusCode: api.Running}
+	live.Config = marker.Values()
+	live.Devices = api.DevicesMap{file: {"type": "disk", "path": "/etc/config", "source": "before"}}
+	devices := map[string]map[string]string{file: {"type": "disk", "path": "/etc/config", "source": "after"}}
+	target := node{instance: &manifest.Instance{Spec: manifest.InstanceSpec{
+		Incus: manifest.InstanceFields{Type: api.InstanceTypeContainer, Devices: &devices}, PowerState: "Running",
+	}}}
+	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
+	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" ||
+		diff.Reason != "file_update_pending" || !slices.Equal(diff.Fields, []string{"devices"}) {
+		t.Fatalf("stop without authorization: %+v", diff)
+	}
+	allowRestart := true
+	target.instance.Spec.AllowRestart = &allowRestart
+	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Drifted" ||
+		diff.Reason != "authorized_configuration_stop" || !slices.Equal(diff.Fields, []string{"devices"}) {
+		t.Fatalf("authorized stop: %+v", diff)
+	}
+	publisher.runtime.allowPower = false
+	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" || diff.Reason != "file_update_pending" {
+		t.Fatalf("stop with controller power disabled: %+v", diff)
+	}
+}
+
+func TestDeploymentDiffBlocksAManualRootImageChange(t *testing.T) {
+	marker := journal.Marker{Controller: uuid.New(), Source: uuid.New(), Resource: uuid.New(), Desired: journal.Hash([]byte("fixture"))}
+	entry := journal.Entry{Applied: &journal.Applied{Marker: marker, RootSource: journal.Hash([]byte("old image"))}}
+	live := &api.Instance{Type: string(api.InstanceTypeContainer), StatusCode: api.Running}
+	live.Config = marker.Values()
+	target := node{instance: &manifest.Instance{Spec: manifest.InstanceSpec{
+		Incus:      manifest.InstanceFields{Source: &manifest.ImageSource{Type: "image", Fingerprint: strings.Repeat("a", 64)}},
+		PowerState: "Running", UpdatePolicy: "Manual", RootLifecycle: "Persistent",
+	}}}
+	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
+	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" ||
+		diff.Reason != "image_update_pending" || !slices.Equal(diff.Fields, []string{"source"}) {
+		t.Fatalf("manual root image change: %+v", diff)
 	}
 }
 

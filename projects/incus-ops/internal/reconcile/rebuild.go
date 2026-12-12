@@ -32,18 +32,24 @@ func (e *RebuildApprovalRequired) Error() string {
 }
 func (e *RebuildApprovalRequired) Unwrap() error { return ErrImageChanged }
 
+// RootRebuildCandidate checks the visible prerequisites for an in-place root
+// rebuild. The applier must still verify native attachments, the staged image
+// and submission authority.
+func RootRebuildCandidate(spec manifest.InstanceSpec, name string, applied *journal.Applied, live *api.Instance, allowPower bool) (api.InstanceSource, bool) {
+	payload, validSource := spec.Incus.CreatePayload(name)
+	eligible := allowPower && spec.UpdatePolicy == "RecreateRoot" && spec.RootLifecycle == "Disposable" &&
+		spec.AllowRestart != nil && *spec.AllowRestart && (spec.PowerState == "Running" || spec.PowerState == "Stopped") &&
+		applied != nil && applied.Lifecycle == journal.Disposable && !applied.Retained && validSource &&
+		payload.Source.Protocol == "oci" && immutableImage(payload.Source) && OwnedOCIInstance(live) && rebuildable(live)
+	return payload.Source, eligible
+}
+
 func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key manifest.Identity, rev journal.Revision,
 	entry journal.Entry, live resourceState, targetSource journal.Digest, bound bool,
 ) (journal.Entry, resourceState, error) {
 	spec := desired.Spec
-	payload, validSource := spec.Incus.CreatePayload(key.Name)
-	if !a.options.AllowPower || spec.UpdatePolicy != "RecreateRoot" || spec.RootLifecycle != "Disposable" ||
-		spec.AllowRestart == nil || !*spec.AllowRestart || (spec.PowerState != "Running" && spec.PowerState != "Stopped") ||
-		entry.Applied.Lifecycle != journal.Disposable || entry.Applied.Retained || !validSource ||
-		payload.Source.Protocol != "oci" || !immutableImage(payload.Source) || !OwnedOCIInstance(live.instance) {
-		return entry, live, ErrImageChanged
-	}
-	if !rebuildable(live.instance) {
+	source, eligible := RootRebuildCandidate(spec, key.Name, entry.Applied, live.instance, a.options.AllowPower)
+	if !eligible {
 		return entry, live, ErrImageChanged
 	}
 	if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
@@ -52,9 +58,9 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	var fingerprint string
 	var err error
 	if spec.RegistryTarget != nil {
-		fingerprint, err = a.stagePrivateOCI(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, *spec.RegistryTarget)
+		fingerprint, err = a.stagePrivateOCI(ctx, key, rev, source, targetSource, live.instance.Architecture, *spec.RegistryTarget)
 	} else {
-		fingerprint, err = a.stageOCIImage(ctx, key, rev, payload.Source, targetSource, live.instance.Architecture, true)
+		fingerprint, err = a.stageOCIImage(ctx, key, rev, source, targetSource, live.instance.Architecture, true)
 	}
 	if err != nil {
 		return entry, live, err

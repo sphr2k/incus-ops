@@ -145,6 +145,11 @@ func writeClientCertificate(t *testing.T, dir string) (string, string, string) {
 
 func newCLIFixture(t *testing.T) cliFixture {
 	t.Helper()
+	return newCLIFixtureWithStatus(t, convergedStatus(time.Now()))
+}
+
+func newCLIFixtureWithStatus(t *testing.T, status deploymentstatus.Deployment) cliFixture {
+	t.Helper()
 	dir := t.TempDir()
 	certFile, keyFile, fingerprint := writeClientCertificate(t, dir)
 	dex := newOIDCFixture(t, "incus-ops", map[string]any{"groups": []string{"platform-admins"}})
@@ -169,7 +174,7 @@ func newCLIFixture(t *testing.T) cliFixture {
 	hub := controlapi.NewHub(0)
 	hub.Publish([]byte(`{"Kind":"source","Fresh":true}`))
 	server := httptest.NewUnstartedServer(controlapi.NewHandler(
-		controlapi.NewService(cliBackend{status: convergedStatus(time.Now())}, hub, nil), auth, controlapi.DeviceLogins(spec), nil))
+		controlapi.NewService(cliBackend{status: status}, hub, nil), auth, controlapi.DeviceLogins(spec), nil))
 	server.TLS = controlapi.ServerTLSConfig(identity)
 	server.EnableHTTP2 = true
 	server.StartTLS()
@@ -188,6 +193,41 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := run(args, &out, &errOut)
 	return code, out.String(), errOut.String()
+}
+
+func TestConfigurationStopReadbackOverControlAPI(t *testing.T) {
+	status := convergedStatus(time.Now())
+	status.Resources = append(status.Resources,
+		deploymentstatus.Resource{
+			Kind: "Instance", Name: "blocked", Project: status.Project, Accepted: true,
+			Diff:           deploymentstatus.Diff{State: "Blocked", Reason: "file_update_pending", Fields: []string{"devices"}},
+			Reconciliation: deploymentstatus.Condition{State: deploymentstatus.Pending, Reason: "file_update_pending"},
+		},
+		deploymentstatus.Resource{
+			Kind: "Instance", Name: "restartable", Project: status.Project, Accepted: true,
+			Diff:           deploymentstatus.Diff{State: "Drifted", Reason: "authorized_configuration_stop", Fields: []string{"devices"}},
+			Reconciliation: deploymentstatus.Condition{State: deploymentstatus.Pending, Reason: "action_pending"},
+		},
+	)
+	f := newCLIFixtureWithStatus(t, status)
+	remote := []string{"--control-url", f.url, "--server-pin", f.pin, "--client-cert", f.clientCert, "--client-key", f.clientKy}
+	for _, format := range [][]string{nil, {"-o", "json"}, {"-o", "yaml"}} {
+		for _, instance := range []struct{ name, state, reason string }{
+			{"blocked", "Blocked", "file_update_pending"},
+			{"restartable", "Drifted", "authorized_configuration_stop"},
+		} {
+			args := append([]string{"diff", "instance", instance.name}, remote...)
+			code, out, stderr := runCLI(t, append(args, format...)...)
+			if code != 1 || stderr != "" || !strings.Contains(out, instance.state) ||
+				!strings.Contains(out, instance.reason) || !strings.Contains(out, "devices") {
+				t.Fatalf("%s %v: exit=%d stdout=%q stderr=%q", instance.name, format, code, out, stderr)
+			}
+		}
+	}
+	args := append([]string{"status", "--expect-revision", status.ActiveRevision, "--expect-digest", status.Release.PinnedDigest, "-o", "json"}, remote...)
+	if code, out, stderr := runCLI(t, args...); code != 1 || !strings.Contains(out, "resource_not_converged") {
+		t.Fatalf("strict verification over mTLS: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
 }
 
 func TestRemoteStoreAndMTLSReadback(t *testing.T) {
