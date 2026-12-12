@@ -303,6 +303,11 @@ func clusterTestConfig(f *fakeMembers) Config {
 
 func newClusterQueue(t *testing.T, f *fakeMembers, bound []string, docs ...string) *clusterQueue {
 	t.Helper()
+	return newClusterQueueFromSnapshot(t, f, bound, clusterSet(t, docs...))
+}
+
+func newClusterQueueFromSnapshot(t *testing.T, f *fakeMembers, bound []string, set manifest.Set) *clusterQueue {
+	t.Helper()
 	ctx := t.Context()
 	members := memberFixture()
 	cfg := clusterTestConfig(f)
@@ -321,7 +326,7 @@ func newClusterQueue(t *testing.T, f *fakeMembers, bound []string, docs ...strin
 	for _, name := range bound {
 		bindings = append(bindings, instanceKey(name))
 	}
-	if _, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), clusterSet(t, docs...), bindings); err != nil {
+	if _, err := store.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, bindings); err != nil {
 		t.Fatal(err)
 	}
 	source := &sourceController{store: store, project: "lab", pools: []string{"local"}, members: members}
@@ -494,6 +499,41 @@ func TestClusterQueueCreatesInstanceAndVolumeOnMemberBThroughMemberBsAddress(t *
 	volume, err := c.store.Get(t.Context(), volumeOn("data", members[1]))
 	if err != nil || volume.Applied == nil {
 		t.Fatalf("volume on member B not applied: %v", err)
+	}
+}
+
+func TestClusterQueueDispatchesTheEnvironmentFromTheAcceptedConfiguration(t *testing.T) {
+	const configuration = `{
+		apiVersion: "incus-ops.io/v1alpha1",
+		kind: Configuration,
+		metadata: {name: projected},
+		spec: {env: {SETTINGS: {valueFrom: {gitPath: "assets/settings.json"}}}},
+	}`
+	workload := func(name, member string) string {
+		return strings.Replace(ociInstanceDoc(name, member), "powerState: Unmanaged,",
+			"powerState: Unmanaged, configurationRefs: [{name: projected}],", 1)
+	}
+	set := clusterSet(t, configuration, workload("app-a", "node-a"), workload("app-b", "node-b"))
+	const settings = "{\"enabled\":true}\n"
+	if err := set.BindAssets("", map[string]manifest.AssetEntry{"assets/settings.json": {Data: []byte(settings)}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := set.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeMembers(t, true)
+	c := newClusterQueueFromSnapshot(t, f, nil, set)
+	c.run(t)
+	for _, name := range []string{"app-a", "app-b"} {
+		key := instanceKey(name)
+		c.status(t, nativeID(key), ready)
+		f.mu.Lock()
+		native := f.instances[name].Config["environment.SETTINGS"]
+		f.mu.Unlock()
+		if native != before[key].StaticEnv["SETTINGS"] || native != settings {
+			t.Fatalf("%s dispatched a different environment value: %q", name, native)
+		}
 	}
 }
 
