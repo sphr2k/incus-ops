@@ -48,6 +48,31 @@ var clusterPoolName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 // its broker: it keeps the broker it had, reached over the Unix control
 // socket unless a TCP client is configured.
 func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
+	return c.validate(deployment, pinsRequired)
+}
+
+// ValidateMemberBrokers is Validate for a reconciler that runs the broker of
+// every member but the original one and learns its pin from the certificate
+// that broker publishes (ADR-042). Such a member names no pins: an operator
+// pin would be a second, stale trust source. The original member keeps the
+// broker it had and the rules for it.
+func (c *ClusterConfig) ValidateMemberBrokers(deployment uuid.UUID) error {
+	return c.validate(deployment, pinsLearned)
+}
+
+// pinRule says where broker pins come from.
+type pinRule int
+
+const (
+	// pinsRequired: the operator provides every broker's pins.
+	pinsRequired pinRule = iota
+	// pinsOptional: parsing, before the runtime knows its mode.
+	pinsOptional
+	// pinsLearned: the runtime learns the pins of the brokers it runs.
+	pinsLearned
+)
+
+func (c *ClusterConfig) validate(deployment uuid.UUID, rule pinRule) error {
 	if deployment == uuid.Nil {
 		return errors.New("cluster enrollment requires the controller ID as deployment")
 	}
@@ -67,19 +92,20 @@ func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
 			}
 		}
 		broker := member.Broker
+		if !member.hasTCPBroker() {
+			// The standalone member keeps the broker it had, which the
+			// runtime may still reach over its Unix control socket; the
+			// reconciler creates no member broker there.
+			if member.Name != c.StandaloneMember {
+				return fmt.Errorf("cluster member %s has no broker", member.Name)
+			}
+			continue
+		}
 		if broker.Deployment != deployment {
 			return fmt.Errorf("broker of cluster member %s belongs to another deployment", member.Name)
 		}
 		if broker.Enrollment != member.Enrollment {
 			return fmt.Errorf("broker of cluster member %s is bound to another enrollment", member.Name)
-		}
-		if !member.hasTCPBroker() {
-			// The standalone member keeps the broker it had, which the
-			// runtime may still reach over its Unix control socket.
-			if member.Name != c.StandaloneMember {
-				return fmt.Errorf("cluster member %s has no broker", member.Name)
-			}
-			continue
 		}
 		if broker.Epoch == uuid.Nil || epochs[broker.Epoch] {
 			return fmt.Errorf("broker of cluster member %s has a missing or shared epoch", member.Name)
@@ -89,8 +115,11 @@ func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
 			return fmt.Errorf("broker of cluster member %s has an invalid or shared origin", member.Name)
 		}
 		origins[broker.Origin] = true
-		if len(broker.Pins) == 0 {
+		switch {
+		case rule == pinsRequired && len(broker.Pins) == 0:
 			return fmt.Errorf("broker of cluster member %s has no certificate pin", member.Name)
+		case rule == pinsLearned && member.Name != c.StandaloneMember && len(broker.Pins) != 0:
+			return fmt.Errorf("broker of cluster member %s names pins, but the runtime learns them from the broker it runs", member.Name)
 		}
 		for _, pin := range broker.Pins {
 			if pin == (brokercontrol.PeerPin{}) {
@@ -188,11 +217,11 @@ type clusterConfigFile struct {
 		Name       string   `json:"name"`
 		Enrollment string   `json:"enrollment"`
 		Pools      []string `json:"pools"`
-		Broker     struct {
+		Broker     *struct {
 			Origin string   `json:"origin"`
 			Epoch  string   `json:"epoch"`
-			Pins   []string `json:"pins"`
-		} `json:"broker"`
+			Pins   []string `json:"pins,omitempty"`
+		} `json:"broker,omitempty"`
 	} `json:"members"`
 }
 
@@ -219,17 +248,18 @@ func ParseClusterConfig(r io.Reader, deployment uuid.UUID) (*ClusterConfig, erro
 		if err != nil || enrollment.String() != raw.Enrollment {
 			return nil, fmt.Errorf("cluster member %s needs a canonical enrollment UUID", raw.Name)
 		}
-		// An omitted broker (no origin, epoch or pins) is left empty;
-		// Validate accepts it only for the standalone member.
-		var epoch uuid.UUID
-		if raw.Broker.Epoch != "" {
-			if epoch, err = uuid.Parse(raw.Broker.Epoch); err != nil || epoch.String() != raw.Broker.Epoch {
-				return nil, fmt.Errorf("broker of cluster member %s needs a canonical epoch UUID", raw.Name)
-			}
+		member := ClusterMember{Name: raw.Name, Enrollment: enrollment, Pools: raw.Pools}
+		if raw.Broker == nil {
+			// The original member's broker block is optional: its broker
+			// stays the one it had before cluster mode.
+			cfg.Members = append(cfg.Members, member)
+			continue
 		}
-		member := ClusterMember{Name: raw.Name, Enrollment: enrollment, Pools: raw.Pools, Broker: brokercontrol.MemberPeer{
-			Deployment: deployment, Enrollment: enrollment, Epoch: epoch, Origin: raw.Broker.Origin,
-		}}
+		epoch, err := uuid.Parse(raw.Broker.Epoch)
+		if err != nil || epoch.String() != raw.Broker.Epoch {
+			return nil, fmt.Errorf("broker of cluster member %s needs a canonical epoch UUID", raw.Name)
+		}
+		member.Broker = brokercontrol.MemberPeer{Deployment: deployment, Enrollment: enrollment, Epoch: epoch, Origin: raw.Broker.Origin}
 		for _, value := range raw.Broker.Pins {
 			var pin brokercontrol.PeerPin
 			if len(value) != hex.EncodedLen(len(pin)) {
@@ -242,7 +272,9 @@ func ParseClusterConfig(r io.Reader, deployment uuid.UUID) (*ClusterConfig, erro
 		}
 		cfg.Members = append(cfg.Members, member)
 	}
-	if err := cfg.Validate(deployment); err != nil {
+	// Pins are optional here: New requires them, or forbids them for the
+	// members whose brokers the runtime runs and pins itself.
+	if err := cfg.validate(deployment, pinsOptional); err != nil {
 		return nil, err
 	}
 	return cfg, nil

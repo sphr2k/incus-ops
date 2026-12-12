@@ -286,7 +286,7 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 		}
 	}
 	result.Ready = err == nil
-	if n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 && q.stager != nil && q.onOriginal(n) {
+	if n.instance != nil && n.binding != nil && n.binding.RefreshInterval > 0 && q.stager != nil && q.memberHold(n) == nil {
 		// Delivery evidence is independent of this pass: an instance blocked
 		// for another reason still reports what its workload has applied.
 		reason, delivery := q.refreshEvidence(ctx, n, active.Revision)

@@ -30,7 +30,8 @@ func checkRefreshBinding(h *header, source Revision, expected policy.Revision, b
 	if h == nil {
 		return ErrStale
 	}
-	current := h.brokerPolicy()
+	// The expected revision names the broker: epochs are unique per broker.
+	current := h.policyByEpoch(expected.Epoch)
 	if current == nil || h.Active != source || current.Source != source || current.Revision != expected {
 		return ErrStale
 	}

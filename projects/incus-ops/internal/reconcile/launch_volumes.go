@@ -322,6 +322,36 @@ func (v *LaunchVolumes) provisionWrapper(ctx context.Context, native *incusapi.W
 	return digest, nil
 }
 
+// StageMemberInit publishes the member's verified init executable on its
+// wrapper volume and returns its digest. The member's broker records the
+// digest, so a restarted reconciler finds the same bytes again with
+// RecoverMemberInit after the broker has started.
+func (v *LaunchVolumes) StageMemberInit(ctx context.Context) (journal.Digest, error) {
+	if v.member == nil || v.init == nil {
+		return "", ErrLaunch
+	}
+	return v.provisionWrapper(ctx, nil)
+}
+
+// RecoverMemberInit reads back the init executable that StageMemberInit
+// published on member under digest, from the wrapper volume owned by owner,
+// and returns it as that member's payload. Only the file API writes the
+// root-owned volume, and the bytes must match digest.
+func RecoverMemberInit(ctx context.Context, cfg LaunchConfig, member *incusapi.Writer, owner uuid.UUID, digest journal.Digest) (*InitPayload, error) {
+	if !cfg.validVolumes() || member == nil || owner == uuid.Nil || !policy.ValidDigest(string(digest)) {
+		return nil, initartifact.ErrArtifact
+	}
+	volume, err := member.RetainedBootstrapVolume(ctx, cfg.Pool, cfg.Wrapper, owner)
+	if err != nil {
+		return nil, errors.Join(initartifact.ErrArtifact, err)
+	}
+	data, err := volume.Read(ctx, "/"+wrapperDirectory(digest)+"/"+initFilename, 0, 0, 0755, initartifact.MaxBytes)
+	if err != nil || journal.Hash(data) != digest {
+		return nil, initartifact.ErrArtifact
+	}
+	return &InitPayload{Owner: owner, Binary: data}, nil
+}
+
 func (v *LaunchVolumes) verifyWrapper(ctx context.Context, native *incusapi.Writer, launch journal.Launch) error {
 	if err := v.refuseLegacy(launch); err != nil {
 		return err

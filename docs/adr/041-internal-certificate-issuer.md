@@ -1,6 +1,6 @@
 # ADR-041 — Internal certificate issuer
 
-**Status:** Accepted (2026-12-11). Stage 1 (issuer, status, broker credentials function) is implemented under [#500](https://github.com/sphr2k/incus-ops/issues/500); runtime wiring and CA rotation are follow-up work there and in [#440](https://github.com/sphr2k/incus-ops/issues/440). Refines the broker transport trust of [ADR-031](031-incus-cluster-placement.md) and [CLUSTER-DEPLOYMENT.md §4](../architecture/CLUSTER-DEPLOYMENT.md#4-broker-control-and-member-scoped-security-state): control-plane trust comes from the reconciler, not from the operator.
+**Status:** Accepted (2026-12-11). Stage 1 (issuer, status, broker credentials function) is implemented under [#500](https://github.com/sphr2k/incus-ops/issues/500). **Broker control does not use the issuer:** [ADR-042](042-pinned-self-signed-broker-control.md) (2026-12-12) authenticates the reconciler and the member brokers with mutually pinned self-signed certificates exchanged through the Incus file API, so the runtime does not open the control issuer and `brokercontrol.IssueMemberCredentials` has no runtime caller. The issuer stays for later consumers (stage 3). Refines the broker transport trust of [ADR-031](031-incus-cluster-placement.md) and [CLUSTER-DEPLOYMENT.md §4](../architecture/CLUSTER-DEPLOYMENT.md#4-broker-control-and-member-scoped-security-state): control-plane trust comes from the reconciler, not from the operator.
 
 ## Context
 
@@ -25,7 +25,7 @@ The maintainer asked for a generic issuer analogous to cert-manager: incus-ops d
 ### Stages
 
 1. (this ADR's implementation) Issuer purposes with name constraints, persistence, renewal, trust bundle accessor, internal status resources, broker credentials function.
-2. Runtime wiring: the reconciler opens the control (and, with a consumer, the general) issuer, registers the status controller, stages each member broker's TLS files and drops operator-provided control certificates and pins from the runtime flags and the cluster configuration. CA rotation: a new intermediate (and later root) is issued while `TrustBundle().Previous` carries the old root for an overlap window; replaced leaf pins stay accepted for the overlap, then are removed (CLUSTER-DEPLOYMENT.md §4 rotation rules).
+2. ~~Runtime wiring for broker control~~: superseded by [ADR-042](042-pinned-self-signed-broker-control.md). The reconciler opens the general issuer and registers the status controller only once a consumer needs it. CA rotation (a new intermediate, and later root, while `TrustBundle().Previous` carries the old root for an overlap window) is built with that consumer.
 3. Further consumers (workload mTLS, internal endpoints) as they need certificates; a public `Issuer`-like manifest kind or additional issuer providers only with such a consumer.
 
 ## Alternatives considered

@@ -194,6 +194,52 @@ func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint
 	if !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return ErrBootstrapResource
 	}
+	return v.write(ctx, name, uid, gid, mode, data)
+}
+
+// Replace atomically replaces a small mutable file, such as a pin file a
+// running guest rereads, unless it already holds data with these attributes.
+// The guest only ever sees the old or the new content.
+func (v BootstrapVolume) Replace(ctx context.Context, name string, uid, gid uint32, mode int, data []byte) error {
+	if existing, err := v.Read(ctx, name, uid, gid, mode, len(data)); err == nil {
+		defer clear(existing)
+		if bytes.Equal(existing, data) {
+			return nil
+		}
+	}
+	return v.write(ctx, name, uid, gid, mode, data)
+}
+
+// Remove deletes a file if it exists.
+func (v BootstrapVolume) Remove(ctx context.Context, name string) error {
+	if !safeBootstrapPath(name) || name == "/" {
+		return ErrBootstrapResource
+	}
+	body, info, err := v.stat(ctx, name)
+	if body != nil {
+		_ = body.Close()
+	}
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+	if err != nil || info == nil || info.Type != "file" {
+		return ErrBootstrapResource
+	}
+	fs, err := v.writer.server.WithContext(ctx).GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
+	if err != nil {
+		return ErrBootstrapResource
+	}
+	defer func() { _ = fs.Close() }()
+	if fs.Remove(name) != nil {
+		return ErrBootstrapResource
+	}
+	return nil
+}
+
+func (v BootstrapVolume) write(ctx context.Context, name string, uid, gid uint32, mode int, data []byte) error {
+	if !safeBootstrapPath(name) || name == "/" {
+		return ErrBootstrapResource
+	}
 	fs, err := v.writer.server.WithContext(ctx).GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
 	if err != nil {
 		return ErrBootstrapResource
@@ -215,10 +261,19 @@ func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint
 		syncErr = file.Sync()
 	}
 	closeErr := file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || fs.Rename(temporary, name) != nil {
+	if writeErr != nil || syncErr != nil || closeErr != nil {
 		return ErrBootstrapResource
 	}
-	existing, err = v.Read(ctx, name, uid, gid, mode, len(data))
+	// POSIX rename replaces an existing target atomically; plain SFTP
+	// rename may refuse one.
+	rename := fs.Rename
+	if _, ok := fs.HasExtension("posix-rename@openssh.com"); ok {
+		rename = fs.PosixRename
+	}
+	if rename(temporary, name) != nil {
+		return ErrBootstrapResource
+	}
+	existing, err := v.Read(ctx, name, uid, gid, mode, len(data))
 	defer clear(existing)
 	if err != nil || !bytes.Equal(existing, data) {
 		return ErrBootstrapResource

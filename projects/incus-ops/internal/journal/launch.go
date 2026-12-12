@@ -43,16 +43,11 @@ func (j *Journal) ResumeBound(ctx context.Context, key manifest.Identity, revisi
 	if h.Active != revision || !slices.Contains(h.Bound, key) {
 		return ErrStale
 	}
-	if current := h.brokerPolicy(); current != nil {
-		snapshot, err := policy.DecodeBundle(current.Data)
+	if granted, err := h.grantsKey(key); err != nil || granted {
 		if err != nil {
-			return ErrWrongJournal
+			return err
 		}
-		for _, grant := range snapshot.Bundle.Bindings {
-			if policyTarget(grant) == key {
-				return ErrStale
-			}
-		}
+		return ErrStale
 	}
 	return j.editEntry(ctx, key, func(entry *Entry) error {
 		if entry.Pending != nil {
@@ -79,7 +74,13 @@ func (j *Journal) RecordLaunch(ctx context.Context, key manifest.Identity, revis
 	if err != nil {
 		return err
 	}
-	current := h.brokerPolicy()
+	// The grant must come from the policy of the broker on the member the
+	// instance was applied on.
+	recorded, err := j.readEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	current := h.policyOf(recordMember(&recorded))
 	if h.Active != revision || current == nil || current.Source != revision || current.Revision != expected ||
 		launch.Generation > expected.Generation {
 		return ErrStale

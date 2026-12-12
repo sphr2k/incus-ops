@@ -176,3 +176,65 @@ func TestRunBrokerReadyOverTCPmTLS(t *testing.T) {
 		t.Fatalf("expected exit 1 for wrong member, got %d", code)
 	}
 }
+
+func TestSelfSignedBrokerFlagsCreateTheKeyOncePublishTheCertificateAndLoadThePins(t *testing.T) {
+	dir := t.TempDir()
+	deployment, member := uuid.New(), uuid.New()
+	key, cert, pins := filepath.Join(dir, "state", "key.pem"), filepath.Join(dir, "exchange", "cert.pem"), filepath.Join(dir, "exchange", "pins")
+	for _, d := range []string{filepath.Dir(key), filepath.Dir(cert)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"-control-listen", "127.0.0.1:7443", "-control-deployment", deployment.String(), "-control-member", member.String(),
+		"-control-self-signed-key", key, "-control-self-signed-cert", cert, "-control-reconciler-pins", pins}
+	load := func(args []string) error {
+		var f tcpControlFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		f.register(fs)
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		_, err := f.config()
+		return err
+	}
+	// The reconciler writes its pin before the broker's first start.
+	if err := load(args); err == nil {
+		t.Fatal("a broker started without the reconciler's pin file")
+	}
+	reconcilerPin := brokercontrol.PeerPin{9}
+	if err := os.WriteFile(pins, brokercontrol.EncodePins([]brokercontrol.PeerPin{reconcilerPin}), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := load(args); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("broker key: %v, %v", info, err)
+	}
+	keyBytes, _ := os.ReadFile(key)
+	if strings.Contains(string(first), string(keyBytes)) {
+		t.Fatal("the published certificate holds the key")
+	}
+	pin, err := brokercontrol.PinnedCertificate(brokercontrol.BrokerIdentity(deployment, member), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A restart keeps the key and so the certificate and its pin.
+	if err := load(args); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := os.ReadFile(cert)
+	if again2, _ := brokercontrol.PinnedCertificate(brokercontrol.BrokerIdentity(deployment, member), again); again2 != pin {
+		t.Fatal("a restart changed the broker's pin")
+	}
+	// CA-based flags never mix with the self-signed identity.
+	if err := load(append(args, "-control-reconciler-pin", hex.EncodeToString(reconcilerPin[:]))); err == nil {
+		t.Fatal("self-signed and CA-based control flags were mixed")
+	}
+}

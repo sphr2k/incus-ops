@@ -35,7 +35,9 @@ const schema = 1
 
 type header struct {
 	MemberPolicies map[uuid.UUID]PolicyPublication `json:",omitempty"`
-	Enrollment     map[string]uuid.UUID            `json:",omitempty"`
+	// BrokerPins are the pinned control certificates of member brokers.
+	BrokerPins map[uuid.UUID]BrokerPin `json:",omitempty"`
+	Enrollment map[string]uuid.UUID    `json:",omitempty"`
 	// OriginalMember is the enrollment that inherited a migrated standalone
 	// journal, including its broker policy and management grants.
 	OriginalMember uuid.UUID     `json:",omitzero"`
@@ -89,6 +91,7 @@ func (d document) DeepCopy() document {
 			c.MemberPolicies[id] = p
 		}
 		c.Enrollment = maps.Clone(c.Enrollment)
+		c.BrokerPins = maps.Clone(c.BrokerPins)
 		c.Retired = slices.Clone(c.Retired)
 		c.Snapshot = slices.Clone(c.Snapshot)
 		c.PruneTargets = slices.Clone(c.PruneTargets)

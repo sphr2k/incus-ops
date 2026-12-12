@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -33,11 +34,53 @@ type boundLauncher struct {
 	// material is set when the reconciler delivers workload material itself;
 	// a start is then fenced on the broker holding the issued generation.
 	material *materialDelivery
+	// member is the enrollment of a member broker's launcher, nil for the
+	// original or standalone broker.
+	member uuid.UUID
+}
+
+// policy is the prepared policy of this launcher's broker.
+func (l *boundLauncher) policy(ctx context.Context, store *journal.Journal) (journal.PolicyPublication, error) {
+	if l.member == uuid.Nil {
+		return store.PreparedPolicy(ctx, l.epoch)
+	}
+	prepared, err := store.MemberPolicy(ctx, l.member)
+	if err == nil && prepared.Revision.Valid() && prepared.Revision.Epoch != l.epoch {
+		return journal.PolicyPublication{}, journal.ErrPolicyEpoch
+	}
+	return prepared, err
+}
+
+// launcherFor is the launcher of the broker on member, an enrollment ID: the
+// original broker's, which may be nil without a launch configuration, or the
+// member broker's. A member without a broker holds with errMemberLaunch, one
+// whose broker is not running yet with errMemberBroker.
+func (q *workQueue) launcherFor(member string) (*boundLauncher, error) {
+	if q.originalMember(member) {
+		return q.launch, nil
+	}
+	broker := q.brokers.broker(member)
+	if broker == nil {
+		return nil, errMemberLaunch
+	}
+	if launch := broker.launcher(); launch != nil {
+		return launch, nil
+	}
+	return nil, errMemberBroker
 }
 
 func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revision) error {
-	if !q.onOriginal(n) {
-		return errMemberLaunch
+	launch, launchErr := q.launcherFor(n.memberID())
+	if errors.Is(launchErr, errMemberLaunch) {
+		return launchErr
+	}
+	// Without a launcher the workload is still staged held: its grant
+	// requires the staged instance.
+	unlaunched := func() error {
+		if launchErr != nil {
+			return launchErr
+		}
+		return errBinding
 	}
 	stager, err := q.stagerOn(ctx, n.memberID())
 	if err != nil {
@@ -47,8 +90,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err != nil {
 		return err
 	}
-	if q.launch == nil && entry.Applied != nil && !entry.Applied.Retained {
-		return errBinding
+	if launch == nil && entry.Applied != nil && !entry.Applied.Retained {
+		return unlaunched()
 	}
 	missingBound := false
 	if entry.Pending != nil {
@@ -62,8 +105,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			return err
 		}
 	}
-	if entry.Launch != nil && entry.Applied != nil && !entry.Applied.Retained && entry.Pending == nil && q.launch != nil {
-		if err := q.recoverMissingBound(ctx, n, rev, *entry.Applied, *entry.Launch); err != nil {
+	if entry.Launch != nil && entry.Applied != nil && !entry.Applied.Retained && entry.Pending == nil && launch != nil {
+		if err := q.recoverMissingBound(ctx, launch, n, rev, *entry.Applied, *entry.Launch); err != nil {
 			return err
 		}
 		entry, err = q.store.Get(ctx, n.key)
@@ -77,13 +120,13 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			return err
 		}
 	}
-	if q.launch == nil {
-		return errBinding
+	if launch == nil {
+		return unlaunched()
 	}
 	if err := q.stageGuard(ctx, n.key, rev); err != nil {
 		return err
 	}
-	grant, publication, err := q.readyGrant(ctx, n, rev)
+	grant, publication, err := q.readyGrant(ctx, launch, n, rev)
 	if err != nil {
 		return err
 	}
@@ -94,13 +137,13 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if err := q.stageGuard(ctx, key, active); err != nil {
 			return err
 		}
-		current, _, err := q.readyGrant(ctx, n, active)
+		current, _, err := q.readyGrant(ctx, launch, n, active)
 		if err != nil || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
 			return errBinding
 		}
 		return nil
 	}
-	applier, err := q.launchApplier(ctx, n.memberID(), guard)
+	applier, err := q.launchApplier(ctx, launch, n.memberID(), guard)
 	if err != nil {
 		return err
 	}
@@ -117,16 +160,20 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			refresh.StaticTreeFiles, refresh.LiveTreeRoots = n.binding.StaticTreeFiles, n.binding.LiveTreeRoots
 		}
 		if grant.RefreshInterval > 0 {
-			manager := secretRefreshControl{rpc: q.launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+			manager := secretRefreshControl{rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 			refresh.BeforeStart = manager.prepare
 			refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
 		}
 	}
-	return applier.WithLiveFiles(n.liveFileDevices()).BoundInstance(ctx, *n.instance, rev, q.launch.volumes, grant, publication, refresh)
+	return applier.WithLiveFiles(n.liveFileDevices()).BoundInstance(ctx, *n.instance, rev, launch.volumes, grant, publication, refresh)
 }
 
-func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
-	prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+// readyGrant is the native dispatch fence of a bound start: the grant of n in
+// the prepared policy of launch's broker, acknowledged by that broker for its
+// current session and, when the reconciler delivers material, holding the
+// issued generation. One member's broker never stands in for another's.
+func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
+	prepared, err := launch.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
@@ -134,7 +181,7 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 	if err != nil || snapshot.Revision != prepared.Revision {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
-	ack, err := readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+	ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 	if err != nil {
 		return policy.Binding{}, policy.Revision{}, errBinding
 	}
@@ -145,8 +192,8 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 			slices.Equal(n.binding.MountRoots, binding.MountRoots) &&
 			sameOutputSelectors(binding.Outputs, n.binding.Outputs) &&
 			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
-			if q.launch.material != nil {
-				if err := q.launch.material.confirm(ctx, q.launch.rpc, prepared.Revision, binding); err != nil {
+			if launch.material != nil {
+				if err := launch.material.confirm(ctx, launch.rpc, prepared.Revision, binding); err != nil {
 					return policy.Binding{}, policy.Revision{}, err
 				}
 			}
@@ -157,7 +204,7 @@ func (q *workQueue) readyGrant(ctx context.Context, n node, rev journal.Revision
 }
 
 func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision, stopUnlaunched bool) (bool, error) {
-	if q.launch == nil || key.Kind != manifest.InstanceKind || manifest.ManagementName(key.Name) {
+	if (q.launch == nil && q.brokers == nil) || key.Kind != manifest.InstanceKind || manifest.ManagementName(key.Name) {
 		return false, nil
 	}
 	entry, err := q.store.Get(ctx, key)
@@ -173,10 +220,15 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 			return false, err
 		}
 	}
-	// Only the original member's broker can acknowledge the revocation.
+	// Only the broker of the instance's own member can acknowledge the
+	// revocation.
 	member := q.recordMember(ctx, entry)
-	if !q.originalMember(member) {
-		return true, errMemberLaunch
+	launch, err := q.launcherFor(member)
+	if err != nil {
+		return true, err
+	}
+	if launch == nil {
+		return false, nil
 	}
 	guard := func(ctx context.Context, requested manifest.Identity, active journal.Revision) error {
 		if requested != key || active != rev || !q.apply {
@@ -192,7 +244,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		if n, desired := source.graph.nodes[nativeID(key)]; desired && n.binding != nil {
 			return reconcile.ErrGuard
 		}
-		prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+		prepared, err := launch.policy(ctx, q.store)
 		if err != nil || prepared.Source != active {
 			return errBinding
 		}
@@ -200,7 +252,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		if err != nil || snapshot.Revision != prepared.Revision {
 			return errBinding
 		}
-		ack, err := readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+		ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 			return errBinding
 		}
@@ -211,7 +263,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		}
 		return nil
 	}
-	applier, err := q.launchApplier(ctx, member, guard)
+	applier, err := q.launchApplier(ctx, launch, member, guard)
 	if err != nil {
 		return true, err
 	}
@@ -220,24 +272,34 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 
 // launchApplier is the launcher's applier for one member's instance, bound
 // to that member in cluster mode.
-func (q *workQueue) launchApplier(ctx context.Context, member string, guard reconcile.Guard) (*reconcile.Applier, error) {
-	applier, err := reconcile.New(q.launch.native, q.store, guard, q.launch.options)
-	if err != nil {
-		return nil, err
+func (q *workQueue) launchApplier(ctx context.Context, launch *boundLauncher, member string, guard reconcile.Guard) (*reconcile.Applier, error) {
+	if q.members != nil {
+		applier, err := reconcile.NewForMembers(q.store, guard, launch.options)
+		if err != nil {
+			return nil, err
+		}
+		return q.on(ctx, applier, member)
 	}
-	return q.on(ctx, applier, member)
+	return reconcile.New(launch.native, q.store, guard, launch.options)
 }
 
 // recoverMissingBound detects a Doppler-bound instance that was deleted
 // out-of-band in Incus (404 Not Found) and clears its dead applied/launch
 // records once the broker has acknowledged revocation of the old binding.
-func (q *workQueue) recoverMissingBound(ctx context.Context, n node, rev journal.Revision, applied journal.Applied, launch journal.Launch) error {
+func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLauncher, n node, rev journal.Revision, applied journal.Applied, launch journal.Launch) error {
 	var missing bool
 	var err error
-	if q.launch.instanceMissing != nil {
-		missing, err = q.launch.instanceMissing(ctx, n.key.Name)
-	} else if q.launch.native != nil {
-		_, _, getErr := q.launch.native.GetInstance(ctx, n.key.Name)
+	native := launcher.native
+	if q.members != nil {
+		// Read through the instance's own member, as every node's work does.
+		if native, err = q.writerOn(ctx, n.memberID()); err != nil {
+			return err
+		}
+	}
+	if launcher.instanceMissing != nil {
+		missing, err = launcher.instanceMissing(ctx, n.key.Name)
+	} else if native != nil {
+		_, _, getErr := native.GetInstance(ctx, n.key.Name)
 		if getErr != nil {
 			if api.StatusErrorCheck(getErr, http.StatusNotFound) {
 				missing = true
@@ -249,11 +311,11 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, n node, rev journal
 	if err != nil || !missing {
 		return err
 	}
-	prepared, err := q.store.PreparedPolicy(ctx, q.launch.epoch)
+	prepared, err := launcher.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
 		return errBinding
 	}
-	ack, err := readBrokerAck(ctx, q.launch.rpc, prepared.Revision)
+	ack, err := readBrokerAck(ctx, launcher.rpc, prepared.Revision)
 	if err != nil {
 		return errBinding
 	}

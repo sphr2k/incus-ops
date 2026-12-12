@@ -43,14 +43,8 @@ func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publi
 		// not evidence that the current snapshot still authorizes a grant.
 		placed := make(map[manifest.Identity]bool)
 		if len(snapshot.Bundle.Bindings) != 0 {
-			set, err := j.DecodeSnapshot(h.Snapshot)
-			if err != nil {
-				return ErrWrongJournal
-			}
-			for _, instance := range set.Instances {
-				if j.enrollment[instance.Spec.Placement.Member] == member {
-					placed[manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}] = true
-				}
+			if placed, err = j.placedOn(h, member); err != nil {
+				return err
 			}
 		}
 		for _, grant := range snapshot.Bundle.Bindings {
@@ -78,6 +72,21 @@ func (j *Journal) StageMemberPolicy(ctx context.Context, member uuid.UUID, publi
 		h.MemberPolicies[member] = publication
 		return j.validateMemberPolicies(h)
 	})
+}
+
+// placedOn lists the instances the accepted snapshot places on member.
+func (j *Journal) placedOn(h *header, member uuid.UUID) (map[manifest.Identity]bool, error) {
+	set, err := j.DecodeSnapshot(h.Snapshot)
+	if err != nil {
+		return nil, ErrWrongJournal
+	}
+	placed := make(map[manifest.Identity]bool)
+	for _, instance := range set.Instances {
+		if j.enrollment[instance.Spec.Placement.Member] == member {
+			placed[manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}] = true
+		}
+	}
+	return placed, nil
 }
 
 func (j *Journal) MemberPolicy(ctx context.Context, member uuid.UUID) (PolicyPublication, error) {
