@@ -115,3 +115,41 @@ func TestManagementCredentialsResolveFromLocalFilesAndDoppler(t *testing.T) {
 		t.Errorf("missing provider key returned %v", err)
 	}
 }
+
+// The authority remembers the outcome of the last read per source, whichever
+// provider alias asked for it.
+func TestLastReadIsRecordedPerSource(t *testing.T) {
+	credentials := t.TempDir()
+	dir := filepath.Join(credentials, "ops-local", "dns")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	authority, err := NewAuthority(Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-local", Directory: "dns"}}
+	grant := policy.DNSGrant{ZoneID: "zone", Token: policy.Projection{Source: source, Key: "token"}}
+	if _, known := authority.LastRead(source); known {
+		t.Fatal("a source that was never read has a recorded read")
+	}
+	if _, err := authority.ResolveDNSGrant(t.Context(), grant); !errors.Is(err, ErrSourceMissing) {
+		t.Fatalf("missing file returned %v", err)
+	}
+	if read, known := authority.LastRead(source); !known || !errors.Is(read.Err, ErrSourceMissing) || !read.At.Equal(clock) {
+		t.Fatalf("failed read was not recorded: %+v", read)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Minute)
+	if _, err := authority.ResolveDNSGrant(t.Context(), grant); err != nil {
+		t.Fatal(err)
+	}
+	// Another declaration of the same directory is the same source.
+	same := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-local", Directory: "dns", UID: 65532}}
+	if read, known := authority.LastRead(same); !known || read.Err != nil || !read.At.Equal(clock) {
+		t.Fatalf("successful read was not recorded for the source: %+v", read)
+	}
+}
