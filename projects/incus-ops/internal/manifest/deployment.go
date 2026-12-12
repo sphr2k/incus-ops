@@ -63,6 +63,10 @@ type IncusOpsSpec struct {
 	// reconciler (ADR-038). It is applied from the accepted revision
 	// without a management handoff.
 	ControlAPI *ControlAPISpec `json:"controlAPI,omitempty"`
+	// Cluster enrolls the members of a cluster-mode deployment. Adding it
+	// to a standalone deployment switches the reconciler to cluster mode
+	// through the management handoff.
+	Cluster *ClusterSpec `json:"cluster,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -197,6 +201,11 @@ func (spec *IncusOpsSpec) normalize() error {
 	}
 	if spec.ControlAPI != nil {
 		if err := spec.ControlAPI.normalize(); err != nil {
+			return err
+		}
+	}
+	if spec.Cluster != nil {
+		if err := spec.Cluster.normalize(); err != nil {
 			return err
 		}
 	}

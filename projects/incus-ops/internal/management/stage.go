@@ -28,6 +28,9 @@ type Coordinator struct {
 	Owner     uuid.UUID
 	Bootstrap string
 	Identity  string
+	// CheckClusterConfig proves that the runtime accepts a -cluster-config
+	// file. A handoff to cluster mode requires it.
+	CheckClusterConfig func([]byte) error
 }
 
 // Schedule consumes a candidate that has already passed the source's Git
@@ -94,6 +97,7 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 			p.Settings[name] = SettingsChange{From: from, To: to}
 		}
 	}
+	p.Cluster = transition.Cluster
 	if err := c.checkNetworks(ctx, p); err != nil {
 		return err
 	}
@@ -147,6 +151,9 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		if err != nil {
 			return err
 		}
+	}
+	if err := c.checkCluster(ctx, p); err != nil {
+		return err
 	}
 	// Check the helper's exact config before scheduling a durable transition.
 	if _, err := workerPayload(reconciler, p); err != nil {

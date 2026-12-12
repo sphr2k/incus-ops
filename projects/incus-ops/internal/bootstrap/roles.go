@@ -44,6 +44,11 @@ func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, p
 	if err := d.prepareVolumes(ctx, cfg, pin, set.IncusOps.Spec.MetricsConsumer); err != nil {
 		return err
 	}
+	if cluster := set.Cluster(); cluster != nil {
+		if err := d.stageClusterConfig(ctx, cluster); err != nil {
+			return fmt.Errorf("stage the cluster config: %w", err)
+		}
+	}
 	d.commands(cfg, set, fingerprint)
 	for _, role := range d.layout.roles {
 		if err := d.prepareRole(ctx, role); err != nil {
@@ -197,7 +202,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
 	d.mount(reconciler, certExportVolume, "/ops-cert-export", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
-	d.mount(reconciler, handoff, "/ops-handoff", "false")
+	d.mount(reconciler, handoff, handoffMount, "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
 	spec := set.IncusOps.Spec.Credentials
 	cert, _ := findCredential(set, spec.IncusClientCertificate)
@@ -216,14 +221,19 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	if cfg.ACMEEmail != "" {
 		args = append(args, "-acme-email", cfg.ACMEEmail)
 	}
-	if cfg.ClusterMember != "" {
+	if set.Cluster() != nil {
+		// The reconciler starts in cluster mode on the enrollment staged in
+		// its handoff directory, as after the management handoff that
+		// switches an existing deployment.
+		args = append(args, "-cluster-config", clusterConfigPath)
+	} else if cfg.ClusterMember != "" {
 		args = append(args, "-cluster-member", cfg.ClusterMember)
 	}
 	args = append(args, controlArgs...)
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
-		"-bootstrap-state-dir", "/ops-handoff", "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
+		"-bootstrap-state-dir", handoffMount, "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
 	)
 	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {
 		d.mount(reconciler, manifest.IncusMetricsVolume(consumer.Name), manifest.IncusMetricsMount, "false")
@@ -280,6 +290,44 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
+}
+
+// clusterConfigPath is where the reconciler reads its staged enrollment.
+const clusterConfigPath = handoffMount + "/" + manifest.ClusterConfigName
+
+// stageClusterConfig marks every declared member with its enrollment and
+// writes the enrollment to the handoff volume. A member keeps an existing
+// marker, which a declared enrollment must equal; an unmarked member
+// receives its declared enrollment or a new one. The markers persist
+// generated enrollments, so a rerun renders the same file. After
+// authorization a rerun only verifies it: a later management handoff owns
+// the file from then on.
+func (d deployment) stageClusterConfig(ctx context.Context, cluster *manifest.ClusterSpec) error {
+	enrollments := make(map[string]uuid.UUID, len(cluster.Members))
+	for _, member := range cluster.Members {
+		var want uuid.UUID
+		if member.Enrollment != "" {
+			want = uuid.MustParse(member.Enrollment)
+		}
+		id, err := d.writer.EnsureMemberEnrollment(ctx, member.Name, want, !d.state.Authorized)
+		if err != nil {
+			return fmt.Errorf("enrollment of member %s: %w", member.Name, err)
+		}
+		enrollments[member.Name] = id
+	}
+	data, err := cluster.ConfigFile(enrollments)
+	if err != nil {
+		return err
+	}
+	name := "/" + manifest.ClusterConfigName
+	if !d.state.Authorized {
+		return d.volumes[handoff].Publish(ctx, name, d.uid, d.gid, 0600, data)
+	}
+	current, err := d.volumes[handoff].Read(ctx, name, d.uid, d.gid, 0600, len(data))
+	if err != nil || !slices.Equal(current, data) {
+		return incusapi.ErrBootstrapResource
+	}
+	return nil
 }
 
 func (d deployment) mount(instance *api.InstancesPost, volume, target, readOnly string) {

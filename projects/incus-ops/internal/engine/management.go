@@ -1,9 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
+
+	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/management"
@@ -81,6 +86,15 @@ func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCan
 	if err := m.store.CheckDesiredSnapshot(ctx, revision, candidate.Commit, candidate.Desired, candidate.BindingTargets); err != nil {
 		return err
 	}
+	if cluster := candidate.Desired.Cluster(); cluster != nil {
+		// The successor migrates this journal on its first start. Plan the
+		// migration now, before the handoff stops both roles.
+		migration := journal.ClusterMigration{Members: cluster.CompileEnrollments(), Original: cluster.StandaloneMember,
+			Pools: slices.Clone(cluster.Member(cluster.StandaloneMember).Pools)}
+		if _, err := m.store.CheckClusterMigration(ctx, migration); err != nil {
+			return fmt.Errorf("cluster switch: %w", err)
+		}
+	}
 	return m.coordinator.Schedule(ctx, revision.Commit, candidate.Commit, before, candidate.Desired)
 }
 
@@ -121,4 +135,13 @@ func (r *Runtime) ResumeManagement(ctx context.Context) error {
 		return nil
 	}
 	return r.management.Resume(ctx, r.source)
+}
+
+// ClusterConfigCheck returns the check a management handoff runs on the
+// -cluster-config file it stages for the reconciler of deployment.
+func ClusterConfigCheck(deployment uuid.UUID) func([]byte) error {
+	return func(data []byte) error {
+		_, err := ParseClusterConfig(bytes.NewReader(data), deployment)
+		return err
+	}
 }

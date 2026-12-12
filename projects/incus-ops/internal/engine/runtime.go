@@ -335,7 +335,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	if cfg.ManagementDir != "" {
 		coordinator := &management.Coordinator{Writer: w, Dir: cfg.ManagementDir, Owner: cfg.ControllerID,
-			Bootstrap: cfg.BootstrapRevision, Identity: cfg.ManagementIdentity}
+			Bootstrap: cfg.BootstrapRevision, Identity: cfg.ManagementIdentity,
+			CheckClusterConfig: ClusterConfigCheck(cfg.ControllerID)}
 		r.management = &managementLifecycle{
 			coordinator: coordinator,
 			store:       r.store,

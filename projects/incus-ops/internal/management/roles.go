@@ -34,6 +34,8 @@ type native interface {
 	UpdateInstance(context.Context, string, string, api.InstancePut) (uuid.UUID, error)
 	WaitOperation(context.Context, uuid.UUID) (*api.Operation, error)
 	EnsureBootstrapGuestMount(context.Context, string, string) error
+	GetPool(context.Context, string) (*api.StoragePool, string, error)
+	EnsureMemberEnrollment(context.Context, string, uuid.UUID, bool) (uuid.UUID, error)
 }
 
 // roleNIC is the network device that bootstrap attaches to a role with a
@@ -88,6 +90,12 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 		if argv, err = replaceArg(argv, "-management-identity", config[incusapi.BootstrapIdentityKey], p.From); err != nil {
 			return "", err
 		}
+		// Hash the reconciler as it was before a cluster switch.
+		cluster, err := desiredCluster(p)
+		if err != nil {
+			return "", err
+		}
+		argv = beforeClusterSwitch(argv, cluster)
 	}
 	// Hash the role as it was before the credential cutover, so the staged
 	// hash still identifies it once the worker has moved the credentials.

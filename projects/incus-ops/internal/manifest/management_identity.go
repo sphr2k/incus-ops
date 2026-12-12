@@ -166,6 +166,10 @@ type ManagementTransition struct {
 	ImageChanged bool
 	From         map[string]RoleSettings
 	To           map[string]RoleSettings
+	// Cluster reports that the handoff stages a new cluster enrollment
+	// declaration: a standalone deployment switches to cluster mode, or the
+	// pools or brokers of an unchanged enrollment change.
+	Cluster bool
 }
 
 // HandoffConfigKey reports whether a management handoff may change the role
@@ -182,7 +186,7 @@ func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
 		return ImageSpec{}, err
 	}
 	for name, to := range transition.To {
-		if !transition.ImageChanged || !to.Equal(transition.From[name]) {
+		if !transition.ImageChanged || transition.Cluster || !to.Equal(transition.From[name]) {
 			return ImageSpec{}, errors.New("management upgrade requires a digest change on the shared image")
 		}
 	}
@@ -191,10 +195,11 @@ func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
 
 // ManagementTransition recognizes a coordinated management handoff. It
 // accepts a digest change of the shared image, a change of the role network
-// and of handoff configuration keys, or both. All other bootstrap inputs
-// must remain equivalent, including the networks' own specifications.
+// and of handoff configuration keys, a cluster declaration, or any
+// combination. All other bootstrap inputs must remain equivalent, including
+// the networks' own specifications.
 func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) {
-	none := errors.New("management handoff requires a digest change on the shared image or a supported role settings change")
+	none := errors.New("management handoff requires a digest change on the shared image, a supported role settings change or a cluster declaration")
 	before, err := previous.managementImage()
 	if err != nil {
 		return ManagementTransition{}, err
@@ -211,8 +216,22 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 	t := ManagementTransition{Image: after, ImageChanged: before.Source.OCI.Digest != after.Source.OCI.Digest,
 		From: make(map[string]RoleSettings), To: make(map[string]RoleSettings)}
 	changed := t.ImageChanged
+	wasCluster, isCluster := previous.Cluster(), set.Cluster()
+	switch {
+	case wasCluster != nil && isCluster == nil:
+		return ManagementTransition{}, errors.New("a cluster deployment cannot return to standalone mode through a management handoff")
+	case wasCluster != nil && !wasCluster.SameEnrollment(isCluster):
+		return ManagementTransition{}, errors.New("a cluster enrollment cannot change through a management handoff; re-enrollment is a separate migration")
+	}
+	t.Cluster = !wasCluster.Equal(isCluster)
+	changed = changed || t.Cluster
 
 	normalized := set
+	if set.IncusOps != nil {
+		incusOps := *set.IncusOps
+		incusOps.Spec.Cluster = wasCluster
+		normalized.IncusOps = &incusOps
+	}
 	normalized.Instances = append([]Instance(nil), set.Instances...)
 	for i := range normalized.Instances {
 		instance := &normalized.Instances[i]
@@ -234,6 +253,9 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 			instance.Spec.NetworkRef = &ref
 		}
 		instance.Spec.Incus.Config = handoffConfig(instance.Spec.Incus.Config, was.Spec.Incus.Config)
+		// A cluster declaration places the roles on its standalone member,
+		// where they already run.
+		instance.Spec.Placement = was.Spec.Placement
 		from, to := roleSettings(was.Spec), roleSettings(set.Instances[i].Spec)
 		t.From[name], t.To[name] = from, to
 		changed = changed || !from.Equal(to)

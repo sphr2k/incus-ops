@@ -2,6 +2,8 @@ package incusapi
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/url"
 
 	"github.com/google/uuid"
@@ -78,6 +80,56 @@ func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enroll
 	return member, nil
 }
 
+// ErrMemberUnenrolled reports a cluster member without an enrollment marker.
+var ErrMemberUnenrolled = fmt.Errorf("%w: no %s", ErrClusterMember, enrollmentKey)
+
+// EnsureMemberEnrollment returns the enrollment marker of a cluster member,
+// read through this client whether or not it is scoped to a member. A marked
+// member keeps its marker; a want other than it fails closed. With create,
+// an unmarked member receives want, or a new UUID when want is nil, and the
+// marker is read back. Without create, an unmarked member fails.
+func (c *Client) EnsureMemberEnrollment(ctx context.Context, name string, want uuid.UUID, create bool) (uuid.UUID, error) {
+	if !c.clustered || !validMember.MatchString(name) {
+		return uuid.Nil, ErrClusterMember
+	}
+	server := c.server.WithContext(ctx)
+	member, etag, err := server.GetClusterMember(name)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if member == nil || member.ServerName != name {
+		return uuid.Nil, ErrClusterMember
+	}
+	if current := member.Config[enrollmentKey]; current != "" {
+		id, err := uuid.Parse(current)
+		if err != nil || id == uuid.Nil || id.String() != current {
+			return uuid.Nil, fmt.Errorf("%w: member %s carries a malformed %s", ErrClusterMember, name, enrollmentKey)
+		}
+		if want != uuid.Nil && want != id {
+			return uuid.Nil, fmt.Errorf("%w: member %s carries %s %s, not %s", ErrClusterMember, name, enrollmentKey, id, want)
+		}
+		return id, nil
+	}
+	if !create {
+		return uuid.Nil, fmt.Errorf("%w: member %s", ErrMemberUnenrolled, name)
+	}
+	if want == uuid.Nil {
+		want = uuid.New()
+	}
+	put := member.Writable()
+	put.Config = maps.Clone(put.Config)
+	if put.Config == nil {
+		put.Config = make(map[string]string)
+	}
+	put.Config[enrollmentKey] = want.String()
+	// The ETag refuses the write if another writer marked the member since
+	// the read; the next attempt then adopts or rejects that marker.
+	if err := server.UpdateClusterMember(name, put, etag); err != nil {
+		return uuid.Nil, fmt.Errorf("write %s on member %s: %w", enrollmentKey, name, err)
+	}
+	return c.EnsureMemberEnrollment(ctx, name, want, false)
+}
+
 // ListEnrolledMemberCustomVolumes checks the enrollment on both sides of the
 // inventory read. Even an empty response is discarded if membership changes
 // during the read. This is observation evidence, not a mutation fence.
@@ -137,4 +189,3 @@ func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrol
 		return c.OperationOnMember(ctx, member, enrollment, id)
 	})
 }
-

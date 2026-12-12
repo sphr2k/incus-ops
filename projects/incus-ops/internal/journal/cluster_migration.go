@@ -172,6 +172,31 @@ func DryRunClusterMigration(ctx context.Context, input string, controller uuid.U
 	return MigrateToCluster(ctx, copied, h.Binding, migration)
 }
 
+// CheckClusterMigration plans the migration of this open standalone journal
+// in memory and writes nothing. A management handoff that switches to
+// cluster mode runs it before it stops the roles, so a journal the successor
+// could not migrate leaves the running deployment untouched. A journal that
+// is already in cluster mode has nothing to migrate.
+func (j *Journal) CheckClusterMigration(ctx context.Context, migration ClusterMigration) (ClusterMigrationReport, error) {
+	report := ClusterMigrationReport{Member: migration.Original}
+	if j.enrollment != nil {
+		report.AlreadyCluster = true
+		return report, nil
+	}
+	if _, err := manifest.NewEnrollmentIndex(migration.Members); err != nil {
+		return report, errors.Join(ErrUnsafe, err)
+	}
+	enrollment := make(map[string]uuid.UUID, len(migration.Members))
+	for _, member := range migration.Members {
+		enrollment[member.Name] = member.ID
+	}
+	h, entries, err := j.export(ctx)
+	if err != nil {
+		return report, err
+	}
+	return planClusterMigration(h, entries, migration, enrollment)
+}
+
 // planClusterMigration rewrites the exported header and entries in place. It
 // collects every problem so a dry run can list them together.
 func planClusterMigration(h *header, entries []Entry, migration ClusterMigration, enrollment map[string]uuid.UUID) (ClusterMigrationReport, error) {
