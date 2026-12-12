@@ -187,6 +187,13 @@ type Intent struct {
 	Lifecycle     Lifecycle
 }
 
+// RetainsResource reports whether an in-place operation keeps the same
+// managed resource. Its caller still has to verify live ownership.
+func (intent Intent) RetainsResource(resource uuid.UUID) bool {
+	return resource != uuid.Nil && intent.Marker.Resource == resource &&
+		(intent.Action == Update || intent.Action == Power || intent.Action == Rebuild)
+}
+
 type Applied struct {
 	Member        string `json:",omitempty"`
 	NativeUUID    string `json:",omitempty"`
