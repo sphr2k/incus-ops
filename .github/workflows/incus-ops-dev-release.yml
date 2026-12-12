@@ -1,0 +1,92 @@
+name: Incus Ops dev release
+# A signed prerelease of main without a release: the same builders, signer
+# identities and verification as a release, but no plan, finalizer, GitHub
+# release, record or promotion. The CLI and the management runtime are tagged
+# vX.Y.Z-dev.<sha7> so a deployment can pin both like a release.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: incus-ops-dev-release
+  cancel-in-progress: false
+permissions: {}
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - id: version
+        run: |
+          set -euo pipefail
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD)
+          [[ "$last" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
+          echo "version=$last-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: sphr2k/ci/.github/workflows/go-product.yml@878de34daac6b733255f9bd27cde6693989d15fd
+    with:
+      binary: incus-ops
+      directory: projects/incus-ops
+      cli-target: ./cmd/incus-ops
+      native-cli-smoke: false
+      runtime-target: ./cmd/incus-ops-runtime
+      dockerfile: Dockerfile.management
+      native-runtime-script: scripts/build-runtime-payload
+      release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
+      reuse-source-checks: false
+      verify-in-finalizer: false
+      version: ${{ needs.version.outputs.version }}
+
+  tag:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27'
+          cache: false
+      - name: Tag the verified digests with the dev version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CLI_IMAGE: ${{ needs.build.outputs.cli-image }}
+          CLI_DIGEST: ${{ needs.build.outputs.cli-digest }}
+          RUNTIME_IMAGE: ${{ needs.build.outputs.runtime-image }}
+          RUNTIME_DIGEST: ${{ needs.build.outputs.runtime-digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-dev[.][0-9a-f]{7}$ ]]
+          for digest in "$CLI_DIGEST" "$RUNTIME_DIGEST"; do [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; done
+          crane() { go run github.com/google/go-containerregistry/cmd/crane@v0.20.2 "$@"; }
+          echo "$GH_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          crane tag "$CLI_IMAGE@$CLI_DIGEST" "$VERSION"
+          crane tag "$RUNTIME_IMAGE@$RUNTIME_DIGEST" "$VERSION"
+          [[ "$(crane digest "$CLI_IMAGE:$VERSION")" == "$CLI_DIGEST" ]]
+          [[ "$(crane digest "$RUNTIME_IMAGE:$VERSION")" == "$RUNTIME_DIGEST" ]]
+          {
+            echo "### $VERSION"
+            echo "- CLI: \`$CLI_IMAGE@$CLI_DIGEST\`"
+            echo "- Runtime: \`$RUNTIME_IMAGE@$RUNTIME_DIGEST\`"
+            echo "- Source: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"

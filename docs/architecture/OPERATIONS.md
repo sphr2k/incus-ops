@@ -273,6 +273,8 @@ projects/incus-ops/scripts/dev-image [git-ref]
 
 The script builds the runtime payload for linux/arm64 and linux/amd64 on the build sprite `incus-ops-build`, assembles the management image locally with crane in the released layout and pushes `ghcr.io/sphr2k/incus-ops:dev-<sha7>`. It prints the version `<last release>-dev.<sha7>` and the index digest. Pin that digest in `spec.source.oci.digest` of both management instances in the private deployment repository; the management upgrade then runs as for a release, and member brokers follow the pinned image. `incus-ops status` accepts the dev version and reports it like a release.
 
+For a pin that the deployment's CI and hooks verify like a release, run the `Incus Ops dev release` workflow on `main`. It builds, signs and verifies CLI and management runtime with the release builders and signer identities and tags both `vX.Y.Z-dev.<sha7>`, without a GitHub release or promotion. Its summary lists both digests; the signer revision is the pinned `sphr2k/ci` revision of the workflow.
+
 A dev image is evidence for runtime behavior, not a release. Once the change is merged, the release workflow publishes the signed release; promote it when it is ready, without blocking the dev loop on it.
 
 ## Read-only deployment status
