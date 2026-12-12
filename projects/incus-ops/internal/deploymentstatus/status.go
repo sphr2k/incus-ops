@@ -90,6 +90,7 @@ type Deployment struct {
 	Handoff           Condition          `json:"handoff"`
 	Release           Release            `json:"release"`
 	Broker            Broker             `json:"broker"`
+	MemberBrokers     []MemberBroker     `json:"memberBrokers,omitempty"`
 	Resources         []Resource         `json:"resources"`
 	Conditions        []Condition        `json:"conditions"`
 	Overall           *Condition         `json:"overall,omitempty"`
@@ -135,6 +136,16 @@ type Broker struct {
 	// Material is whether the reconciler delivered workload material for
 	// every binding of the acknowledged policy.
 	Material Condition `json:"material,omitzero"`
+}
+
+// MemberBroker is the broker of one cluster member other than the original
+// one. It serves the bound instances placed on that member.
+type MemberBroker struct {
+	Condition
+	Member           string `json:"member"`
+	Release          string `json:"release,omitempty"`
+	ReleaseHeld      bool   `json:"releaseHeld,omitempty"`
+	PolicyGeneration uint64 `json:"policyGeneration,omitempty"`
 }
 
 type Resource struct {
@@ -387,6 +398,10 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		!recent(d.Broker.ObservedAt, now, MaxAckAge) || d.Broker.ObservedAt.After(d.PublishedAt) {
 		return Condition{Unknown, "broker_ack_unverified"}
 	}
+	if d.memberBrokersBlock() {
+		// Bound instances on that member cannot start or change.
+		return Condition{Pending, "member_broker_not_ready"}
+	}
 	observedRoles := make(map[string]bool, len(d.Release.Roles))
 	for _, resource := range d.Resources {
 		if !resource.Accepted && resource.Reconciliation.State == Verified &&
@@ -428,4 +443,13 @@ func provenAbsent(resource Resource) bool {
 	default:
 		return false
 	}
+}
+
+func (d Deployment) memberBrokersBlock() bool {
+	for _, member := range d.MemberBrokers {
+		if member.State != Verified {
+			return true
+		}
+	}
+	return false
 }

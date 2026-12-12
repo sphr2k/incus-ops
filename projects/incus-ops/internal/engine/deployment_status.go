@@ -166,6 +166,9 @@ func (p *statusPublisher) sampleOnce(ctx context.Context) deploymentstatus.Deplo
 	if d.Broker.Material != (deploymentstatus.Condition{}) {
 		d.Conditions = append(d.Conditions, d.Broker.Material)
 	}
+	for _, member := range d.MemberBrokers {
+		d.Conditions = append(d.Conditions, member.Condition)
+	}
 	if d.ActiveRevision != "" && d.Release.PinnedDigest != "" {
 		d.Conditions = append(d.Conditions, d.Evaluate(d.PublishedAt, d.ActiveRevision, d.Release.PinnedDigest))
 	}
@@ -242,6 +245,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Journal.Reason = "journal_operations_pending"
 	}
 	p.broker(ctx, active, d)
+	p.memberBrokers(ctx, d)
 	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending ||
 		!absentEntriesUnchanged(current.Entries, absent) {
 		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
@@ -404,6 +408,35 @@ func (p *statusPublisher) broker(ctx context.Context, active sourceSpec, d *depl
 	}
 	d.Broker.Session, d.Broker.ObservedAt = session, ack.RefreshedAt
 	d.Broker.Condition = condition(deploymentstatus.Verified, "broker_ack_current")
+}
+
+// memberBrokers reports the broker of every enrolled member other than the
+// original one. A member without a status of its own round is unreported.
+func (p *statusPublisher) memberBrokers(ctx context.Context, d *deploymentstatus.Deployment) {
+	brokers := p.runtime.brokers
+	if brokers == nil {
+		return
+	}
+	for _, id := range brokers.ids() {
+		member := deploymentstatus.MemberBroker{Member: brokers.byID[id].member.Name,
+			Condition: condition(deploymentstatus.Pending, "member_broker_unreported")}
+		if item, err := p.runtime.st.Get(ctx, metadata(memberBrokerType, id)); err == nil {
+			member = memberBrokerCondition(member.Member, *item.(*memberBrokerResource).TypedSpec())
+		}
+		d.MemberBrokers = append(d.MemberBrokers, member)
+	}
+}
+
+func memberBrokerCondition(name string, status memberBrokerStatus) deploymentstatus.MemberBroker {
+	member := deploymentstatus.MemberBroker{Member: name, Release: status.Release, ReleaseHeld: status.ReleaseHeld,
+		PolicyGeneration: status.Revision.Generation, Condition: condition(deploymentstatus.Pending, status.Reason)}
+	if status.Reason == "" {
+		member.Reason = "member_broker_unreported"
+	}
+	if status.Ready && status.Reason == memberBrokerReady && !status.ReleaseHeld {
+		member.Condition = condition(deploymentstatus.Verified, memberBrokerReady)
+	}
+	return member
 }
 
 func (p *statusPublisher) resourcesApplied(resources []deploymentstatus.Resource) bool {
