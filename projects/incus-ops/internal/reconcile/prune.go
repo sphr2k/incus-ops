@@ -135,7 +135,7 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 			return ErrUnsupported
 		}
 		if strings.HasPrefix(name, "ops-file-") && device["readonly"] == "true" &&
-			a.native.CheckPruneProjection(ctx, device["pool"], device["source"], live.marker.Controller) {
+			a.native.CheckFileProjection(ctx, device["pool"], device["source"], live.marker.Controller) {
 			continue
 		}
 		if entry.Launch != nil && device["readonly"] == "true" &&
