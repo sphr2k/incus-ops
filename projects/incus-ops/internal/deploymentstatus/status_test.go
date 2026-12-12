@@ -84,6 +84,18 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		{"wrong digest", "release_digest_mismatch", func(d *Deployment) { d.Release.PinnedDigest = "sha256:" + strings.Repeat("2", 64) }},
 		{"missing broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.State = Unknown }},
 		{"stale broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.ObservedAt = now.Add(-MaxAckAge - time.Second) }},
+		{"reported material delivered", "rollout_converged", func(d *Deployment) {
+			d.Broker.Material = Condition{Verified, "material_delivered"}
+		}},
+		{"acknowledged without available material", "material_unavailable", func(d *Deployment) {
+			d.Broker.Material = Condition{Pending, "material_unavailable"}
+		}},
+		{"acknowledged with material denied", "material_denied", func(d *Deployment) {
+			d.Broker.Material = Condition{Unhealthy, "material_denied"}
+		}},
+		{"acknowledged with unknown material state", "material_unreported", func(d *Deployment) {
+			d.Broker.Material = Condition{Unknown, "material_unreported"}
+		}},
 		{"pending resource", "resource_not_converged", func(d *Deployment) { d.Resources[0].Reconciliation.State = Pending }},
 		{"failed smoke", "resource_health_unverified", func(d *Deployment) { d.Resources[0].Health.State = Unhealthy }},
 		{"missing role resource", "role_resources_unverified", func(d *Deployment) { d.Resources = d.Resources[:1] }},
