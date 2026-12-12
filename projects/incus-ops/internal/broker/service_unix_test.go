@@ -199,6 +199,25 @@ func rpcControlFixture(t *testing.T) ServiceConfig {
 	return cfg
 }
 
+func TestInitializingBrokerReopensItsOwnStateAfterARestart(t *testing.T) {
+	// A member broker always starts with -initialize-state and no bootstrap
+	// identity; its kept state volume must survive a restart or a roll.
+	cfg := rpcControlFixture(t)
+	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
+	first := openBroker(t, cfg, provider)
+	revision := applyTestPolicy(t, first, cfg, 1)
+	first.close()
+	reopened := openBroker(t, cfg, provider)
+	if reopened.current.Revision != revision {
+		t.Fatalf("restart lost the high-water: %+v, want %+v", reopened.current.Revision, revision)
+	}
+	reopened.close()
+	cfg.Epoch = uuid.New()
+	if other, err := openService(cfg, provider); other != nil || !errors.Is(err, errHighWater) {
+		t.Fatal("initialization accepted the state of another epoch")
+	}
+}
+
 func TestBootstrapKeepsPreviouslyInitializedBrokerState(t *testing.T) {
 	cfg := rpcControlFixture(t)
 	cfg.BootstrapIdentity = strings.Repeat("a", 64)

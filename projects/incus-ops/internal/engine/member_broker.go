@@ -355,7 +355,7 @@ type memberBrokerState struct {
 	architecture string
 	init         journal.Digest
 	// held is set when the broker runs an earlier release than the pinned
-	// one; rolling it is not implemented yet.
+	// one and could not be rolled yet.
 	held bool
 }
 
@@ -400,6 +400,19 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		live.Config[incusapi.BootstrapOwnerKey] != owner.String() || live.Config[incusapi.BootstrapIdentityKey] == "" {
 		return nil, observed, errors.New("member broker instance is not owned by this reconciler")
 	}
+	fingerprint, err := s.importRelease(ctx, b, w, release)
+	if err != nil {
+		return nil, observed, err
+	}
+	observed.release, observed.architecture = live.Config["volatile.base_image"], w.Architecture()
+	observed.held = observed.release != fingerprint
+	if observed.held {
+		if live, err = s.replace(ctx, b, w, release, live, listen, ip); err != nil {
+			return nil, observed, fmt.Errorf("roll member broker %s to the pinned release: %w", b.member.Name, err)
+		}
+		observed.release = live.Config["volatile.base_image"]
+		observed.held = observed.release != fingerprint
+	}
 	incarnation, err := uuid.Parse(live.Config["volatile.uuid"])
 	if err != nil || incarnation == uuid.Nil {
 		return nil, observed, errors.New("member broker has no incarnation")
@@ -409,12 +422,6 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
 		return nil, observed, errors.New("member broker does not run as a non-root user")
 	}
-	fingerprint, err := s.importRelease(ctx, b, w, release)
-	if err != nil {
-		return nil, observed, err
-	}
-	observed.release, observed.architecture = live.Config["volatile.base_image"], w.Architecture()
-	observed.held = observed.release != fingerprint
 	b.mu.Lock()
 	prepared := b.prepared
 	b.mu.Unlock()
@@ -603,6 +610,32 @@ func (s *memberBrokers) importRelease(ctx context.Context, b *memberBroker, w *i
 	b.release[release.source.Alias] = fingerprint
 	b.mu.Unlock()
 	return fingerprint, nil
+}
+
+// replace rolls the broker to the pinned release: it stops and removes the
+// instance and creates it again from that release. The volumes stay, and with
+// them the broker's key and state; the new incarnation goes through the init
+// read and the pin exchange of a first start.
+func (s *memberBrokers) replace(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease,
+	live *api.Instance, listen string, ip net.IP,
+) (*api.Instance, error) {
+	name := live.Name
+	if live.StatusCode != api.Stopped {
+		if err := settled(ctx, w)(w.ChangePower(ctx, name, "stop")); err != nil {
+			return nil, err
+		}
+	}
+	if err := settled(ctx, w)(w.RemoveMemberBroker(ctx, name, s.cfg.deployment)); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	b.prepared = preparedMember{}
+	b.mu.Unlock()
+	if err := s.create(ctx, b, w, release, listen, ip); err != nil {
+		return nil, err
+	}
+	replaced, _, err := w.GetInstance(ctx, name)
+	return replaced, err
 }
 
 // create imports the release and creates the stopped broker with its

@@ -218,8 +218,11 @@ func (s *service) closeFiles() {
 
 func (s *service) openState(cfg ServiceConfig) error {
 	raw, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
-	if cfg.InitializeState && (cfg.BootstrapIdentity == "" || errors.Is(err, os.ErrNotExist)) {
-		// An explicit bootstrap cannot reset a previous epoch or reuse a socket volume.
+	if cfg.InitializeState && errors.Is(err, os.ErrNotExist) {
+		// Initialization only creates an absent state. An existing state is
+		// reopened below and must carry this epoch, so a restarted or
+		// recreated broker keeps its high-water. An explicit bootstrap
+		// cannot reset a previous epoch or reuse a socket volume.
 		_, readyErr := s.stateDir.Lstat(bootstrap.ReadyFile)
 		if !errors.Is(err, os.ErrNotExist) || !errors.Is(readyErr, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
 			return errHighWater
