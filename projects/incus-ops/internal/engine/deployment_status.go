@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"go.uber.org/zap"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
+	"go.uber.org/zap"
 
 	"github.com/google/uuid"
 

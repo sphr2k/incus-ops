@@ -142,9 +142,7 @@ type Resource struct {
 	Name             string    `json:"name"`
 	Project          string    `json:"project,omitempty"`
 	Pool             string    `json:"pool,omitempty"`
-	// Member is the cluster member of a member-scoped resource. Records of
-	// one name on different members are different resources.
-	Member           string    `json:"member,omitempty"`
+	Member           string    `json:"member,omitempty"` // records of one name on different members differ
 	Accepted         bool      `json:"accepted"`
 	AcceptedRevision string    `json:"acceptedRevision,omitempty"`
 	Retained         bool      `json:"retained"`
