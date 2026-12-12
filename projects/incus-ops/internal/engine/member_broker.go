@@ -381,13 +381,15 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if err != nil {
 		return nil, observed, err
 	}
-	live, etag, err := w.GetInstance(ctx, name)
+	live, _, err := w.GetInstance(ctx, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		if err := s.create(ctx, b, w, release, listen, ip); err != nil {
 			return nil, observed, err
 		}
-		live, etag, err = w.GetInstance(ctx, name)
+		live, _, err = w.GetInstance(ctx, name)
 	}
+	// The ETag is read again right before each update below.
+	var etag string
 	if err != nil {
 		return nil, observed, err
 	}
