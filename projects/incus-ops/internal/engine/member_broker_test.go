@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,9 @@ import (
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // memberTestBroker plays the broker on member B behind its private mTLS
@@ -454,7 +458,7 @@ func (c *brokerCluster) sync(t *testing.T) memberBrokerStatus {
 			t.Fatal(err)
 		}
 	}
-	status := c.controller.sync(ctx, c.memberB())
+	status, _ := c.controller.sync(ctx, c.memberB())
 	id := c.members[1].ID.String()
 	current := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), status)
 	if existing, err := c.queue.st.Get(ctx, current.Metadata()); err == nil {
@@ -671,7 +675,7 @@ func TestRestartedReconcilerRecoversMemberInitFromTheWrapperVolumeWithoutReading
 	c.fake.Requests()
 	before := c.brokerPin(t)
 	c.restartReconciler(t, c.storage)
-	status := c.controller.sync(t.Context(), c.memberB())
+	status, _ := c.controller.sync(t.Context(), c.memberB())
 	if !status.Launched || status.Init != journal.Hash(memberBInit) || status.Reason != memberBrokerReady {
 		t.Fatalf("restarted reconciler did not recover member B's broker: %+v", status)
 	}
@@ -893,7 +897,7 @@ func TestStaleCertificateOfAnEarlierIncarnationIsNeverPinned(t *testing.T) {
 	c.fake.OnStart(nil)
 	c.fake.DeleteInstance("node-b", brokerOnB)
 	c.brokers.certWait = time.Second
-	status := c.controller.sync(t.Context(), c.memberB())
+	status, _ := c.controller.sync(t.Context(), c.memberB())
 	if status.Reason != memberBrokerPinPending || status.Launched {
 		t.Fatalf("a broker that published nothing: %+v", status)
 	}
@@ -1034,5 +1038,27 @@ func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
 	info, err := os.Stat(filepath.Join(c.storage, reconcilerControlDir, "reconciler.key"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("reconciler key: %v, %v", info, err)
+	}
+}
+
+func TestMemberBrokerCauseIsLoggedOncePerChange(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	var c memberBrokerController
+	status := memberBrokerStatus{Member: "node-b", Reason: memberBrokerUnavailable}
+	cause := errors.New("native operation Failure: instance create refused")
+
+	c.logCause(logger, "b", status, cause)
+	c.logCause(logger, "b", status, cause)
+	c.logCause(logger, "b", status, errors.New("another cause"))
+	c.logCause(logger, "b", memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
+	c.logCause(logger, "b", memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
+
+	entries := logs.All()
+	if len(entries) != 3 || entries[0].Level != zap.WarnLevel || entries[2].Message != "member broker recovered" {
+		t.Fatalf("logged %d entries: %+v", len(entries), entries)
+	}
+	if got := fmt.Sprint(entries[0].ContextMap()["error"]); !strings.Contains(got, "instance create refused") {
+		t.Fatalf("cause: %s", got)
 	}
 }
