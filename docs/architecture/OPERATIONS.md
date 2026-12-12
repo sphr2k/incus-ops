@@ -265,37 +265,24 @@ Install or update the workstation CLI from the repository root with
 `install -m 755 scripts/dev-queue ~/scripts/dev-queue`. The queue keeps its
 configuration and state separately from the executable.
 
-1. **Register and claim.** From the product topic worktree, register the
+1. **Register and build.** From the product topic worktree, register the
    test-ready revision with `~/scripts/dev-queue add incus-ops --repo incus-ops
    --ref HEAD --owner <thread-id> --issue <number>`. Use your full T3 thread ID.
-   When you need the image, run `~/scripts/dev-queue claim incus-ops
-   --owner <thread-id>`. The agent who wins the claim is the **Build Coordinator**.
-   Build the recorded revision from the prepared checkout. The claim freezes
-   its base and requests. Update requests for later builds with `add` and remove
-   them when you no longer need them.
-2. **Restore and build.** Use a [Run Cloud Linux sandbox](https://docs.run.cloud/sandboxes/run-sandbox)
-   with 4 vCPU, 8 GiB RAM and Go package parallelism `-p=1`. Load
-   `RUN_CLOUD_API_KEY` locally using `keyring get runcloud api`. Read the snapshot
-   ID from `~/.config/dev-queue/incus-ops-run-cloud.json` (`snapshotId`). If the
-   file is absent, use `snapshots.list()` and select the ready
-   `incus-ops-562-warm4` snapshot by label. Restore by ID with
-   `snapshots.restore(id, options)` and name the build sandbox
-   `incus-ops-dev-<build-id>`. The benchmark snapshot stores `GOCACHE` at
-   `/opt/bench/cache/build` and `GOMODCACHE` at `/opt/bench/cache/mod`.
-   Set those paths and put `GOTMPDIR` on the sandbox disk. Record the sandbox handle
-   and snapshot ID with `progress`. The [cache benchmark](https://github.com/sphr2k/incus-ops/issues/562)
-   records the snapshot lineage. Refresh the local snapshot ID when a new
-   cache snapshot is ready, after removing temporary registry credentials.
-3. **Publish the exact artifact.** Archive the prepared Git commit to the
-   sandbox and use `scripts/build-runtime-payload` for Linux ARM64 and AMD64
-   and `scripts/build` for the matching workstation CLI. Use the same version
-   and source SHA for all outputs. The existing `projects/incus-ops/scripts/dev-image`
-   is a Sprite-specific helper and documents the OCI image layout. Run the
-   build and OCI assembly on Run Cloud. Verify both OCI platforms and the
-   version and source revision of the outputs. Record `sourceRevision`,
-   `version`, the digest-qualified `image` and the local versioned `cli` path
-   with `~/scripts/dev-queue finish incus-ops <build-id> --owner <thread-id>
-   --result <file>`. This releases the build slot so the next build can start.
+   When you need the image, run `~/scripts/dev-queue build incus-ops
+   --owner <thread-id>` in the background. This is the only way to start an
+   incus-ops dev build. The agent whose command claims the slot is the
+   **Build Coordinator**. The claim freezes its base and requests. If the slot
+   is occupied, the command returns the active build instead. Update requests
+   for later builds with `add` and remove them when you no longer need them.
+2. **Follow the build.** `~/scripts/dev-queue logs incus-ops --follow` prints
+   the log of the active or most recent build until it ends and exits 1 if it
+   failed. Pass a build ID to read an earlier log. The build command exits 1
+   on failure as well and releases the slot itself.
+3. **Use the exact artifact.** The build records `sourceRevision`, `version`,
+   the digest-qualified `image` and the local versioned `cli` path, and
+   releases the build slot so the next build can start. Check the captured
+   SHAs before using the artifact.
+
 4. **Reserve the rollout and test.** Before changing the shared management pin,
    the Build Coordinator runs `~/scripts/dev-queue rollout-claim incus-ops
    <build-id> --owner <thread-id>`. Proceed when `claimed` is true. When
@@ -316,11 +303,33 @@ configuration and state separately from the executable.
    rollout PR and its live outcome or concrete blocker. Keep the product PRs
    and their acceptance records separate.
 
-Agents sharing a claim use `~/scripts/dev-queue status incus-ops <build-id>` or
-`~/scripts/dev-queue wait incus-ops <build-id> --timeout 60`. Check the captured
-SHAs before using the build artifact. After a build wait times out, continue
-with the same build ID. Record a build failure with `fail` after confirming the
-runner has stopped.
+The workstation configuration `~/.config/dev-queue/incus-ops.json` names the
+builder with `"command": ["scripts/dev-build-run-cloud"]`. The queue runs it
+from the prepared checkout, so the builder comes from the base and the queued
+topics. It needs Node.js 24 or later, `gh` with `write:packages` and the Run
+Cloud key from `keyring get runcloud api` or `RUN_CLOUD_API_KEY`.
+
+The builder restores the cache snapshot named in
+`~/.config/dev-queue/incus-ops-run-cloud.json` (`snapshotId`) into a
+[Run Cloud Linux sandbox](https://docs.run.cloud/sandboxes/run-sandbox) with
+4 vCPU, 8 GiB RAM and Go package parallelism `-p=1`. If the file is absent,
+create it with the ID of the ready `incus-ops-562-warm4` snapshot from
+`snapshots.list()`. The snapshot stores `GOCACHE` at `/opt/bench/cache/build`
+and `GOMODCACHE` at `/opt/bench/cache/mod`; the [cache benchmark](https://github.com/sphr2k/incus-ops/issues/562)
+records its lineage. The builder archives the prepared commit to the sandbox,
+runs `scripts/build-runtime-payload` for Linux ARM64 and AMD64 and
+`scripts/build` for the workstation CLI, assembles the OCI index with the
+layout of the released management image and pushes it as `dev-<sha7>`. It
+reads the pushed index back and requires both platforms with the build's
+version and source revision, then installs the CLI under
+`~/.local/share/incus-ops-dev/<version>/` and checks its version. When the Go
+build takes longer than 40 seconds, the cache has gone cold: the builder then
+saves a new snapshot after the registry credential is removed and writes its
+ID to the snapshot file, keeping the previous one as `previousSnapshotId`.
+
+Agents sharing a build use `~/scripts/dev-queue status incus-ops <build-id>`,
+`~/scripts/dev-queue wait incus-ops <build-id> --timeout 60` or `logs --follow`.
+After a build wait times out, continue with the same build ID.
 
 Whenever your work depends on another agent's Dev rollout, use
 `~/scripts/dev-queue list incus-ops` to find the rollout ID for the relevant

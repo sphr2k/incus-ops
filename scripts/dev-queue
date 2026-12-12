@@ -433,12 +433,55 @@ class Queue:
                 stderr=stderr,
             )
         (checkout / "result.json").write_text(result.stdout)
+        # The command has exited, so a failure can release the slot right away.
         if result.returncode:
-            raise QueueError(
-                f"build command exited {result.returncode}; see {log}. Confirm it stopped before using fail."
+            return self.finish(
+                owner,
+                build.id,
+                detail=f"build command exited {result.returncode}; see {log}",
             )
-        artifact = Artifact.model_validate_json(result.stdout)
+        try:
+            artifact = Artifact.model_validate_json(result.stdout)
+        except ValidationError:
+            return self.finish(
+                owner,
+                build.id,
+                detail=f"build command printed no valid artifact; see {log}",
+            )
         return self.finish(owner, build.id, artifact=artifact)
+
+    def latest(self) -> Build:
+        with self.state() as state:
+            if state.active:
+                return state.active
+            if state.history:
+                return state.history[-1]
+        raise QueueError("no build has been claimed yet")
+
+    def follow_log(self, build_id: str, follow: bool) -> int:
+        """Print a build's log; with follow, until the build ends."""
+        log = Path(self.lookup(build_id).checkout) / "build.log"
+        position = 0
+        while True:
+            # Read the phase first: output written before the build ended is
+            # then always printed before returning.
+            phase = self.lookup(build_id).phase
+            if log.exists():
+                with log.open("rb") as handle:
+                    handle.seek(position)
+                    chunk = handle.read()
+                    position = handle.tell()
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+            if phase in ("succeeded", "failed"):
+                if not log.exists():
+                    raise QueueError(
+                        f"build {build_id} has no log; it used a custom build runner"
+                    )
+                return int(follow and phase == "failed")
+            if not follow:
+                return 0
+            time.sleep(0.5)
 
     def lookup(self, build_id: str) -> Build:
         with self.state() as state:
@@ -538,12 +581,22 @@ COMMANDS = {
     ),
     "build": (
         (
-            "Run the configured builder for the queued requests. If the slot is "
-            "occupied, return the active build. Check phase and requests before "
-            "using the result."
+            "Run the configured builder for the queued requests and exit 1 if it "
+            "fails. If the slot is occupied, return the active build. Check "
+            "phase and requests before using the result. Follow the output "
+            "with logs."
         ),
         None,
         "build",
+    ),
+    "logs": (
+        (
+            "Print the log of an automatic build, by default the active or most "
+            "recent one. With --follow, keep printing until the build ends and "
+            "exit 1 if it failed."
+        ),
+        None,
+        None,
     ),
     "progress": ("Record the running build handle or log.", None, "build"),
     "finish": (
@@ -598,7 +651,7 @@ COMMANDS = {
 
 COMMAND_GROUPS = {
     "Requests": ("add", "list", "remove"),
-    "Automatic build": ("build", "status", "wait"),
+    "Automatic build": ("build", "logs", "status", "wait"),
     "Custom build runner": ("claim", "progress", "finish", "fail"),
     "Rollout": ("rollout-claim", "rollout-status", "rollout-wait", "rollout-finish"),
     "Configuration and reference": ("validate", "describe", "schema"),
@@ -699,6 +752,11 @@ def main() -> int:
                 else "build-id"
             )
             command.add_argument("id", type=validated_name, metavar=id_kind)
+        if action == "logs":
+            command.add_argument(
+                "id", type=validated_name, metavar="build-id", nargs="?"
+            )
+            command.add_argument("--follow", action="store_true")
         if action in ("progress", "fail"):
             command.add_argument("--detail", required=True)
         if action == "fail":
@@ -746,7 +804,11 @@ def main() -> int:
         build, claimed = queue.claim(args.owner)
         print_json(BuildClaim(claimed=claimed, build=build))
     elif action == "build":
-        print_json(queue.run(args.owner))
+        build = queue.run(args.owner)
+        print_json(build)
+        return int(build.phase == "failed")
+    elif action == "logs":
+        return queue.follow_log(args.id or queue.latest().id, args.follow)
     elif action == "progress":
         print_json(queue.running(args.owner, args.id, args.detail))
     elif action == "finish":

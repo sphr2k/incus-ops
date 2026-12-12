@@ -1,7 +1,9 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -148,6 +150,154 @@ class RolloutWaitTest(unittest.TestCase):
         build = self.cli("wait", "sample", "test-build", "--timeout", "0")
         self.assertEqual(build.returncode, 0, build.stderr)
         self.assertEqual(json.loads(build.stdout)["artifact"]["image"], IMAGE)
+
+
+BUILDER = """
+import json, subprocess, sys, time
+print("first line", file=sys.stderr, flush=True)
+time.sleep(float(sys.argv[1]))
+print("last line", file=sys.stderr, flush=True)
+if sys.argv[2] == "fail":
+    sys.exit(3)
+revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+print(json.dumps({"sourceRevision": revision, "version": "v0.1.0-dev", "image": sys.argv[3]}))
+"""
+
+
+class AutomaticBuildTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        source = self.root / "source"
+        source.mkdir()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=source, check=True)
+        (source / "file").write_text("content\n")
+        subprocess.run([*git, "add", "file"], cwd=source, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "initial"], cwd=source, check=True)
+        self.builder = self.root / "builder.py"
+        self.builder.write_text(BUILDER)
+        self.config = self.root / "config" / "dev-queue"
+        self.config.mkdir(parents=True)
+        self.env = {
+            **os.environ,
+            "XDG_CONFIG_HOME": str(self.config.parent),
+            "XDG_STATE_HOME": str(self.root / "state"),
+        }
+        self.configure("0", "pass")
+        added = self.cli(
+            "add",
+            "sample",
+            "--repo",
+            "sample",
+            "--ref",
+            "HEAD",
+            "--owner",
+            "coordinator",
+            "--issue",
+            "1",
+        )
+        self.assertEqual(added.returncode, 0, added.stderr)
+
+    def configure(self, delay, outcome):
+        (self.config / "sample.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "primary": "sample",
+                    "repositories": {
+                        "sample": {"url": (self.root / "source").as_uri()}
+                    },
+                    "command": [
+                        sys.executable,
+                        str(self.builder),
+                        delay,
+                        outcome,
+                        IMAGE,
+                    ],
+                }
+            )
+        )
+
+    def cli(self, *args):
+        return subprocess.run(
+            [CLI, *args],
+            check=False,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+
+    def test_logs_follow_a_running_build_until_it_succeeds(self):
+        self.configure("1.5", "pass")
+        with subprocess.Popen(
+            [CLI, "build", "sample", "--owner", "coordinator"],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as build:
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    state = json.loads(self.cli("list", "sample").stdout)
+                    if state["active"] and state["active"]["phase"] == "running":
+                        break
+                    self.assertLess(time.monotonic(), deadline, "build never started")
+                    time.sleep(0.1)
+                # The builder is still sleeping: only its first line exists.
+                snapshot = self.cli("logs", "sample")
+                self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+                self.assertEqual(snapshot.stdout, "first line\n")
+                followed = self.cli("logs", "sample", "--follow")
+                self.assertEqual(followed.returncode, 0, followed.stderr)
+                self.assertEqual(followed.stdout, "first line\nlast line\n")
+                stdout, stderr = build.communicate(timeout=20)
+                self.assertEqual(build.returncode, 0, stderr)
+                result = json.loads(stdout)
+                self.assertEqual(result["phase"], "succeeded")
+                self.assertEqual(result["artifact"]["image"], IMAGE)
+            finally:
+                if build.poll() is None:
+                    build.kill()
+                    build.communicate()
+
+    def test_failed_builder_releases_the_slot_and_keeps_its_log(self):
+        self.configure("0", "fail")
+        build = self.cli("build", "sample", "--owner", "coordinator")
+        self.assertEqual(build.returncode, 1, build.stderr)
+        result = json.loads(build.stdout)
+        self.assertEqual(result["phase"], "failed")
+        self.assertIn("exited 3", result["detail"])
+        self.assertIsNone(json.loads(self.cli("list", "sample").stdout)["active"])
+        printed = self.cli("logs", "sample", result["id"])
+        self.assertEqual(
+            (printed.returncode, printed.stdout), (0, "first line\nlast line\n")
+        )
+        followed = self.cli("logs", "sample", "--follow")
+        self.assertEqual(
+            (followed.returncode, followed.stdout), (1, "first line\nlast line\n")
+        )
+
+    def test_logs_reject_a_build_from_a_custom_runner(self):
+        claim = self.cli("claim", "sample", "--owner", "coordinator")
+        build_id = json.loads(claim.stdout)["build"]["id"]
+        failed = self.cli(
+            "fail",
+            "sample",
+            build_id,
+            "--owner",
+            "coordinator",
+            "--detail",
+            "stopped",
+            "--confirm-stopped",
+        )
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        printed = self.cli("logs", "sample", build_id)
+        self.assertEqual(printed.returncode, 1)
+        self.assertIn("custom build runner", printed.stderr)
 
 
 if __name__ == "__main__":

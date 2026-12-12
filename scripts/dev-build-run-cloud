@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Build the prepared dev-queue checkout on Run Cloud. dev-queue runs this as the
+# project's build command from the checkout root: progress goes to stderr, which
+# dev-queue writes to the build log, and the artifact JSON goes to stdout.
+#
+# Needs: node >= 24, npm, gh (with write:packages) and the Run Cloud API key in
+# RUN_CLOUD_API_KEY or in the keyring as `runcloud api`.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")/dev-build" && pwd)
+key=$(shasum -a 256 "$here/package-lock.json" | cut -c1-16)
+deps="${XDG_CACHE_HOME:-$HOME/.cache}/dev-queue/run-cloud/$key"
+if [[ ! -d "$deps/node_modules/@run-cloud/sdk" ]]; then
+    mkdir -p "${deps%/*}"
+    staging=$(mktemp -d "$deps.XXXXXX")
+    cp "$here/package.json" "$here/package-lock.json" "$staging/"
+    npm ci --prefix "$staging" --ignore-scripts --no-audit --no-fund >&2
+    # A concurrent install may have won; either copy is the same lockfile.
+    if [[ -e "$deps" ]]; then rm -rf "$staging"; else mv "$staging" "$deps"; fi
+fi
+if [[ -z "${RUN_CLOUD_API_KEY:-}" ]]; then
+    RUN_CLOUD_API_KEY=$(keyring get runcloud api)
+fi
+export RUN_CLOUD_API_KEY DEV_BUILD_SDK="$deps/node_modules/@run-cloud/sdk/dist/index.js"
+exec node "$here/run-cloud.mjs" "$@"
