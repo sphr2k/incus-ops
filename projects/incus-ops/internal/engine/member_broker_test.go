@@ -581,6 +581,10 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 		t.Fatalf("broker config: %v", config)
 	}
 	listen, ip, _ := originAddress(c.memberB().origin)
+	// Incus refuses an instance without a root disk; no profile supplies one.
+	if root := instance.Devices["root"]; root["type"] != "disk" || root["path"] != "/" || root["pool"] != "local" || len(instance.Profiles) != 0 {
+		t.Fatalf("member broker root disk: %v, profiles %v", root, instance.Profiles)
+	}
 	if nic := instance.Devices["eth0"]; nic["network"] != "ops-mesh" || nic["ipv4.address"] != ip.String() {
 		t.Fatalf("broker NIC: %v", nic)
 	}
