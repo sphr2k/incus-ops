@@ -482,11 +482,22 @@ func (c *Controller) drain(events <-chan api.Event, dirty *invalidations) error 
 
 // setCoverage publishes every scope's report. held names the member scopes
 // whose own inventory failed while the rest of the read succeeded.
+// coverageReason is the reason a coverage report carries next. Only a
+// complete scope is resyncing: one that was held or incomplete keeps its
+// cause until the resync completes it.
+func coverageReason(reason string, wasComplete bool, previous string) string {
+	if reason == "resyncing" && !wasComplete && previous != "" {
+		return previous
+	}
+	return reason
+}
+
 func setCoverage(ctx context.Context, rt controller.Runtime, coverage map[Scope]CoverageSpec, complete map[Scope]bool, connected bool, reason string, held map[Scope]error) error {
 	for scope, report := range coverage {
+		wasComplete, previous := report.Complete, report.Reason
 		report.Connected = connected
 		report.Complete = complete[scope]
-		report.Reason = reason
+		report.Reason = coverageReason(reason, wasComplete, previous)
 		switch {
 		case report.Complete:
 			report.LastSuccess = time.Now().UTC()

@@ -55,7 +55,7 @@ func (p *statusPublisher) run(ctx context.Context) {
 	if err == nil {
 		defer func() { _ = root.Close() }()
 	}
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(statusPublishInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		query, cancel := context.WithTimeout(ctx, statusSampleTimeout)
@@ -128,6 +128,17 @@ const statusSampleAttempts = 3
 // reads every member's inventory.
 const statusSampleTimeout = 30 * time.Second
 
+// statusPublishInterval is the pause between two samples.
+const statusPublishInterval = 5 * time.Second
+
+// sourceValidUntil is how long a verified source stays verified in the
+// published status. Beyond the source's own two intervals it covers the
+// longest sample and the pause before the next one, so a reader never sees a
+// verified source expire only because the document is being refreshed.
+func sourceValidUntil(verifiedAt time.Time, interval time.Duration) time.Time {
+	return verifiedAt.Add(2*interval + statusSampleTimeout + statusPublishInterval)
+}
+
 func (p *statusPublisher) sample(ctx context.Context) deploymentstatus.Deployment {
 	var d deploymentstatus.Deployment
 	for attempt := 1; ; attempt++ {
@@ -185,7 +196,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 	d.Source.CandidateRevision = active.Candidate
 	d.Source.VerifiedAt = active.VerifiedAt
 	if !active.VerifiedAt.IsZero() {
-		d.Source.ValidUntil = active.VerifiedAt.Add(2 * r.source.interval)
+		d.Source.ValidUntil = sourceValidUntil(active.VerifiedAt, r.source.interval)
 	}
 	switch {
 	case active.Fresh && d.Source.ValidUntil.After(time.Now()) && active.Candidate == active.Revision.Commit:
@@ -310,10 +321,17 @@ func (p *statusPublisher) covered(ctx context.Context, scope observer.Scope) boo
 	if err != nil {
 		return false
 	}
-	c := item.(*observer.Coverage).TypedSpec()
-	// IncusObserver resyncs every five minutes by default. Allow one
-	// missed interval, and require its live connection and coverage signal.
-	return c.Connected && c.Complete && !c.LastSuccess.IsZero() && !c.LastSuccess.After(time.Now()) && time.Since(c.LastSuccess) <= 10*time.Minute
+	return readbackCovered(*item.(*observer.Coverage).TypedSpec(), time.Now())
+}
+
+// readbackCovered reports whether the observation of a scope is complete
+// enough for readback. IncusObserver resyncs every five minutes by default;
+// allow one missed interval and require its live connection. A periodic
+// resync withdraws completeness while it rereads the inventory, but the last
+// complete inventory stays the readback until the resync ends.
+func readbackCovered(c observer.CoverageSpec, now time.Time) bool {
+	fresh := !c.LastSuccess.IsZero() && !c.LastSuccess.After(now) && now.Sub(c.LastSuccess) <= 10*time.Minute
+	return c.Connected && fresh && (c.Complete || c.Reason == "resyncing")
 }
 
 func (p *statusPublisher) release(ctx context.Context, set manifest.Set) deploymentstatus.Release {
