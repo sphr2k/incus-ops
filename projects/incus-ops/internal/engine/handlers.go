@@ -115,8 +115,7 @@ func (g *capacityGate) TryAcquire() (func(), bool) {
 }
 
 func classifyTarget(id resource.ID, active sourceSpec) reconcileTarget {
-	switch {
-	case id == fileProjectionGC:
+	if id == fileProjectionGC {
 		return reconcileTarget{kind: targetFileCollection, id: id}
 	}
 	if n, desired := active.graph.nodes[id]; desired {

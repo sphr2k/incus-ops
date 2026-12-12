@@ -1,0 +1,94 @@
+# The smallest management installation: roles on the default profile
+# network with local file credentials.
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Project"
+metadata:
+  name: "ops"
+spec:
+  incus:
+    config:
+      restricted: "true"
+      features.storage.volumes: "true"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "StoragePool"
+metadata:
+  name: "local"
+spec:
+  incus:
+    driver: "dir"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "SecretProvider"
+metadata:
+  name: "files"
+spec:
+  type: "localFile"
+  localFile:
+    volume: "ops-reconcile-keys"
+    directory: "keys"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "SecretProvider"
+metadata:
+  name: "secrets"
+spec:
+  type: "localFile"
+  localFile:
+    volume: "ops-broker-keys"
+    directory: "keys"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "IncusOps"
+metadata:
+  name: "incus-ops"
+spec:
+  reconcilerRef:
+    name: "reconcile"
+  brokerRef:
+    name: "broker"
+  brokerProviders:
+    - "secrets"
+  credentials:
+    incusClientCertificate:
+      provider: "files"
+      key: "client.crt"
+    incusClientKey:
+      provider: "files"
+      key: "client.key"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata:
+  name: "reconcile"
+spec:
+  source:
+    oci:
+      registry: "https://ghcr.io"
+      repository: "sphr2k/incus-ops"
+      digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  storagePool: "local"
+  powerState: "Running"
+  incus:
+    architecture: "x86_64"
+    type: "container"
+    config:
+      oci.entrypoint: "/ko-app/incus-ops reconcile run"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata:
+  name: "broker"
+spec:
+  source:
+    oci:
+      registry: "https://ghcr.io"
+      repository: "sphr2k/incus-ops"
+      digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  storagePool: "local"
+  powerState: "Running"
+  incus:
+    architecture: "x86_64"
+    type: "container"
+    config:
+      oci.entrypoint: "/ko-app/incus-ops broker run"

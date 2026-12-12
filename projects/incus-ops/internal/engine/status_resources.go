@@ -172,19 +172,6 @@ func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatu
 	}
 }
 
-func (p *statusPublisher) infrastructure(item *deploymentstatus.Resource, ctx context.Context, rev journal.Revision, id resource.ID, ok bool) {
-	item.Observed.State = deploymentstatus.Unknown
-	action := p.action(ctx, id, rev)
-	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
-	item.Diff = deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_infrastructure_unverified"}
-	if ok && action.Ready {
-		item.Observed.State = "Present"
-		item.AppliedRevision = rev.Commit
-		item.Reconciliation = condition(deploymentstatus.Verified, "native_infrastructure_matched")
-		item.Diff = deploymentstatus.Diff{State: "InSync", Reason: "native_infrastructure_matched"}
-	}
-}
-
 func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec, id resource.ID, n node, entry journal.Entry,
 	live *api.Instance, inventoryOK bool,
 ) deploymentstatus.Resource {

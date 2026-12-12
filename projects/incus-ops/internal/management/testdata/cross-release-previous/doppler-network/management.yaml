@@ -1,0 +1,86 @@
+# Management roles as a GitOps repository authors them: a Doppler broker
+# provider, a status reader, scrape discovery and a role resource limit.
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "IncusOps"
+metadata:
+  name: "incus-ops"
+spec:
+  reconcilerRef:
+    name: "incus-ops-reconcile"
+  brokerRef:
+    name: "incus-ops-broker"
+  statusConsumerRef:
+    name: "status-reader"
+  scrapeDiscoveryConsumerRefs:
+    - name: "status-reader"
+  brokerProviders:
+    - "doppler"
+  credentials:
+    incusClientCertificate:
+      provider: "reconcile-files"
+      key: "incus-client.crt"
+    incusClientKey:
+      provider: "reconcile-files"
+      key: "incus-client.key"
+    gitToken:
+      provider: "reconcile-files"
+      key: "git-token"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata:
+  name: "incus-ops-reconcile"
+spec:
+  source:
+    oci:
+      registry: "https://ghcr.io"
+      repository: "sphr2k/incus-ops"
+      digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  networkRef:
+    kind: "Network"
+    name: "monitoring-net"
+  storagePool: "metrics"
+  powerState: "Running"
+  incus:
+    architecture: "x86_64"
+    type: "container"
+    config:
+      oci.entrypoint: "/ko-app/incus-ops reconcile run"
+      limits.cpu: "2"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata:
+  name: "incus-ops-broker"
+spec:
+  source:
+    oci:
+      registry: "https://ghcr.io"
+      repository: "sphr2k/incus-ops"
+      digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  networkRef:
+    kind: "Network"
+    name: "monitoring-net"
+  storagePool: "metrics"
+  powerState: "Running"
+  incus:
+    architecture: "x86_64"
+    type: "container"
+    config:
+      oci.entrypoint: "/ko-app/incus-ops broker run"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "Instance"
+metadata:
+  name: "status-reader"
+spec:
+  source:
+    oci:
+      registry: "https://ghcr.io"
+      repository: "example/status-reader"
+      digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  storagePool: "metrics"
+  powerState: "Running"
+  incus:
+    architecture: "x86_64"
+    type: "container"
