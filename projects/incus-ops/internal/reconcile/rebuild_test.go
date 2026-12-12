@@ -53,6 +53,8 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	oldImage := strings.Repeat("d", 64)
 	newImage := strings.Repeat("e", 64)
 	var rebuilds int
+	exports := make(map[string]int)
+	var stoppedExports int
 	var snapshots, autoUpdate, foreignProjection bool
 	daemon.change(func(f *fixture) {
 		f.workload.Architecture = "x86_64"
@@ -85,8 +87,16 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 				reply(w, http.StatusOK, api.Image{Fingerprint: newImage, Architecture: "x86_64", Type: "container",
 					ImagePut: api.ImagePut{AutoUpdate: autoUpdate, Properties: map[string]string{"type": "oci"}}})
 			case "/1.0/images/" + oldImage + "/export":
+				exports[oldImage]++
+				if f.workload.StatusCode == api.Stopped {
+					stoppedExports++
+				}
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/old"],"cwd":"/","user":{"uid":0,"gid":0}}}`)
 			case "/1.0/images/" + newImage + "/export":
+				exports[newImage]++
+				if f.workload.StatusCode == api.Stopped {
+					stoppedExports++
+				}
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/new"],"cwd":"/","user":{"uid":1000,"gid":1000}}}`)
 			case "/1.0/instances/" + name + "/snapshots":
 				names := []string{}
@@ -172,9 +182,18 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		t.Fatal("changed native state reused an old approval")
 	}
 	a.options.RebuildApprovals = []journal.Digest{updatedApproval}
+	daemon.change(func(_ *fixture) {
+		clear(exports)
+		stoppedExports = 0
+	})
 	if err := a.Instance(ctx, desired, next); !errors.Is(err, journal.ErrUncertain) {
 		t.Fatalf("lost rebuild response was not journaled as uncertain: %v", err)
 	}
+	daemon.change(func(_ *fixture) {
+		if exports[oldImage] != 1 || exports[newImage] != 1 || stoppedExports != 0 {
+			t.Fatalf("rebuild image exports = %v, stopped exports = %d", exports, stoppedExports)
+		}
+	})
 	if err := a.Instance(ctx, desired, next); err != nil {
 		t.Fatalf("rebuild did not recover from native evidence: %v", err)
 	}
