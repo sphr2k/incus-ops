@@ -159,7 +159,7 @@ func openTestRoot(t *testing.T, dir string) *os.Root {
 }
 
 type fakeNative struct {
-	native
+	native //nolint:unused // promotes the methods these tests leave unstubbed
 	instances map[string]*api.Instance
 	rebuilds  map[string]int
 	owner     uuid.UUID
