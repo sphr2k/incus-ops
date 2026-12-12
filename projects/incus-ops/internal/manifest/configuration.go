@@ -202,7 +202,7 @@ func (spec *ConfigurationSpec) normalize() error {
 			proj.Activation = policy.ActivationRestart
 		}
 		entry := proj.entry()
-		if err := entry.normalize(0); err != nil {
+		if err := walkFileTree("", 0, entry, normalizeTreeEntry); err != nil {
 			return err
 		}
 		proj.ValueFrom = entry.ValueFrom
@@ -212,7 +212,7 @@ func (spec *ConfigurationSpec) normalize() error {
 	return nil
 }
 
-func (e *TreeEntry) normalize(depth int) error {
+func normalizeTreeEntry(_ string, depth int, e TreeEntry) error {
 	if depth > maxTreeDepth {
 		return errors.New("Configuration tree exceeds maximum nesting depth")
 	}
@@ -269,35 +269,31 @@ func (e *TreeEntry) normalize(depth int) error {
 		if len(e.Tree) == 0 || len(e.Tree) > maxTreeFiles {
 			return errors.New("tree projection requires 1..256 entries")
 		}
-		for name, child := range e.Tree {
-			if !validTreeChildName(name) {
-				return errors.New("tree entry name must be a single clean relative segment")
-			}
-			if err := child.normalize(depth + 1); err != nil {
-				return err
-			}
-			e.Tree[name] = child
-		}
 	}
 	return nil
 }
 
 func validateStructuredDoc(raw json.RawMessage) error {
+	_, err := compileStructuredDoc(raw, nil)
+	return err
+}
+
+func compileStructuredDoc(raw json.RawMessage, resolve func(ValueFrom) (any, error)) (any, error) {
 	if len(raw) == 0 || len(raw) > MaxFileBytes {
-		return errors.New("structured document exceeds size limit")
+		return nil, errors.New("structured document exceeds size limit")
 	}
 	var doc any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return errors.New("structured document must be valid JSON-compatible data")
+		return nil, errors.New("structured document must be valid JSON-compatible data")
 	}
-	return walkStructuredDoc(doc, 0, nil)
+	return walkStructuredDoc(doc, 0, resolve)
 }
 
-func walkStructuredDoc(node any, depth int, onValueFrom func(ValueFrom) error) error {
+func walkStructuredDoc(node any, depth int, resolve func(ValueFrom) (any, error)) (any, error) {
 	if depth > maxDepth {
-		return errors.New("structured document nesting too deep")
+		return nil, errors.New("structured document nesting too deep")
 	}
 	switch v := node.(type) {
 	case map[string]any:
@@ -305,43 +301,79 @@ func walkStructuredDoc(node any, depth int, onValueFrom func(ValueFrom) error) e
 			if rawVF, ok := v["valueFrom"]; ok {
 				data, err := json.Marshal(rawVF)
 				if err != nil {
-					return errors.New("invalid valueFrom expression in structured document")
+					return nil, errors.New("invalid valueFrom expression in structured document")
 				}
 				var vf ValueFrom
 				if err := decodeStrict(data, &vf); err != nil {
-					return errors.New("invalid valueFrom expression in structured document")
+					return nil, errors.New("invalid valueFrom expression in structured document")
 				}
 				if err := vf.normalize(); err != nil {
-					return err
+					return nil, err
 				}
-				if onValueFrom != nil {
-					return onValueFrom(vf)
+				if resolve != nil {
+					return resolve(vf)
 				}
-				return nil
+				return nil, nil
 			}
-			if _, ok := v["literal"]; ok {
-				return nil
+			if literal, ok := v["literal"]; ok {
+				return map[string]any{"$literal": literal}, nil
 			}
 		}
-		for _, child := range v {
-			if err := walkStructuredDoc(child, depth+1, onValueFrom); err != nil {
-				return err
+		resolved := make(map[string]any, len(v))
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			child, err := walkStructuredDoc(v[key], depth+1, resolve)
+			if err != nil {
+				return nil, err
 			}
+			resolved[key] = child
 		}
+		return resolved, nil
 	case []any:
-		for _, item := range v {
-			if err := walkStructuredDoc(item, depth+1, onValueFrom); err != nil {
-				return err
+		resolved := make([]any, len(v))
+		for index, item := range v {
+			child, err := walkStructuredDoc(item, depth+1, resolve)
+			if err != nil {
+				return nil, err
 			}
+			resolved[index] = child
 		}
+		return resolved, nil
 	}
-	return nil
+	return node, nil
 }
 
 // entry is the projection as the root of its tree; a file projection carries
 // the activation its whole tree shares.
 func (p FileProjection) entry() TreeEntry {
 	return TreeEntry{Value: p.Value, ValueFrom: p.ValueFrom, YAML: p.YAML, JSON: p.JSON, Tree: p.Tree, ManifestMappingRef: p.ManifestMappingRef}
+}
+
+// walkFileTree visits a declared tree in path order, before asset or mapping
+// expansion. Each phase validates or interprets the same nodes.
+func walkFileTree(rel string, depth int, entry TreeEntry, visit func(string, int, TreeEntry) error) error {
+	if err := visit(rel, depth, entry); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(entry.Tree)) {
+		if !validTreeChildName(name) {
+			return errors.New("tree entry name must be a single clean relative segment")
+		}
+		if err := walkFileTree(path.Join(rel, name), depth+1, entry.Tree[name], visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walkTreeEntries(cfg ConfigurationSpec, visit func(TreeEntry) error) error {
+	for _, target := range slices.Sorted(maps.Keys(cfg.Files)) {
+		if err := walkFileTree("", 0, cfg.Files[target].entry(), func(_ string, _ int, entry TreeEntry) error {
+			return visit(entry)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // valueSite says where a valueFrom reference stands, which decides what its
@@ -377,8 +409,7 @@ func (spec ConfigurationSpec) eachValueFrom(visit func(valueRef) error) error {
 			}
 		}
 	}
-	var walk func(e TreeEntry) error
-	walk = func(e TreeEntry) error {
+	return walkTreeEntries(spec, func(e TreeEntry) error {
 		if e.ValueFrom != nil {
 			if err := visit(valueRef{site: fileSite, from: *e.ValueFrom}); err != nil {
 				return err
@@ -388,47 +419,36 @@ func (spec ConfigurationSpec) eachValueFrom(visit func(valueRef) error) error {
 			if len(raw) == 0 {
 				continue
 			}
-			var doc any
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.UseNumber()
-			if dec.Decode(&doc) != nil {
-				// Normalization already rejected documents that do not decode.
-				continue
-			}
-			if err := walkStructuredDoc(doc, 0, func(vf ValueFrom) error {
-				return visit(valueRef{site: structuredSite, from: vf})
+			if _, err := compileStructuredDoc(raw, func(vf ValueFrom) (any, error) {
+				return nil, visit(valueRef{site: structuredSite, from: vf})
 			}); err != nil {
 				return err
 			}
 		}
-		for _, child := range e.Tree {
-			if err := walk(child); err != nil {
-				return err
-			}
-		}
 		return nil
-	}
-	for _, file := range spec.Files {
-		if err := walk(file.entry()); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 // ReferencedGitPaths returns all unique gitPath references declared across all
 // Configurations in the Set, sorted canonically.
 func (set Set) ReferencedGitPaths() []string {
-	paths := make(map[string]bool)
+	refs, _ := set.configurationGitRefs()
+	return slices.Sorted(maps.Keys(refs))
+}
+
+func (set Set) configurationGitRefs() (map[string][]valueRef, error) {
+	refs := make(map[string][]valueRef)
 	for _, cfg := range set.Configurations {
-		_ = cfg.Spec.eachValueFrom(func(ref valueRef) error {
+		if err := cfg.Spec.eachValueFrom(func(ref valueRef) error {
 			if ref.from.GitPath != "" {
-				paths[ref.from.GitPath] = true
+				refs[ref.from.GitPath] = append(refs[ref.from.GitPath], ref)
 			}
 			return nil
-		})
+		}); err != nil {
+			return nil, err
+		}
 	}
-	return slices.Sorted(maps.Keys(paths))
+	return refs, nil
 }
 
 // BindAssets validates and attaches non-secret gitPath assets to the Set,
@@ -438,14 +458,17 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 		return errors.New("invalid configured asset root")
 	}
 	root := NormalizeAssetRoot(assetRoot)
-	refs := set.ReferencedGitPaths()
+	refs, err := set.configurationGitRefs()
+	if err != nil {
+		return err
+	}
 	if len(refs) == 0 {
 		set.Assets = nil
 		return nil
 	}
 	bound := make(map[string]AssetEntry, len(refs))
 	totalBytes := 0
-	for _, ref := range refs {
+	for _, ref := range slices.Sorted(maps.Keys(refs)) {
 		if !ValidGitAssetPath(root, ref) {
 			return fmt.Errorf("gitPath %q is outside admitted asset root %q", ref, root)
 		}
@@ -475,39 +498,12 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 				return errors.New("referenced gitPath assets exceed total size limit")
 			}
 		}
-		bound[ref] = entry
-	}
-	// What a gitPath may name depends on where it stands: an environment
-	// value and a value embedded in a structured document need a regular
-	// file, and a directory is never Base64-encoded.
-	for _, cfg := range set.Configurations {
-		if err := cfg.Spec.eachValueFrom(func(ref valueRef) error {
-			if ref.from.GitPath == "" {
-				return nil
+		for _, site := range refs[ref] {
+			if err := validateAssetSite(site, entry); err != nil {
+				return err
 			}
-			entry := bound[ref.from.GitPath]
-			switch ref.site {
-			case envSite:
-				if entry.IsDir {
-					return fmt.Errorf("env %q cannot reference gitPath directory %q", ref.env, ref.from.GitPath)
-				}
-				val, err := formatStaticScalar(entry.Data, ref.from.Encoding)
-				if err != nil || len(ref.env)+1+len(val) >= policy.MaxExecString {
-					return fmt.Errorf("env %q gitPath %q is not a valid bounded UTF-8 env value", ref.env, ref.from.GitPath)
-				}
-			case fileSite:
-				if entry.IsDir && ref.from.Encoding == policy.EncodingBase64 {
-					return fmt.Errorf("gitPath directory %q cannot use Base64 encoding", ref.from.GitPath)
-				}
-			case structuredSite:
-				if entry.IsDir {
-					return fmt.Errorf("structured document cannot embed gitPath directory %q", ref.from.GitPath)
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
 		}
+		bound[ref] = entry
 	}
 	candidate := *set
 	candidate.Assets = bound
@@ -515,6 +511,30 @@ func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error
 		return err
 	}
 	set.Assets = bound
+	return nil
+}
+
+// Environment and structured values need a regular file. A directory can
+// be projected as a file tree without scalar Base64 encoding.
+func validateAssetSite(ref valueRef, entry AssetEntry) error {
+	switch ref.site {
+	case envSite:
+		if entry.IsDir {
+			return fmt.Errorf("env %q cannot reference gitPath directory %q", ref.env, ref.from.GitPath)
+		}
+		val, err := formatStaticScalar(entry.Data, ref.from.Encoding)
+		if err != nil || len(ref.env)+1+len(val) >= policy.MaxExecString {
+			return fmt.Errorf("env %q gitPath %q is not a valid bounded UTF-8 env value", ref.env, ref.from.GitPath)
+		}
+	case fileSite:
+		if entry.IsDir && ref.from.Encoding == policy.EncodingBase64 {
+			return fmt.Errorf("gitPath directory %q cannot use Base64 encoding", ref.from.GitPath)
+		}
+	case structuredSite:
+		if entry.IsDir {
+			return fmt.Errorf("structured document cannot embed gitPath directory %q", ref.from.GitPath)
+		}
+	}
 	return nil
 }
 
@@ -972,7 +992,7 @@ func (set Set) compileOneInstance(
 			// Expand tree recursively, detecting collisions and transitive sensitivity.
 			staticMap := make(map[string]string)
 			secretMap := make(map[string]policy.Projection)
-			if err := set.expandTree("", entry, 0, staticMap, secretMap, mapped, project, resolver); err != nil {
+			if err := set.expandTree(entry, staticMap, secretMap, mapped, project, resolver); err != nil {
 				return CompiledInstanceConfig{}, err
 			}
 			if len(secretMap) > 0 {
@@ -1040,18 +1060,33 @@ func (set Set) compileOneInstance(
 }
 
 func (set Set) expandTree(
-	relPrefix string,
 	entry TreeEntry,
-	depth int,
 	staticOut map[string]string,
 	secretOut map[string]policy.Projection,
 	mapped map[MetadataKey][]ForeignDocument,
 	project string,
 	resolver valueResolver,
 ) error {
-	if depth > maxTreeDepth {
-		return errors.New("expanded tree exceeds maximum nesting depth")
-	}
+	return walkFileTree("", 0, entry, func(rel string, depth int, leaf TreeEntry) error {
+		if depth > maxTreeDepth {
+			return errors.New("expanded tree exceeds maximum nesting depth")
+		}
+		if leaf.Tree != nil {
+			return nil
+		}
+		return set.expandTreeLeaf(rel, leaf, staticOut, secretOut, mapped, project, resolver)
+	})
+}
+
+func (set Set) expandTreeLeaf(
+	relPrefix string,
+	entry TreeEntry,
+	staticOut map[string]string,
+	secretOut map[string]policy.Projection,
+	mapped map[MetadataKey][]ForeignDocument,
+	project string,
+	resolver valueResolver,
+) error {
 	checkCollision := func(rel string) error {
 		for existing := range staticOut {
 			if pathsOverlap("/"+rel, "/"+existing) {
@@ -1065,19 +1100,6 @@ func (set Set) expandTree(
 		}
 		if len(staticOut)+len(secretOut) >= maxTreeFiles {
 			return errors.New("expanded tree exceeds maximum file count")
-		}
-		return nil
-	}
-
-	if entry.Tree != nil {
-		for _, childName := range slices.Sorted(maps.Keys(entry.Tree)) {
-			childRel := childName
-			if relPrefix != "" {
-				childRel = path.Join(relPrefix, childName)
-			}
-			if err := set.expandTree(childRel, entry.Tree[childName], depth+1, staticOut, secretOut, mapped, project, resolver); err != nil {
-				return err
-			}
 		}
 		return nil
 	}
@@ -1162,68 +1184,19 @@ func compileLeaf(entry TreeEntry, resolver valueResolver) (string, *policy.Proje
 		format = policy.FormatJSON
 		raw = entry.JSON
 	}
-	var doc any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return "", nil, errors.New("invalid structured document")
-	}
 	inputs := make(map[string]policy.Projection)
-	nextIdx := 0
-	var transform func(node any) (any, error)
-	transform = func(node any) (any, error) {
-		switch v := node.(type) {
-		case map[string]any:
-			if len(v) == 1 {
-				if rawVF, ok := v["valueFrom"]; ok {
-					data, _ := json.Marshal(rawVF)
-					var vf ValueFrom
-					if err := decodeStrict(data, &vf); err != nil {
-						return nil, err
-					}
-					if err := vf.normalize(); err != nil {
-						return nil, err
-					}
-					value, err := resolver.resolve(vf)
-					if err != nil {
-						return nil, err
-					}
-					if value.secret == nil {
-						return value.static, nil
-					}
-					id := "in_" + strconv.Itoa(nextIdx)
-					nextIdx++
-					inputs[id] = *value.secret
-					return map[string]any{"$input": id}, nil
-				}
-				if lit, ok := v["literal"]; ok {
-					return map[string]any{"$literal": lit}, nil
-				}
-			}
-			out := make(map[string]any, len(v))
-			for _, k := range slices.Sorted(maps.Keys(v)) {
-				sub, err := transform(v[k])
-				if err != nil {
-					return nil, err
-				}
-				out[k] = sub
-			}
-			return out, nil
-		case []any:
-			out := make([]any, len(v))
-			for i, item := range v {
-				sub, err := transform(item)
-				if err != nil {
-					return nil, err
-				}
-				out[i] = sub
-			}
-			return out, nil
-		default:
-			return v, nil
+	transformed, err := compileStructuredDoc(raw, func(vf ValueFrom) (any, error) {
+		value, err := resolver.resolve(vf)
+		if err != nil {
+			return nil, err
 		}
-	}
-	transformed, err := transform(doc)
+		if value.secret == nil {
+			return value.static, nil
+		}
+		id := "in_" + strconv.Itoa(len(inputs))
+		inputs[id] = *value.secret
+		return map[string]any{"$input": id}, nil
+	})
 	if err != nil {
 		return "", nil, err
 	}

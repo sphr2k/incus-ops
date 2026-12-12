@@ -289,27 +289,6 @@ func sanitizeMappingSegment(value string) string {
 	return b.String()
 }
 
-func walkTreeEntries(cfg ConfigurationSpec, fn func(TreeEntry) error) error {
-	var walk func(TreeEntry) error
-	walk = func(e TreeEntry) error {
-		if err := fn(e); err != nil {
-			return err
-		}
-		for _, child := range e.Tree {
-			if err := walk(child); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for _, file := range cfg.Files {
-		if err := walk(file.entry()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func treeContainsMappingRef(e TreeEntry) bool {
 	if e.ManifestMappingRef != nil {
 		return true
