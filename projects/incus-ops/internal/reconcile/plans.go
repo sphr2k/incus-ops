@@ -156,14 +156,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if err != nil {
 		return err
 	}
+	request.RootSource, err = InstanceRootSource(instance, disk)
+	if err != nil {
+		return err
+	}
 	if disk != nil {
-		request.RootSource, err = digest(struct {
-			Project string
-			Image   manifest.ImageSpec
-		}{key.Project, *disk})
-		if err != nil {
-			return err
-		}
 		if live.instance != nil && request.RootSource != entry.Applied.RootSource {
 			return ErrImageChanged
 		}
@@ -174,11 +171,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			}
 			spec.Source = &manifest.ImageSource{Type: "image", Fingerprint: fingerprint}
 			request.BaseImage = journal.Digest(fingerprint)
-		}
-	} else if spec.Source != nil {
-		request.RootSource, err = digest(spec.Source)
-		if err != nil {
-			return err
 		}
 	}
 	restart := instance.Spec.RestartOnCrash
@@ -226,19 +218,12 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if err != nil {
 			return err
 		}
-		filesChanged := fileDevicesChanged(live.instance, spec, appliedFields(entry))
 		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
-		if a.liveFileBlocked(live.instance, spec, appliedFields(entry), state, netChanged) {
-			return ErrLiveFileUpdate
+		stop, err := planConfigurationStop(live.instance, instance.Spec, appliedFields(entry), a.liveFiles, a.options.AllowPower, netChanged, false)
+		if err != nil {
+			return err
 		}
-		if live.instance.StatusCode == api.Running && (filesChanged || netChanged) {
-			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
-				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
-				if netChanged {
-					return ErrNetworkChange
-				}
-				return ErrFileUpdatePending
-			}
+		if stop {
 			if _, _, _, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry)); err != nil {
 				return err
 			}
