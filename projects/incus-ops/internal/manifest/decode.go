@@ -133,6 +133,7 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := sources.normalize(set, defaultString(defaultProject, set.ProjectName())); err != nil {
 		return Set{}, err
 	}
+	set.applyDefaultNetwork()
 	if err := set.validate(members, mode == decodeLive); err != nil {
 		return Set{}, err
 	}
