@@ -52,20 +52,16 @@ func (f *planFake) observed(call string) incusapi.BootstrapObservation {
 	return incusapi.BootstrapObservation{Action: "unchanged", Live: call}
 }
 
-func (f *planFake) ObserveBootstrapProject(_ context.Context, name string, _ api.ProjectPut) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapProject(_ context.Context, name string) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapProject " + name)
 }
 
-func (f *planFake) ObserveBootstrapPool(_ context.Context, name, _ string) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapPool(_ context.Context, name string) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapPool " + name)
 }
 
-func (f *planFake) ObserveBootstrapNetwork(_ context.Context, network manifest.Network) incusapi.BootstrapObservation {
-	return f.observed("ObserveBootstrapNetwork " + network.Metadata.Name)
-}
-
-func (f *planFake) ObserveBootstrapFallbackNetwork(_ context.Context, name string) incusapi.BootstrapObservation {
-	return f.observed("ObserveBootstrapFallbackNetwork " + name)
+func (f *planFake) ObserveBootstrapNetwork(_ context.Context, name string) incusapi.BootstrapObservation {
+	return f.observed("ObserveBootstrapNetwork " + name)
 }
 
 func (f *planFake) ObserveBootstrapVolume(_ context.Context, _, name string, _ uuid.UUID, _ string, _ bool) incusapi.BootstrapObservation {
@@ -115,7 +111,7 @@ func newReviewFixture(t *testing.T, clustered bool) reviewFixture {
 		d.commands(cfg, set, planFingerprint)
 		return d.layout.roles
 	}
-	reads := &planFake{project: set.Project.Metadata.Name, instances: make(map[string]*api.Instance)}
+	reads := &planFake{project: set.ProjectName(), instances: make(map[string]*api.Instance)}
 	// The live roles are those of a standalone bootstrap on member xps.
 	for _, role := range render(set, standalone) {
 		config := maps.Clone(role.Config)

@@ -96,13 +96,8 @@ func (set Set) buildManagementInput(authored map[authoredKey]json.RawMessage) (*
 		input.Release[role.Metadata.Name] = managementRelease{Architecture: image.Architecture,
 			Registry: image.Source.OCI.Registry, Repository: image.Source.OCI.Repository, Digest: image.Source.OCI.Digest}
 	}
-	for _, network := range set.managementNetworks(roles) {
-		resource, err := lookup(NetworkKind, network.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		input.Networks = append(input.Networks, resource)
-	}
+	// Networks belong to OpenTofu. Snapshots of earlier releases may still
+	// carry authored Network input; new input has none.
 	slices.SortFunc(input.Networks, func(a, b authoredResource) int { return strings.Compare(a.Name, b.Name) })
 	for _, provider := range set.managementProviders() {
 		resource, err := lookup(SecretProviderKind, provider.Metadata)

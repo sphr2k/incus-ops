@@ -175,15 +175,6 @@ func (q *workQueue) MapInput(ctx context.Context, _ *zap.Logger, _ controller.QR
 	if q.apply && q.native != nil {
 		mapped = append(mapped, metadata(intentType, fileProjectionGC))
 	}
-	if active.graph.project != nil {
-		mapped = append(mapped, metadata(intentType, managedProjectID))
-	}
-	for name := range active.graph.pools {
-		mapped = append(mapped, metadata(intentType, poolID(name)))
-	}
-	for name := range active.graph.networks {
-		mapped = append(mapped, metadata(intentType, networkID(name)))
-	}
 	for id := range active.graph.nodes {
 		mapped = append(mapped, metadata(intentType, id))
 	}
@@ -401,9 +392,6 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return reconcile.ErrGuard
 	}
-	if err := q.checkProject(ctx, active); err != nil {
-		return err
-	}
 	if active.graph.managementPending() || active.graph.managementRole(key) != (intended == updateManagementLimits) {
 		return errManagementUnavailable
 	}
@@ -449,8 +437,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		}
 	}
 	if n.instance != nil && n.instance.Spec.NetworkRef != nil {
-		network, exists := active.graph.networks[n.instance.Spec.NetworkRef.Name]
-		if !exists || native == nil || !native.NetworkUsable(ctx, network) {
+		if native == nil || !native.NetworkUsable(ctx, n.instance.Spec.NetworkRef.Name) {
 			return incusapi.ErrManagedNetwork
 		}
 	}
@@ -470,7 +457,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return errBinding
 		}
 	}
-	if err := q.checkPools(ctx, native, active, n); err != nil {
+	if err := q.checkPools(ctx, native, n); err != nil {
 		return err
 	}
 	if n.bound && intended != stageInstance {

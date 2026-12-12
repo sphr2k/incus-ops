@@ -146,10 +146,6 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		result.Reason = "management_handoff_unavailable"
 		return result, nil
 	}
-	if err := q.checkProject(ctx, active); err != nil {
-		result.Reason = "project_unavailable"
-		return result, err
-	}
 	entries, err := q.store.List(ctx)
 	if err != nil {
 		result.Reason = "journal_unavailable"

@@ -31,9 +31,8 @@ func TestManifestsExcludeManagementNamespace(t *testing.T) {
 }
 
 func TestManagementUpgradeRequiresSharedDigestChange(t *testing.T) {
-	set := Set{Project: &Project{Metadata: Metadata{Name: "monitoring"}},
-		IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
-			Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
+	set := Set{IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
+		Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
 	architecture := "x86_64"
 	oldSource := OCIImageSource{Registry: "https://ghcr.io", Repository: "example/release", Digest: "sha256:" + strings.Repeat("a", 64)}
 	for _, name := range []string{"reconciler", "broker"} {
@@ -74,12 +73,8 @@ func TestManagementTransitionAcceptsRoleSettings(t *testing.T) {
 		}}
 	}
 	build := func(network string, config map[string]string) Set {
-		set := Set{Project: &Project{Metadata: Metadata{Name: "monitoring"}},
-			IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
-				Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
-		for _, name := range []string{"bridge", "overlay"} {
-			set.Networks = append(set.Networks, Network{Metadata: Metadata{Name: name, Project: "default"}, Spec: NetworkSpec{Type: "bridge", Existing: true}})
-		}
+		set := Set{IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"},
+			Spec: IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}}}
 		for _, name := range []string{"reconciler", "broker"} {
 			set.Instances = append(set.Instances, role(name, network, maps.Clone(config)))
 		}
@@ -121,10 +116,5 @@ func TestManagementTransitionAcceptsRoleSettings(t *testing.T) {
 	}
 	if _, err := detached.ManagementTransition(previous); err == nil {
 		t.Fatal("removed network reference admitted")
-	}
-	changedNetwork := build("overlay", map[string]string{"boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops run"})
-	changedNetwork.Networks[1].Spec.Type = "ovn"
-	if _, err := changedNetwork.ManagementTransition(previous); err != nil {
-		t.Fatalf("network spec outside the previous role networks should not block: %v", err)
 	}
 }

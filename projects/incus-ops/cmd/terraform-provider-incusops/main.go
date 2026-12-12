@@ -125,7 +125,7 @@ func run(ctx context.Context, settings bootstrap.Options, project string) error 
 	if err != nil {
 		return err
 	}
-	if set.Project.Metadata.Name != project {
+	if set.ProjectName() != project {
 		return errors.New("the reviewed Git manifest project does not match the provider configuration")
 	}
 	return bootstrap.Apply(ctx, settings, source, snapshot, set, layout)

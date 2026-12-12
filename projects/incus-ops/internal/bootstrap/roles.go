@@ -207,7 +207,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	cert, _ := findCredential(set, spec.IncusClientCertificate)
 	key, _ := findCredential(set, spec.IncusClientKey)
 	args := []string{incusapi.BootstrapBinary, "reconcile", "run",
-		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.Project.Metadata.Name,
+		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.ProjectName(),
 		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
 		"-journal", "/ops-journal/journal.db",
@@ -245,8 +245,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	if cfg.Git.CAFile != "" {
 		args = append(args, "-ca-file", "/ops-inputs/git-ca.crt")
 	}
-	for _, pool := range set.StoragePools {
-		args = append(args, "-pool", pool.Metadata.Name)
+	for _, pool := range set.ReferencedPools() {
+		args = append(args, "-pool", pool)
 	}
 	if cfg.BrokerControl != nil {
 		args = append(args,

@@ -104,42 +104,6 @@ spec:
 %s`, name, strings.Repeat("c", 64), network, mode, config)
 	}
 	return `apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata:
-  name: test
-spec:
-  incus:
-    config:
-      features.images: "true"
-      features.profiles: "true"
-      features.storage.volumes: "true"
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata:
-  name: local
-spec:
-  deletionPolicy: Retain
-  incus:
-    driver: dir
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata:
-  name: bridge
-spec:
-  type: bridge
-  existing: true
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata:
-  name: overlay
-spec:
-  type: ovn
-  existing: true
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
   name: local-files
@@ -253,13 +217,7 @@ func TestSettingsHandoffChecksNetworkBeforeFencing(t *testing.T) {
 	if next, err := w.step(t.Context(), p); err == nil || next != staged {
 		t.Fatalf("unusable role network admitted: %s %v", next, err)
 	}
-	missing := p
-	missing.Settings = map[string]SettingsChange{"controller": {From: p.Settings["controller"].From,
-		To: manifest.RoleSettings{Network: "absent", Config: p.Settings["controller"].To.Config}}}
 	n.usable = true
-	if err := (Coordinator{Writer: n}).checkNetworks(t.Context(), missing); err == nil {
-		t.Fatal("undeclared role network admitted")
-	}
 	for _, r := range p.roles() {
 		if n.instances[r.name].StatusCode != api.Running {
 			t.Fatal("role stopped before the network check")
@@ -288,4 +246,4 @@ func TestPlanRejectsInvalidSettings(t *testing.T) {
 	}
 }
 
-func (n *fakeNative) NetworkUsable(context.Context, manifest.Network) bool { return n.usable }
+func (n *fakeNative) NetworkUsable(context.Context, string) bool { return n.usable }

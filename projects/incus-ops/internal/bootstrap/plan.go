@@ -50,12 +50,6 @@ func (p LivePlan) Blocked() bool {
 	return slices.ContainsFunc(p.Resources, func(change PlannedChange) bool { return change.Action == "blocked" })
 }
 
-func (p LivePlan) includesNetwork(scope, name string) bool {
-	return slices.ContainsFunc(p.Resources, func(change PlannedChange) bool {
-		return change.Kind == "Network" && change.Scope == scope && change.Name == name
-	})
-}
-
 // planReader is the read-only native view of a bootstrap review. The review
 // receives only this view, so it cannot write to Incus. Its one write is the
 // local checkpoint reservation in reservePlan, before the review starts.
@@ -63,10 +57,9 @@ type planReader interface {
 	Project() string
 	GetInstance(context.Context, string) (*api.Instance, string, error)
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
-	ObserveBootstrapProject(context.Context, string, api.ProjectPut) incusapi.BootstrapObservation
-	ObserveBootstrapPool(context.Context, string, string) incusapi.BootstrapObservation
-	ObserveBootstrapNetwork(context.Context, manifest.Network) incusapi.BootstrapObservation
-	ObserveBootstrapFallbackNetwork(context.Context, string) incusapi.BootstrapObservation
+	ObserveBootstrapProject(context.Context, string) incusapi.BootstrapObservation
+	ObserveBootstrapPool(context.Context, string) incusapi.BootstrapObservation
+	ObserveBootstrapNetwork(context.Context, string) incusapi.BootstrapObservation
 	ObserveBootstrapVolume(context.Context, string, string, uuid.UUID, string, bool) incusapi.BootstrapObservation
 }
 
@@ -86,26 +79,17 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 		})
 		observations = append(observations, observed.Live)
 	}
-	scope := set.Project.Metadata.Name
-	project := set.Project.Spec.Incus
-	add("Project", scope, "server", r.ObserveBootstrapProject(ctx, scope, api.ProjectPut{Config: project.Config}))
-	for _, pool := range set.StoragePools {
-		if slices.Contains(plan.Pools, pool.Metadata.Name) {
-			add("StoragePool", pool.Metadata.Name, "server", r.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver))
-		}
+	scope := set.ProjectName()
+	add("Project", scope, "server", r.ObserveBootstrapProject(ctx, scope))
+	for _, pool := range plan.Pools {
+		add("StoragePool", pool, "server", r.ObserveBootstrapPool(ctx, pool))
 	}
-	for _, network := range plan.Networks {
-		add("Network", network.Metadata.Name, network.Spec.Project, r.ObserveBootstrapNetwork(ctx, network))
+	networks := slices.Clone(plan.Networks)
+	if cfg.Network != "" && !slices.Contains(networks, cfg.Network) {
+		networks = append(networks, cfg.Network)
 	}
-	if cfg.Network != "" {
-		effectiveScope := scope
-		if project.Config["features.networks"] != "true" {
-			effectiveScope = api.ProjectDefaultName
-		}
-		// Reuse the declared network's observation when both roles share it.
-		if !review.includesNetwork(effectiveScope, cfg.Network) {
-			add("Network", cfg.Network, effectiveScope, r.ObserveBootstrapFallbackNetwork(ctx, cfg.Network))
-		}
+	for _, network := range networks {
+		add("Network", network, scope, r.ObserveBootstrapNetwork(ctx, network))
 	}
 	volumes := make(map[string]bool)
 	for _, name := range controlVolumes {

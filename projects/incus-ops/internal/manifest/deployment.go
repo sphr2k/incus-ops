@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-type Project = Object[ProjectSpec]
 type IncusOps = Object[IncusOpsSpec]
 type SecretProvider = Object[SecretProviderSpec]
 
@@ -23,10 +21,6 @@ const DefaultRefreshInterval = 15 * time.Minute
 
 type NamedReference struct {
 	Name string `json:"name"`
-}
-
-type ProjectSpec struct {
-	Incus ProjectFields `json:"incus"`
 }
 
 type ProjectFields struct {
@@ -122,63 +116,6 @@ func (spec SecretProviderSpec) RefreshDuration() time.Duration {
 	return d
 }
 
-// Project config accepts the native features and a narrow, non-host-mount
-// restriction set. Incus applies its native defaults to all other keys.
-func (spec *ProjectSpec) normalize() error {
-	if strings.ContainsRune(spec.Incus.Description, 0) || len(spec.Incus.Description) > 1024 {
-		return errors.New("invalid project description")
-	}
-	for key, value := range spec.Incus.Config {
-		switch key {
-		case "features.images", "features.profiles", "features.networks", "features.storage.volumes":
-			if value == "true" || value == "false" {
-				continue
-			}
-		case "restricted":
-			if value == "true" {
-				continue
-			}
-		case "restricted.networks.access", "restricted.networks.uplinks":
-			names := strings.Split(value, ",")
-			valid := value != ""
-			for _, name := range names {
-				valid = valid && validName(name) && !ManagementName(name)
-			}
-			if valid {
-				continue
-			}
-		case "restricted.snapshots", "restricted.backups":
-			if value == "allow" || value == "block" {
-				continue
-			}
-		case "restricted.devices.proxy":
-			if value == "allow" || value == "block" {
-				continue
-			}
-		case "restricted.devices.disk":
-			if value == "managed" || value == "block" {
-				continue
-			}
-		case "restricted.containers.nesting", "restricted.containers.lowlevel", "restricted.virtual-machines.lowlevel":
-			if value == "block" {
-				continue
-			}
-		case "restricted.containers.privilege":
-			if value == "unprivileged" || value == "isolated" {
-				continue
-			}
-		}
-		return errors.New("unsupported managed Project setting")
-	}
-	defaults := api.ConfigMap{
-		"restricted": "true", "features.images": "true", "features.profiles": "true",
-		"features.networks": "false", "features.storage.volumes": "true",
-	}
-	maps.Copy(defaults, spec.Incus.Config)
-	spec.Incus.Config = defaults
-	return nil
-}
-
 func (spec *IncusOpsSpec) normalize() error {
 	switch spec.LogLevel {
 	case "", "debug", "info", "warn", "error":
@@ -271,13 +208,21 @@ func (spec *SecretProviderSpec) normalize() error {
 	return errors.New("invalid secret provider configuration")
 }
 
+// ProjectName is the Incus project of the deployment, the project of its
+// IncusOps resource. OpenTofu provisions the project.
+func (set Set) ProjectName() string {
+	if set.IncusOps != nil {
+		return set.IncusOps.Metadata.Project
+	}
+	return ""
+}
+
 func (set *Set) bindProject(configured string) error {
+	// Without a configured project, the deployment's project is the one its
+	// IncusOps resource names.
 	project := configured
-	if set.Project != nil {
-		project = set.Project.Metadata.Name
-		if configured != "" && configured != project {
-			return errors.New("declared Project does not match the configured project")
-		}
+	if project == "" && set.IncusOps != nil {
+		project = set.IncusOps.Metadata.Project
 	}
 	metadata := make([]*Metadata, 0, set.Count())
 	metadata = appendMetadata(metadata, set.Instances)
@@ -303,9 +248,6 @@ func (set *Set) bindProject(configured string) error {
 		meta.Project = defaultString(meta.Project, project)
 		if !validName(meta.Project) {
 			return errors.New("metadata requires valid name and project")
-		}
-		if set.Project != nil && meta.Project != project {
-			return errors.New("manifest requires a project in the configured scope")
 		}
 	}
 	return nil

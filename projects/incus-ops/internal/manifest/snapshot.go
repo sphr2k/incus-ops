@@ -42,11 +42,6 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		return nil, errInvalidSnapshot
 	}
 	resources := make([]any, 0, total)
-	if set.Project != nil {
-		item := *set.Project
-		item.Metadata = identityMetadata(item.Metadata)
-		resources = append(resources, item)
-	}
 	if set.IncusOps != nil {
 		item := *set.IncusOps
 		item.Metadata = identityMetadata(item.Metadata)
@@ -80,19 +75,11 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
-	for _, item := range set.Networks {
-		item.Metadata = identityMetadata(item.Metadata)
-		resources = append(resources, item)
-	}
 	for _, item := range set.Instances {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
 	for _, item := range set.StorageVolumes {
-		item.Metadata = identityMetadata(item.Metadata)
-		resources = append(resources, item)
-	}
-	for _, item := range set.StoragePools {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}

@@ -24,7 +24,7 @@
 | System container / VM | `deletionPolicy` | Retain | Retain | No automatic native deletion |
 | Management roles | Generic root/update/delete | Protected via dedicated role lifecycle | Persistent / Manual / Retain | Dedicated management rollout; never generic prune |
 | StorageVolume | `deletionPolicy` | Retain | Retain | No cascading deletion |
-| Project / StoragePool / Network | Removal | Owned by OpenTofu | Not applicable | Read-only references; incus-ops never writes them |
+| Project / StoragePool / Network | — | Owned by OpenTofu | Not applicable | No manifest kind; referenced by native name and verified |
 
 All fields in this table are incus-ops lifecycle concepts, not native Incus defaults. Source classification includes resolved Image references. Explicit compatible values take precedence. Existing resources retain their legacy effective defaults until reviewed migration; a missing legacy field does not authorize deletion.
 

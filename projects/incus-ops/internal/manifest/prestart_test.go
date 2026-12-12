@@ -10,12 +10,6 @@ import (
 func boundOCIInstanceForPreStart(steps []PreStartStep) Set {
 	arch := "x86_64"
 	return Set{
-		Project: &Project{
-			APIVersion: Version,
-			Kind:       ProjectKind,
-			Metadata:   Metadata{Name: "demo"},
-			Spec:       ProjectSpec{Incus: ProjectFields{}},
-		},
 		Providers: []SecretProvider{{
 			APIVersion: Version,
 			Kind:       SecretProviderKind,

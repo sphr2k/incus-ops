@@ -80,9 +80,6 @@ type graph struct {
 	nodes         map[resource.ID]node
 	routes        map[eventKey][]resource.ID
 	launch        reconcile.LaunchConfig
-	pools         map[string]manifest.StoragePool
-	networks      map[string]manifest.Network
-	project       *manifest.Project
 	incusOps      *manifest.IncusOps
 	handedOff     bool
 	// protected lists the credential sources no workload may project.
@@ -220,11 +217,8 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 		}
 	}
 	g := &graph{nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
-		pools: make(map[string]manifest.StoragePool), networks: set.NetworkIndex(), project: set.Project, incusOps: set.IncusOps,
+		incusOps:  set.IncusOps,
 		protected: material.BuildProtectedIndex(set), dopplerProviders: set.DopplerSources(), members: members}
-	if g.project != nil && g.project.Metadata.Name != project {
-		return nil, errSnapshotScope
-	}
 	compiledConfigs, err := set.CompileInstanceConfigurations()
 	if err != nil {
 		return nil, err
@@ -272,23 +266,6 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 	g.registries, err = set.RegistryGrants()
 	if err != nil {
 		return nil, err
-	}
-	for _, pool := range set.StoragePools {
-		if !slices.Contains(pools, pool.Metadata.Name) {
-			return nil, errSnapshotScope
-		}
-		g.pools[pool.Metadata.Name] = pool
-	}
-
-	for name, network := range g.networks {
-		if network.Spec.Project != "default" && network.Spec.Project != project {
-			return nil, errSnapshotScope
-		}
-		id := networkID(name)
-		if ref := network.Spec.UplinkRef; ref != nil {
-			g.route(eventKey{statusType, networkID(ref.Name)}, id)
-		}
-		g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: name}, id)
 	}
 	if len(set.ScrapeTargets) != 0 && (set.IncusOps == nil || len(set.IncusOps.Spec.ScrapeConsumers) == 0) {
 		return nil, errManagementStorage
@@ -376,12 +353,7 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 			}
 		}
 		if ref := instance.Spec.NetworkRef; ref != nil {
-			network := g.networks[ref.Name]
-			if network.Metadata.Name == "" {
-				return nil, errSnapshotScope
-			}
 			instance.Spec.Incus = instance.Spec.WithNetwork()
-			g.route(eventKey{statusType, networkID(ref.Name)}, nativeID(key))
 			g.routeObservation(observer.Key{Scope: observer.Scope{Kind: observer.NetworkType, Project: project}, Name: ref.Name}, nativeID(key))
 		}
 		if set.IncusOps != nil && set.IncusOps.Spec.MetricsConsumer != nil &&
@@ -528,11 +500,6 @@ func (g *graph) addNode(n node, project string) error {
 	g.nodes[id] = n
 	g.routeObservation(n.observation(), id)
 	g.routeRequirements(n, id)
-	for _, name := range n.pools {
-		if _, exists := g.pools[name]; exists {
-			g.route(eventKey{statusType, poolID(name)}, id)
-		}
-	}
 	return nil
 }
 

@@ -84,7 +84,6 @@ type Instance = Object[InstanceSpec]
 type StorageVolume = Object[StorageVolumeSpec]
 type Configuration = Object[ConfigurationSpec]
 type Certificate = Object[CertificateSpec]
-type StoragePool = Object[StoragePoolSpec]
 
 // DirectSecretRef selects one key from a declared same-project SecretProvider
 // with an optional RFC 6901 JSON Pointer into a JSON object/array value.
@@ -143,18 +142,6 @@ type ConfigurationSpec struct {
 type CertificateSpec struct {
 	DNSNames       []string       `json:"dnsNames"`
 	DNSProviderRef NamedReference `json:"dnsProviderRef"`
-}
-
-type StoragePoolSpec struct {
-	// Existing selects a pool another writer owns. It is used and verified
-	// but never created, marked or changed.
-	Existing       bool              `json:"existing,omitempty"`
-	DeletionPolicy string            `json:"deletionPolicy"`
-	Incus          StoragePoolFields `json:"incus"`
-}
-
-type StoragePoolFields struct {
-	Driver string `json:"driver"`
 }
 
 // InstanceHealth describes which observations count as application health.

@@ -41,12 +41,10 @@ journal on that member. The two deployments share nothing but the cluster.
   inventory reads and events use the endpoint. Writes, single reads, volume
   files and image imports go to the member's own address from the cluster
   member list, which must be reachable too. Bootstrap
-  creates the project and the roles on the member and starts the reconciler
+  creates the roles on the member in the project OpenTofu provisioned and starts the reconciler
   with `-cluster-member`.
-- Declare the storage pool the first deployment owns as
-  `StoragePool.spec.existing: true`. It is verified and used, never marked or
-  changed.
-- Declare shared networks as `Network.spec.existing: true`.
+- Pools and networks come from OpenTofu and are referenced by name; the
+  reconciler verifies them and never writes them.
 - Use a separate project. Instances of another member inside the project make
   the member-scoped reconciler fail.
 - Give the roles and workloads names the other deployment does not use on a
@@ -75,11 +73,10 @@ Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß desse
 
 | Ressource | Voraussetzung |
 |---|---|
-| `Project` | Genau ein Projekt mit den vorausgesetzten Features und Restrictions; OpenTofu hat es angelegt |
 | `IncusOps` | Genau eine Ressource mit unterschiedlichen `reconcilerRef`- und `brokerRef`-Referenzen, `brokerProviders` (die deklarierten Provider; ihre Zugangsdaten hält der Reconciler) und den Credential-Referenzen |
 | `Instance` | Je eine normale OCI-Instanz für Reconciler und Broker. Bootstrap braucht beide mit `powerState: Running`, `spec.source.oci` und expliziter Rootdisk. |
 | Management-Release | Beide Management-Instanzen deklarieren dieselbe öffentliche OCI-Quelle, Architektur und denselben Release-Digest. Der Release ist vor dem ersten Broker-Start abrufbar. |
-| `StoragePool`, `Network` und `StorageVolume` | Die Pools für die Rootdisks, die Netze der Rollen und weitere referenzierte Storage-Ressourcen stehen im selben Snapshot. Pools und Netze hat OpenTofu angelegt; Bootstrap prüft sie nur. |
+| `StorageVolume` | Die Volumes der Rollen stehen im selben Snapshot. Projekt, Pools und Netze der Rollen hat OpenTofu angelegt; Bootstrap prüft sie nur. |
 | `SecretProvider` und `Secret` | Alle Referenzen aus `spec.brokerProviders` und `spec.credentials` lösen im selben Projekt auf. Ein Doppler-Provider zieht den referenzierten Token und dessen `localFile`-Provider als weitere Abhängigkeiten nach. |
 
 Bootstrap bestimmt die Installationsmenge über diese Referenzen. Weitere Pools, Volumes, Images und Workloads dürfen im selben Snapshot stehen und werden nach der Übergabe vom Reconciler angewandt. Die Verzeichnisstruktur dient der Organisation der Dateien.

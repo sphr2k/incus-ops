@@ -10,7 +10,7 @@ import (
 
 // scheme1Golden is the identity that releases up to v0.30 compute for
 // managementRoleManifests(a…a). Changing it breaks staged handoffs.
-const scheme1Golden = "57947e38cb3474802508f054bd00182a2c1ec1b15c4bce56deb3b3b7af5ba89c"
+const scheme1Golden = "13739e71e1a383becb0865d5d436f6b28e59221273e0302511de8813925c5b13"
 
 func decodeManagement(t *testing.T, doc string) Set {
 	t.Helper()
@@ -75,7 +75,6 @@ func TestManagementIdentityBindsAuthoredInputAndRelease(t *testing.T) {
 		"release": managementRoleManifests(strings.Repeat("b", 64)),
 		"config": strings.Replace(base, "      oci.entrypoint: /ko-app/incus-ops broker run\n",
 			"      oci.entrypoint: /ko-app/incus-ops broker run\n      limits.cpu: \"2\"\n", 1),
-		"network":  strings.Replace(base, "  type: bridge\n", "  type: bridge\n  config: {ipv4.nat: \"true\"}\n", 1),
 		"provider": strings.Replace(base, "directory: tokens", "directory: other", 1),
 	}
 	for name, doc := range changed {

@@ -31,7 +31,7 @@ func TestControlListenWaitsForItsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer blocked.Close()
+	defer func() { _ = blocked.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := listenControl(ctx, blocked.Addr().String(), 20*time.Millisecond); err == nil {

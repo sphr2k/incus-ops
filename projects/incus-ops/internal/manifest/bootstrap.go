@@ -13,7 +13,7 @@ type BootstrapPlan struct {
 	Reconciler Instance
 	Broker     Instance
 	Pools      []string
-	Networks   []Network
+	Networks   []string
 }
 
 func (set Set) validateIncusOps() error {
@@ -43,12 +43,12 @@ func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
 
 func (set Set) managementInstances() (BootstrapPlan, error) {
 	var plan BootstrapPlan
-	if set.Project == nil || set.IncusOps == nil || set.IncusOps.Metadata.Project != set.Project.Metadata.Name {
-		return plan, errors.New("bootstrap requires one Project and one IncusOps in the same scope")
+	if set.IncusOps == nil {
+		return plan, errors.New("bootstrap requires one IncusOps in the deployment project")
 	}
 	spec := set.IncusOps.Spec
 	for _, instance := range set.Instances {
-		if instance.Metadata.Project != set.Project.Metadata.Name {
+		if instance.Metadata.Project != set.IncusOps.Metadata.Project {
 			continue
 		}
 		switch instance.Metadata.Name {
@@ -68,9 +68,6 @@ func (set Set) validateManagementRoles() error {
 	plan, err := set.managementInstances()
 	if err != nil {
 		return err
-	}
-	if set.Project.Spec.Incus.Config["features.storage.volumes"] != "true" {
-		return errors.New("management credentials require project-local storage volumes")
 	}
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
 		if len(role.Spec.DNS) != 0 {
@@ -228,36 +225,16 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 			return nil, err
 		}
 	}
-	for _, pool := range set.StoragePools {
-		if pools[pool.Metadata.Name] {
-			pools[pool.Metadata.Name] = false
-		}
-	}
-	for _, missing := range pools {
-		if missing {
-			return nil, errors.New("management storage pool must be declared in the same snapshot")
-		}
-	}
 	return slices.Sorted(maps.Keys(pools)), nil
 }
 
-func (set Set) managementNetworks(plan BootstrapPlan) []Network {
-	index := set.NetworkIndex()
-	var ordered []Network
-	seen := make(map[string]bool)
+// managementNetworks names the native networks of the management roles.
+func (set Set) managementNetworks(plan BootstrapPlan) []string {
+	var names []string
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
-		if role.Spec.NetworkRef == nil {
-			continue
-		}
-		network := index[role.Spec.NetworkRef.Name]
-		if uplink := network.Spec.UplinkRef; uplink != nil && !seen[uplink.Name] {
-			ordered = append(ordered, index[uplink.Name])
-			seen[uplink.Name] = true
-		}
-		if !seen[network.Metadata.Name] {
-			ordered = append(ordered, network)
-			seen[network.Metadata.Name] = true
+		if ref := role.Spec.NetworkRef; ref != nil && !slices.Contains(names, ref.Name) {
+			names = append(names, ref.Name)
 		}
 	}
-	return ordered
+	return names
 }

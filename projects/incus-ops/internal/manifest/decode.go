@@ -33,11 +33,8 @@ type Set struct {
 	StorageVolumes   []StorageVolume
 	Configurations   []Configuration
 	Certificates     []Certificate
-	StoragePools     []StoragePool
-	Project          *Project
 	IncusOps         *IncusOps
 	Providers        []SecretProvider
-	Networks         []Network
 	DNSProviders     []DNSProvider
 	ScrapeTargets    []ScrapeTarget
 	ManifestMappings []ManifestMapping
@@ -51,11 +48,8 @@ type Set struct {
 
 func (set Set) Count() int {
 	count := len(set.Instances) + len(set.StorageVolumes) + len(set.Configurations) +
-		len(set.Certificates) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) +
+		len(set.Certificates) + len(set.Providers) +
 		len(set.DNSProviders) + len(set.ScrapeTargets) + len(set.ManifestMappings) + len(set.Ingresses)
-	if set.Project != nil {
-		count++
-	}
 	if set.IncusOps != nil {
 		count++
 	}
@@ -134,7 +128,9 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := set.bindProject(defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := sources.normalize(set, defaultProject); err != nil {
+	// An Image without metadata.project belongs to the deployment's project,
+	// the configured one or, without it, the project of IncusOps.
+	if err := sources.normalize(set, defaultString(defaultProject, set.ProjectName())); err != nil {
 		return Set{}, err
 	}
 	if err := set.validate(members, mode == decodeLive); err != nil {
@@ -210,6 +206,14 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	}
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
+	}
+	if env.Kind == StoragePoolKind || env.Kind == ProjectKind || env.Kind == NetworkKind {
+		// Projects, pools and networks belong to OpenTofu (ADR-006). A
+		// journal snapshot of an earlier release may still carry them.
+		if mode == decodeJournal {
+			return nil
+		}
+		return fmt.Errorf("%s %s: projects, storage pools and networks are provisioned with OpenTofu; remove the document and reference the native name", env.Kind, env.Metadata.Name)
 	}
 	if mode == decodeLive {
 		preview.captureAuthored(env.Kind, env.Metadata, env.Spec)
@@ -302,19 +306,6 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		set.Certificates = append(set.Certificates, Certificate{env.APIVersion, env.Kind, env.Metadata, spec})
-	case StoragePoolKind:
-		var spec StoragePoolSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("StoragePool requires driver dir and Retain policy")
-		}
-		set.StoragePools = append(set.StoragePools, StoragePool{env.APIVersion, env.Kind, env.Metadata, spec})
-	case ProjectKind:
-		var spec ProjectSpec
-		if set.Project != nil || env.Metadata.Name == "default" || ManagementName(env.Metadata.Name) ||
-			decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("expected exactly one valid non-default managed Project")
-		}
-		set.Project = &Project{env.APIVersion, env.Kind, env.Metadata, spec}
 	case IncusOpsKind:
 		var spec IncusOpsSpec
 		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil ||
@@ -334,15 +325,6 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return errors.New("invalid DNSProvider")
 		}
 		set.DNSProviders = append(set.DNSProviders, DNSProvider{env.APIVersion, env.Kind, env.Metadata, spec})
-	case NetworkKind:
-		var spec NetworkSpec
-		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Network spec: %w", err)
-		}
-		if err := spec.normalize(); err != nil {
-			return err
-		}
-		set.Networks = append(set.Networks, Network{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
 		return errors.New("unsupported manifest kind")
 	}

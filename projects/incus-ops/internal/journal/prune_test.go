@@ -60,7 +60,7 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.Project.Metadata.Name, Name: "prune-fixture"}
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.ProjectName(), Name: "prune-fixture"}
 	create := request(active, Create)
 	create.Key, create.Lifecycle = key, Disposable
 	intent := prepare(t, j, create)

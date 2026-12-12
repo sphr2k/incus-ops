@@ -83,22 +83,12 @@ git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
 git config user.name "Incus CI fixture"
 git config user.email "fixture@example.test"
-cat > project.yaml <<YAML
-apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata: {name: $project}
-spec:
-  incus:
-    config:
-      restricted.devices.disk: managed
-      restricted.networks.access: $bridge
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata: {name: rpc-cutover-pool}
-spec:
-  incus: {driver: dir}
-YAML
+# OpenTofu provisions project and pool in a deployment; the fixture
+# creates them itself before bootstrap.
+incus project create "$project" -c features.images=true -c features.profiles=true \
+  -c features.storage.volumes=true -c restricted=true -c restricted.devices.disk=managed \
+  -c restricted.networks.access="$bridge"
+incus storage create rpc-cutover-pool dir
 sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
   "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
 sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \

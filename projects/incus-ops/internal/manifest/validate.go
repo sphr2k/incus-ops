@@ -219,14 +219,6 @@ func (source ImageSource) valid() bool {
 		source.Alias != "" && !strings.ContainsAny(source.Alias, " \t\r\n\x00?#")
 }
 
-func (spec *StoragePoolSpec) normalize() error {
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.DeletionPolicy != "Retain" || spec.Incus.Driver != "dir" {
-		return errors.New("unsupported pool lifecycle or driver")
-	}
-	return nil
-}
-
 func (spec *StorageVolumeSpec) normalize() error {
 	if !validName(spec.Pool) {
 		return errors.New("storage volume requires a valid pool")
