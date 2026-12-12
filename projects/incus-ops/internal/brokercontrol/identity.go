@@ -142,6 +142,10 @@ type trustSnapshot struct {
 	identity tls.Certificate
 	roots    *x509.CertPool
 	pins     map[PeerPin]bool
+	// pinned trusts mutually pinned self-signed certificates (ADR-042):
+	// no roots, no chain, no clock; the pin and identity decide, and an
+	// empty pin set admits no peer.
+	pinned bool
 }
 
 // PeerTrust holds rotatable local credentials, CA roots, and peer pins bound
@@ -154,13 +158,29 @@ type PeerTrust struct {
 
 	mu       sync.Mutex
 	onUpdate []func()
+	// reload runs before every peer verification (WatchPinsFile).
+	reload atomic.Pointer[func()]
 }
 
 func NewPeerTrust(local, expectedPeer PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*PeerTrust, error) {
 	if !local.Valid() || !expectedPeer.Valid() || local.Deployment != expectedPeer.Deployment || local.Role == expectedPeer.Role {
 		return nil, errors.New("broker control requires matching deployment and distinct local/peer roles")
 	}
-	snap, err := buildTrustSnapshot(local, identity, roots, pins)
+	return newPeerTrust(local, expectedPeer, identity, roots, pins, false)
+}
+
+// NewPinnedPeerTrust trusts the peer by the pins of its self-signed
+// certificate only (ADR-042). The pin set may be empty while the peer's
+// certificate is not known yet; such a trust admits no peer.
+func NewPinnedPeerTrust(local, expectedPeer PeerIdentity, identity tls.Certificate, pins []PeerPin) (*PeerTrust, error) {
+	return newPeerTrust(local, expectedPeer, identity, nil, pins, true)
+}
+
+func newPeerTrust(local, expectedPeer PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin, pinned bool) (*PeerTrust, error) {
+	if !local.Valid() || !expectedPeer.Valid() || local.Deployment != expectedPeer.Deployment || local.Role == expectedPeer.Role {
+		return nil, errors.New("broker control requires matching deployment and distinct local/peer roles")
+	}
+	snap, err := buildTrustSnapshot(local, identity, roots, pins, pinned)
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +189,20 @@ func NewPeerTrust(local, expectedPeer PeerIdentity, identity tls.Certificate, ro
 	return t, nil
 }
 
-func buildTrustSnapshot(local PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin) (*trustSnapshot, error) {
-	if roots == nil || len(identity.Certificate) == 0 || identity.PrivateKey == nil {
+// Pinned reports whether the trust accepts pinned self-signed peers only.
+func (t *PeerTrust) Pinned() bool { return t != nil && t.current.Load().pinned }
+
+// SetReload makes fn run before every peer verification, during handshakes
+// and on every request, so pins it loads take effect at once. WatchPinsFile
+// uses it; fn must be cheap when nothing changed.
+func (t *PeerTrust) SetReload(fn func()) { t.reload.Store(&fn) }
+
+func buildTrustSnapshot(local PeerIdentity, identity tls.Certificate, roots *x509.CertPool, pins []PeerPin, pinned bool) (*trustSnapshot, error) {
+	if (roots == nil && !pinned) || len(identity.Certificate) == 0 || identity.PrivateKey == nil {
 		return nil, errors.New("broker control requires a TLS identity and dedicated roots")
+	}
+	if pinned {
+		roots = nil
 	}
 	leaf := identity.Leaf
 	if leaf == nil {
@@ -185,14 +216,18 @@ func buildTrustSnapshot(local PeerIdentity, identity tls.Certificate, roots *x50
 	if err := local.VerifyCert(leaf); err != nil {
 		return nil, err
 	}
-	allowed, err := buildPinSet(pins)
+	allowed, err := buildPinSet(pins, pinned)
 	if err != nil {
 		return nil, err
 	}
-	return &trustSnapshot{identity: identity, roots: roots.Clone(), pins: allowed}, nil
+	snap := &trustSnapshot{identity: identity, pins: allowed, pinned: pinned}
+	if roots != nil {
+		snap.roots = roots.Clone()
+	}
+	return snap, nil
 }
 
-func buildPinSet(pins []PeerPin) (map[PeerPin]bool, error) {
+func buildPinSet(pins []PeerPin, allowEmpty bool) (map[PeerPin]bool, error) {
 	allowed := make(map[PeerPin]bool, len(pins))
 	for _, pin := range pins {
 		if pin == (PeerPin{}) {
@@ -200,7 +235,7 @@ func buildPinSet(pins []PeerPin) (map[PeerPin]bool, error) {
 		}
 		allowed[pin] = true
 	}
-	if len(allowed) == 0 {
+	if len(allowed) == 0 && !allowEmpty {
 		return nil, errors.New("broker control requires enrolled peer pins")
 	}
 	return allowed, nil
@@ -239,7 +274,7 @@ func (t *PeerTrust) Update(identity tls.Certificate, roots *x509.CertPool, pins 
 	if t == nil {
 		return errors.New("nil broker control trust")
 	}
-	snap, err := buildTrustSnapshot(t.local, identity, roots, pins)
+	snap, err := buildTrustSnapshot(t.local, identity, roots, pins, t.current.Load().pinned)
 	if err != nil {
 		return err
 	}
@@ -254,16 +289,16 @@ func (t *PeerTrust) UpdatePins(pins []PeerPin) error {
 	if t == nil {
 		return errors.New("nil broker control trust")
 	}
-	allowed, err := buildPinSet(pins)
+	prev := t.current.Load()
+	allowed, err := buildPinSet(pins, prev.pinned)
 	if err != nil {
 		return err
 	}
-	prev := t.current.Load()
-	t.current.Store(&trustSnapshot{
-		identity: prev.identity,
-		roots:    prev.roots.Clone(),
-		pins:     allowed,
-	})
+	next := &trustSnapshot{identity: prev.identity, pins: allowed, pinned: prev.pinned}
+	if prev.roots != nil {
+		next.roots = prev.roots.Clone()
+	}
+	t.current.Store(next)
 	t.notifyUpdate()
 	return nil
 }
@@ -292,7 +327,13 @@ func (t *PeerTrust) VerifyConnectionState(state tls.ConnectionState) error {
 	if t == nil {
 		return errors.New("nil broker control trust")
 	}
+	if reload := t.reload.Load(); reload != nil {
+		(*reload)()
+	}
 	snap := t.current.Load()
+	if snap.pinned {
+		return t.verifyPinned(snap, state)
+	}
 	if len(state.PeerCertificates) == 0 || snap.roots == nil {
 		return errors.New("broker control peer is not verified")
 	}
@@ -320,28 +361,49 @@ func (t *PeerTrust) VerifyConnectionState(state tls.ConnectionState) error {
 	return t.expectedPeer.VerifyCert(leaf)
 }
 
+// verifyPinned accepts exactly one self-signed peer certificate whose pin is
+// enrolled and which carries the expected identity. Neither a CA chain nor
+// the validity dates take part: a pinned certificate does not expire, and a
+// clock cannot revoke or revive it.
+func (t *PeerTrust) verifyPinned(snap *trustSnapshot, state tls.ConnectionState) error {
+	if len(state.PeerCertificates) != 1 {
+		return errors.New("broker control peer is not verified")
+	}
+	leaf := state.PeerCertificates[0]
+	if !snap.pins[sha256.Sum256(leaf.Raw)] {
+		return errors.New("broker control peer is not enrolled")
+	}
+	return t.expectedPeer.VerifyCert(leaf)
+}
+
 func (t *PeerTrust) ServerTLSConfig() (*tls.Config, error) {
 	if t == nil || t.local.Role != RoleBroker {
 		return nil, errors.New("broker control server requires a broker identity")
 	}
 	snap := t.current.Load()
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{snap.identity},
-		ClientCAs:    snap.roots.Clone(),
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			cur := t.current.Load()
-			return &tls.Config{
-				MinVersion:       tls.VersionTLS13,
-				Certificates:     []tls.Certificate{cur.identity},
-				ClientCAs:        cur.roots.Clone(),
-				ClientAuth:       tls.RequireAndVerifyClientCert,
-				VerifyConnection: t.VerifyConnectionState,
-			}, nil
-		},
-		VerifyConnection: t.VerifyConnectionState,
-	}, nil
+	cfg := serverConfig(snap, t.VerifyConnectionState)
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return serverConfig(t.current.Load(), t.VerifyConnectionState), nil
+	}
+	return cfg, nil
+}
+
+// serverConfig requires a client certificate. A pinned trust lets the
+// handshake accept any certificate and decides in VerifyConnection; a CA
+// trust also has the TLS stack verify the chain.
+func serverConfig(snap *trustSnapshot, verify func(tls.ConnectionState) error) *tls.Config {
+	cfg := &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		Certificates:     []tls.Certificate{snap.identity},
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		VerifyConnection: verify,
+	}
+	if snap.pinned {
+		cfg.ClientAuth = tls.RequireAnyClientCert
+	} else {
+		cfg.ClientCAs = snap.roots.Clone()
+	}
+	return cfg
 }
 
 func (t *PeerTrust) ClientTLSConfig() (*tls.Config, error) {

@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,7 +27,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
-	"github.com/sphr2k/incus-ops/internal/issuer"
 	"github.com/sphr2k/incus-ops/internal/journal"
 
 	"github.com/sphr2k/incus-ops/internal/management"
@@ -95,11 +96,11 @@ type Runtime struct {
 
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.Cluster != nil {
-		// A reconciler that runs member brokers issues their control
-		// identities itself; otherwise the operator's pins are required.
+		// A reconciler that runs member brokers learns their pins
+		// itself; otherwise the operator's pins are required.
 		validate := cfg.Cluster.Validate
 		if cfg.memberBrokers() {
-			validate = cfg.Cluster.ValidateIssued
+			validate = cfg.Cluster.ValidateMemberBrokers
 		}
 		if err := validate(cfg.ControllerID); err != nil {
 			return nil, fmt.Errorf("invalid cluster enrollment: %w", err)
@@ -175,7 +176,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 // enrolled member besides the original one: in cluster mode with apply, a
 // broker and launch volumes of its own, the management identity that marks
 // what it creates, and the retained certificate storage that keeps its
-// internal issuer (ADR-041).
+// broker control key (ADR-042).
 func (cfg Config) memberBrokers() bool {
 	return cfg.Cluster != nil && cfg.Cluster.StandaloneMember != "" && cfg.Apply && cfg.Certificates.Enabled() &&
 		cfg.BrokerPolicy.enabled() && cfg.Launch.Enabled() && cfg.ManagementIdentity != ""
@@ -450,18 +451,15 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	return r.engine.RegisterQController(q)
 }
 
-// startMemberBrokers opens the internal issuer in the retained certificate
-// storage, publishes its status, and registers the controller that runs a
-// broker on every other enrolled member whose approved pools include the
-// launch pool. A member without one keeps holding its bound workloads.
+// startMemberBrokers loads the reconciler's self-signed control identity
+// from the retained certificate storage and registers the controller that
+// runs a broker on every other enrolled member whose approved pools include
+// the launch pool. A member without one keeps holding its bound workloads.
 func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQueue, members *memberDispatch,
 	options reconcile.Options, retention *bindingRetention,
 ) error {
-	iss, err := issuer.Open(brokercontrol.ControlIssuerConfig(cfg.Certificates.StorageDir, cfg.ControllerID))
+	identity, err := reconcilerControlIdentity(cfg.Certificates.StorageDir, cfg.ControllerID)
 	if err != nil {
-		return fmt.Errorf("open the internal certificate issuer: %w", err)
-	}
-	if err := r.engine.RegisterController(&issuerStatusController{issuers: []issuerMetadata{iss}}); err != nil {
 		return err
 	}
 	cluster := *cfg.Cluster
@@ -472,12 +470,35 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 	launch.Init, launch.ContractDir = nil, ""
 	brokerConfig := memberBrokerConfig{deployment: cfg.ControllerID, identity: cfg.ManagementIdentity, launch: launch,
 		localMember: cfg.Cluster.StandaloneMember, options: options}
-	brokers, err := newMemberBrokers(ctx, brokerConfig, iss, &cluster, members, r.store, retention)
+	brokers, err := newMemberBrokers(ctx, brokerConfig, identity, &cluster, members, r.store, retention)
 	if err != nil || brokers == nil {
 		return err
 	}
 	r.brokers, q.brokers = brokers, brokers
 	return r.engine.RegisterController(&memberBrokerController{brokers: brokers, st: r.st})
+}
+
+// reconcilerControlDir holds the reconciler's broker control key beside
+// CertMagic's trees in the retained certificate storage.
+const reconcilerControlDir = "incus-ops-control"
+
+// reconcilerControlIdentity returns the reconciler's self-signed broker
+// control identity (ADR-042). Its key is created once, mode 0600, and never
+// leaves the reconciler; the certificate derives from it and never expires.
+func reconcilerControlIdentity(storageDir string, deployment uuid.UUID) (tls.Certificate, error) {
+	dir := filepath.Join(storageDir, reconcilerControlDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return tls.Certificate{}, fmt.Errorf("broker control key directory: %w", err)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return tls.Certificate{}, errors.New("broker control key directory is not private")
+	}
+	key, err := brokercontrol.LoadOrCreateControlKey(filepath.Join(dir, "reconciler.key"))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("broker control key: %w", err)
+	}
+	identity, _, err := brokercontrol.SelfSignedIdentity(brokercontrol.ReconcilerIdentity(deployment), key)
+	return identity, err
 }
 
 // PrepareBootstrap seeds the exact authorized source in the journal before the

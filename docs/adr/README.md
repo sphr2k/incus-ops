@@ -42,3 +42,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-039 — Management identity binds authored input](039-authored-management-identity.md)
 - [ADR-040 — ManagementConfiguration declares the management credentials](040-management-configuration.md)
 - [ADR-041 — Internal certificate issuer](041-internal-certificate-issuer.md)
+- [ADR-042 — Mutually pinned self-signed broker control](042-pinned-self-signed-broker-control.md)

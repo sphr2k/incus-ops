@@ -2,7 +2,7 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/kballard/go-shellquote"
@@ -28,10 +28,13 @@ import (
 
 // A member broker is the broker the reconciler runs on an enrolled member
 // other than the original one (CLUSTER-DEPLOYMENT.md §4). The reconciler
-// creates and owns it through that member's writer, authenticates it with
-// identities from the internal issuer (ADR-041), and reaches it over its
-// private TCP control endpoint. Its name carries the management prefix, so
-// no manifest can declare, adopt or prune it.
+// creates and owns it through that member's writer and reaches it over its
+// private TCP control endpoint. Both sides authenticate with mutually pinned
+// self-signed certificates exchanged through the Incus file API (ADR-042):
+// the broker creates its key once on its state volume and publishes its
+// certificate on its exchange volume, and the reconciler writes its own pin
+// there before the broker's first start. Its name carries the management
+// prefix, so no manifest can declare, adopt or prune it.
 const (
 	memberBrokerPrefix = "ops-broker-"
 	// memberBrokerInitKey records, before the broker's first start, the
@@ -42,18 +45,39 @@ const (
 
 	memberBrokerControlVolume = "ops-broker-control"
 	memberBrokerStateVolume   = "ops-broker-state"
-	memberBrokerTLSVolume     = "ops-broker-tls"
+	// memberBrokerTLSVolume is the exchange volume: the reconciler writes
+	// its pin under /reconciler, the broker its certificate under /broker.
+	memberBrokerTLSVolume = "ops-broker-tls"
 
 	memberBrokerControlTarget = "/ops-broker-control"
 	memberBrokerStateTarget   = "/ops-state"
 	memberBrokerSocketTarget  = "/ops-socket"
 	memberBrokerTLSTarget     = "/ops-broker-tls"
+
+	// The broker's key stays in this directory of its state volume; the
+	// reconciler creates the directory and never reads it.
+	memberBrokerKeyDir = "/control"
+	memberBrokerKey    = memberBrokerKeyDir + "/key.pem"
+	// memberBrokerCert is the broker's published certificate (mode 0644)
+	// and memberReconcilerPins the reconciler pin file (root, 0444).
+	memberBrokerCertDir     = "/broker"
+	memberBrokerCert        = memberBrokerCertDir + "/cert.pem"
+	memberReconcilerDir     = "/reconciler"
+	memberReconcilerPins    = memberReconcilerDir + "/pins"
+	memberBrokerCertMode    = 0o644
+	memberReconcilerPinMode = 0o444
+	// memberBrokerCertWait bounds how long a round waits for a broker it
+	// just started to publish its certificate.
+	memberBrokerCertWait = 15 * time.Second
 )
 
 var (
 	// errMemberBroker holds a secret-bound workload while its member's
 	// broker is not created, started, acknowledged or holding material yet.
 	errMemberBroker = errors.New("member broker is not ready")
+	// errMemberBrokerPin: the broker of this incarnation has not published
+	// its certificate yet, so the reconciler accepts no broker there.
+	errMemberBrokerPin = errors.New("member broker certificate is not published yet")
 
 	memberBrokerName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,50}[a-z0-9])?$`)
 )
@@ -99,20 +123,21 @@ type memberBroker struct {
 	// release caches the fingerprint of the pinned release imported on the
 	// member, by registry alias.
 	release map[string]string
-	// pin is the broker leaf pin the member client currently accepts.
-	pin brokercontrol.PeerPin
-	// prepared avoids rereading the init executable and restaging files
-	// every round: it holds the launch volumes prepared for one broker
-	// incarnation through one writer, and the TLS generation staged.
+	// pin is the broker incarnation and certificate pin the member client
+	// currently accepts, as the journal records it; zero accepts none.
+	pin journal.BrokerPin
+	// prepared avoids rereading the init executable and rewriting the pin
+	// file every round: it holds the launch volumes prepared for one broker
+	// incarnation through one writer, and the reconciler pin staged there.
 	prepared preparedMember
 }
 
 type preparedMember struct {
-	writer   *incusapi.Writer
-	instance string
-	init     journal.Digest
-	volumes  *reconcile.LaunchVolumes
-	tls      string
+	writer     *incusapi.Writer
+	instance   string
+	init       journal.Digest
+	volumes    *reconcile.LaunchVolumes
+	reconciler brokercontrol.PeerPin
 }
 
 func (b *memberBroker) instanceName() string { return memberBrokerPrefix + b.member.Name }
@@ -134,60 +159,81 @@ func (b *memberBroker) setLauncher(w *incusapi.Writer, launch *boundLauncher) {
 // original one, which keeps its bootstrap broker and broker client.
 type memberBrokers struct {
 	cfg     memberBrokerConfig
-	issuer  brokercontrol.ControlIssuer
 	clients *brokercontrol.MemberClients
 	members *memberDispatch
 	store   *journal.Journal
 	byID    map[string]*memberBroker
-
-	mu sync.Mutex
-	// reconciler is the reconciler leaf the member clients present.
-	reconciler []byte
+	// reconciler is the pin of the reconciler's self-signed client
+	// certificate, which every broker's pin file names.
+	reconciler brokercontrol.PeerPin
+	// certWait bounds the wait for a just-started broker's certificate.
+	certWait time.Duration
 }
 
-// newMemberBrokers issues the control identities of every member broker,
-// binds one client per enrollment, and prepares material delivery for each.
-// Only enrollments of the cluster configuration are issued an identity: the
-// issuer signs what it is asked for and does not authorize.
-func newMemberBrokers(ctx context.Context, cfg memberBrokerConfig, iss brokercontrol.ControlIssuer, cluster *ClusterConfig,
+// newMemberBrokers binds one pinned client per enrollment of the cluster
+// configuration and prepares material delivery for each. identity is the
+// reconciler's self-signed client identity. A broker pinned in the journal
+// is accepted again at once; a broker without a pin is accepted only after
+// the reconciler read the certificate it published. The pin of any
+// enrollment without a broker here is deleted: unenrolling a member revokes
+// its broker before the first connection.
+func newMemberBrokers(ctx context.Context, cfg memberBrokerConfig, identity tls.Certificate, cluster *ClusterConfig,
 	members *memberDispatch, store *journal.Journal, retention *bindingRetention,
 ) (*memberBrokers, error) {
-	set := &memberBrokers{cfg: cfg, issuer: iss, members: members, store: store, byID: make(map[string]*memberBroker)}
+	if len(identity.Certificate) != 1 {
+		return nil, errors.New("member brokers need the reconciler's self-signed control identity")
+	}
+	set := &memberBrokers{cfg: cfg, members: members, store: store, byID: make(map[string]*memberBroker),
+		reconciler: brokercontrol.PinOf(identity.Certificate[0]), certWait: memberBrokerCertWait}
+	pinned, err := store.BrokerPins(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var peers []brokercontrol.MemberPeer
-	var reconciler brokercontrol.MemberCredentials
 	for _, member := range cluster.Members {
 		if member.Name == cluster.StandaloneMember {
 			continue
 		}
-		// The issuer does not authorize: issue only for an enrollment of
-		// this deployment that the journal opened with.
+		// Only an enrollment of this deployment that the journal opened
+		// with gets a broker.
 		if enrolled, ok := store.EnrolledMember(member.Enrollment); !ok || enrolled.Name != member.Name ||
 			member.Broker.Enrollment != member.Enrollment || member.Broker.Deployment != cfg.deployment {
 			return nil, fmt.Errorf("cluster member %s is not enrolled for a broker of this deployment", member.Name)
 		}
-		creds, err := brokercontrol.IssueMemberCredentials(ctx, iss, cfg.deployment, member.Enrollment, member.Broker.Epoch, member.Broker.Origin)
-		if err != nil {
-			return nil, fmt.Errorf("issue broker control identity of cluster member %s: %w", member.Name, err)
+		peer := brokercontrol.MemberPeer{Deployment: cfg.deployment, Enrollment: member.Enrollment, Epoch: member.Broker.Epoch, Origin: member.Broker.Origin}
+		record, ok := pinned[member.Enrollment]
+		if ok {
+			pin, err := peerPin(record.Certificate)
+			if err != nil {
+				return nil, fmt.Errorf("broker pin of cluster member %s: %w", member.Name, err)
+			}
+			peer.Pins = []brokercontrol.PeerPin{pin}
 		}
-		reconciler = creds
-		peers = append(peers, creds.Peer)
+		peers = append(peers, peer)
 		set.byID[member.Enrollment.String()] = &memberBroker{
 			member:   manifest.MemberEnrollment{Name: member.Name, ID: member.Enrollment},
 			epoch:    member.Broker.Epoch,
 			origin:   member.Broker.Origin,
 			material: retention.delivery(member.Enrollment.String()),
 			release:  make(map[string]string),
-			pin:      creds.Peer.Pins[0],
+			pin:      record,
+		}
+	}
+	for id := range pinned {
+		if set.byID[id.String()] == nil {
+			if err := store.DeleteBrokerPin(ctx, id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(peers) == 0 {
 		return nil, nil
 	}
-	clients, err := brokercontrol.NewMemberClients(cfg.deployment, reconciler.Reconciler, reconciler.Roots, peers)
+	clients, err := brokercontrol.NewPinnedMemberClients(cfg.deployment, identity, peers)
 	if err != nil {
 		return nil, err
 	}
-	set.clients, set.reconciler = clients, slices.Clone(reconciler.Reconciler.Certificate[0])
+	set.clients = clients
 	for id, broker := range set.byID {
 		broker.rpc, err = clients.ForMember(uuid.MustParse(id))
 		if err != nil {
@@ -196,6 +242,28 @@ func newMemberBrokers(ctx context.Context, cfg memberBrokerConfig, iss brokercon
 		}
 	}
 	return set, nil
+}
+
+func peerPin(digest journal.Digest) (brokercontrol.PeerPin, error) {
+	var pin brokercontrol.PeerPin
+	if n, err := hex.Decode(pin[:], []byte(digest)); err != nil || n != len(pin) || pin == (brokercontrol.PeerPin{}) {
+		return brokercontrol.PeerPin{}, errors.New("invalid broker certificate pin")
+	}
+	return pin, nil
+}
+
+// unenroll revokes a member's broker at once: its client accepts no broker
+// from now on and the journal forgets the pin.
+func (s *memberBrokers) unenroll(ctx context.Context, id uuid.UUID) error {
+	if b := s.broker(id.String()); b != nil {
+		if err := s.clients.RotateMemberPins(id, nil); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		b.pin = journal.BrokerPin{}
+		b.mu.Unlock()
+	}
+	return s.store.DeleteBrokerPin(ctx, id)
 }
 
 func (s *memberBrokers) Close() {
@@ -260,35 +328,11 @@ func originAddress(origin string) (string, net.IP, error) {
 	return net.JoinHostPort(ip.String(), port), ip, nil
 }
 
-// tlsFiles is one issued generation of the broker's control credentials on
-// its TLS volume. Files are immutable: a renewal adds a directory, and the
-// broker restarts on it.
-type tlsFiles struct {
-	directory string
-	chain     []byte
-	key       []byte
-	bundle    []byte
-	pins      []brokercontrol.PeerPin
-}
-
-func newTLSFiles(creds brokercontrol.MemberCredentials) tlsFiles {
-	sum := sha256.New()
-	for _, part := range [][]byte{creds.BrokerChainPEM, creds.BrokerKeyPEM, creds.TrustBundlePEM} {
-		sum.Write([]byte(strconv.Itoa(len(part))))
-		sum.Write(part)
-	}
-	for _, pin := range creds.ReconcilerPins {
-		sum.Write(pin[:])
-	}
-	return tlsFiles{directory: "/tls-" + hex.EncodeToString(sum.Sum(nil))[:32], chain: creds.BrokerChainPEM, key: creds.BrokerKeyPEM,
-		bundle: creds.TrustBundlePEM, pins: slices.Clone(creds.ReconcilerPins)}
-}
-
 // args is the broker's command line, as bootstrap starts the original broker
-// but with its own epoch, enrollment and TCP control.
-func (b *memberBroker) args(deployment uuid.UUID, listen string, files tlsFiles) []string {
-	tls := memberBrokerTLSTarget + files.directory
-	args := []string{incusapi.BootstrapBinary, "broker", "run",
+// but with its own epoch, enrollment and self-signed pinned TCP control. It
+// never changes for one broker, so nothing about trust restarts it.
+func (b *memberBroker) args(deployment uuid.UUID, listen string) []string {
+	return []string{incusapi.BootstrapBinary, "broker", "run",
 		"-control-dir", memberBrokerControlTarget,
 		"-state-dir", memberBrokerStateTarget + "/private",
 		"-socket-dir", memberBrokerSocketTarget,
@@ -296,14 +340,10 @@ func (b *memberBroker) args(deployment uuid.UUID, listen string, files tlsFiles)
 		"-control-listen", listen,
 		"-control-deployment", deployment.String(),
 		"-control-member", b.member.ID.String(),
-		"-control-tls-cert", tls + "/chain.pem",
-		"-control-tls-key", tls + "/key.pem",
-		"-control-client-ca", tls + "/ca.pem",
+		"-control-self-signed-key", memberBrokerStateTarget + memberBrokerKey,
+		"-control-self-signed-cert", memberBrokerTLSTarget + memberBrokerCert,
+		"-control-reconciler-pins", memberBrokerTLSTarget + memberReconcilerPins,
 	}
-	for _, pin := range files.pins {
-		args = append(args, "-control-reconciler-pin", hex.EncodeToString(pin[:]))
-	}
-	return args
 }
 
 // memberBrokerState is what provisioning observed, for status.
@@ -320,14 +360,17 @@ type memberBrokerState struct {
 //
 //  1. Import the pinned release on the member, at the member's own address,
 //     for the member's architecture, and create the broker stopped, with its
-//     control, state, socket and TLS volumes on that member.
+//     control, state, socket and exchange volumes on that member.
 //  2. Before the first start, read the init executable of the member's
 //     platform from the never-started broker, stage it on the member's
 //     wrapper volume and record its digest on the broker.
-//  3. Stage the issued control credentials on the TLS volume, then start.
+//  3. Write the reconciler's pin on the exchange volume, then start. The
+//     broker creates its key and publishes its certificate; the reconciler
+//     reads it through the file API once per broker incarnation, records
+//     the pin in the journal and accepts that broker only.
 //
-// A renewal of either control identity restarts the broker on new files; its
-// new session receives policy and material before any bound start.
+// The reconciler pin file is rewritten whenever the reconciler's identity
+// changed, before the next connection to that broker.
 func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease) (*boundLauncher, memberBrokerState, error) {
 	var observed memberBrokerState
 	owner, name := s.cfg.deployment, b.instanceName()
@@ -338,17 +381,9 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if err != nil {
 		return nil, observed, err
 	}
-	creds, err := brokercontrol.IssueMemberCredentials(ctx, s.issuer, s.cfg.deployment, b.member.ID, b.epoch, b.origin)
-	if err != nil {
-		return nil, observed, err
-	}
-	files := newTLSFiles(creds)
-	if err := s.rotateReconciler(creds); err != nil {
-		return nil, observed, err
-	}
 	live, etag, err := w.GetInstance(ctx, name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		if err := s.create(ctx, b, w, release, listen, ip, files); err != nil {
+		if err := s.create(ctx, b, w, release, listen, ip); err != nil {
 			return nil, observed, err
 		}
 		live, etag, err = w.GetInstance(ctx, name)
@@ -359,6 +394,10 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) ||
 		live.Config[incusapi.BootstrapOwnerKey] != owner.String() || live.Config[incusapi.BootstrapIdentityKey] == "" {
 		return nil, observed, errors.New("member broker instance is not owned by this reconciler")
+	}
+	incarnation, err := uuid.Parse(live.Config["volatile.uuid"])
+	if err != nil || incarnation == uuid.Nil {
+		return nil, observed, errors.New("member broker has no incarnation")
 	}
 	uid, uidErr := strconv.ParseUint(live.Config["oci.uid"], 10, 32)
 	gid, gidErr := strconv.ParseUint(live.Config["oci.gid"], 10, 32)
@@ -376,18 +415,25 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	b.mu.Unlock()
 	digest := journal.Digest(live.Config[memberBrokerInitKey])
 	volumes := prepared.volumes
-	if prepared.writer != w || prepared.instance != live.Config["volatile.uuid"] || digest == "" || prepared.init != digest {
+	if prepared.writer != w || prepared.instance != incarnation.String() || digest == "" || prepared.init != digest {
 		if volumes, digest, err = s.memberInit(ctx, b, w, live, fingerprint, uint32(uid), uint32(gid)); err != nil {
 			return nil, observed, err
 		}
-		prepared = preparedMember{writer: w, instance: live.Config["volatile.uuid"], init: digest, volumes: volumes}
+		prepared = preparedMember{writer: w, instance: incarnation.String(), init: digest, volumes: volumes}
 	}
 	observed.init = digest
-	if prepared.tls != files.directory {
-		if err := s.stageTLS(ctx, w, files, uint32(uid), uint32(gid)); err != nil {
-			return nil, observed, err
+	exchange, err := w.RetainedBootstrapVolume(ctx, s.cfg.launch.Pool, memberBrokerTLSVolume, owner)
+	if err != nil {
+		return nil, observed, fmt.Errorf("member broker exchange volume: %w", err)
+	}
+	if prepared.reconciler != s.reconciler {
+		// Root-owned and read-only to the broker, so the broker cannot
+		// choose whom it trusts.
+		if err := exchange.Replace(ctx, memberReconcilerPins, 0, 0, memberReconcilerPinMode,
+			brokercontrol.EncodePins([]brokercontrol.PeerPin{s.reconciler})); err != nil {
+			return nil, observed, fmt.Errorf("stage the reconciler pin for member broker %s: %w", b.member.Name, err)
 		}
-		prepared.tls = files.directory
+		prepared.reconciler = s.reconciler
 	}
 	b.mu.Lock()
 	b.prepared = prepared
@@ -396,7 +442,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if live, etag, err = w.GetInstance(ctx, name); err != nil {
 		return nil, observed, err
 	}
-	entrypoint := shellquote.Join(b.args(s.cfg.deployment, listen, files)...)
+	entrypoint := shellquote.Join(b.args(s.cfg.deployment, listen)...)
 	if live.Config["oci.entrypoint"] != entrypoint {
 		if live.StatusCode == api.Running {
 			if err := settled(ctx, w)(w.ChangePower(ctx, name, "stop")); err != nil {
@@ -416,20 +462,25 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 			return nil, observed, err
 		}
 	}
-	// The running broker serves the staged generation now: accept its leaf
-	// only. A rotation overlap is ADR-041 stage 2.
 	b.mu.Lock()
-	pin := b.pin
+	known := b.pin.Incarnation == incarnation
 	b.mu.Unlock()
-	if pin != creds.Peer.Pins[0] {
-		if err := s.clients.RotateMemberPins(b.member.ID, creds.Peer.Pins); err != nil {
+	if !known {
+		// Another incarnation's pin never stands in for this one.
+		if err := s.acceptPin(b, journal.BrokerPin{}); err != nil {
 			return nil, observed, err
 		}
-		b.mu.Lock()
-		b.pin = creds.Peer.Pins[0]
-		b.mu.Unlock()
 	}
+	started := false
 	if live.StatusCode != api.Running {
+		if !known {
+			// A certificate left from an earlier incarnation on kept
+			// volumes is not this broker's word: only what the broker
+			// publishes after this start is read.
+			if err := exchange.Remove(ctx, memberBrokerCert); err != nil {
+				return nil, observed, err
+			}
+		}
 		for _, target := range []string{memberBrokerControlTarget, memberBrokerStateTarget, memberBrokerSocketTarget, memberBrokerTLSTarget} {
 			if err := w.EnsureBootstrapGuestMount(ctx, name, target); err != nil {
 				return nil, observed, err
@@ -438,26 +489,74 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		if err := settled(ctx, w)(w.ChangePower(ctx, name, "start")); err != nil {
 			return nil, observed, err
 		}
+		started = true
+	}
+	if !known {
+		pin, err := s.readBrokerPin(ctx, b, exchange, uint32(uid), uint32(gid), started)
+		if err != nil {
+			return nil, observed, err
+		}
+		record := journal.BrokerPin{Incarnation: incarnation, Certificate: journal.Digest(hex.EncodeToString(pin[:]))}
+		if err := s.store.RecordBrokerPin(ctx, b.member.ID, record); err != nil {
+			return nil, observed, err
+		}
+		if err := s.acceptPin(b, record); err != nil {
+			return nil, observed, err
+		}
 	}
 	return &boundLauncher{native: w, volumes: volumes, rpc: b.rpc, epoch: b.epoch, options: s.cfg.options,
 		material: b.material, member: b.member.ID}, observed, nil
 }
 
-// rotateReconciler presents a renewed reconciler identity to every member
-// broker. Brokers pin the reconciler leaf, so each restarts on files that
-// name the new pin.
-func (s *memberBrokers) rotateReconciler(creds brokercontrol.MemberCredentials) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	leaf := creds.Reconciler.Certificate[0]
-	if slices.Equal(s.reconciler, leaf) {
-		return nil
+// acceptPin makes the member client accept exactly the broker of record, or
+// no broker for a zero record.
+func (s *memberBrokers) acceptPin(b *memberBroker, record journal.BrokerPin) error {
+	var pins []brokercontrol.PeerPin
+	if record != (journal.BrokerPin{}) {
+		pin, err := peerPin(record.Certificate)
+		if err != nil {
+			return err
+		}
+		pins = []brokercontrol.PeerPin{pin}
 	}
-	if err := s.clients.RotateReconcilerIdentity(creds.Reconciler, creds.Roots); err != nil {
+	if err := s.clients.RotateMemberPins(b.member.ID, pins); err != nil {
 		return err
 	}
-	s.reconciler = slices.Clone(leaf)
+	b.mu.Lock()
+	b.pin = record
+	b.mu.Unlock()
 	return nil
+}
+
+// readBrokerPin reads the certificate the broker published on its exchange
+// volume through the Incus API and returns its pin. The file API is
+// authenticated and reaches exactly this reconciler's owned volume on the
+// member, so what it returns is the broker's own publication. After a start
+// it waits briefly for the broker to publish.
+func (s *memberBrokers) readBrokerPin(ctx context.Context, b *memberBroker, exchange incusapi.BootstrapVolume, uid, gid uint32, wait bool) (brokercontrol.PeerPin, error) {
+	id := brokercontrol.BrokerIdentity(s.cfg.deployment, b.member.ID)
+	deadline := time.Now().Add(s.certWait)
+	for {
+		data, err := exchange.Read(ctx, memberBrokerCert, uid, gid, memberBrokerCertMode, brokercontrol.MaxControlFile)
+		if err == nil {
+			pin, err := brokercontrol.PinnedCertificate(id, data)
+			if err != nil {
+				return brokercontrol.PeerPin{}, fmt.Errorf("member broker %s: %w", b.member.Name, err)
+			}
+			return pin, nil
+		}
+		if !api.StatusErrorCheck(err, http.StatusNotFound) {
+			return brokercontrol.PeerPin{}, err
+		}
+		if !wait || time.Now().After(deadline) {
+			return brokercontrol.PeerPin{}, errMemberBrokerPin
+		}
+		select {
+		case <-ctx.Done():
+			return brokercontrol.PeerPin{}, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // settled completes one native operation submitted through w.
@@ -502,7 +601,7 @@ func (s *memberBrokers) importRelease(ctx context.Context, b *memberBroker, w *i
 
 // create imports the release and creates the stopped broker with its
 // volumes. Nothing starts here.
-func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease, listen string, ip net.IP, files tlsFiles) error {
+func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease, listen string, ip net.IP) error {
 	if release.network == "" {
 		return errors.New("the broker role declares no network for member brokers")
 	}
@@ -530,8 +629,23 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 	if err == nil {
 		err = state.Directory(ctx, "/private", uid, gid, 0700)
 	}
+	if err == nil {
+		err = state.Directory(ctx, memberBrokerKeyDir, uid, gid, 0700)
+	}
 	if err != nil {
 		return fmt.Errorf("prepare member broker state: %w", err)
+	}
+	// The exchange volume: the broker publishes its certificate in its own
+	// directory and reads the reconciler's pins from a root-owned one.
+	exchange, err := w.RetainedBootstrapVolume(ctx, pool, memberBrokerTLSVolume, owner)
+	if err == nil {
+		err = exchange.Directory(ctx, memberBrokerCertDir, uid, gid, 0700)
+	}
+	if err == nil {
+		err = exchange.AppendDirectory(ctx, memberReconcilerDir)
+	}
+	if err != nil {
+		return fmt.Errorf("prepare member broker exchange volume: %w", err)
 	}
 	disk := func(volume, target, readOnly string) map[string]string {
 		return map[string]string{"type": "disk", "pool": pool, "source": volume, "path": target, "readonly": readOnly}
@@ -542,7 +656,7 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 	config["boot.autostart"] = "true"
 	config[incusapi.BootstrapOwnerKey] = owner.String()
 	config[incusapi.BootstrapIdentityKey] = s.cfg.identity
-	config["oci.entrypoint"] = shellquote.Join(b.args(s.cfg.deployment, listen, files)...)
+	config["oci.entrypoint"] = shellquote.Join(b.args(s.cfg.deployment, listen)...)
 	request := api.InstancesPost{
 		Name: b.instanceName(), Type: api.InstanceTypeContainer,
 		Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint},
@@ -554,7 +668,7 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 				memberBrokerControlVolume: disk(memberBrokerControlVolume, memberBrokerControlTarget, "false"),
 				memberBrokerStateVolume:   disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
 				s.cfg.launch.Sockets:      disk(s.cfg.launch.Sockets, memberBrokerSocketTarget, "false"),
-				memberBrokerTLSVolume:     disk(memberBrokerTLSVolume, memberBrokerTLSTarget, "true"),
+				memberBrokerTLSVolume:     disk(memberBrokerTLSVolume, memberBrokerTLSTarget, "false"),
 			},
 		},
 	}
@@ -622,22 +736,4 @@ func (s *memberBrokers) memberInit(ctx context.Context, b *memberBroker, w *incu
 		return nil, "", err
 	}
 	return volumes, digest, nil
-}
-
-// stageTLS writes one generation of the broker's control credentials, owned
-// by the broker and readable only by it.
-func (s *memberBrokers) stageTLS(ctx context.Context, w *incusapi.Writer, files tlsFiles, uid, gid uint32) error {
-	volume, err := w.RetainedBootstrapVolume(ctx, s.cfg.launch.Pool, memberBrokerTLSVolume, s.cfg.deployment)
-	if err != nil {
-		return fmt.Errorf("member broker TLS volume: %w", err)
-	}
-	if err := volume.AppendDirectory(ctx, files.directory); err != nil {
-		return fmt.Errorf("member broker TLS directory: %w", err)
-	}
-	for name, data := range map[string][]byte{"chain.pem": files.chain, "key.pem": files.key, "ca.pem": files.bundle} {
-		if err := volume.Publish(ctx, files.directory+"/"+name, uid, gid, 0400, data); err != nil {
-			return fmt.Errorf("stage member broker %s: %w", name, err)
-		}
-	}
-	return nil
 }

@@ -35,6 +35,22 @@ type MemberClients struct {
 }
 
 func NewMemberClients(deployment uuid.UUID, identity tls.Certificate, roots *x509.CertPool, peers []MemberPeer) (*MemberClients, error) {
+	return newMemberClients(deployment, peers, func(peer MemberPeer) (*PeerTrust, error) {
+		return NewPeerTrust(ReconcilerIdentity(deployment), BrokerIdentity(deployment, peer.Enrollment), identity, roots, peer.Pins)
+	})
+}
+
+// NewPinnedMemberClients binds each enrollment to a client that presents the
+// reconciler's self-signed identity and accepts the broker by its pins only
+// (ADR-042). A peer without pins admits no broker until RotateMemberPins
+// names the certificate its broker published.
+func NewPinnedMemberClients(deployment uuid.UUID, identity tls.Certificate, peers []MemberPeer) (*MemberClients, error) {
+	return newMemberClients(deployment, peers, func(peer MemberPeer) (*PeerTrust, error) {
+		return NewPinnedPeerTrust(ReconcilerIdentity(deployment), BrokerIdentity(deployment, peer.Enrollment), identity, peer.Pins)
+	})
+}
+
+func newMemberClients(deployment uuid.UUID, peers []MemberPeer, newTrust func(MemberPeer) (*PeerTrust, error)) (*MemberClients, error) {
 	if deployment == uuid.Nil || len(peers) == 0 {
 		return nil, errors.New("broker control requires a deployment and at least one member peer")
 	}
@@ -59,7 +75,7 @@ func NewMemberClients(deployment uuid.UUID, identity tls.Certificate, roots *x50
 			}
 			clients.pinOwner[pin] = peer.Enrollment
 		}
-		trust, err := NewPeerTrust(ReconcilerIdentity(deployment), BrokerIdentity(deployment, peer.Enrollment), identity, roots, peer.Pins)
+		trust, err := newTrust(peer)
 		if err != nil {
 			clients.Close()
 			return nil, err
@@ -100,7 +116,8 @@ func (c *MemberClients) RotateReconcilerIdentity(identity tls.Certificate, roots
 
 // RotateMemberPins updates the allowed broker leaf pins for one enrollment
 // (overlap followed by old-pin removal) without sharing pins across members
-// or modifying any policy epoch.
+// or modifying any policy epoch. A pinned enrollment accepts an empty set,
+// which admits no broker from then on.
 func (c *MemberClients) RotateMemberPins(id uuid.UUID, pins []PeerPin) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -108,7 +125,7 @@ func (c *MemberClients) RotateMemberPins(id uuid.UUID, pins []PeerPin) error {
 	if trust == nil {
 		return errors.New("broker member is not enrolled")
 	}
-	if _, err := buildPinSet(pins); err != nil {
+	if _, err := buildPinSet(pins, trust.Pinned()); err != nil {
 		return err
 	}
 	for _, pin := range pins {

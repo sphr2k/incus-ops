@@ -76,6 +76,9 @@ type Cluster struct {
 	members         []*member
 	requests        []Request
 	operations      map[string]api.Operation
+	// onStart runs after an instance starts, outside the lock, as the
+	// guest's own first actions would.
+	onStart func(member, name string)
 }
 
 type member struct {
@@ -215,6 +218,14 @@ func (c *Cluster) SetVolumeFile(memberName, pool, name, file string, value File)
 	c.member(memberName).volumes[pool+"/"+name].files[file] = &value
 }
 
+// RemoveVolumeFile deletes a file from a volume, as a lost or replaced
+// volume would.
+func (c *Cluster) RemoveVolumeFile(memberName, pool, name, file string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.member(memberName).volumes[pool+"/"+name].files, file)
+}
+
 // AddInstance places an instance on a member; its Location is set.
 func (c *Cluster) AddInstance(memberName string, instance Instance) {
 	c.mu.Lock()
@@ -258,6 +269,51 @@ func (c *Cluster) SetInstanceState(memberName, name string, status api.StatusCod
 	defer c.mu.Unlock()
 	instance := c.member(memberName).instances[name]
 	instance.StatusCode, instance.Status = status, status.String()
+}
+
+// OnStart registers fn to run after every instance start, as a guest that
+// writes files at its start would.
+func (c *Cluster) OnStart(fn func(member, name string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onStart = fn
+}
+
+// DeleteInstance removes an instance outside the reconciler, as an operator
+// would; its volumes stay.
+func (c *Cluster) DeleteInstance(memberName, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.member(memberName).instances, name)
+}
+
+// VolumeFiles returns a copy of every file in a volume by path.
+func (c *Cluster) VolumeFiles(memberName, pool, name string) map[string]File {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.member(memberName).volumes[pool+"/"+name]
+	out := map[string]File{}
+	if v == nil {
+		return out
+	}
+	for name, file := range v.files {
+		copied := *file
+		copied.Data = slices.Clone(file.Data)
+		out[name] = copied
+	}
+	return out
+}
+
+// VolumeNames lists the volumes of a member as pool/name.
+func (c *Cluster) VolumeNames(memberName string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for name := range c.member(memberName).volumes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // SetOffline makes a member refuse every request, and its record report it
@@ -444,7 +500,11 @@ func (c *Cluster) serveInstance(w http.ResponseWriter, r *http.Request, name str
 			instance.Config["volatile.last_state.power"] = "STOPPED"
 		}
 		instance.ExpandedConfig["volatile.last_state.power"] = instance.Config["volatile.last_state.power"]
+		onStart, location := c.onStart, instance.Location
 		c.mu.Unlock()
+		if state.Action == "start" && onStart != nil {
+			onStart(location, name)
+		}
 		c.accept(w, nil)
 	case len(rest) == 1 && rest[0] == "files" && r.Method == http.MethodGet:
 		file, ok := copied.Files[r.URL.Query().Get("path")]
@@ -844,7 +904,7 @@ func (f *volumeFS) Filecmd(r *sftp.Request) error {
 			file.Data = file.Data[:min(len(file.Data), int(attrs.Size))]
 		}
 		return nil
-	case "Rename":
+	case "Rename", "PosixRename":
 		if file == nil || file.Directory {
 			return os.ErrNotExist
 		}

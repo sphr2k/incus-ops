@@ -31,6 +31,9 @@ const (
 const (
 	memberBrokerReady       = "member_broker_ready"
 	memberBrokerUnavailable = "member_broker_unavailable"
+	// memberBrokerPinPending: the broker of this incarnation has not
+	// published its self-signed certificate yet, so none is accepted.
+	memberBrokerPinPending = "member_broker_pin_pending"
 	// memberBrokerReleaseHeld: the broker keeps running an earlier release.
 	// Rolling member brokers with the management upgrade is not built yet.
 	memberBrokerReleaseHeld = "member_broker_release_held"
@@ -157,6 +160,9 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	status.Release, status.Architecture, status.Init, status.ReleaseHeld = observed.release, observed.architecture, observed.init, observed.held
 	if err != nil {
 		status.Reason = memberBrokerUnavailable
+		if errors.Is(err, errMemberBrokerPin) {
+			status.Reason = memberBrokerPinPending
+		}
 		return status
 	}
 	b.setLauncher(w, launch)

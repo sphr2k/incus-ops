@@ -48,17 +48,31 @@ var clusterPoolName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 // its broker: it keeps the broker it had, reached over the Unix control
 // socket unless a TCP client is configured.
 func (c *ClusterConfig) Validate(deployment uuid.UUID) error {
-	return c.validate(deployment, true)
+	return c.validate(deployment, pinsRequired)
 }
 
-// ValidateIssued is Validate for a reconciler that issues every broker's
-// control identity from its internal issuer (ADR-041): broker pins are then
-// optional, and any pin that is given is still checked.
-func (c *ClusterConfig) ValidateIssued(deployment uuid.UUID) error {
-	return c.validate(deployment, false)
+// ValidateMemberBrokers is Validate for a reconciler that runs the broker of
+// every member but the original one and learns its pin from the certificate
+// that broker publishes (ADR-042). Such a member names no pins: an operator
+// pin would be a second, stale trust source. The original member keeps the
+// broker it had and the rules for it.
+func (c *ClusterConfig) ValidateMemberBrokers(deployment uuid.UUID) error {
+	return c.validate(deployment, pinsLearned)
 }
 
-func (c *ClusterConfig) validate(deployment uuid.UUID, requirePins bool) error {
+// pinRule says where broker pins come from.
+type pinRule int
+
+const (
+	// pinsRequired: the operator provides every broker's pins.
+	pinsRequired pinRule = iota
+	// pinsOptional: parsing, before the runtime knows its mode.
+	pinsOptional
+	// pinsLearned: the runtime learns the pins of the brokers it runs.
+	pinsLearned
+)
+
+func (c *ClusterConfig) validate(deployment uuid.UUID, rule pinRule) error {
 	if deployment == uuid.Nil {
 		return errors.New("cluster enrollment requires the controller ID as deployment")
 	}
@@ -101,8 +115,11 @@ func (c *ClusterConfig) validate(deployment uuid.UUID, requirePins bool) error {
 			return fmt.Errorf("broker of cluster member %s has an invalid or shared origin", member.Name)
 		}
 		origins[broker.Origin] = true
-		if requirePins && len(broker.Pins) == 0 {
+		switch {
+		case rule == pinsRequired && len(broker.Pins) == 0:
 			return fmt.Errorf("broker of cluster member %s has no certificate pin", member.Name)
+		case rule == pinsLearned && member.Name != c.StandaloneMember && len(broker.Pins) != 0:
+			return fmt.Errorf("broker of cluster member %s names pins, but the runtime learns them from the broker it runs", member.Name)
 		}
 		for _, pin := range broker.Pins {
 			if pin == (brokercontrol.PeerPin{}) {
@@ -255,9 +272,9 @@ func ParseClusterConfig(r io.Reader, deployment uuid.UUID) (*ClusterConfig, erro
 		}
 		cfg.Members = append(cfg.Members, member)
 	}
-	// Pins are optional here: the runtime requires them unless it issues
-	// the broker identities itself (New).
-	if err := cfg.ValidateIssued(deployment); err != nil {
+	// Pins are optional here: New requires them, or forbids them for the
+	// members whose brokers the runtime runs and pins itself.
+	if err := cfg.validate(deployment, pinsOptional); err != nil {
 		return nil, err
 	}
 	return cfg, nil

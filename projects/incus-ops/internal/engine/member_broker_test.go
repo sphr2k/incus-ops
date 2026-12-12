@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +33,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/incusapi/clusterfake"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
-	"github.com/sphr2k/incus-ops/internal/issuer"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/material"
@@ -78,7 +80,7 @@ func (b *memberTestBroker) publish() {
 	}
 	now := time.Now()
 	b.hub.PublishWithMaterial(b.session, b.revision,
-		policy.Ack{Version: policy.Version, Revision: b.revision, Ready: slices.Clone(b.bindings), RefreshedAt: now},
+		policy.Ack{Version: policy.Version, Revision: b.revision, Ready: append([]string{}, b.bindings...), RefreshedAt: now},
 		policy.RefreshReport{Revision: b.revision, Session: b.session, RefreshedAt: now}, nil, b.resident, now)
 }
 
@@ -127,6 +129,75 @@ func (b *memberTestBroker) PushMaterial(_ context.Context, req *pb.PushMaterialR
 		MaterialRevision: req.GetMaterialRevision(), Scope: b.scope.Proto()}, nil
 }
 
+// brokerHost plays what the real broker does at each start on member B
+// (cmd/incus-ops-runtime broker run with -control-self-signed-*): it loads
+// or creates its key on its own state volume, publishes the self-signed
+// certificate derived from it on the exchange volume, and accepts the
+// reconciler by the pin file the reconciler wrote there, reloaded on change.
+type brokerHost struct {
+	t          *testing.T
+	fake       *clusterfake.Cluster
+	deployment uuid.UUID
+	member     uuid.UUID
+	broker     *memberTestBroker
+	trust      *brokercontrol.PeerTrust
+
+	mu     sync.Mutex
+	starts int
+}
+
+func (h *brokerHost) start(member, name string) {
+	if member != "node-b" || name != brokerOnB {
+		return
+	}
+	key := h.key()
+	identity, certificate, err := brokercontrol.SelfSignedIdentity(brokercontrol.BrokerIdentity(h.deployment, h.member), key)
+	if err != nil {
+		h.t.Error(err)
+		return
+	}
+	h.fake.SetVolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert,
+		clusterfake.File{UID: testBrokerUID, GID: testBrokerUID, Mode: memberBrokerCertMode, Data: certificate})
+	if err := h.trust.UpdateIdentity(identity, nil); err != nil {
+		h.t.Error(err)
+	}
+	h.broker.restart()
+	h.mu.Lock()
+	h.starts++
+	h.mu.Unlock()
+}
+
+func (h *brokerHost) startCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.starts
+}
+
+// key reads the broker's key from its state volume or creates it there,
+// mode 0600, as LoadOrCreateControlKey does in the guest.
+func (h *brokerHost) key() ed25519.PrivateKey {
+	if file, ok := h.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey); ok {
+		return ed25519.NewKeyFromSeed(file.Data)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.fake.SetVolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey,
+		clusterfake.File{UID: testBrokerUID, GID: testBrokerUID, Mode: 0o600, Data: key.Seed()})
+	return key
+}
+
+// reload applies the reconciler pin file of the exchange volume.
+func (h *brokerHost) reload() {
+	file, ok := h.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
+	var pins []brokercontrol.PeerPin
+	if ok {
+		pins, _ = brokercontrol.ParsePins(file.Data)
+	}
+	_ = h.trust.UpdatePins(pins)
+}
+
 func (b *memberTestBroker) currentSession() uuid.UUID {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -160,9 +231,13 @@ type brokerCluster struct {
 	brokers    *memberBrokers
 	controller *memberBrokerController
 	broker     *memberTestBroker
-	issuer     *issuer.Issuer
-	authority  *material.Authority
-	retention  *bindingRetention
+	host       *brokerHost
+	// storage is the reconciler's retained certificate storage, which
+	// holds its control key.
+	storage   string
+	journal   string
+	authority *material.Authority
+	retention *bindingRetention
 }
 
 func boundDoc(name, member string) string {
@@ -214,7 +289,7 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 		{Name: "node-b", Enrollment: members[1].ID, Pools: []string{"local"}, Broker: brokercontrol.MemberPeer{
 			Deployment: controller, Enrollment: members[1].ID, Epoch: uuid.New(), Origin: origin}},
 	}}
-	if err := cluster.ValidateIssued(controller); err != nil {
+	if err := cluster.ValidateMemberBrokers(controller); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{ControllerID: controller, Apply: true, AllowPower: true, Cluster: cluster, ManagementIdentity: testIdentity,
@@ -226,7 +301,8 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"), journal.Binding{Controller: controller, Server: uuid.New(), Source: uuid.New()}, members)
+	journalDir := t.TempDir()
+	store, err := journal.InitializeCluster(ctx, filepath.Join(journalDir, "journal"), journal.Binding{Controller: controller, Server: uuid.New(), Source: uuid.New()}, members)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +357,8 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 		t.Fatal(err)
 	}
 
-	iss, err := issuer.Open(brokercontrol.ControlIssuerConfig(t.TempDir(), controller))
+	storage := t.TempDir()
+	identity, err := reconcilerControlIdentity(storage, controller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,26 +370,30 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 	options := reconcile.Options{AllowPower: true}
 	brokers, err := newMemberBrokers(ctx, memberBrokerConfig{deployment: controller, identity: testIdentity,
 		launch:      reconcile.LaunchConfig{Pool: "local", Wrapper: "ops-launch-wrapper", Contracts: "ops-launch-contracts", Sockets: "ops-sockets"},
-		localMember: "node-a", options: options}, iss, cluster, dispatch, store, retention)
+		localMember: "node-a", options: options}, identity, cluster, dispatch, store, retention)
 	if err != nil || brokers == nil {
 		t.Fatalf("member brokers: %v", err)
 	}
 	t.Cleanup(brokers.Close)
 
-	// Member B's broker serves the identity the reconciler issued for it.
-	creds, err := brokercontrol.IssueMemberCredentials(ctx, iss, controller, members[1].ID, cluster.Members[1].Broker.Epoch, origin)
+	// Member B's broker listens before it ever started with a placeholder
+	// identity and no pin: it accepts no reconciler until its first start
+	// created its key and the reconciler's pin file names a reconciler.
+	_, placeholder, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair, err := tls.X509KeyPair(creds.BrokerChainPEM, creds.BrokerKeyPEM)
+	unstarted, _, err := brokercontrol.SelfSignedIdentity(brokercontrol.BrokerIdentity(controller, members[1].ID), placeholder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trust, err := brokercontrol.NewPeerTrust(brokercontrol.BrokerIdentity(controller, members[1].ID), brokercontrol.ReconcilerIdentity(controller),
-		pair, creds.Roots, creds.ReconcilerPins)
+	trust, err := brokercontrol.NewPinnedPeerTrust(brokercontrol.BrokerIdentity(controller, members[1].ID), brokercontrol.ReconcilerIdentity(controller), unstarted, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	host := &brokerHost{t: t, fake: fake, deployment: controller, member: members[1].ID, broker: broker, trust: trust}
+	trust.SetReload(host.reload)
+	fake.OnStart(host.start)
 	server.Config.Handler = brokercontrol.TCPHandlerWithTrust(broker, trust)
 	if server.TLS, err = brokercontrol.TCPTLSConfigWithTrust(trust); err != nil {
 		t.Fatal(err)
@@ -329,8 +410,8 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 	}
 	q.stager, q.brokers = stager, brokers
 	fake.Requests()
-	return &brokerCluster{fake: fake, members: members, cfg: cfg, broker: broker, brokers: brokers, issuer: iss,
-		authority: authority, retention: retention,
+	return &brokerCluster{fake: fake, members: members, cfg: cfg, broker: broker, brokers: brokers, host: host,
+		storage: storage, journal: journalDir, authority: authority, retention: retention,
 		queue:      &clusterQueue{queue: q, st: st, store: store, runtime: r, active: active},
 		controller: &memberBrokerController{brokers: brokers, st: st}}
 }
@@ -387,11 +468,57 @@ func (c *brokerCluster) sync(t *testing.T) memberBrokerStatus {
 	return status
 }
 
+// reconcilerPin is the pin of the reconciler identity in c.storage.
+func (c *brokerCluster) reconcilerPin(t *testing.T) brokercontrol.PeerPin {
+	t.Helper()
+	identity, err := reconcilerControlIdentity(c.storage, c.cfg.ControllerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return brokercontrol.PinOf(identity.Certificate[0])
+}
+
+// brokerPin is member B's broker pin as the journal records it.
+func (c *brokerCluster) brokerPin(t *testing.T) journal.BrokerPin {
+	t.Helper()
+	pins, err := c.queue.store.BrokerPins(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pins[c.members[1].ID]
+}
+
+// restartReconciler replaces the member brokers as a restarted reconciler
+// with the control key in storage would build them.
+func (c *brokerCluster) restartReconciler(t *testing.T, storage string) {
+	t.Helper()
+	identity, err := reconcilerControlIdentity(storage, c.cfg.ControllerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := newMemberBrokers(t.Context(), c.brokers.cfg, identity, c.cfg.Cluster, c.brokers.members, c.brokers.store, newBindingRetention(c.authority))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restarted.Close)
+	c.storage, c.brokers, c.controller.brokers, c.queue.queue.brokers = storage, restarted, restarted, restarted
+	c.fake.Requests()
+}
+
+func derOf(t *testing.T, data []byte) []byte {
+	t.Helper()
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatalf("not PEM: %q", data)
+	}
+	return block.Bytes
+}
+
 func requestIndex(requests []clusterfake.Request, match func(clusterfake.Request) bool) int {
 	return slices.IndexFunc(requests, match)
 }
 
-func TestMemberBrokerIsCreatedOnItsMemberWithVolumesAndTLSAndReadsInitBeforeItsFirstStart(t *testing.T) {
+func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirstStart(t *testing.T) {
 	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
 	status := c.sync(t)
 	if !status.Launched || status.Init != journal.Hash(memberBInit) || status.Architecture != "aarch64" || status.Release != releaseOnB {
@@ -412,14 +539,31 @@ func TestMemberBrokerIsCreatedOnItsMemberWithVolumesAndTLSAndReadsInitBeforeItsF
 	initAt := requestIndex(requests, func(r clusterfake.Request) bool {
 		return r.Path == "/1.0/instances/"+brokerOnB+"/files" && r.File == initartifact.Path
 	})
-	tlsAt := requestIndex(requests, func(r clusterfake.Request) bool {
-		return strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/files") && strings.HasPrefix(r.File, "/tls-")
-	})
+	// Creating the volumes also uses SFTP; the pin write is the first SFTP
+	// session on the exchange volume after the init read.
+	pinsAt := -1
+	for i, r := range requests {
+		if i > initAt && initAt >= 0 && pinsAt < 0 && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/sftp") {
+			pinsAt = i
+		}
+	}
 	startAt := requestIndex(requests, func(r clusterfake.Request) bool {
 		return r.Method == http.MethodPut && r.Path == "/1.0/instances/"+brokerOnB+"/state"
 	})
-	if importAt < 0 || createAt < importAt || initAt < createAt || tlsAt < initAt || startAt < tlsAt {
-		t.Fatalf("order import %d, create %d, init read %d, TLS staged %d, start %d", importAt, createAt, initAt, tlsAt, startAt)
+	certAt := requestIndex(requests, func(r clusterfake.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/files") && r.File == memberBrokerCert
+	})
+	// The cert file is read once before the start only to remove a stale
+	// one; the pin comes from the read after the start.
+	lastCertAt := -1
+	for i, r := range requests {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/files") && r.File == memberBrokerCert {
+			lastCertAt = i
+		}
+	}
+	if importAt < 0 || createAt < importAt || initAt < createAt || pinsAt < initAt || startAt < pinsAt || certAt < 0 || lastCertAt < startAt {
+		t.Fatalf("order import %d, create %d, init read %d, reconciler pin written %d, start %d, broker certificate read %d",
+			importAt, createAt, initAt, pinsAt, startAt, lastCertAt)
 	}
 
 	instance, ok := c.fake.Instance("node-b", brokerOnB)
@@ -436,6 +580,9 @@ func TestMemberBrokerIsCreatedOnItsMemberWithVolumesAndTLSAndReadsInitBeforeItsF
 	if nic := instance.Devices["eth0"]; nic["network"] != "ops-mesh" || nic["ipv4.address"] != ip.String() {
 		t.Fatalf("broker NIC: %v", nic)
 	}
+	if exchange := instance.Devices[memberBrokerTLSVolume]; exchange["readonly"] != "false" {
+		t.Fatalf("the broker cannot publish its certificate: %v", exchange)
+	}
 	for volume, target := range map[string]string{memberBrokerControlVolume: memberBrokerControlTarget, memberBrokerStateVolume: memberBrokerStateTarget,
 		"ops-sockets": memberBrokerSocketTarget, memberBrokerTLSVolume: memberBrokerTLSTarget} {
 		if device := instance.Devices[volume]; device["source"] != volume || device["path"] != target || device["pool"] != "local" {
@@ -448,8 +595,13 @@ func TestMemberBrokerIsCreatedOnItsMemberWithVolumesAndTLSAndReadsInitBeforeItsF
 			t.Fatalf("volume %s was created on the original member", volume)
 		}
 	}
-	if private, _ := c.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, "/private"); !private.Directory || private.Mode != 0700 || private.UID != testBrokerUID {
-		t.Fatalf("broker state /private: %+v", private)
+	for volume, dir := range map[string]string{memberBrokerStateVolume: "/private", memberBrokerStateVolume + " ": memberBrokerKeyDir, memberBrokerTLSVolume: memberBrokerCertDir} {
+		if file, _ := c.fake.VolumeFile("node-b", "local", strings.TrimSpace(volume), dir); !file.Directory || file.Mode != 0700 || file.UID != testBrokerUID {
+			t.Fatalf("broker directory %s on %s: %+v", dir, volume, file)
+		}
+	}
+	if file, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerDir); !file.Directory || file.Mode != 0755 || file.UID != 0 {
+		t.Fatalf("reconciler pin directory: %+v", file)
 	}
 	args, err := shellquote.Split(config["oci.entrypoint"])
 	if err != nil {
@@ -463,14 +615,33 @@ func TestMemberBrokerIsCreatedOnItsMemberWithVolumesAndTLSAndReadsInitBeforeItsF
 	}
 	if flag("-control-listen") != listen || flag("-control-member") != c.members[1].ID.String() ||
 		flag("-epoch") != c.memberB().epoch.String() || !slices.Contains(args, "-initialize-state") ||
-		flag("-control-dir") != memberBrokerControlTarget || flag("-control-reconciler-pin") == "" {
+		flag("-control-dir") != memberBrokerControlTarget ||
+		flag("-control-self-signed-key") != memberBrokerStateTarget+memberBrokerKey ||
+		flag("-control-self-signed-cert") != memberBrokerTLSTarget+memberBrokerCert ||
+		flag("-control-reconciler-pins") != memberBrokerTLSTarget+memberReconcilerPins {
 		t.Fatalf("broker arguments: %v", args)
 	}
-	for _, name := range []string{"-control-tls-cert", "-control-tls-key", "-control-client-ca"} {
-		file, ok := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, strings.TrimPrefix(flag(name), memberBrokerTLSTarget))
-		if !ok || file.Mode != 0400 || file.UID != testBrokerUID || len(file.Data) == 0 {
-			t.Fatalf("%s staged as %+v", name, file)
+	for _, name := range []string{"-control-tls-cert", "-control-tls-key", "-control-client-ca", "-control-reconciler-pin"} {
+		if slices.Contains(args, name) {
+			t.Fatalf("broker is started with CA-based credentials: %v", args)
 		}
+	}
+	// The reconciler's pin is on the exchange volume, root-owned and
+	// read-only to the broker.
+	reconcilerPin := c.reconcilerPin(t)
+	pins, ok := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
+	if !ok || pins.UID != 0 || pins.GID != 0 || pins.Mode != memberReconcilerPinMode ||
+		!bytes.Equal(pins.Data, brokercontrol.EncodePins([]brokercontrol.PeerPin{reconcilerPin})) {
+		t.Fatalf("reconciler pin file: %+v", pins)
+	}
+	// The broker's pin is recorded for this incarnation and accepted.
+	certificate, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	recorded := c.brokerPin(t)
+	if recorded.Incarnation.String() != config["volatile.uuid"] || recorded.Certificate != journal.Hash(derOf(t, certificate.Data)) {
+		t.Fatalf("recorded broker pin %+v for incarnation %s", recorded, config["volatile.uuid"])
+	}
+	if status.Reason != memberBrokerReady {
+		t.Fatalf("member B's broker did not answer over the pinned mTLS session: %+v", status)
 	}
 	wrapper, ok := c.fake.VolumeFile("node-b", "local", "ops-launch-wrapper", "/init-"+string(journal.Hash(memberBInit))+"/incus-ops-init")
 	if !ok || string(wrapper.Data) != memberBInitHex || wrapper.UID != 0 || wrapper.Mode != 0755 {
@@ -498,22 +669,21 @@ func TestRestartedReconcilerRecoversMemberInitFromTheWrapperVolumeWithoutReading
 		t.Fatalf("first launch: %+v", status)
 	}
 	c.fake.Requests()
-	restarted, err := newMemberBrokers(t.Context(), c.brokers.cfg, c.issuer, c.cfg.Cluster, c.brokers.members, c.brokers.store, newBindingRetention(c.authority))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restarted.Close)
-	c.controller.brokers = restarted
-	c.brokers = restarted
+	before := c.brokerPin(t)
+	c.restartReconciler(t, c.storage)
 	status := c.controller.sync(t.Context(), c.memberB())
-	if !status.Launched || status.Init != journal.Hash(memberBInit) {
+	if !status.Launched || status.Init != journal.Hash(memberBInit) || status.Reason != memberBrokerReady {
 		t.Fatalf("restarted reconciler did not recover member B's broker: %+v", status)
 	}
 	for _, request := range c.fake.Requests() {
 		if request.File == initartifact.Path || request.Method == http.MethodPost && request.Path == "/1.0/instances" ||
-			request.Method == http.MethodPut && strings.HasSuffix(request.Path, "/state") {
-			t.Fatalf("restarted reconciler touched the running broker: %+v", request)
+			request.Method == http.MethodPut && strings.HasSuffix(request.Path, "/state") ||
+			request.File == memberBrokerCert || strings.HasSuffix(request.Path, "/sftp") {
+			t.Fatalf("restarted reconciler touched the running broker or reread its pin: %+v", request)
 		}
+	}
+	if after := c.brokerPin(t); after != before {
+		t.Fatalf("restart changed the pin: %+v, %+v", before, after)
 	}
 }
 
@@ -645,5 +815,224 @@ func TestOriginalMemberKeepsItsOwnBrokerAndGetsNoMemberBroker(t *testing.T) {
 		if binding.Instance == "app-a" {
 			t.Fatal("member B's broker was granted the original member's workload")
 		}
+	}
+}
+
+func TestMemberBrokerRestartAndRebuildWithKeptStateKeepTheirPin(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	pinned := c.brokerPin(t)
+	// A crash, host restart or rebuild keeps the instance and its volumes:
+	// the broker derives the same certificate from its kept key.
+	c.fake.SetInstanceState("node-b", brokerOnB, api.Stopped)
+	c.fake.Requests()
+	status := c.sync(t)
+	if status.Reason != memberBrokerReady || c.host.startCount() != 2 {
+		t.Fatalf("restarted broker: %+v after %d starts", status, c.host.startCount())
+	}
+	if c.brokerPin(t) != pinned {
+		t.Fatalf("the pin changed across a restart with kept state: %+v, %+v", pinned, c.brokerPin(t))
+	}
+	for _, request := range c.fake.Requests() {
+		if request.File == memberBrokerCert {
+			t.Fatalf("the reconciler reread the certificate of a pinned incarnation: %+v", request)
+		}
+	}
+}
+
+func TestRecreatedMemberBrokerIsPinnedAgainFromWhatItPublishes(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	first := c.brokerPin(t)
+
+	// Recreated with kept volumes: a new incarnation whose certificate is
+	// read again, and its kept key gives the same pin.
+	c.fake.DeleteInstance("node-b", brokerOnB)
+	c.fake.Requests()
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("recreated broker with kept state: %+v", status)
+	}
+	instance, _ := c.fake.Instance("node-b", brokerOnB)
+	second := c.brokerPin(t)
+	if second.Incarnation == first.Incarnation || second.Incarnation.String() != instance.Config["volatile.uuid"] || second.Certificate != first.Certificate {
+		t.Fatalf("recreated broker with kept state pinned %+v after %+v", second, first)
+	}
+	if requestIndex(c.fake.Requests(), func(r clusterfake.Request) bool { return r.File == memberBrokerCert && r.Method == http.MethodGet }) < 0 {
+		t.Fatal("the certificate of a new incarnation was not read")
+	}
+
+	// Fully recreated, its state lost: a new key, a new pin. Until it
+	// published, no broker of that member is accepted.
+	c.fake.DeleteInstance("node-b", brokerOnB)
+	c.fake.RemoveVolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey)
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("fully recreated broker: %+v", status)
+	}
+	third := c.brokerPin(t)
+	if third.Incarnation == second.Incarnation || third.Certificate == second.Certificate {
+		t.Fatalf("fully recreated broker kept the old pin: %+v, %+v", second, third)
+	}
+	certificate, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	if third.Certificate != journal.Hash(derOf(t, certificate.Data)) {
+		t.Fatalf("the pin %+v is not the certificate the new broker published", third)
+	}
+}
+
+func TestStaleCertificateOfAnEarlierIncarnationIsNeverPinned(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	stale, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	// The new incarnation never publishes: the old certificate on the kept
+	// exchange volume must not stand in for it.
+	c.fake.OnStart(nil)
+	c.fake.DeleteInstance("node-b", brokerOnB)
+	c.brokers.certWait = time.Second
+	status := c.controller.sync(t.Context(), c.memberB())
+	if status.Reason != memberBrokerPinPending || status.Launched {
+		t.Fatalf("a broker that published nothing: %+v", status)
+	}
+	if _, ok := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert); ok {
+		t.Fatal("the stale certificate was kept for the new incarnation")
+	}
+	if pin := c.brokerPin(t); pin.Certificate == journal.Hash(derOf(t, stale.Data)) && pin.Incarnation.String() == c.instanceUUID(t) {
+		t.Fatalf("the stale certificate was pinned for the new incarnation: %+v", pin)
+	}
+	if _, err := c.memberB().rpc.GetStatus(t.Context()); err == nil {
+		t.Fatal("the old broker pin still admits a broker of the new incarnation")
+	}
+}
+
+func (c *brokerCluster) instanceUUID(t *testing.T) string {
+	t.Helper()
+	instance, ok := c.fake.Instance("node-b", brokerOnB)
+	if !ok {
+		t.Fatal("no broker on member B")
+	}
+	return instance.Config["volatile.uuid"]
+}
+
+func TestNewReconcilerKeyReachesTheBrokerBeforeTheNextConnection(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	old := c.brokers
+	pinned := c.brokerPin(t)
+	// The reconciler lost its storage and created a new key.
+	c.restartReconciler(t, t.TempDir())
+	status := c.sync(t)
+	if status.Reason != memberBrokerReady {
+		t.Fatalf("broker with the new reconciler key: %+v", status)
+	}
+	pins, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
+	if !bytes.Equal(pins.Data, brokercontrol.EncodePins([]brokercontrol.PeerPin{c.reconcilerPin(t)})) {
+		t.Fatalf("the broker's pin file does not name the new reconciler: %q", pins.Data)
+	}
+	if c.brokerPin(t) != pinned || c.host.startCount() != 1 {
+		t.Fatalf("a new reconciler key re-pinned or restarted the broker: %+v, %d starts", c.brokerPin(t), c.host.startCount())
+	}
+	// The old reconciler key is no longer accepted by the broker.
+	if _, err := old.byID[c.members[1].ID.String()].rpc.GetStatus(t.Context()); err == nil {
+		t.Fatal("the broker still accepts the replaced reconciler key")
+	}
+}
+
+func TestUnenrolledMemberLosesItsBrokerPinAtOnce(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	if err := c.brokers.unenroll(t.Context(), c.members[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.memberB().rpc.GetStatus(t.Context()); err == nil {
+		t.Fatal("an unenrolled member's broker is still accepted")
+	}
+	if pin := c.brokerPin(t); pin != (journal.BrokerPin{}) {
+		t.Fatalf("the journal kept the pin of an unenrolled member: %+v", pin)
+	}
+
+	// A reconciler started without member B in its enrollment forgets B's
+	// pin before it connects anywhere.
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("re-pinned: %+v", status)
+	}
+	if c.brokerPin(t) == (journal.BrokerPin{}) {
+		t.Fatal("member B was not pinned again")
+	}
+	cluster := *c.cfg.Cluster
+	cluster.Members = cluster.Members[:1]
+	identity, err := reconcilerControlIdentity(c.storage, c.cfg.ControllerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokers, err := newMemberBrokers(t.Context(), c.brokers.cfg, identity, &cluster, c.brokers.members, c.brokers.store, newBindingRetention(c.authority))
+	if err != nil || brokers != nil {
+		t.Fatalf("member brokers without member B: %+v, %v", brokers, err)
+	}
+	if pin := c.brokerPin(t); pin != (journal.BrokerPin{}) {
+		t.Fatalf("a reconciler without member B kept its pin: %+v", pin)
+	}
+}
+
+func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
+	c := newBrokerCluster(t, []string{"app-b"}, boundDoc("app-b", "node-b"))
+	c.queue.run(t)
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("member B's broker: %+v", status)
+	}
+	c.queue.status(t, nativeID(instanceKey("app-b")), ready)
+	keyFile, ok := c.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey)
+	if !ok || keyFile.Mode != 0o600 || keyFile.UID != testBrokerUID {
+		t.Fatalf("broker key: %+v", keyFile)
+	}
+	secret := keyFile.Data
+	// The reconciler never asks for the key file.
+	for _, request := range c.fake.Requests() {
+		if request.File == memberBrokerKey {
+			t.Fatalf("the reconciler read the broker's key: %+v", request)
+		}
+	}
+	for _, member := range []string{"node-a", "node-b"} {
+		for _, volume := range c.fake.VolumeNames(member) {
+			pool, name, _ := strings.Cut(volume, "/")
+			for path, file := range c.fake.VolumeFiles(member, pool, name) {
+				if member == "node-b" && name == memberBrokerStateVolume && path == memberBrokerKey {
+					continue
+				}
+				if bytes.Contains(file.Data, secret) {
+					t.Fatalf("the broker key appears in %s:%s%s", member, volume, path)
+				}
+			}
+		}
+	}
+	// Neither the journal nor the reconciler's own storage hold it.
+	for _, dir := range []string{c.journal, c.storage} {
+		if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(data, secret) {
+				t.Fatalf("the broker key appears in %s", path)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The reconciler's own key stays in its storage, mode 0600.
+	info, err := os.Stat(filepath.Join(c.storage, reconcilerControlDir, "reconciler.key"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("reconciler key: %v, %v", info, err)
 	}
 }
