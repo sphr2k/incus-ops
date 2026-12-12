@@ -88,7 +88,6 @@ type workQueue struct {
 	native *incusapi.Writer
 	// members routes node and record work by member in cluster mode.
 	members            *memberDispatch
-	poolApprovals      []string
 	controller         uuid.UUID
 	managementIdentity string
 	statusDirectory    string
@@ -292,7 +291,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil || q.brokers != nil) && !errors.Is(err, errPaused) &&
 		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
-		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) && !errors.Is(err, incusapi.ErrPoolApproval) {
+		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -434,7 +433,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	}
 	if n.instance != nil && n.instance.Spec.NetworkRef != nil {
 		network, exists := active.graph.networks[n.instance.Spec.NetworkRef.Name]
-		if !exists || native == nil || !native.NetworkUsable(ctx, network, q.controller) {
+		if !exists || native == nil || !native.NetworkUsable(ctx, network) {
 			return incusapi.ErrManagedNetwork
 		}
 	}
@@ -549,15 +548,13 @@ func statusReason(err error) string {
 	case errors.Is(err, errManagementUnavailable):
 		return "management_handoff_unavailable"
 	case errors.Is(err, incusapi.ErrManagedProject):
-		return "managed_project_unavailable"
-	case errors.Is(err, incusapi.ErrPoolApproval):
-		return "pool_adoption_approval_required"
+		return "project_unavailable"
 	case errors.Is(err, incusapi.ErrManagedNetwork):
-		return "managed_network_unavailable"
+		return "network_unavailable"
 	case errors.Is(err, reconcile.ErrNetworkChange):
 		return "network_change_requires_migration"
 	case errors.Is(err, incusapi.ErrManagedPool):
-		return "managed_pool_unavailable"
+		return "pool_unavailable"
 	case errors.Is(err, reconcile.ErrFileUpdatePending):
 		return "file_update_pending"
 	case errors.Is(err, reconcile.ErrLiveFileUpdate):

@@ -36,7 +36,6 @@ type Options struct {
 	Endpoint, ServerCert, ClientCert, ClientKey string
 	ACMECA, ACMEEmail                           string
 	BrokerTokens                                map[string]string
-	PoolApprovals                               []string
 	Checkpoints                                 CheckpointStore
 	BrokerControl                               *TCPControlOptions
 }
@@ -321,38 +320,28 @@ func openCheckpoint(dir string) (*os.Root, error) {
 }
 
 func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifest.BootstrapPlan, cfg Options) error {
-	// Resume after authorization without a second Project or pool writer.
-	if !d.state.Authorized {
-		project := set.Project.Spec.Incus
-		if err := d.writer.EnsureManagedProject(ctx, set.Project.Metadata.Name, d.state.Owner,
-			api.ProjectPut{Description: project.Description, Config: project.Config}, ctx.Err); err != nil {
-			return fmt.Errorf("prepare Project: %w", err)
+	// OpenTofu provisions project, pools and networks; bootstrap only
+	// verifies them (ADR-006, 2026-12-12 amendment).
+	if !d.writer.ProjectMatches(ctx, set.Project.Metadata.Name, api.ProjectPut{Config: set.Project.Spec.Incus.Config}) {
+		return fmt.Errorf("verify Project %s: %w", set.Project.Metadata.Name, incusapi.ErrManagedProject)
+	}
+	for _, pool := range set.StoragePools {
+		if !slices.Contains(plan.Pools, pool.Metadata.Name) {
+			continue
 		}
-		for _, pool := range set.StoragePools {
-			if !slices.Contains(plan.Pools, pool.Metadata.Name) {
-				continue
-			}
-			approval, err := d.writer.EnsureManagedPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, ctx.Err)
-			if errors.Is(err, incusapi.ErrPoolApproval) {
-				return fmt.Errorf("pool %s already exists. Review its backing and retry with -approve-pool-adoption %s", pool.Metadata.Name, approval)
-			}
-			if err != nil {
-				return fmt.Errorf("prepare pool %s: %w", pool.Metadata.Name, err)
-			}
+		live, _, err := d.writer.GetPool(ctx, pool.Metadata.Name)
+		if err != nil || !incusapi.PoolManaged(live, pool.Metadata.Name, pool.Spec.Incus.Driver) {
+			return fmt.Errorf("verify pool %s: %w", pool.Metadata.Name, incusapi.ErrManagedPool)
 		}
 	}
 	for _, network := range plan.Networks {
-		if d.state.Authorized {
-			if !d.writer.NetworkReady(ctx, network, d.state.Owner) {
-				return fmt.Errorf("verify network %s: %w", network.Metadata.Name, incusapi.ErrManagedNetwork)
-			}
-		} else if err := d.writer.EnsureNetwork(ctx, network, d.state.Owner, ctx.Err); err != nil {
-			return fmt.Errorf("prepare network %s: %w", network.Metadata.Name, err)
+		if !d.writer.NetworkReady(ctx, network) {
+			return fmt.Errorf("verify network %s: %w", network.Metadata.Name, incusapi.ErrManagedNetwork)
 		}
 	}
 	index := set.NetworkIndex()
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
-		if ref := role.Spec.NetworkRef; ref != nil && !d.writer.NetworkUsable(ctx, index[ref.Name], d.state.Owner) {
+		if ref := role.Spec.NetworkRef; ref != nil && !d.writer.NetworkUsable(ctx, index[ref.Name]) {
 			return fmt.Errorf("network %s is unavailable in the declared project", ref.Name)
 		}
 	}
