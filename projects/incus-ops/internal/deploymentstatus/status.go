@@ -398,6 +398,17 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		!recent(d.Broker.ObservedAt, now, MaxAckAge) || d.Broker.ObservedAt.After(d.PublishedAt) {
 		return Condition{Unknown, "broker_ack_unverified"}
 	}
+	// Older reports omit material evidence. For reports that supply it,
+	// an acknowledged policy cannot stand in for delivered material.
+	if d.Broker.Material != (Condition{}) {
+		switch d.Broker.Material.State {
+		case Verified, NotApplicable:
+		case Unknown, Pending, Unhealthy:
+			return d.Broker.Material
+		default:
+			return Condition{Unknown, "material_unreported"}
+		}
+	}
 	if d.memberBrokersBlock() {
 		// Bound instances on that member cannot start or change.
 		return Condition{Pending, "member_broker_not_ready"}
