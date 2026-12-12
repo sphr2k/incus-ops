@@ -41,6 +41,7 @@ func (p dnsPlan) publishes() bool {
 	cfg := p.config.Cloudflare
 	return len(p.publications) > 0 || (cfg != nil && cfg.Target != "" && cfg.Owner != "")
 }
+
 type dnsStatus struct {
 	Revision, Reason string
 	ObservedAt       time.Time
