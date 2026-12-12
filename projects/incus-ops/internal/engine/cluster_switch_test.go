@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -98,11 +99,11 @@ func TestStandaloneSourceStagesTheClusterSwitch(t *testing.T) {
 
 	// The migration plan runs against the open journal and writes nothing.
 	migration := journal.ClusterMigration{Members: desired.Cluster().CompileEnrollments(), Original: "xps", Pools: []string{"other"}}
-	if _, err := store.CheckClusterMigration(ctx, migration); err == nil {
+	if _, err := store.CheckClusterMigration(ctx, migration, desired); err == nil {
 		t.Fatal("a journal with volumes outside the approved pools passed the migration plan")
 	}
 	migration.Pools = []string{"local"}
-	if report, err := store.CheckClusterMigration(ctx, migration); err != nil || report.AlreadyCluster {
+	if report, err := store.CheckClusterMigration(ctx, migration, desired); err != nil || report.AlreadyCluster {
 		t.Fatalf("the migration plan failed: %+v %v", report, err)
 	}
 	if revision, _, err := store.ActiveSnapshot(ctx); err != nil || revision != rev1 {
@@ -128,5 +129,62 @@ func TestStandaloneSourceStagesTheClusterSwitch(t *testing.T) {
 	desired.IncusOps.Spec.Cluster.Members[0].Enrollment = uuid.NewString()
 	if _, err := cluster.compileGraph(desired); err == nil {
 		t.Fatal("a declaration of another enrollment compiled")
+	}
+}
+
+// twoMemberSwitchYAML enrolls xps and oci on an OVN role network and places
+// the existing volume data on volumeMember.
+func twoMemberSwitchYAML(digest, volumeMember string) string {
+	doc := managementManifestYAML(digest, false)
+	doc = strings.Replace(doc, "spec:\n  type: bridge\n  config:\n    ipv4.address: 10.200.0.1/24\n    ipv4.nat: \"false\"\n    ipv6.address: none\n",
+		"spec:\n  type: ovn\n  existing: true\n", 1)
+	doc = strings.ReplaceAll(doc, "  storagePool: local\n", "  storagePool: local\n  placement: {member: xps}\n")
+	doc = strings.Replace(doc, "spec:\n  pool: local\n", "spec:\n  pool: local\n  placement: {member: "+volumeMember+"}\n", 1)
+	return strings.Replace(doc, "  brokerProviders: [broker-files]\n", `  brokerProviders: [broker-files]
+  cluster:
+    standaloneMember: xps
+    members:
+      - {name: xps, pools: [local]}
+      - {name: oci, pools: [local], broker: {address: "10.200.0.12:7443"}}
+`, 1)
+}
+
+// A switch revision that moves an existing resource off the standalone
+// member is refused before the handoff is scheduled: the successor would
+// migrate the journal with everything on the standalone member and then
+// fail to activate the revision on every start.
+func TestClusterSwitchRefusesToMoveExistingResources(t *testing.T) {
+	ctx := t.Context()
+	commit1, commit2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	digest := strings.Repeat("a", 64)
+	base, id1 := decodeManagementFixture(t, managementManifestYAML(digest, false))
+	store, rev1 := openTestJournalWithActive(t, commit1, base)
+	stays, _ := decodeManagementFixture(t, twoMemberSwitchYAML(digest, "xps"))
+	moves, _ := decodeManagementFixture(t, twoMemberSwitchYAML(digest, "oci"))
+	migration := journal.ClusterMigration{Members: moves.Cluster().CompileEnrollments(), Original: "xps", Pools: []string{"local"}}
+	if _, err := store.CheckClusterMigration(ctx, migration, stays); err != nil {
+		t.Fatalf("a switch that keeps every resource in place is refused: %v", err)
+	}
+	if _, err := store.CheckClusterMigration(ctx, migration, moves); !errors.Is(err, journal.ErrPlacementTransition) {
+		t.Fatalf("a switch that moves a volume passed: %v", err)
+	}
+
+	coordinator := &fakeManagementCoordinator{}
+	sc := &sourceController{
+		git: &fakeSnapshotSource{result: gitsource.Result{
+			Snapshot:        gitsource.SnapshotFromFiles(commit2, "test", [][]byte{[]byte(twoMemberSwitchYAML(digest, "oci"))}),
+			FetchedRevision: commit2, Fresh: true,
+		}},
+		store: store, project: "test", pools: []string{"local"}, managementIdentity: id1,
+		handoff: &managementLifecycle{coordinator: coordinator, store: store, dir: t.TempDir(), identity: id1},
+	}
+	active, err := sc.restore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active.Fresh = true
+	next := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, nil, active, commit1)
+	if next.Reason != "management_upgrade_blocked" || next.Revision != rev1 || coordinator.scheduleCalls != 0 {
+		t.Fatalf("the moving switch was scheduled: %+v (%d calls)", next, coordinator.scheduleCalls)
 	}
 }

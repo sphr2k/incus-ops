@@ -159,8 +159,10 @@ func (c Coordinator) clusterConfig(cluster *manifest.ClusterSpec, enrollments ma
 // checkCluster proves without writing that the declaration agrees with the
 // running deployment: both roles run on the standalone member, the
 // reconciler can switch and reads its config from the handoff directory, the
-// management volumes and every approved pool exist where declared, no member
-// carries a foreign enrollment, and the runtime accepts the rendered config.
+// management volumes sit in an approved pool, the standalone member passes
+// the successor's startup check, every other member's pools exist there, no
+// member carries a foreign enrollment, and the runtime accepts the rendered
+// config.
 // The runtime refuses to start in cluster mode otherwise, after both roles
 // stopped.
 func (c Coordinator) checkCluster(ctx context.Context, p Plan) error {
@@ -194,7 +196,16 @@ func (c Coordinator) checkCluster(ctx context.Context, p Plan) error {
 			return fmt.Errorf("%w: cluster switch: the reconciler reads its cluster config outside the handoff directory", errUpgrade)
 		}
 	}
+	// The successor refuses to start unless it reaches the standalone
+	// member at its cluster address and that member's inventory passes, so
+	// the same check runs here, before anything stops.
+	if err := c.Writer.CheckMemberStartup(ctx, original.Name, original.Pools); err != nil {
+		return fmt.Errorf("%w: cluster switch: the successor could not start on member %s: %v", errUpgrade, original.Name, err)
+	}
 	for _, member := range cluster.Members {
+		if member.Name == original.Name {
+			continue
+		}
 		for _, name := range member.Pools {
 			pool, _, err := c.Writer.GetPool(ctx, name)
 			if err != nil {

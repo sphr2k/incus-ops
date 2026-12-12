@@ -91,7 +91,7 @@ func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCan
 		// migration now, before the handoff stops both roles.
 		migration := journal.ClusterMigration{Members: cluster.CompileEnrollments(), Original: cluster.StandaloneMember,
 			Pools: slices.Clone(cluster.Member(cluster.StandaloneMember).Pools)}
-		if _, err := m.store.CheckClusterMigration(ctx, migration); err != nil {
+		if _, err := m.store.CheckClusterMigration(ctx, migration, candidate.Desired); err != nil {
 			return fmt.Errorf("cluster switch: %w", err)
 		}
 	}

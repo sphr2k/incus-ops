@@ -173,11 +173,14 @@ func DryRunClusterMigration(ctx context.Context, input string, controller uuid.U
 }
 
 // CheckClusterMigration plans the migration of this open standalone journal
-// in memory and writes nothing. A management handoff that switches to
-// cluster mode runs it before it stops the roles, so a journal the successor
-// could not migrate leaves the running deployment untouched. A journal that
-// is already in cluster mode has nothing to migrate.
-func (j *Journal) CheckClusterMigration(ctx context.Context, migration ClusterMigration) (ClusterMigrationReport, error) {
+// in memory and writes nothing. It then applies the successor's first
+// activation, of next, to the migrated snapshot, in which every existing
+// instance and volume sits on the standalone member. A management handoff
+// that switches to cluster mode runs it before it stops the roles, so a
+// journal the successor could not migrate, or a revision it could not
+// activate after migrating, leaves the running deployment untouched. A
+// journal that is already in cluster mode has nothing to migrate.
+func (j *Journal) CheckClusterMigration(ctx context.Context, migration ClusterMigration, next manifest.Set) (ClusterMigrationReport, error) {
 	report := ClusterMigrationReport{Member: migration.Original}
 	if j.enrollment != nil {
 		report.AlreadyCluster = true
@@ -194,7 +197,25 @@ func (j *Journal) CheckClusterMigration(ctx context.Context, migration ClusterMi
 	if err != nil {
 		return report, err
 	}
-	return planClusterMigration(h, entries, migration, enrollment)
+	if report, err = planClusterMigration(h, entries, migration, enrollment); err != nil {
+		return report, err
+	}
+	members := slices.Sorted(maps.Keys(enrollment))
+	if next.PruneEnabled() {
+		return report, fmt.Errorf("%w: cluster mode does not prune", ErrUnsafe)
+	}
+	if _, err := manifest.EncodeClusterSnapshot(next, members); err != nil {
+		return report, errors.Join(ErrUnsafe, err)
+	}
+	migrated, err := manifest.DecodeClusterSnapshot(h.Snapshot, members)
+	if err != nil {
+		return report, errors.Join(ErrClusterMigration, err)
+	}
+	if err := manifest.CheckPlacementTransition(migrated, next); err != nil {
+		return report, fmt.Errorf("%w: existing resources stay on the standalone member %s in the switch; move them in a later revision: %w",
+			ErrPlacementTransition, migration.Original, err)
+	}
+	return report, nil
 }
 
 // planClusterMigration rewrites the exported header and entries in place. It

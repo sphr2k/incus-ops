@@ -2,6 +2,7 @@ package incusapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -188,4 +189,42 @@ func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrol
 	return waitOperation(ctx, id, func(ctx context.Context, id uuid.UUID) (*api.Operation, error) {
 		return c.OperationOnMember(ctx, member, enrollment, id)
 	})
+}
+
+// CheckMemberStartup makes the check that a cluster-mode runtime makes when
+// it starts for its original member, through this client's endpoint: the
+// member record is online with an address, the member answers at that
+// address as itself under the pinned identity, and its inventory over pools
+// passes CheckMemberInventory. It does not read the enrollment marker,
+// which callers verify separately.
+func (c *Client) CheckMemberStartup(ctx context.Context, name string, pools []string) error {
+	if !c.clustered || !validMember.MatchString(name) || len(pools) == 0 {
+		return ErrClusterMember
+	}
+	server := c.inventory
+	if server == nil {
+		server = c.server
+	}
+	record, _, err := server.WithContext(ctx).GetClusterMember(name)
+	if err != nil {
+		return errors.Join(ErrMemberUnavailable, err)
+	}
+	switch {
+	case record == nil || record.ServerName != name:
+		return ErrClusterMember
+	case record.Status != "Online":
+		return fmt.Errorf("%w: member %s is %s", ErrMemberUnavailable, name, record.Status)
+	case record.URL == "":
+		return fmt.Errorf("%w: member %s has no cluster address", ErrClusterMember, name)
+	}
+	endpoint := &Client{server: server, dial: c.dial, dialAt: c.dialAt, project: c.project, clustered: true}
+	scoped, err := endpoint.scope(ctx, name, record.URL)
+	if err != nil {
+		return fmt.Errorf("member %s at %s: %w", name, record.URL, err)
+	}
+	defer scoped.server.Disconnect()
+	if err := (&Writer{Client: scoped}).CheckMemberInventory(ctx, pools); err != nil {
+		return fmt.Errorf("member %s inventory: %w", name, err)
+	}
+	return nil
 }

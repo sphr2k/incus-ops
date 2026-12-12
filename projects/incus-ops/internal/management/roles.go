@@ -36,6 +36,7 @@ type native interface {
 	EnsureBootstrapGuestMount(context.Context, string, string) error
 	GetPool(context.Context, string) (*api.StoragePool, string, error)
 	EnsureMemberEnrollment(context.Context, string, uuid.UUID, bool) (uuid.UUID, error)
+	CheckMemberStartup(context.Context, string, []string) error
 }
 
 // roleNIC is the network device that bootstrap attaches to a role with a

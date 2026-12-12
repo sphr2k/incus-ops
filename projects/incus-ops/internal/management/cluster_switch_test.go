@@ -30,6 +30,14 @@ func (n *fakeNative) GetPool(_ context.Context, name string) (*api.StoragePool, 
 	return &api.StoragePool{Name: name, Driver: "dir", Locations: slices.Clone(n.members)}, "", nil
 }
 
+func (n *fakeNative) CheckMemberStartup(_ context.Context, name string, pools []string) error {
+	n.startups = append(n.startups, name+"="+strings.Join(pools, ","))
+	if !slices.Contains(n.members, name) {
+		return incusapi.ErrClusterMember
+	}
+	return n.startupErr
+}
+
 // EnsureMemberEnrollment follows incusapi: a marker is kept, a different
 // want fails, and create marks an unmarked member.
 func (n *fakeNative) EnsureMemberEnrollment(_ context.Context, name string, want uuid.UUID, create bool) (uuid.UUID, error) {
@@ -162,8 +170,8 @@ func TestHandoffSwitchesASingleMemberReconcilerToClusterMode(t *testing.T) {
 	if err := c.checkCluster(ctx, p); err != nil {
 		t.Fatalf("the scheduler refuses the switch: %v", err)
 	}
-	if n.markerWrites != 0 || len(*checked) != 1 {
-		t.Fatal("the scheduler's check wrote markers or skipped the runtime check")
+	if n.markerWrites != 0 || len(*checked) != 1 || !slices.Equal(n.startups, []string{"xps=local"}) {
+		t.Fatalf("the scheduler's check wrote markers or skipped a runtime check: %v", n.startups)
 	}
 	w := upgradeWorker{Coordinator: c, root: root, rpc: control, epoch: epoch}
 	step := func(expected phase) {
@@ -263,6 +271,9 @@ func TestClusterSwitchFailsClosedBeforeFencing(t *testing.T) {
 		}},
 		{"member missing from the cluster", switchBlock, func(n *fakeNative, _ *Coordinator) { n.members = []string{"xps"} }},
 		{"pool missing", switchBlock, func(n *fakeNative, _ *Coordinator) { n.pools = nil }},
+		{"standalone member fails the successor's startup check", switchBlock, func(n *fakeNative, _ *Coordinator) {
+			n.startupErr = fmt.Errorf("%w: pool local is not a dir pool", incusapi.ErrClusterMember)
+		}},
 		{"roles on another member", switchBlock, func(n *fakeNative, _ *Coordinator) { n.instances["secrets"].Location = "oci" }},
 		{"reconciler scoped to another member", switchBlock, func(n *fakeNative, _ *Coordinator) {
 			reconciler := n.instances["controller"]
