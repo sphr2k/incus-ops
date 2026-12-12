@@ -64,7 +64,7 @@ func TestManagementLimitsOnLocalIncus(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := workQueue{native: native, st: store, apply: true, controller: owner, managementIdentity: identity}
-	if err := q.reconcileManagementRole(ctx, n, active.Revision); err == nil {
+	if err := q.reconcileManagementRole(ctx, n, active.Revision, ""); err == nil {
 		t.Fatal("management write was permitted without observer coverage")
 	}
 	unchanged, tag, err := native.GetInstance(ctx, name)
@@ -76,7 +76,7 @@ func TestManagementLimitsOnLocalIncus(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.reconcileManagementRole(ctx, n, active.Revision); err != nil {
+	if err := q.reconcileManagementRole(ctx, n, active.Revision, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, updatedTag, err := native.GetInstance(ctx, name)
@@ -87,7 +87,7 @@ func TestManagementLimitsOnLocalIncus(t *testing.T) {
 		after.StatusCode != api.Running || after.Config["user.fixture"] != "keep" || updatedTag == etag {
 		t.Fatal("management reconciliation did not remove the override and retain the profile limit and running instance")
 	}
-	if err := q.reconcileManagementRole(ctx, n, active.Revision); err != nil {
+	if err := q.reconcileManagementRole(ctx, n, active.Revision, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, tag, err := native.GetInstance(ctx, name); err != nil || tag != updatedTag {
