@@ -12,6 +12,8 @@ Coordinate concurrent agents working on this repository through T3 thread messag
 
 Before starting a dev build, testing Go on Run Cloud or changing the dev image pin, follow the [shared dev loop](docs/architecture/OPERATIONS.md#dev-loop) for build and rollout claims, snapshot reuse and live acceptance.
 
+When your change depends on another thread's Dev rollout, use the queue to find its rollout ID and run `~/scripts/dev-queue rollout-wait` for that ID. Verify the relevant live outcome before continuing. Use T3 messages to coordinate changes to the deployment.
+
 Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Use a Conventional Commit pull request title, including for documentation changes. Merge through GitHub's protected integration. If acceptance extends beyond the source merge, record a dated `Current scope` section in the issue requiring `Refs #N` until the remaining evidence gates pass.
 
 ## Read only when relevant

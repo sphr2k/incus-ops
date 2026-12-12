@@ -1,0 +1,801 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pydantic>=2.12,<3"]
+# ///
+
+"""Coordinate workstation-local dev builds across multiple Git worktrees."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")]
+SHA = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
+OCIImage = Annotated[str, Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")]
+Evidence = Annotated[str, Field(pattern=r"\S")]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Repository(Model):
+    url: Annotated[str, Field(pattern=r"^(?:https|ssh|file)://")]
+    base: str = "main"
+    role: Literal["source", "consumer"] = "source"
+
+
+class Project(Model):
+    schema_version: Literal[1] = 1
+    repositories: dict[Name, Repository]
+    primary: Name
+    command: list[str] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_primary(self):
+        if (
+            self.primary not in self.repositories
+            or self.repositories[self.primary].role != "source"
+        ):
+            raise ValueError("primary must be a source repository")
+        return self
+
+
+class Change(Model):
+    issue: Name
+    repo: Name
+    revision: SHA
+
+    def identity(self) -> tuple[str, str, str]:
+        return (self.repo, self.issue, self.revision)
+
+
+class Request(Change):
+    owner: Name
+
+
+class Artifact(Model):
+    sourceRevision: SHA
+    version: str = Field(min_length=1)
+    image: OCIImage
+    cli: str | None = None
+
+
+class Build(Model):
+    id: Name
+    owner: Name
+    requests: list[Request]
+    phase: Literal["preparing", "ready", "running", "succeeded", "failed"] = "preparing"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    bases: dict[Name, SHA] = Field(default_factory=dict)
+    revisions: dict[Name, SHA] = Field(default_factory=dict)
+    checkout: str
+    artifact: Artifact | None = None
+    detail: str | None = None
+
+
+class RolloutOutcome(Change):
+    result: Literal["passed", "failed", "blocked"]
+    evidence: Evidence
+
+
+class RolloutResult(Model):
+    gitops_pr: Evidence | None = None
+    observed_image: OCIImage | None = None
+    readback: Evidence
+    outcomes: list[RolloutOutcome] = Field(min_length=1)
+
+
+class Rollout(Model):
+    id: Name
+    build_id: Name
+    owner: Name
+    artifact: Artifact
+    claimed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    finished_at: datetime | None = None
+    result: RolloutResult | None = None
+
+
+class BuildClaim(Model):
+    claimed: bool
+    build: Build
+
+
+class RolloutClaim(Model):
+    claimed: bool
+    rollout: Rollout
+
+
+class State(Model):
+    schema_version: Literal[1] = 1
+    requests: list[Request] = Field(default_factory=list)
+    active: Build | None = None
+    history: list[Build] = Field(default_factory=list)
+    active_rollout: Rollout | None = None
+    rollout_history: list[Rollout] = Field(default_factory=list)
+
+
+class QueueError(Exception):
+    pass
+
+
+def data_home(variable: str, fallback: str) -> Path:
+    return Path(os.environ.get(variable) or Path.home() / fallback) / "dev-queue"
+
+
+def validated_name(value: str) -> str:
+    if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value) is None:
+        raise argparse.ArgumentTypeError(
+            "expected a name containing letters, digits, dot, dash or underscore"
+        )
+    return value
+
+
+def print_json(value: BaseModel | dict) -> None:
+    data = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
+    print(json.dumps(data, indent=2), flush=True)
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args], check=False, cwd=cwd, capture_output=True, text=True
+    )
+    if result.returncode:
+        raise QueueError(
+            result.stderr.strip() or result.stdout.strip() or f"git {args[0]} failed"
+        )
+    return result.stdout.strip()
+
+
+def repository_key(url: str) -> tuple[str, str]:
+    # Accept GitHub HTTPS or SSH remotes for the same checkout.
+    if url.startswith("git@"):
+        url = "ssh://" + url.replace(":", "/", 1)
+    parsed = urlsplit(url)
+    return (parsed.hostname or "", parsed.path.rstrip("/").removesuffix(".git"))
+
+
+def local_checkout(repo: Repository) -> Path | None:
+    try:
+        root = Path(git("rev-parse", "--show-toplevel"))
+        origin = git("remote", "get-url", "origin", cwd=root)
+    except QueueError:
+        return None
+    return root if repository_key(origin) == repository_key(repo.url) else None
+
+
+class Queue:
+    def __init__(self, project: str):
+        config = data_home("XDG_CONFIG_HOME", ".config") / f"{project}.json"
+        self.config = Project.model_validate_json(config.read_text())
+        self.root = data_home("XDG_STATE_HOME", ".local/state")
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.path = self.root / f"{project}.json"
+        self.lock = self.root / f"{project}.lock"
+        self.work = self.root / project
+
+    @contextmanager
+    def state(self, *, write: bool = False) -> Iterator[State]:
+        with self.lock.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            state = (
+                State.model_validate_json(self.path.read_text())
+                if self.path.exists()
+                else State()
+            )
+            yield state
+            if write:
+                self.save(state)
+
+    def save(self, state: State) -> None:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=self.root, delete=False
+        ) as handle:
+            pending = Path(handle.name)
+            try:
+                handle.write(state.model_dump_json(indent=2) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+                os.replace(pending, self.path)
+            finally:
+                pending.unlink(missing_ok=True)
+
+    @contextmanager
+    def mirror(self, name: str, repo: Repository) -> Iterator[Path]:
+        git_dir = self.work / "objects" / f"{name}.git"
+        git_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with git_dir.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not (git_dir / "HEAD").exists():
+                git("init", "--bare", str(git_dir))
+                git("remote", "add", "origin", repo.url, cwd=git_dir)
+            elif repository_key(
+                git("remote", "get-url", "origin", cwd=git_dir)
+            ) != repository_key(repo.url):
+                raise QueueError(
+                    f"repository {name} has a different URL in the existing queue cache"
+                )
+            yield git_dir
+
+    def add(self, owner: str, issue: str, name: str, ref: str) -> Request:
+        repo = self.config.repositories.get(name)
+        if repo is None:
+            raise QueueError(f"unknown repository {name}")
+        # Pin the object even if the submitting worktree or branch disappears.
+        with self.mirror(name, repo) as git_dir:
+            local = local_checkout(repo)
+            revision = (
+                git(
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    f"{ref}^{{commit}}",
+                    cwd=local,
+                )
+                if local
+                else ref
+            )
+            git(
+                "fetch",
+                "--no-tags",
+                "--",
+                str(local) if local else repo.url,
+                revision,
+                cwd=git_dir,
+            )
+            revision = git("rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=git_dir)
+            git("update-ref", f"refs/dev-queue/{revision}", revision, cwd=git_dir)
+        request = Request(owner=owner, issue=issue, repo=name, revision=revision)
+        with self.state(write=True) as state:
+            for index, entry in enumerate(state.requests):
+                if (entry.owner, entry.issue, entry.repo) == (owner, issue, name):
+                    state.requests[index] = request
+                    break
+            else:
+                state.requests.append(request)
+        return request
+
+    @staticmethod
+    def remove_request(state: State, owner: str, issue: str, repo: str) -> bool:
+        remaining = [
+            entry
+            for entry in state.requests
+            if (entry.owner, entry.issue, entry.repo) != (owner, issue, repo)
+        ]
+        removed = len(remaining) != len(state.requests)
+        state.requests = remaining
+        return removed
+
+    def claim(self, owner: str) -> tuple[Build, bool]:
+        with self.state(write=True) as state:
+            if state.active:
+                return state.active, False
+            if not state.requests:
+                raise QueueError("no build requests are registered")
+            build_id = uuid4().hex[:12]
+            build = Build(
+                id=build_id,
+                owner=owner,
+                requests=state.requests.copy(),
+                checkout=str(self.work / "builds" / build_id),
+            )
+            state.active = build
+
+        try:
+            self.prepare(build)
+        except (QueueError, OSError, KeyboardInterrupt) as error:
+            self.finish(owner, build_id, detail=str(error) or "preparation interrupted")
+            raise
+
+        with self.state(write=True) as state:
+            active = self.owned(state, owner, build_id)
+            active.bases = build.bases
+            active.revisions = build.revisions
+            active.phase = "ready"
+            return active, True
+
+    def prepare(self, build: Build) -> None:
+        root = Path(build.checkout)
+        root.mkdir(parents=True, mode=0o700)
+        for name, repo in self.config.repositories.items():
+            if repo.role == "consumer":
+                continue
+            checkout = root / name
+            base_ref = f"refs/remotes/origin/{repo.base}"
+            with self.mirror(name, repo) as git_dir:
+                git(
+                    "fetch",
+                    "--tags",
+                    "origin",
+                    f"+refs/heads/{repo.base}:{base_ref}",
+                    cwd=git_dir,
+                )
+                base = git(
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    f"{base_ref}^{{commit}}",
+                    cwd=git_dir,
+                )
+                git(
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    str(checkout),
+                    base,
+                    cwd=git_dir,
+                )
+            build.bases[name] = base
+            revisions = dict.fromkeys(
+                entry.revision for entry in build.requests if entry.repo == name
+            )
+            for revision in revisions:
+                try:
+                    git(
+                        "-c",
+                        "commit.gpgsign=false",
+                        "merge",
+                        "--no-edit",
+                        "--",
+                        revision,
+                        cwd=checkout,
+                    )
+                except QueueError as error:
+                    owners = ", ".join(
+                        f"{e.owner}/{e.issue}"
+                        for e in build.requests
+                        if e.repo == name and e.revision == revision
+                    )
+                    raise QueueError(
+                        f"{name} {revision} ({owners}): {error}"
+                    ) from error
+            build.revisions[name] = git("rev-parse", "HEAD", cwd=checkout)
+        (root / "inputs.json").write_text(build.model_dump_json(indent=2) + "\n")
+
+    @staticmethod
+    def owned(state: State, owner: str, build_id: str) -> Build:
+        build = state.active
+        if not build or (build.owner, build.id) != (owner, build_id):
+            raise QueueError(
+                "build is no longer active or belongs to a different owner"
+            )
+        return build
+
+    def running(self, owner: str, build_id: str, detail: str) -> Build:
+        with self.state(write=True) as state:
+            build = self.owned(state, owner, build_id)
+            if build.phase == "preparing":
+                raise QueueError("build preparation is still running")
+            build.phase = "running"
+            build.detail = detail
+            return build
+
+    def finish(
+        self,
+        owner: str,
+        build_id: str,
+        *,
+        artifact: Artifact | None = None,
+        detail: str | None = None,
+    ) -> Build:
+        with self.state(write=True) as state:
+            build = self.owned(state, owner, build_id)
+            if artifact and artifact.sourceRevision != build.revisions.get(
+                self.config.primary
+            ):
+                raise QueueError(
+                    "artifact sourceRevision does not match the prepared source"
+                )
+            build.phase = "succeeded" if artifact else "failed"
+            build.detail = detail if detail is not None else build.detail
+            build.artifact = artifact
+            state.history.append(build)
+            state.active = None
+            return build
+
+    def run(self, owner: str) -> Build:
+        if self.config.command is None:
+            raise QueueError(
+                "no automatic builder configured; use claim, progress and finish with the project's dev build runner"
+            )
+        build, claimed = self.claim(owner)
+        if not claimed:
+            return build
+        checkout = Path(build.checkout)
+        log = checkout / "build.log"
+        self.running(owner, build.id, f"log: {log}")
+        env = os.environ | {"DEV_QUEUE_INPUTS": str(checkout / "inputs.json")}
+        with log.open("w") as stderr:
+            result = subprocess.run(
+                self.config.command,
+                check=False,
+                cwd=checkout / self.config.primary,
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+            )
+        (checkout / "result.json").write_text(result.stdout)
+        if result.returncode:
+            raise QueueError(
+                f"build command exited {result.returncode}; see {log}. Confirm it stopped before using fail."
+            )
+        artifact = Artifact.model_validate_json(result.stdout)
+        return self.finish(owner, build.id, artifact=artifact)
+
+    def lookup(self, build_id: str) -> Build:
+        with self.state() as state:
+            if state.active and state.active.id == build_id:
+                return state.active
+            return self.finished_build(state, build_id)
+
+    @staticmethod
+    def finished_build(state: State, build_id: str) -> Build:
+        for build in reversed(state.history):
+            if build.id == build_id:
+                return build
+        raise QueueError(f"unknown finished build {build_id}")
+
+    def claim_rollout(self, owner: str, build_id: str) -> RolloutClaim:
+        with self.state(write=True) as state:
+            if state.active_rollout:
+                return RolloutClaim(claimed=False, rollout=state.active_rollout)
+            build = self.finished_build(state, build_id)
+            if build.phase != "succeeded" or not build.artifact:
+                raise QueueError("rollout requires a successful build with an artifact")
+            if build.owner != owner:
+                raise QueueError("only the build coordinator can claim its rollout")
+            rollout = Rollout(
+                id=uuid4().hex[:12],
+                build_id=build.id,
+                owner=owner,
+                artifact=build.artifact,
+            )
+            state.active_rollout = rollout
+            return RolloutClaim(claimed=True, rollout=rollout)
+
+    def finish_rollout(
+        self, owner: str, rollout_id: str, result: RolloutResult
+    ) -> Rollout:
+        with self.state(write=True) as state:
+            rollout = state.active_rollout
+            if not rollout or (rollout.owner, rollout.id) != (owner, rollout_id):
+                raise QueueError(
+                    "rollout is no longer active or belongs to a different owner"
+                )
+            build = self.finished_build(state, rollout.build_id)
+            expected = {request.identity() for request in build.requests}
+            actual = {outcome.identity() for outcome in result.outcomes}
+            if len(result.outcomes) != len(expected) or actual != expected:
+                raise QueueError(
+                    "record exactly one outcome for each change in the claimed build"
+                )
+            passed = any(outcome.result == "passed" for outcome in result.outcomes)
+            if passed and (
+                not result.gitops_pr or result.observed_image != rollout.artifact.image
+            ):
+                raise QueueError(
+                    "passing outcomes require the GitOps PR and the claimed image digest"
+                )
+            rollout.result = result
+            rollout.finished_at = datetime.now(UTC)
+            state.rollout_history.append(rollout)
+            state.active_rollout = None
+            return rollout
+
+    def lookup_rollout(self, rollout_id: str) -> Rollout:
+        with self.state() as state:
+            if state.active_rollout and state.active_rollout.id == rollout_id:
+                return state.active_rollout
+            for rollout in reversed(state.rollout_history):
+                if rollout.id == rollout_id:
+                    return rollout
+        raise QueueError(f"unknown rollout {rollout_id}")
+
+
+SCHEMAS = {
+    "config": Project,
+    "state": State,
+    "request": Request,
+    "artifact": Artifact,
+    "build": Build,
+    "build-claim": BuildClaim,
+    "rollout": Rollout,
+    "rollout-claim": RolloutClaim,
+    "rollout-result": RolloutResult,
+}
+
+# Summary, input file schema, and JSON response schema for each command.
+COMMANDS = {
+    "validate": ("Validate project configuration and queue state.", None, None),
+    "list": ("Read requests, build state, and rollout state.", None, "state"),
+    "add": ("Register or replace a request for an exact commit.", None, "request"),
+    "remove": ("Withdraw a request from future builds.", None, None),
+    "claim": (
+        (
+            "Reserve the build slot and prepare the captured requests. "
+            "Run the builder only if claimed is true."
+        ),
+        None,
+        "build-claim",
+    ),
+    "build": (
+        (
+            "Run the configured builder for the queued requests. If the slot is "
+            "occupied, return the active build. Check phase and requests before "
+            "using the result."
+        ),
+        None,
+        "build",
+    ),
+    "progress": ("Record the running build handle or log.", None, "build"),
+    "finish": (
+        "Record the verified artifact and release the build slot.",
+        "artifact",
+        "build",
+    ),
+    "fail": (
+        "Record a terminal build failure and release the build slot.",
+        None,
+        "build",
+    ),
+    "status": ("Read a build by ID.", None, "build"),
+    "wait": (
+        (
+            "Poll a build. Exit 0 means succeeded, 1 means failed or a command "
+            "error, and 124 means it is still active at timeout."
+        ),
+        None,
+        "build",
+    ),
+    "rollout-claim": (
+        (
+            "Reserve the deployment slot for a successful build owned by the "
+            "caller. Start the rollout only if claimed is true."
+        ),
+        None,
+        "rollout-claim",
+    ),
+    "rollout-status": ("Read a rollout by ID.", None, "rollout"),
+    "rollout-wait": (
+        (
+            "Wait for recorded live outcomes. Exit 0 if all outcomes passed, "
+            "1 if any outcome failed or was blocked (or on a command error), "
+            "and 124 if the rollout is still active at timeout."
+        ),
+        None,
+        "rollout",
+    ),
+    "rollout-finish": (
+        "Record the live outcomes and release the rollout slot.",
+        "rollout-result",
+        "rollout",
+    ),
+    "schema": ("Print a JSON Schema for a queue model.", None, None),
+    "describe": (
+        "Print the full JSON command reference or select one command.",
+        None,
+        None,
+    ),
+}
+
+COMMAND_GROUPS = {
+    "Requests": ("add", "list", "remove"),
+    "Automatic build": ("build", "status", "wait"),
+    "Custom build runner": ("claim", "progress", "finish", "fail"),
+    "Rollout": ("rollout-claim", "rollout-status", "rollout-wait", "rollout-finish"),
+    "Configuration and reference": ("validate", "describe", "schema"),
+}
+
+
+class CommandParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        self.arguments = []
+        super().__init__(*args, **kwargs)
+
+    def add_argument(self, *args, **kwargs):
+        argument = super().add_argument(*args, **kwargs)
+        if argument.dest != "help":
+            self.arguments.append(argument)
+        return argument
+
+    def describe(self) -> list[dict]:
+        types = {int: "integer", Path: "path", validated_name: "name"}
+        return [
+            {
+                "name": argument.dest,
+                "flags": argument.option_strings,
+                "metavar": argument.metavar,
+                "type": "boolean"
+                if argument.nargs == 0
+                else types.get(argument.type, "string"),
+                "required": argument.required,
+                "default": argument.default,
+                "choices": list(argument.choices)
+                if argument.choices is not None
+                else None,
+            }
+            for argument in self.arguments
+        ]
+
+
+def main() -> int:
+    help_sections = [
+        title + "\n" + "\n".join(f"  {name}" for name in names)
+        for title, names in COMMAND_GROUPS.items()
+    ]
+    help_sections.append(
+        "Run dev-queue for the full JSON reference. "
+        "Run dev-queue COMMAND --help for command arguments."
+    )
+    parser = CommandParser(
+        usage="%(prog)s [COMMAND [ARGS ...]]",
+        description=__doc__,
+        epilog="\n\n".join(help_sections),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(
+        prog=parser.prog, dest="action", metavar="COMMAND", help=argparse.SUPPRESS
+    )
+    parsers = {}
+    for action, (summary, _, _) in COMMANDS.items():
+        command = commands.add_parser(action, description=summary)
+        parsers[action] = command
+        if action == "schema":
+            command.add_argument("model", choices=SCHEMAS)
+            continue
+        if action == "describe":
+            command.add_argument("command", nargs="?", choices=COMMANDS)
+            continue
+        command.add_argument("project", type=validated_name)
+        if action in (
+            "add",
+            "remove",
+            "claim",
+            "build",
+            "progress",
+            "finish",
+            "fail",
+            "rollout-claim",
+            "rollout-finish",
+        ):
+            command.add_argument("--owner", type=validated_name, required=True)
+        if action in ("add", "remove"):
+            command.add_argument("--issue", type=validated_name, required=True)
+            command.add_argument("--repo", type=validated_name, required=True)
+        if action == "add":
+            command.add_argument("--ref", required=True)
+        if action in (
+            "progress",
+            "finish",
+            "fail",
+            "status",
+            "wait",
+            "rollout-claim",
+            "rollout-status",
+            "rollout-wait",
+            "rollout-finish",
+        ):
+            id_kind = (
+                "rollout-id"
+                if action in ("rollout-status", "rollout-wait", "rollout-finish")
+                else "build-id"
+            )
+            command.add_argument("id", type=validated_name, metavar=id_kind)
+        if action in ("progress", "fail"):
+            command.add_argument("--detail", required=True)
+        if action == "fail":
+            command.add_argument(
+                "--confirm-stopped", action="store_true", required=True
+            )
+        if action in ("finish", "rollout-finish"):
+            command.add_argument("--result", type=Path, required=True)
+        if action in ("wait", "rollout-wait"):
+            command.add_argument("--timeout", type=int, default=60)
+    args = parser.parse_args()
+    action = args.action
+    if action == "schema":
+        print_json(SCHEMAS[args.model].model_json_schema())
+        return 0
+    if action is None or action == "describe":
+        selected = args.command if action == "describe" else None
+        reference = {
+            "schema_version": 1,
+            "commands": {
+                name: {
+                    "summary": COMMANDS[name][0],
+                    "arguments": parsers[name].describe(),
+                    "input_schema": COMMANDS[name][1],
+                    "output_schema": COMMANDS[name][2],
+                }
+                for name in ([selected] if selected else COMMANDS)
+            },
+        }
+        if selected is None:
+            reference["groups"] = COMMAND_GROUPS
+            reference["schemas"] = {
+                name: model.model_json_schema() for name, model in SCHEMAS.items()
+            }
+        print_json(reference)
+        return 0
+    queue = Queue(args.project)
+    if action == "add":
+        print_json(queue.add(args.owner, args.issue, args.repo, args.ref))
+    elif action == "remove":
+        with queue.state(write=True) as state:
+            removed = queue.remove_request(state, args.owner, args.issue, args.repo)
+        print_json({"removed": removed})
+    elif action == "claim":
+        build, claimed = queue.claim(args.owner)
+        print_json(BuildClaim(claimed=claimed, build=build))
+    elif action == "build":
+        print_json(queue.run(args.owner))
+    elif action == "progress":
+        print_json(queue.running(args.owner, args.id, args.detail))
+    elif action == "finish":
+        artifact = Artifact.model_validate_json(args.result.read_text())
+        print_json(queue.finish(args.owner, args.id, artifact=artifact))
+    elif action == "fail":
+        print_json(queue.finish(args.owner, args.id, detail=args.detail))
+    elif action == "status":
+        print_json(queue.lookup(args.id))
+    elif action == "rollout-claim":
+        print_json(queue.claim_rollout(args.owner, args.id))
+    elif action == "rollout-status":
+        print_json(queue.lookup_rollout(args.id))
+    elif action == "rollout-finish":
+        result = RolloutResult.model_validate_json(args.result.read_text())
+        print_json(queue.finish_rollout(args.owner, args.id, result))
+    elif action in ("wait", "rollout-wait"):
+        deadline = time.monotonic() + args.timeout
+        lookup = queue.lookup if action == "wait" else queue.lookup_rollout
+        while True:
+            snapshot = lookup(args.id)
+            if isinstance(snapshot, Build):
+                if snapshot.phase in ("succeeded", "failed"):
+                    print_json(snapshot)
+                    return int(snapshot.phase == "failed")
+            elif snapshot.result is not None:
+                print_json(snapshot)
+                return int(
+                    any(
+                        outcome.result != "passed"
+                        for outcome in snapshot.result.outcomes
+                    )
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print_json(snapshot)
+                return 124
+            time.sleep(min(2, remaining))
+    else:
+        with queue.state() as state:
+            print_json(state if action == "list" else {"valid": True})
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (QueueError, OSError, ValidationError) as error:
+        print(f"dev-queue: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
