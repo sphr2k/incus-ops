@@ -460,8 +460,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 }
 
 // startMemberBrokers loads the reconciler's self-signed control identity
-// from the retained certificate storage and registers the controller that
-// runs a broker on every other enrolled member whose approved pools include
+// from the retained certificate storage and registers one broker controller
+// per remote enrolled member whose approved pools include
 // the launch pool. A member without one keeps holding its bound workloads.
 func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQueue, members *memberDispatch,
 	options reconcile.Options, retention *bindingRetention,
@@ -483,7 +483,12 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 		return err
 	}
 	r.brokers, q.brokers = brokers, brokers
-	return r.engine.RegisterController(&memberBrokerController{brokers: brokers, st: r.st})
+	for _, id := range brokers.ids() {
+		if err := r.engine.RegisterController(&memberBrokerController{brokers: brokers, broker: brokers.byID[id], st: r.st}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reconcilerControlDir holds the reconciler's broker control key beside

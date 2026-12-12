@@ -184,7 +184,7 @@ jobs:
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: bash .ci/broker-control-rpc/shifted-volume.sh
-      - name: Verify legacy policy migration and rollback refusal
+      - name: Verify refusal of legacy broker state
         run: bash .ci/broker-control-rpc/migrate.sh
       - name: Bootstrap and verify the split management lifecycle
         env:

@@ -56,13 +56,12 @@ Use a separate, explicitly authorized workflow for IncusOS system restore becaus
 
 ## Inventory legacy file-transport volumes
 
-Incus Ops v0.1.0 and v0.1.1 bootstrap broker RPC through
-`ops-broker-control`. They retain the broker's one-time
-`-import-policy-dir` option for sites migrating from the older file transport.
-The [Incus 7.7 migration fixture](../../projects/incus-ops/.ci/broker-control-rpc/migrate.sh)
-proves that a migrated high-water record rejects the legacy file-mode broker.
-It also proves that the import still needs the old policy. An installation
-that is still migrating must retain that policy even if it is unmounted.
+Current releases use broker RPC through `ops-broker-control`.
+Releases that still provide `-import-policy-dir` require the complete old
+policy to migrate existing high-water state. Complete that transition
+before upgrading to a release without the import.
+The [Incus 7.7 fixture](../../projects/incus-ops/.ci/broker-control-rpc/migrate.sh)
+checks that the current broker refuses persisted file-transport state.
 
 For an already migrated site, prepare a retirement plan for exactly
 `ops-policy` and `ops-broker-ack` where present. Record the Incus version and

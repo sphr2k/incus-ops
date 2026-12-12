@@ -52,7 +52,7 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 		}
 	case "TCP":
 		address, err := netip.ParseAddr(spec.IPv4Address)
-		if spec.Health.Port == 0 || err != nil || !address.Is4() || !address.IsPrivate() || spec.NetworkRef == nil {
+		if spec.Health.Port == 0 || err != nil || !address.Is4() || !address.IsPrivate() {
 			return errors.New("TCP health requires a port and a private static IPv4 address on a managed network")
 		}
 	default:

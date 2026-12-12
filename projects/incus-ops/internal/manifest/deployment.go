@@ -67,6 +67,10 @@ type IncusOpsSpec struct {
 	// without a management handoff; it is not part of the management
 	// identity.
 	LogLevel string `json:"logLevel,omitempty"`
+	// DefaultNetwork names the native network of every workload Instance
+	// without a networkRef. The management roles always name theirs. It
+	// is not part of the management identity.
+	DefaultNetwork string `json:"defaultNetwork,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -117,6 +121,9 @@ func (spec SecretProviderSpec) RefreshDuration() time.Duration {
 }
 
 func (spec *IncusOpsSpec) normalize() error {
+	if spec.DefaultNetwork != "" && (!validName(spec.DefaultNetwork) || ManagementName(spec.DefaultNetwork)) {
+		return errors.New("defaultNetwork must name a native network")
+	}
 	switch spec.LogLevel {
 	case "", "debug", "info", "warn", "error":
 	default:

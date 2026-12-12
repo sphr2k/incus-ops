@@ -780,6 +780,37 @@ func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Ident
 	return compiled, nil
 }
 
+// compiledValue is what one value site resolves to: static content known at
+// compile time, or a projection the broker resolves.
+type compiledValue struct {
+	static string
+	secret *policy.Projection
+}
+
+// valueResolver resolves every valueFrom of one Instance. It is the single
+// place that decides how a source becomes a value, for environment values,
+// files and values embedded in structured documents alike.
+type valueResolver struct {
+	gitScalar func(gitPath, encoding string) (string, error)
+	secretRef func(DirectSecretRef, string) (policy.Projection, error)
+	certRef   func(CertificateRef, string) (policy.Projection, error)
+}
+
+func (r valueResolver) resolve(vf ValueFrom) (compiledValue, error) {
+	switch {
+	case vf.GitPath != "":
+		val, err := r.gitScalar(vf.GitPath, vf.Encoding)
+		return compiledValue{static: val}, err
+	case vf.SecretRef != nil:
+		p, err := r.secretRef(*vf.SecretRef, vf.Encoding)
+		return compiledValue{secret: &p}, err
+	case vf.CertificateRef != nil:
+		p, err := r.certRef(*vf.CertificateRef, vf.Encoding)
+		return compiledValue{secret: &p}, err
+	}
+	return compiledValue{}, errors.New("valueFrom requires a source")
+}
+
 func (set Set) compileOneInstance(
 	inst Instance,
 	configs map[MetadataKey]ConfigurationSpec,
@@ -853,6 +884,7 @@ func (set Set) compileOneInstance(
 		return formatStaticScalar(entry.Data, encoding)
 	}
 
+	resolver := valueResolver{gitScalar: resolveGitScalar, secretRef: resolveSecretRef, certRef: resolveCertRef}
 	seenEnv := make(map[string]bool)
 	var claimedPaths []string
 	if inst.Spec.Incus.Devices != nil {
@@ -878,31 +910,17 @@ func (set Set) compileOneInstance(
 				result.StaticEnv[envName] = *proj.Value
 				continue
 			}
-			vf := proj.ValueFrom
-			switch {
-			case vf.GitPath != "":
-				val, err := resolveGitScalar(vf.GitPath, vf.Encoding)
-				if err != nil {
-					return CompiledInstanceConfig{}, err
-				}
-				result.StaticEnv[envName] = val
-			case vf.SecretRef != nil:
-				p, err := resolveSecretRef(*vf.SecretRef, vf.Encoding)
-				if err != nil {
-					return CompiledInstanceConfig{}, err
-				}
-				sel := p.Selector()
-				binding.Env[envName] = sel
-				binding.Outputs[sel] = p
-			case vf.CertificateRef != nil:
-				p, err := resolveCertRef(*vf.CertificateRef, vf.Encoding)
-				if err != nil {
-					return CompiledInstanceConfig{}, err
-				}
-				sel := p.Selector()
-				binding.Env[envName] = sel
-				binding.Outputs[sel] = p
+			value, err := resolver.resolve(*proj.ValueFrom)
+			if err != nil {
+				return CompiledInstanceConfig{}, err
 			}
+			if value.secret == nil {
+				result.StaticEnv[envName] = value.static
+				continue
+			}
+			sel := value.secret.Selector()
+			binding.Env[envName] = sel
+			binding.Outputs[sel] = *value.secret
 		}
 
 		// 2. File / Tree projections
@@ -920,7 +938,7 @@ func (set Set) compileOneInstance(
 			// Determine whether this outer target is a directory tree or single file.
 			isTree := entry.Tree != nil || (entry.ValueFrom != nil && entry.ValueFrom.GitPath != "" && set.Assets[entry.ValueFrom.GitPath].IsDir)
 			if !isTree {
-				staticVal, secretProj, err := set.compileLeaf(entry, resolveGitScalar, resolveSecretRef, resolveCertRef)
+				staticVal, secretProj, err := compileLeaf(entry, resolver)
 				if err != nil {
 					return CompiledInstanceConfig{}, err
 				}
@@ -945,7 +963,7 @@ func (set Set) compileOneInstance(
 			// Expand tree recursively, detecting collisions and transitive sensitivity.
 			staticMap := make(map[string]string)
 			secretMap := make(map[string]policy.Projection)
-			if err := set.expandTree(target, "", entry, 0, staticMap, secretMap, mapped, project, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
+			if err := set.expandTree("", entry, 0, staticMap, secretMap, mapped, project, resolver); err != nil {
 				return CompiledInstanceConfig{}, err
 			}
 			if len(secretMap) > 0 {
@@ -1013,16 +1031,14 @@ func (set Set) compileOneInstance(
 }
 
 func (set Set) expandTree(
-	outerTarget, relPrefix string,
+	relPrefix string,
 	entry TreeEntry,
 	depth int,
 	staticOut map[string]string,
 	secretOut map[string]policy.Projection,
 	mapped map[MetadataKey][]ForeignDocument,
 	project string,
-	resolveGitScalar func(string, string) (string, error),
-	resolveSecretRef func(DirectSecretRef, string) (policy.Projection, error),
-	resolveCertRef func(CertificateRef, string) (policy.Projection, error),
+	resolver valueResolver,
 ) error {
 	if depth > maxTreeDepth {
 		return errors.New("expanded tree exceeds maximum nesting depth")
@@ -1050,7 +1066,7 @@ func (set Set) expandTree(
 			if relPrefix != "" {
 				childRel = path.Join(relPrefix, childName)
 			}
-			if err := set.expandTree(outerTarget, childRel, entry.Tree[childName], depth+1, staticOut, secretOut, mapped, project, resolveGitScalar, resolveSecretRef, resolveCertRef); err != nil {
+			if err := set.expandTree(childRel, entry.Tree[childName], depth+1, staticOut, secretOut, mapped, project, resolver); err != nil {
 				return err
 			}
 		}
@@ -1109,7 +1125,7 @@ func (set Set) expandTree(
 	if err := checkCollision(relPrefix); err != nil {
 		return err
 	}
-	staticVal, secretProj, err := set.compileLeaf(entry, resolveGitScalar, resolveSecretRef, resolveCertRef)
+	staticVal, secretProj, err := compileLeaf(entry, resolver)
 	if err != nil {
 		return err
 	}
@@ -1121,28 +1137,15 @@ func (set Set) expandTree(
 	return nil
 }
 
-func (set Set) compileLeaf(
-	entry TreeEntry,
-	resolveGitScalar func(string, string) (string, error),
-	resolveSecretRef func(DirectSecretRef, string) (policy.Projection, error),
-	resolveCertRef func(CertificateRef, string) (policy.Projection, error),
-) (string, *policy.Projection, error) {
+// compileLeaf compiles one file: a literal, one resolved value, or a
+// structured document whose embedded values resolve through the same resolver.
+func compileLeaf(entry TreeEntry, resolver valueResolver) (string, *policy.Projection, error) {
 	if entry.Value != nil {
 		return *entry.Value, nil, nil
 	}
 	if entry.ValueFrom != nil {
-		vf := entry.ValueFrom
-		switch {
-		case vf.GitPath != "":
-			val, err := resolveGitScalar(vf.GitPath, vf.Encoding)
-			return val, nil, err
-		case vf.SecretRef != nil:
-			p, err := resolveSecretRef(*vf.SecretRef, vf.Encoding)
-			return "", &p, err
-		case vf.CertificateRef != nil:
-			p, err := resolveCertRef(*vf.CertificateRef, vf.Encoding)
-			return "", &p, err
-		}
+		value, err := resolver.resolve(*entry.ValueFrom)
+		return value.static, value.secret, err
 	}
 	format := policy.FormatYAML
 	raw := entry.YAML
@@ -1172,28 +1175,17 @@ func (set Set) compileLeaf(
 					if err := vf.normalize(); err != nil {
 						return nil, err
 					}
-					switch {
-					case vf.GitPath != "":
-						return resolveGitScalar(vf.GitPath, vf.Encoding)
-					case vf.SecretRef != nil:
-						p, err := resolveSecretRef(*vf.SecretRef, vf.Encoding)
-						if err != nil {
-							return nil, err
-						}
-						id := "in_" + strconv.Itoa(nextIdx)
-						nextIdx++
-						inputs[id] = p
-						return map[string]any{"$input": id}, nil
-					case vf.CertificateRef != nil:
-						p, err := resolveCertRef(*vf.CertificateRef, vf.Encoding)
-						if err != nil {
-							return nil, err
-						}
-						id := "in_" + strconv.Itoa(nextIdx)
-						nextIdx++
-						inputs[id] = p
-						return map[string]any{"$input": id}, nil
+					value, err := resolver.resolve(vf)
+					if err != nil {
+						return nil, err
 					}
+					if value.secret == nil {
+						return value.static, nil
+					}
+					id := "in_" + strconv.Itoa(nextIdx)
+					nextIdx++
+					inputs[id] = *value.secret
+					return map[string]any{"$input": id}, nil
 				}
 				if lit, ok := v["literal"]; ok {
 					return map[string]any{"$literal": lit}, nil

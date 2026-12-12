@@ -21,12 +21,36 @@ func (ref NetworkReference) valid() bool {
 	return (ref.Kind == "" || ref.Kind == NetworkKind) && validName(ref.Name) && !ManagementName(ref.Name)
 }
 
+// applyDefaultNetwork gives every workload Instance without a networkRef the
+// deployment's default network. The management roles keep their own.
+func (set *Set) applyDefaultNetwork() {
+	if set.IncusOps == nil || set.IncusOps.Spec.DefaultNetwork == "" {
+		return
+	}
+	spec := set.IncusOps.Spec
+	for i := range set.Instances {
+		instance := &set.Instances[i]
+		role := instance.Metadata.Project == set.IncusOps.Metadata.Project &&
+			(instance.Metadata.Name == spec.ReconcilerRef.Name || instance.Metadata.Name == spec.BrokerRef.Name)
+		if instance.Spec.NetworkRef == nil && !role {
+			instance.Spec.NetworkRef = &NetworkReference{Kind: NetworkKind, Name: spec.DefaultNetwork}
+		}
+	}
+}
+
 // validateNetworks checks network use. Networks belong to OpenTofu: an
 // Instance networkRef names a native network that is verified live.
 func (set Set) validateNetworks() error {
 	for _, instance := range set.Instances {
-		if len(instance.Spec.HostPorts) != 0 && instance.Spec.NetworkRef == nil {
-			return errors.New("hostPorts require a networkRef")
+		spec := instance.Spec
+		if spec.Health != nil && spec.Health.Mode == "TCP" && spec.NetworkRef == nil {
+			return errors.New("TCP health requires a port and a private static IPv4 address on a managed network")
+		}
+		if spec.NetworkRef == nil && (len(spec.HostPorts) != 0 || spec.IPv4Address != "" || spec.IPv6Address != "") {
+			return errors.New("hostPorts and instance addresses require a networkRef or IncusOps.spec.defaultNetwork")
+		}
+		if err := spec.validateNetworkAttachment(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -55,8 +79,8 @@ func (spec InstanceSpec) validateHostPorts() error {
 	if len(spec.HostPorts) == 0 {
 		return nil
 	}
-	if spec.NetworkRef == nil || spec.Incus.Type != api.InstanceTypeContainer {
-		return errors.New("hostPorts require a container with a networkRef")
+	if spec.Incus.Type != api.InstanceTypeContainer {
+		return errors.New("hostPorts require a container")
 	}
 	seen := make(map[string]bool, len(spec.HostPorts))
 	for _, port := range spec.HostPorts {
@@ -105,9 +129,8 @@ func (spec InstanceSpec) WithNetwork() InstanceFields {
 
 func (spec InstanceSpec) validateNetworkAttachment() error {
 	if spec.NetworkRef == nil {
-		if spec.IPv4Address != "" || spec.IPv6Address != "" {
-			return errors.New("instance addresses require a networkRef")
-		}
+		// Addresses without a networkRef refer to the default network; the
+		// set checks that one applies.
 		return nil
 	}
 	if !spec.NetworkRef.valid() {

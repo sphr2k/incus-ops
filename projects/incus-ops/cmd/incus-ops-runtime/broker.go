@@ -28,7 +28,6 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	control.register(flags)
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	flags.StringVar(&config.ControlDir, "control-dir", "", "dedicated broker management socket volume")
-	flags.StringVar(&config.ImportPolicyDir, "import-policy-dir", "", "explicit read-only legacy policy import for RPC migration")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
