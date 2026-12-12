@@ -91,6 +91,8 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	config.Spec.ControlAPI = nil
 	// The log level is applied to the running roles without a handoff.
 	config.Spec.LogLevel = ""
+	// The default network reaches workloads only; the roles name theirs.
+	config.Spec.DefaultNetwork = ""
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = identitySpec(role.Spec)
 	}
