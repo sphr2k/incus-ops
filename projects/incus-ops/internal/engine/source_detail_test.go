@@ -50,6 +50,11 @@ func TestBlockedHandoffPublishesRedactedCauseAndWarnsOnce(t *testing.T) {
 		strings.Contains(blocked.Detail, "\n") {
 		t.Fatalf("blocked schedule did not publish a redacted single-line cause: %+v", blocked)
 	}
+	// A digest upgrade is a supported handoff: its cause is not reported as
+	// an identity change (#427).
+	if strings.HasPrefix(blocked.Detail, "management identity changes") {
+		t.Fatalf("a refused digest upgrade reads as an identity change: %q", blocked.Detail)
+	}
 	again := sc.poll(ctx, mod, logger, blocked, commit1)
 	if again.Detail != blocked.Detail {
 		t.Fatalf("persisting cause changed: %q -> %q", blocked.Detail, again.Detail)

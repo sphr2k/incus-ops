@@ -35,6 +35,10 @@ const (
 	NotApplicable = "NotApplicable"
 )
 
+// BlockedReason is the source reason of a candidate whose management handoff
+// is refused; Source.Detail carries the cause.
+const BlockedReason = "management_upgrade_blocked"
+
 const (
 	AbsentOrphanReason = "orphaned_instance_absent"
 	AbsentVolumeReason = "orphaned_volume_absent"
@@ -329,6 +333,10 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		return Condition{Unknown, "status_stale"}
 	case d.ActiveRevision != revision:
 		return Condition{Pending, "revision_mismatch"}
+	case d.Source.Reason == BlockedReason:
+		// Fresh evidence proves the reconciler runs; it keeps the active
+		// revision and waits for the operator to resolve the candidate.
+		return Condition{Pending, BlockedReason}
 	case d.Source.State != Verified || d.Source.CandidateRevision != revision ||
 		d.Source.ValidUntil.IsZero() || !d.Source.ValidUntil.After(now) ||
 		d.Source.VerifiedAt.IsZero() || d.Source.VerifiedAt.After(d.PublishedAt):

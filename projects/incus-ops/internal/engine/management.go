@@ -101,11 +101,15 @@ func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCan
 	return nil
 }
 
-// identityChange prefixes a refused handoff with the shortened management
-// identities it would move between, so the operator can compare them with
-// the bootstrap identity. Identities are configuration digests and carry no
-// secret material.
+// identityChange prefixes a handoff refused because the change is not one a
+// handoff makes with the shortened management identities it would move
+// between, so the operator can compare them with the bootstrap identity. A
+// supported upgrade that failed a check keeps its own cause. Identities are
+// configuration digests and carry no secret material.
 func identityChange(before, desired manifest.Set, err error) error {
+	if _, transition := desired.ManagementTransition(before); transition == nil {
+		return err
+	}
 	from, fromErr := before.ManagementIdentity()
 	to, toErr := desired.ManagementIdentity()
 	if fromErr != nil || toErr != nil || from == to {
