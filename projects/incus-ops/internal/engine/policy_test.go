@@ -127,6 +127,73 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	}
 }
 
+func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T) {
+	ctx := t.Context()
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "workload"}
+	store := newPolicyJournal(t)
+	revision, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, []manifest.Identity{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := uuid.New()
+	grant := ownedPolicyGrant(t, store, revision, key)
+	previous, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := policy.DecodeBundle(previous.Data)
+	if err != nil || len(snapshot.Bundle.Bindings) != 1 {
+		t.Fatalf("expected a published binding: %v", err)
+	}
+	entry, err := store.Get(ctx, key)
+	if err != nil || entry.Applied == nil {
+		t.Fatalf("expected an applied workload: %v", err)
+	}
+	config := entry.Applied.Marker.Values()
+	config["image.type"] = "oci"
+	config["boot.autostart"] = "false"
+	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
+		Name: key.Name, Project: key.Project, Type: "container", StatusCode: api.Stopped}
+	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}}}}
+	controller := &policyController{store: store, native: policyReaderFixture{live: live}}
+	request := journal.Request{
+		Key: key, Revision: revision, Action: journal.Rebuild, Lifecycle: journal.Disposable,
+		Live:        journal.Live{Present: true, Marker: entry.Applied.Marker, Fingerprint: journal.Hash([]byte("previous read"))},
+		DesiredHash: entry.Applied.Marker.Desired, Postcondition: journal.Hash([]byte("replacement state")),
+		RebuildSubject: journal.Hash([]byte("previous root")), RootSource: journal.Hash([]byte("new root")),
+	}
+	request.ConfirmRebuild = journal.RebuildConfirmation(request)
+	intent, err := store.Prepare(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.Submit(ctx, key, intent.ID, func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+		grants, reason, err := controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+		if err != nil || reason != "" || len(grants) != 1 {
+			t.Errorf("refresh dropped the unchanged rebuild grant: %q, %v", reason, err)
+		}
+		// Check the journal independently of the engine filter.
+		current, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})
+		if err != nil || current.Revision != previous.Revision {
+			t.Errorf("rebuild changed the published policy: %v, %v", current.Revision, err)
+		}
+		changed := grant
+		changed.Env = map[string]string{"APP_KEY": "OTHER_KEY"}
+		current, err = store.PreparePolicy(ctx, revision, epoch, []policy.Binding{changed})
+		if err != nil {
+			t.Error(err)
+		} else if next, err := policy.DecodeBundle(current.Data); err != nil || len(next.Bundle.Bindings) != 0 {
+			t.Errorf("changed grant survived pending rebuild: %v", err)
+		}
+		return uuid.Nil, journal.ErrNotSubmitted
+	})
+	if !errors.Is(err, journal.ErrNotSubmitted) {
+		t.Fatalf("expected the synthetic submission to be canceled: %v", err)
+	}
+}
+
 func TestRemovedBindingAllowsRetentionButNotOrdinaryPower(t *testing.T) {
 	ctx := t.Context()
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "previously-bound"}
