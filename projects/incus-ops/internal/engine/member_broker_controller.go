@@ -71,42 +71,41 @@ func (memberBrokerExtension) ResourceDefinition() spec.ResourceDefinitionSpec {
 
 type memberBrokerResource = typed.Resource[memberBrokerStatus, memberBrokerExtension]
 
-// memberBrokerController keeps each member broker created and running,
-// prepares and publishes that member's complete policy through its own
-// enrollment's client, and delivers its bindings' material after that
-// member's acknowledgment. Members progress independently: one member being
-// offline or unacknowledged holds only its own workloads.
+// Each member broker has its own controller, so a slow native operation or
+// policy ACK cannot delay another member's material renewal.
 type memberBrokerController struct {
 	brokers *memberBrokers
+	broker  *memberBroker
 	st      state.State
-	// causes holds the last logged failure per member, so a retried round
-	// logs its cause once and again only when it changes.
-	causes map[string]string
+	// lastCause suppresses duplicate logs for a retried round.
+	lastCause string
 }
 
-func (c *memberBrokerController) Name() string { return "MemberBrokerController" }
+func (c *memberBrokerController) Name() string {
+	return "MemberBrokerController-" + c.broker.member.ID.String()
+}
+
 func (c *memberBrokerController) Inputs() []controller.Input {
 	return []controller.Input{{Namespace: observer.Namespace, Type: sourceType, Kind: controller.InputWeak}}
 }
 func (c *memberBrokerController) Outputs() []controller.Output {
-	return []controller.Output{{Type: memberBrokerType, Kind: controller.OutputExclusive}}
+	return []controller.Output{{Type: memberBrokerType, Kind: controller.OutputShared}}
 }
 
 func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
 	ticker := time.NewTicker(policyInterval)
 	defer ticker.Stop()
+	id := c.broker.member.ID.String()
 	for ctx.Err() == nil {
-		for _, id := range c.brokers.ids() {
-			status, cause := c.sync(ctx, c.brokers.byID[id])
-			status.ObservedAt = time.Now().UTC()
-			c.logCause(logger, id, status, cause)
-			empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
-			if err := r.Modify(ctx, empty, func(value resource.Resource) error {
-				*value.(*memberBrokerResource).TypedSpec() = status
-				return nil
-			}); err != nil {
-				return err
-			}
+		status, cause := c.sync(ctx, c.broker)
+		status.ObservedAt = time.Now().UTC()
+		c.logCause(logger, status, cause)
+		empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
+		if err := r.Modify(ctx, empty, func(value resource.Resource) error {
+			*value.(*memberBrokerResource).TypedSpec() = status
+			return nil
+		}); err != nil {
+			return err
 		}
 		r.ResetRestartBackoff()
 		select {
@@ -128,11 +127,10 @@ func (s *memberBrokers) ids() []string {
 	return ids
 }
 
-// sync runs one round for one member broker.
 // logCause names why a member broker is not ready. The status carries only a
 // reason code; the error holds member, volume and native operation details,
 // never key material.
-func (c *memberBrokerController) logCause(logger *zap.Logger, id string, status memberBrokerStatus, cause error) {
+func (c *memberBrokerController) logCause(logger *zap.Logger, status memberBrokerStatus, cause error) {
 	if logger == nil {
 		return
 	}
@@ -140,13 +138,10 @@ func (c *memberBrokerController) logCause(logger *zap.Logger, id string, status 
 	if cause != nil {
 		text = status.Reason + ": " + cause.Error()
 	}
-	if c.causes == nil {
-		c.causes = make(map[string]string)
-	}
-	if c.causes[id] == text {
+	if c.lastCause == text {
 		return
 	}
-	c.causes[id] = text
+	c.lastCause = text
 	if cause == nil {
 		logger.Info("member broker recovered", zap.String("member", status.Member), zap.String("reason", status.Reason))
 		return
@@ -154,6 +149,7 @@ func (c *memberBrokerController) logCause(logger *zap.Logger, id string, status 
 	logger.Warn("member broker not ready", zap.String("member", status.Member), zap.String("reason", status.Reason), zap.Error(cause))
 }
 
+// sync runs one round for one member broker.
 func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (status memberBrokerStatus, cause error) {
 	// A member that stops answering must not hold the other members'
 	// rounds forever; an image import over a WAN link needs minutes.
