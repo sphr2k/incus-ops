@@ -251,9 +251,15 @@ Public issues cover generic integration and test evidence. Private host installa
 
 ## Dev loop
 
-Use Run Cloud for Go tests and unsigned dev builds from the unmerged topic.
-Product CI can run in parallel. Keep the product PR open until the target test
-passes, then use protected integration and the regular signed release path.
+**The dev loop delivers an unsigned queue image and its live test result.**
+Record that result and release the rollout claim to complete the dev loop.
+A signed release or signed rollout is never a dev-loop deliverable or a
+condition for starting a dev test, accepting its result or releasing its claim.
+If a dev test depends on another change, include its commit in the queue build.
+
+Use Run Cloud for Go tests and build from the unmerged topic. Product CI can
+run in parallel. Keep the product PR open until the live test passes. Protected
+product integration and signed releases follow their separate delivery path.
 
 1. **Register and claim.** From the product topic worktree, register the
    test-ready revision with `~/scripts/dev-queue add incus-ops --repo incus-ops
