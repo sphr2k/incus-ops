@@ -88,6 +88,10 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	argv, devices, err := switchBrokerControl(argv, live.Devices, p, mode, true)
+	if err != nil {
+		return "", err
+	}
 	if mode == "reconcile" {
 		if argv, err = replaceArg(argv, "-management-identity", config[incusapi.BootstrapIdentityKey], p.From); err != nil {
 			return "", err
@@ -105,7 +109,7 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	argv, devices := beforeCredentialMove(mode, argv, live.Devices, volumes)
+	argv, devices = beforeCredentialMove(mode, argv, devices, volumes)
 	config["oci.entrypoint"] = shellquote.Join(argv...)
 	config[incusapi.BootstrapIdentityKey] = p.From
 	if change, ok := p.Settings[live.Name]; ok {

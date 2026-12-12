@@ -113,7 +113,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, errors.New("cluster enrollment excludes a single-member scope and other member lists")
 		}
 		// The original broker keeps its enrollment identity.
-		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.standaloneEnrollment() {
+		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.PrimaryEnrollment() {
 			return nil, errors.New("broker control member must be the enrollment of the standalone member")
 		}
 		// The original broker keeps the policy epoch it has; an epoch in its

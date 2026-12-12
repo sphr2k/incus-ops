@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/engine"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
@@ -209,17 +210,25 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	var managedScope brokercontrol.Scope
 	if *controlBroker != "" {
 		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
 			_, _ = fmt.Fprintln(stderr, "managed broker control requires bootstrap runtime configuration")
 			return 2
 		}
-		cfg.BrokerPolicy.TCPClient, err = control.managedClient(ctx, cfg, *controlBroker)
+		managedScope, err = control.managedScope(cfg)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
-			return 1
+			return 2
 		}
-		defer cfg.BrokerPolicy.TCPClient.Close()
+		if !*upgradeWorker {
+			cfg.BrokerPolicy.TCPClient, err = control.managedClient(ctx, cfg, *controlBroker, managedScope, true)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
+			defer cfg.BrokerPolicy.TCPClient.Close()
+		}
 	}
 	if *bootstrapDir != "" || *bootstrapRevision != "" || cfg.ManagementIdentity != "" {
 		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
@@ -250,12 +259,17 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
 						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
 						CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
-					brokerClient, brokerErr := cfg.BrokerPolicy.OpenClient()
-					if brokerErr == nil {
-						defer brokerClient.Close()
-						brokerErr = upgrade.RunWorker(ctx, brokerClient, cfg.BrokerPolicy.Epoch, stdout)
+					scope := managedScope
+					if cfg.BrokerPolicy.TCPClient != nil {
+						scope = cfg.BrokerPolicy.TCPClient.Scope()
 					}
-					err = brokerErr
+					openControl := func(ctx context.Context) (*brokercontrol.Client, error) {
+						if *controlBroker != "" {
+							return control.managedClient(ctx, cfg, *controlBroker, scope, false)
+						}
+						return cfg.BrokerPolicy.OpenClient()
+					}
+					err = upgrade.RunWorker(ctx, scope, cfg.BrokerPolicy.Epoch, openControl, stdout)
 				}
 			}
 			if err != nil {

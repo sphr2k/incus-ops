@@ -158,7 +158,8 @@ func (c *ClusterConfig) member(name string) *ClusterMember {
 	return nil
 }
 
-func (c *ClusterConfig) standaloneEnrollment() uuid.UUID {
+// PrimaryEnrollment returns the enrollment of the member hosting the management roles.
+func (c *ClusterConfig) PrimaryEnrollment() uuid.UUID {
 	if member := c.member(c.StandaloneMember); member != nil {
 		return member.Enrollment
 	}

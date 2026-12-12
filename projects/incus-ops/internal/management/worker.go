@@ -24,18 +24,43 @@ type controlStatusReader interface {
 
 type upgradeWorker struct {
 	Coordinator
-	root  *os.Root
-	epoch uuid.UUID
-	rpc   controlStatusReader
+	root          *os.Root
+	epoch         uuid.UUID
+	rpc           controlStatusReader
+	legacyControl bool
+	controlMember uuid.UUID
+}
+
+// workerControl opens the pre-fence connection only when needed. A worker
+// resumed after cutover must be able to start with the old role's arguments.
+type workerControl struct {
+	open   func(context.Context) (*brokercontrol.Client, error)
+	client *brokercontrol.Client
+}
+
+func (c *workerControl) GetStatus(ctx context.Context) (*pb.BrokerStatus, error) {
+	if c.client == nil {
+		client, err := c.open(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c.client = client
+	}
+	return c.client.GetStatus(ctx)
+}
+
+func (c *workerControl) Close() {
+	if c.client != nil {
+		c.client.Close()
+	}
 }
 
 // RunWorker continues the checkpoint independently of both management
 // containers. It keeps polling through transient API and readiness failures.
-func (c Coordinator) RunWorker(ctx context.Context, client *brokercontrol.Client, epoch uuid.UUID, output io.Writer) error {
-	if client == nil || epoch == uuid.Nil {
-		return errUpgrade
-	}
-	if scope := client.Scope(); scope.Valid() && scope.Deployment != c.Owner {
+func (c Coordinator) RunWorker(ctx context.Context, scope brokercontrol.Scope, epoch uuid.UUID,
+	open func(context.Context) (*brokercontrol.Client, error), output io.Writer,
+) error {
+	if open == nil || epoch == uuid.Nil || (scope.Valid() && scope.Deployment != c.Owner) {
 		return errUpgrade
 	}
 	root, err := os.OpenRoot(c.Dir)
@@ -43,7 +68,10 @@ func (c Coordinator) RunWorker(ctx context.Context, client *brokercontrol.Client
 		return errUpgrade
 	}
 	defer func() { _ = root.Close() }()
-	worker := upgradeWorker{Coordinator: c, epoch: epoch, rpc: client, root: root}
+	rpc := &workerControl{open: open}
+	defer rpc.Close()
+	worker := upgradeWorker{Coordinator: c, epoch: epoch, rpc: rpc, root: root,
+		legacyControl: !scope.Valid(), controlMember: scope.Member}
 	lock, err := policy.LockWriter(worker.root)
 	if err != nil {
 		return errUpgrade
@@ -213,6 +241,12 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if err != nil || current.Phase != staged || current.Commit != p.Commit || current.To != p.To {
 			return p.Phase, errUpgrade
 		}
+		if w.legacyControl || (p.Cluster && w.controlMember != uuid.Nil) {
+			p.ControlCutover, err = w.prepareControlCutover(ctx, p)
+			if err != nil {
+				return p.Phase, err
+			}
+		}
 		return save(fenced)
 	case fenced:
 		for i, r := range p.roles() {
@@ -232,6 +266,11 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 				return p.Phase, err
 			}
 			if err := power(ctx, w.Writer, live, api.Stopped, "stop"); err != nil {
+				return p.Phase, err
+			}
+		}
+		if p.ControlCutover != nil {
+			if err := w.publishCutoverPin(ctx, p); err != nil {
 				return p.Phase, err
 			}
 		}
@@ -269,7 +308,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if err != nil || b.Config[incusapi.BootstrapIdentityKey] != p.To {
 			return p.Phase, errUpgrade
 		}
-		if err := power(ctx, w.Writer, b, api.Running, "start"); err != nil || !w.acknowledged(ctx, p) {
+		if err := power(ctx, w.Writer, b, api.Running, "start"); err != nil || (p.ControlCutover == nil && !w.acknowledged(ctx, p)) {
 			return p.Phase, errUpgrade
 		}
 		r, _, err := readRole(ctx, w.Writer, p, p.roles()[0])
@@ -282,7 +321,11 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		if !online(w.root, p) {
 			return p.Phase, errUpgrade
 		}
-		return save(complete)
+		phase, err := save(complete)
+		if err == nil && p.ControlCutover != nil {
+			_ = w.root.Remove(workerControlKey)
+		}
+		return phase, err
 	default:
 		return p.Phase, errUpgrade
 	}
@@ -349,6 +392,10 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 			return nil, err
 		}
 		argv, config.Devices, err = moveCredentials(r.mode, argv, config.Devices, volumes)
+		if err != nil {
+			return nil, err
+		}
+		argv, config.Devices, err = switchBrokerControl(argv, config.Devices, p, r.mode, false)
 		if err != nil {
 			return nil, err
 		}
@@ -431,6 +478,14 @@ func (w upgradeWorker) current(ctx context.Context) (policy.Ack, uuid.UUID, erro
 func (w upgradeWorker) acknowledged(ctx context.Context, p Plan) bool {
 	if p.ControlRevision == nil || p.ControlSession == nil {
 		return false
+	}
+	if p.ControlCutover != nil {
+		client, err := w.cutoverClient(ctx, p)
+		if err != nil {
+			return false
+		}
+		defer client.Close()
+		w.rpc = client
 	}
 	ack, session, err := w.current(ctx)
 	if err != nil || session == *p.ControlSession || !ack.RefreshedAt.After(p.BrokerStopped) {

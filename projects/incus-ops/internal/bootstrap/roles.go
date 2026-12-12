@@ -244,8 +244,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	} else if cfg.ClusterMember != "" {
 		args = append(args, "-cluster-member", cfg.ClusterMember)
 	}
-	args = append(args, "-control-broker", d.layout.roles[1].Name, "-control-member", primary.String(),
-		"-control-self-signed-key", brokercontrol.ReconcilerKeyPath("/ops-certs"))
+	args = append(args, incusapi.PinnedReconcilerArgs(d.layout.roles[1].Name, primary)...)
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
@@ -279,11 +278,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	// -cert-export-dir. They and the export mounts stay so that a new
 	// deployment has the same role layout as an upgraded one.
 	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-cert-export-dir", "/ops-cert-export", "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
-	brokerArgs = append(brokerArgs, "-control-interface", incusapi.BrokerControlInterface,
-		"-control-deployment", d.state.Owner.String(), "-control-member", primary.String(),
-		"-control-self-signed-key", "/ops-state"+incusapi.BrokerControlKeyPath,
-		"-control-self-signed-cert", incusapi.BrokerExchangeMount+incusapi.BrokerCertPath,
-		"-control-reconciler-pins", incusapi.BrokerExchangeMount+incusapi.ReconcilerPinPath)
+	brokerArgs = append(brokerArgs, incusapi.PinnedBrokerArgs(brokercontrol.Scope{Deployment: d.state.Owner, Member: primary})...)
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
 }
 

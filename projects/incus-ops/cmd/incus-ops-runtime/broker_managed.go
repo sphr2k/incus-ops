@@ -12,27 +12,27 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 )
 
-func (f tcpControlFlags) managedClient(ctx context.Context, cfg engine.Config, name string) (*brokercontrol.Client, error) {
+func (f tcpControlFlags) managedScope(cfg engine.Config) (brokercontrol.Scope, error) {
 	member, err := uuid.Parse(f.member)
 	if err != nil || member == uuid.Nil || f.selfKey != brokercontrol.ReconcilerKeyPath(cfg.Certificates.StorageDir) ||
 		f.address != "" || f.deployment != "" || f.ca != "" || f.cert != "" || f.key != "" ||
 		len(f.pins) != 0 || cfg.BrokerPolicy.ControlDir != "" || cfg.Launch.Pool == "" {
-		return nil, errors.New("invalid managed broker control settings")
+		return brokercontrol.Scope{}, errors.New("invalid managed broker control settings")
 	}
 	expected := cfg.ControllerID
-	target := cfg.Incus
 	if cfg.Cluster != nil {
-		expected = uuid.Nil
-		target.ClusterMember = cfg.Cluster.StandaloneMember
-		for _, item := range cfg.Cluster.Members {
-			if item.Name == target.ClusterMember {
-				expected = item.Enrollment
-				break
-			}
-		}
+		expected = cfg.Cluster.PrimaryEnrollment()
 	}
 	if member != expected {
-		return nil, errors.New("managed broker identity does not match the reconciler's primary member")
+		return brokercontrol.Scope{}, errors.New("managed broker identity does not match the reconciler's primary member")
+	}
+	return brokercontrol.Scope{Deployment: cfg.ControllerID, Member: member}, nil
+}
+
+func (f tcpControlFlags) managedClient(ctx context.Context, cfg engine.Config, name string, scope brokercontrol.Scope, publish bool) (*brokercontrol.Client, error) {
+	target := cfg.Incus
+	if cfg.Cluster != nil {
+		target.ClusterMember = cfg.Cluster.StandaloneMember
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -45,22 +45,28 @@ func (f tcpControlFlags) managedClient(ctx context.Context, cfg engine.Config, n
 	if err != nil {
 		return nil, err
 	}
-	identity, err := engine.ReconcilerControlIdentity(cfg.Certificates.StorageDir, cfg.ControllerID)
-	if err != nil {
-		return nil, err
+	var publishPin func(context.Context) error
+	if publish {
+		identity, err := engine.ReconcilerControlIdentity(cfg.Certificates.StorageDir, cfg.ControllerID)
+		if err != nil {
+			return nil, err
+		}
+		exchange, err := writer.RetainedBootstrapVolume(ctx, cfg.Launch.Pool, incusapi.BrokerExchangeVolume, cfg.ControllerID)
+		if err != nil {
+			return nil, err
+		}
+		pin := brokercontrol.PinOf(identity.Certificate[0])
+		publishPin = func(ctx context.Context) error { return exchange.PublishReconcilerPin(ctx, pin) }
 	}
-	exchange, err := writer.RetainedBootstrapVolume(ctx, cfg.Launch.Pool, incusapi.BrokerExchangeVolume, cfg.ControllerID)
-	if err != nil {
-		return nil, err
-	}
-	scope := brokercontrol.Scope{Deployment: cfg.ControllerID, Member: member}
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	for {
 		probe, err := writer.ObservePinnedBrokerControl(ctx, name, incusapi.BrokerControlInterface, cfg.Launch.Pool, f.selfKey, scope)
 		if err == nil {
-			if err := exchange.PublishReconcilerPin(ctx, brokercontrol.PinOf(identity.Certificate[0])); err != nil {
-				return nil, err
+			if publishPin != nil {
+				if err := publishPin(ctx); err != nil {
+					return nil, err
+				}
 			}
 			flags := f
 			flags.address, flags.deployment = probe.URL, probe.Deployment.String()

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
@@ -141,4 +142,19 @@ func (v BootstrapVolume) ReadBrokerCertificatePin(ctx context.Context, id broker
 		return brokercontrol.PeerPin{}, err
 	}
 	return brokercontrol.PinnedCertificate(id, data)
+}
+
+// PinnedReconcilerArgs configures managed discovery of the primary broker.
+func PinnedReconcilerArgs(broker string, member uuid.UUID) []string {
+	return []string{"-control-broker", broker, "-control-member", member.String(),
+		"-control-self-signed-key", brokercontrol.ReconcilerKeyPath("/ops-certs")}
+}
+
+// PinnedBrokerArgs configures the primary broker's private NIC listener.
+func PinnedBrokerArgs(scope brokercontrol.Scope) []string {
+	return []string{"-control-interface", BrokerControlInterface,
+		"-control-deployment", scope.Deployment.String(), "-control-member", scope.Member.String(),
+		"-control-self-signed-key", "/ops-state" + BrokerControlKeyPath,
+		"-control-self-signed-cert", BrokerExchangeMount + BrokerCertPath,
+		"-control-reconciler-pins", BrokerExchangeMount + ReconcilerPinPath}
 }
