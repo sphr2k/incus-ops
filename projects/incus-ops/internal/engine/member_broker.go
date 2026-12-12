@@ -43,27 +43,10 @@ const (
 	// volume under that digest. Only the Incus API writes instance config.
 	memberBrokerInitKey = "user.incus-ops.init-digest"
 
-	memberBrokerStateVolume = "ops-broker-state"
-	// memberBrokerTLSVolume is the exchange volume: the reconciler writes
-	// its pin under /reconciler, the broker its certificate under /broker.
-	memberBrokerTLSVolume = "ops-broker-tls"
-
+	memberBrokerStateVolume  = "ops-broker-state"
 	memberBrokerStateTarget  = "/ops-state"
 	memberBrokerSocketTarget = "/ops-socket"
-	memberBrokerTLSTarget    = "/ops-broker-tls"
 
-	// The broker's key stays in this directory of its state volume; the
-	// reconciler creates the directory and never reads it.
-	memberBrokerKeyDir = "/control"
-	memberBrokerKey    = memberBrokerKeyDir + "/key.pem"
-	// memberBrokerCert is the broker's published certificate (mode 0644)
-	// and memberReconcilerPins the reconciler pin file (root, 0444).
-	memberBrokerCertDir     = "/broker"
-	memberBrokerCert        = memberBrokerCertDir + "/cert.pem"
-	memberReconcilerDir     = "/reconciler"
-	memberReconcilerPins    = memberReconcilerDir + "/pins"
-	memberBrokerCertMode    = 0o644
-	memberReconcilerPinMode = 0o444
 	// memberBrokerCertWait bounds how long a round waits for a broker it
 	// just started to publish its certificate.
 	memberBrokerCertWait = 15 * time.Second
@@ -340,9 +323,9 @@ func (b *memberBroker) args(deployment uuid.UUID, listen string) []string {
 		"-control-listen", listen,
 		"-control-deployment", deployment.String(),
 		"-control-member", b.member.ID.String(),
-		"-control-self-signed-key", memberBrokerStateTarget + memberBrokerKey,
-		"-control-self-signed-cert", memberBrokerTLSTarget + memberBrokerCert,
-		"-control-reconciler-pins", memberBrokerTLSTarget + memberReconcilerPins,
+		"-control-self-signed-key", memberBrokerStateTarget + incusapi.BrokerControlKeyPath,
+		"-control-self-signed-cert", incusapi.BrokerExchangeMount + incusapi.BrokerCertPath,
+		"-control-reconciler-pins", incusapi.BrokerExchangeMount + incusapi.ReconcilerPinPath,
 	}
 }
 
@@ -431,15 +414,14 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		prepared = preparedMember{writer: w, instance: incarnation.String(), init: digest, volumes: volumes}
 	}
 	observed.init = digest
-	exchange, err := w.RetainedBootstrapVolume(ctx, s.cfg.launch.Pool, memberBrokerTLSVolume, owner)
+	exchange, err := w.RetainedBootstrapVolume(ctx, s.cfg.launch.Pool, incusapi.BrokerExchangeVolume, owner)
 	if err != nil {
 		return nil, observed, fmt.Errorf("member broker exchange volume: %w", err)
 	}
 	if prepared.reconciler != s.reconciler {
 		// Root-owned and read-only to the broker, so the broker cannot
 		// choose whom it trusts.
-		if err := exchange.Replace(ctx, memberReconcilerPins, 0, 0, memberReconcilerPinMode,
-			brokercontrol.EncodePins([]brokercontrol.PeerPin{s.reconciler})); err != nil {
+		if err := exchange.PublishReconcilerPin(ctx, s.reconciler); err != nil {
 			return nil, observed, fmt.Errorf("stage the reconciler pin for member broker %s: %w", b.member.Name, err)
 		}
 		prepared.reconciler = s.reconciler
@@ -487,11 +469,11 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 			// A certificate left from an earlier incarnation on kept
 			// volumes is not this broker's word: only what the broker
 			// publishes after this start is read.
-			if err := exchange.Remove(ctx, memberBrokerCert); err != nil {
+			if err := exchange.Remove(ctx, incusapi.BrokerCertPath); err != nil {
 				return nil, observed, err
 			}
 		}
-		for _, target := range []string{memberBrokerStateTarget, memberBrokerSocketTarget, memberBrokerTLSTarget} {
+		for _, target := range []string{memberBrokerStateTarget, memberBrokerSocketTarget, incusapi.BrokerExchangeMount} {
 			if err := w.EnsureBootstrapGuestMount(ctx, name, target); err != nil {
 				return nil, observed, err
 			}
@@ -547,16 +529,12 @@ func (s *memberBrokers) readBrokerPin(ctx context.Context, b *memberBroker, exch
 	id := brokercontrol.BrokerIdentity(s.cfg.deployment, b.member.ID)
 	deadline := time.Now().Add(s.certWait)
 	for {
-		data, err := exchange.Read(ctx, memberBrokerCert, uid, gid, memberBrokerCertMode, brokercontrol.MaxControlFile)
+		pin, err := exchange.ReadBrokerCertificatePin(ctx, id, uid, gid)
 		if err == nil {
-			pin, err := brokercontrol.PinnedCertificate(id, data)
-			if err != nil {
-				return brokercontrol.PeerPin{}, fmt.Errorf("member broker %s: %w", b.member.Name, err)
-			}
 			return pin, nil
 		}
 		if !api.StatusErrorCheck(err, http.StatusNotFound) {
-			return brokercontrol.PeerPin{}, err
+			return brokercontrol.PeerPin{}, fmt.Errorf("member broker %s: %w", b.member.Name, err)
 		}
 		if !wait || time.Now().After(deadline) {
 			return brokercontrol.PeerPin{}, errMemberBrokerPin
@@ -653,7 +631,7 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 	pool, owner := s.cfg.launch.Pool, s.cfg.deployment
 	if err := w.EnsureLaunchVolumes(ctx, pool, owner, s.cfg.identity, []incusapi.LaunchVolume{
 		{Name: memberBrokerStateVolume, UID: uid, GID: gid, Mode: 0700},
-		{Name: memberBrokerTLSVolume, UID: uid, GID: gid, Mode: 0700},
+		{Name: incusapi.BrokerExchangeVolume, UID: uid, GID: gid, Mode: 0700},
 		// The socket volume belongs to the broker, as PrepareMember later
 		// verifies; Incus needs every mounted volume before the create.
 		{Name: s.cfg.launch.Sockets, UID: uid, GID: gid, Mode: 0700},
@@ -665,19 +643,16 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 		err = state.Directory(ctx, "/private", uid, gid, 0700)
 	}
 	if err == nil {
-		err = state.Directory(ctx, memberBrokerKeyDir, uid, gid, 0700)
+		err = state.Directory(ctx, incusapi.BrokerControlKeyDir, uid, gid, 0700)
 	}
 	if err != nil {
 		return fmt.Errorf("prepare member broker state: %w", err)
 	}
 	// The exchange volume: the broker publishes its certificate in its own
 	// directory and reads the reconciler's pins from a root-owned one.
-	exchange, err := w.RetainedBootstrapVolume(ctx, pool, memberBrokerTLSVolume, owner)
+	exchange, err := w.RetainedBootstrapVolume(ctx, pool, incusapi.BrokerExchangeVolume, owner)
 	if err == nil {
-		err = exchange.Directory(ctx, memberBrokerCertDir, uid, gid, 0700)
-	}
-	if err == nil {
-		err = exchange.AppendDirectory(ctx, memberReconcilerDir)
+		err = exchange.PrepareBrokerExchange(ctx, uid, gid)
 	}
 	if err != nil {
 		return fmt.Errorf("prepare member broker exchange volume: %w", err)
@@ -701,11 +676,11 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 			Config:   config,
 			Devices: map[string]map[string]string{
 				// No profile is inherited, so the root disk is explicit.
-				"root":                  {"type": "disk", "path": "/", "pool": pool},
-				"eth0":                  {"type": "nic", "network": release.network, "name": "eth0", "ipv4.address": ip.String()},
-				memberBrokerStateVolume: disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
-				s.cfg.launch.Sockets:    disk(s.cfg.launch.Sockets, memberBrokerSocketTarget, "false"),
-				memberBrokerTLSVolume:   disk(memberBrokerTLSVolume, memberBrokerTLSTarget, "false"),
+				"root":                        {"type": "disk", "path": "/", "pool": pool},
+				"eth0":                        {"type": "nic", "network": release.network, "name": "eth0", "ipv4.address": ip.String()},
+				memberBrokerStateVolume:       disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
+				s.cfg.launch.Sockets:          disk(s.cfg.launch.Sockets, memberBrokerSocketTarget, "false"),
+				incusapi.BrokerExchangeVolume: disk(incusapi.BrokerExchangeVolume, incusapi.BrokerExchangeMount, "false"),
 			},
 		},
 	}

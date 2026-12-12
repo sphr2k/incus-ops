@@ -55,3 +55,41 @@ func (c *Client) BrokerControlOrigin(ctx context.Context, instance, iface string
 	}
 	return "https://" + net.JoinHostPort(ip.String(), brokercontrol.PrivatePort), nil
 }
+
+const (
+	BrokerExchangeVolume = "ops-broker-tls"
+	BrokerExchangeMount  = "/ops-broker-tls"
+	BrokerControlKeyDir  = "/control"
+	BrokerControlKeyPath = BrokerControlKeyDir + "/key.pem"
+	BrokerCertDir        = "/broker"
+	BrokerCertPath       = BrokerCertDir + "/cert.pem"
+	ReconcilerPinDir     = "/reconciler"
+	ReconcilerPinPath    = ReconcilerPinDir + "/pins"
+	BrokerCertMode       = 0o644
+	ReconcilerPinMode    = 0o444
+)
+
+// PrepareBrokerExchange assigns the certificate directory to the broker and
+// keeps its trust file under a root-owned directory.
+func (v BootstrapVolume) PrepareBrokerExchange(ctx context.Context, uid, gid uint32) error {
+	if err := v.Directory(ctx, BrokerCertDir, uid, gid, 0o700); err != nil {
+		return err
+	}
+	return v.AppendDirectory(ctx, ReconcilerPinDir)
+}
+
+// PublishReconcilerPin stages the reconciler's public identity before the
+// broker starts or reconnects.
+func (v BootstrapVolume) PublishReconcilerPin(ctx context.Context, pin brokercontrol.PeerPin) error {
+	return v.Replace(ctx, ReconcilerPinPath, 0, 0, ReconcilerPinMode, brokercontrol.EncodePins([]brokercontrol.PeerPin{pin}))
+}
+
+// ReadBrokerCertificatePin verifies the public certificate published by the
+// broker on this authenticated, owned Incus volume.
+func (v BootstrapVolume) ReadBrokerCertificatePin(ctx context.Context, id brokercontrol.PeerIdentity, uid, gid uint32) (brokercontrol.PeerPin, error) {
+	data, err := v.Read(ctx, BrokerCertPath, uid, gid, BrokerCertMode, brokercontrol.MaxControlFile)
+	if err != nil {
+		return brokercontrol.PeerPin{}, err
+	}
+	return brokercontrol.PinnedCertificate(id, data)
+}

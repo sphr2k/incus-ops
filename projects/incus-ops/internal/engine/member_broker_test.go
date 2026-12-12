@@ -161,8 +161,8 @@ func (h *brokerHost) start(member, name string) {
 		h.t.Error(err)
 		return
 	}
-	h.fake.SetVolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert,
-		clusterfake.File{UID: testBrokerUID, GID: testBrokerUID, Mode: memberBrokerCertMode, Data: certificate})
+	h.fake.SetVolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.BrokerCertPath,
+		clusterfake.File{UID: testBrokerUID, GID: testBrokerUID, Mode: incusapi.BrokerCertMode, Data: certificate})
 	if err := h.trust.UpdateIdentity(identity, nil); err != nil {
 		h.t.Error(err)
 	}
@@ -181,21 +181,21 @@ func (h *brokerHost) startCount() int {
 // key reads the broker's key from its state volume or creates it there,
 // mode 0600, as LoadOrCreateControlKey does in the guest.
 func (h *brokerHost) key() ed25519.PrivateKey {
-	if file, ok := h.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey); ok {
+	if file, ok := h.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, incusapi.BrokerControlKeyPath); ok {
 		return ed25519.NewKeyFromSeed(file.Data)
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	h.fake.SetVolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey,
+	h.fake.SetVolumeFile("node-b", "local", memberBrokerStateVolume, incusapi.BrokerControlKeyPath,
 		clusterfake.File{UID: testBrokerUID, GID: testBrokerUID, Mode: 0o600, Data: key.Seed()})
 	return key
 }
 
 // reload applies the reconciler pin file of the exchange volume.
 func (h *brokerHost) reload() {
-	file, ok := h.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
+	file, ok := h.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.ReconcilerPinPath)
 	var pins []brokercontrol.PeerPin
 	if ok {
 		pins, _ = brokercontrol.ParsePins(file.Data)
@@ -548,7 +548,7 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	// session on the exchange volume after the init read.
 	pinsAt := -1
 	for i, r := range requests {
-		if i > initAt && initAt >= 0 && pinsAt < 0 && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/sftp") {
+		if i > initAt && initAt >= 0 && pinsAt < 0 && strings.HasSuffix(r.Path, "/"+incusapi.BrokerExchangeVolume+"/sftp") {
 			pinsAt = i
 		}
 	}
@@ -556,13 +556,13 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 		return r.Method == http.MethodPut && r.Path == "/1.0/instances/"+brokerOnB+"/state"
 	})
 	certAt := requestIndex(requests, func(r clusterfake.Request) bool {
-		return r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/files") && r.File == memberBrokerCert
+		return r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+incusapi.BrokerExchangeVolume+"/files") && r.File == incusapi.BrokerCertPath
 	})
 	// The cert file is read once before the start only to remove a stale
 	// one; the pin comes from the read after the start.
 	lastCertAt := -1
 	for i, r := range requests {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+memberBrokerTLSVolume+"/files") && r.File == memberBrokerCert {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/"+incusapi.BrokerExchangeVolume+"/files") && r.File == incusapi.BrokerCertPath {
 			lastCertAt = i
 		}
 	}
@@ -589,11 +589,11 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	if nic := instance.Devices["eth0"]; nic["network"] != "ops-mesh" || nic["ipv4.address"] != ip.String() {
 		t.Fatalf("broker NIC: %v", nic)
 	}
-	if exchange := instance.Devices[memberBrokerTLSVolume]; exchange["readonly"] != "false" {
+	if exchange := instance.Devices[incusapi.BrokerExchangeVolume]; exchange["readonly"] != "false" {
 		t.Fatalf("the broker cannot publish its certificate: %v", exchange)
 	}
 	for volume, target := range map[string]string{memberBrokerStateVolume: memberBrokerStateTarget,
-		"ops-sockets": memberBrokerSocketTarget, memberBrokerTLSVolume: memberBrokerTLSTarget} {
+		"ops-sockets": memberBrokerSocketTarget, incusapi.BrokerExchangeVolume: incusapi.BrokerExchangeMount} {
 		if device := instance.Devices[volume]; device["source"] != volume || device["path"] != target || device["pool"] != "local" {
 			t.Fatalf("broker volume %s: %v", volume, device)
 		}
@@ -604,12 +604,12 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 			t.Fatalf("volume %s was created on the original member", volume)
 		}
 	}
-	for volume, dir := range map[string]string{memberBrokerStateVolume: "/private", memberBrokerStateVolume + " ": memberBrokerKeyDir, memberBrokerTLSVolume: memberBrokerCertDir} {
+	for volume, dir := range map[string]string{memberBrokerStateVolume: "/private", memberBrokerStateVolume + " ": incusapi.BrokerControlKeyDir, incusapi.BrokerExchangeVolume: incusapi.BrokerCertDir} {
 		if file, _ := c.fake.VolumeFile("node-b", "local", strings.TrimSpace(volume), dir); !file.Directory || file.Mode != 0700 || file.UID != testBrokerUID {
 			t.Fatalf("broker directory %s on %s: %+v", dir, volume, file)
 		}
 	}
-	if file, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerDir); !file.Directory || file.Mode != 0755 || file.UID != 0 {
+	if file, _ := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.ReconcilerPinDir); !file.Directory || file.Mode != 0755 || file.UID != 0 {
 		t.Fatalf("reconciler pin directory: %+v", file)
 	}
 	args, err := shellquote.Split(config["oci.entrypoint"])
@@ -625,9 +625,9 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	if flag("-control-listen") != listen || flag("-control-member") != c.members[1].ID.String() ||
 		flag("-epoch") != c.memberB().epoch.String() || !slices.Contains(args, "-initialize-state") ||
 		slices.Contains(args, "-control-dir") ||
-		flag("-control-self-signed-key") != memberBrokerStateTarget+memberBrokerKey ||
-		flag("-control-self-signed-cert") != memberBrokerTLSTarget+memberBrokerCert ||
-		flag("-control-reconciler-pins") != memberBrokerTLSTarget+memberReconcilerPins {
+		flag("-control-self-signed-key") != memberBrokerStateTarget+incusapi.BrokerControlKeyPath ||
+		flag("-control-self-signed-cert") != incusapi.BrokerExchangeMount+incusapi.BrokerCertPath ||
+		flag("-control-reconciler-pins") != incusapi.BrokerExchangeMount+incusapi.ReconcilerPinPath {
 		t.Fatalf("broker arguments: %v", args)
 	}
 	for _, name := range []string{"-control-tls-cert", "-control-tls-key", "-control-client-ca", "-control-reconciler-pin"} {
@@ -638,13 +638,13 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	// The reconciler's pin is on the exchange volume, root-owned and
 	// read-only to the broker.
 	reconcilerPin := c.reconcilerPin(t)
-	pins, ok := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
-	if !ok || pins.UID != 0 || pins.GID != 0 || pins.Mode != memberReconcilerPinMode ||
+	pins, ok := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.ReconcilerPinPath)
+	if !ok || pins.UID != 0 || pins.GID != 0 || pins.Mode != incusapi.ReconcilerPinMode ||
 		!bytes.Equal(pins.Data, brokercontrol.EncodePins([]brokercontrol.PeerPin{reconcilerPin})) {
 		t.Fatalf("reconciler pin file: %+v", pins)
 	}
 	// The broker's pin is recorded for this incarnation and accepted.
-	certificate, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	certificate, _ := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.BrokerCertPath)
 	recorded := c.brokerPin(t)
 	if recorded.Incarnation.String() != config["volatile.uuid"] || recorded.Certificate != journal.Hash(derOf(t, certificate.Data)) {
 		t.Fatalf("recorded broker pin %+v for incarnation %s", recorded, config["volatile.uuid"])
@@ -687,7 +687,7 @@ func TestRestartedReconcilerRecoversMemberInitFromTheWrapperVolumeWithoutReading
 	for _, request := range c.fake.Requests() {
 		if request.File == initartifact.Path || request.Method == http.MethodPost && request.Path == "/1.0/instances" ||
 			request.Method == http.MethodPut && strings.HasSuffix(request.Path, "/state") ||
-			request.File == memberBrokerCert || strings.HasSuffix(request.Path, "/sftp") {
+			request.File == incusapi.BrokerCertPath || strings.HasSuffix(request.Path, "/sftp") {
 			t.Fatalf("restarted reconciler touched the running broker or reread its pin: %+v", request)
 		}
 	}
@@ -845,7 +845,7 @@ func TestMemberBrokerRestartAndRebuildWithKeptStateKeepTheirPin(t *testing.T) {
 		t.Fatalf("the pin changed across a restart with kept state: %+v, %+v", pinned, c.brokerPin(t))
 	}
 	for _, request := range c.fake.Requests() {
-		if request.File == memberBrokerCert {
+		if request.File == incusapi.BrokerCertPath {
 			t.Fatalf("the reconciler reread the certificate of a pinned incarnation: %+v", request)
 		}
 	}
@@ -870,14 +870,16 @@ func TestRecreatedMemberBrokerIsPinnedAgainFromWhatItPublishes(t *testing.T) {
 	if second.Incarnation == first.Incarnation || second.Incarnation.String() != instance.Config["volatile.uuid"] || second.Certificate != first.Certificate {
 		t.Fatalf("recreated broker with kept state pinned %+v after %+v", second, first)
 	}
-	if requestIndex(c.fake.Requests(), func(r clusterfake.Request) bool { return r.File == memberBrokerCert && r.Method == http.MethodGet }) < 0 {
+	if requestIndex(c.fake.Requests(), func(r clusterfake.Request) bool {
+		return r.File == incusapi.BrokerCertPath && r.Method == http.MethodGet
+	}) < 0 {
 		t.Fatal("the certificate of a new incarnation was not read")
 	}
 
 	// Fully recreated, its state lost: a new key, a new pin. Until it
 	// published, no broker of that member is accepted.
 	c.fake.DeleteInstance("node-b", brokerOnB)
-	c.fake.RemoveVolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey)
+	c.fake.RemoveVolumeFile("node-b", "local", memberBrokerStateVolume, incusapi.BrokerControlKeyPath)
 	if status := c.sync(t); status.Reason != memberBrokerReady {
 		t.Fatalf("fully recreated broker: %+v", status)
 	}
@@ -885,7 +887,7 @@ func TestRecreatedMemberBrokerIsPinnedAgainFromWhatItPublishes(t *testing.T) {
 	if third.Incarnation == second.Incarnation || third.Certificate == second.Certificate {
 		t.Fatalf("fully recreated broker kept the old pin: %+v, %+v", second, third)
 	}
-	certificate, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	certificate, _ := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.BrokerCertPath)
 	if third.Certificate != journal.Hash(derOf(t, certificate.Data)) {
 		t.Fatalf("the pin %+v is not the certificate the new broker published", third)
 	}
@@ -919,7 +921,7 @@ func TestStaleCertificateOfAnEarlierIncarnationIsNeverPinned(t *testing.T) {
 	if status := c.sync(t); status.Reason != memberBrokerReady {
 		t.Fatalf("first launch: %+v", status)
 	}
-	stale, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert)
+	stale, _ := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.BrokerCertPath)
 	// The new incarnation never publishes: the old certificate on the kept
 	// exchange volume must not stand in for it.
 	c.fake.OnStart(nil)
@@ -929,7 +931,7 @@ func TestStaleCertificateOfAnEarlierIncarnationIsNeverPinned(t *testing.T) {
 	if status.Reason != memberBrokerPinPending || status.Launched {
 		t.Fatalf("a broker that published nothing: %+v", status)
 	}
-	if _, ok := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberBrokerCert); ok {
+	if _, ok := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.BrokerCertPath); ok {
 		t.Fatal("the stale certificate was kept for the new incarnation")
 	}
 	if pin := c.brokerPin(t); pin.Certificate == journal.Hash(derOf(t, stale.Data)) && pin.Incarnation.String() == c.instanceUUID(t) {
@@ -962,7 +964,7 @@ func TestNewReconcilerKeyReachesTheBrokerBeforeTheNextConnection(t *testing.T) {
 	if status.Reason != memberBrokerReady {
 		t.Fatalf("broker with the new reconciler key: %+v", status)
 	}
-	pins, _ := c.fake.VolumeFile("node-b", "local", memberBrokerTLSVolume, memberReconcilerPins)
+	pins, _ := c.fake.VolumeFile("node-b", "local", incusapi.BrokerExchangeVolume, incusapi.ReconcilerPinPath)
 	if !bytes.Equal(pins.Data, brokercontrol.EncodePins([]brokercontrol.PeerPin{c.reconcilerPin(t)})) {
 		t.Fatalf("the broker's pin file does not name the new reconciler: %q", pins.Data)
 	}
@@ -1020,14 +1022,14 @@ func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
 		t.Fatalf("member B's broker: %+v", status)
 	}
 	c.queue.status(t, nativeID(instanceKey("app-b")), ready)
-	keyFile, ok := c.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, memberBrokerKey)
+	keyFile, ok := c.fake.VolumeFile("node-b", "local", memberBrokerStateVolume, incusapi.BrokerControlKeyPath)
 	if !ok || keyFile.Mode != 0o600 || keyFile.UID != testBrokerUID {
 		t.Fatalf("broker key: %+v", keyFile)
 	}
 	secret := keyFile.Data
 	// The reconciler never asks for the key file.
 	for _, request := range c.fake.Requests() {
-		if request.File == memberBrokerKey {
+		if request.File == incusapi.BrokerControlKeyPath {
 			t.Fatalf("the reconciler read the broker's key: %+v", request)
 		}
 	}
@@ -1035,7 +1037,7 @@ func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
 		for _, volume := range c.fake.VolumeNames(member) {
 			pool, name, _ := strings.Cut(volume, "/")
 			for path, file := range c.fake.VolumeFiles(member, pool, name) {
-				if member == "node-b" && name == memberBrokerStateVolume && path == memberBrokerKey {
+				if member == "node-b" && name == memberBrokerStateVolume && path == incusapi.BrokerControlKeyPath {
 					continue
 				}
 				if bytes.Contains(file.Data, secret) {
