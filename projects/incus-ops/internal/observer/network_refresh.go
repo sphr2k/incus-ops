@@ -220,12 +220,36 @@ func (n *networkRefresh) tick() error {
 }
 
 func (n *networkRefresh) invalidate(dirty invalidations) error {
-	all := false
-	changed := false
+	stale, all, changed := staleNetworks(dirty, n.fresh, func(list int) bool {
+		return n.observer.lists[list].scopes[0].Kind == InstanceType
+	})
+	for _, key := range stale {
+		if err := n.invalidateKey(key); err != nil {
+			return err
+		}
+	}
+	if all || changed {
+		n.invalidateWorker()
+		n.due = true
+	}
+	return nil
+}
+
+// staleNetworks selects the instance network observations a batch of
+// invalidations makes stale. A reread instance list stales every network,
+// unless all of its events named their instance: instance names are
+// project-wide, so only those instances' networks are stale.
+func staleNetworks(dirty invalidations, fresh map[Key]time.Time, instanceList func(int) bool) (stale []Key, all, changed bool) {
 	for list := range dirty.lists {
-		// A reread instance list may change any member's instances.
-		if n.observer.lists[list].scopes[0].Kind == InstanceType {
+		if !instanceList(list) {
+			continue
+		}
+		if dirty.anonymous || len(dirty.names) == 0 {
 			all = true
+		} else {
+			// A named instance may have no network observation yet: a new
+			// or started instance still needs a refresh.
+			changed = true
 		}
 	}
 	for key := range dirty.keys {
@@ -234,23 +258,22 @@ func (n *networkRefresh) invalidate(dirty invalidations) error {
 			all = true
 		case InstanceType:
 			changed = true
-			if err := n.invalidateKey(key); err != nil {
-				return err
-			}
+			stale = append(stale, key)
 		}
 	}
 	if all {
-		for key := range n.fresh {
-			if err := n.invalidateKey(key); err != nil {
-				return err
-			}
+		for key := range fresh {
+			stale = append(stale, key)
+		}
+		return stale, true, changed
+	}
+	for key := range fresh {
+		if _, named := dirty.names[key.Name]; named && key.Kind == InstanceType {
+			changed = true
+			stale = append(stale, key)
 		}
 	}
-	if all || changed {
-		n.invalidateWorker()
-		n.due = true
-	}
-	return nil
+	return stale, false, changed
 }
 
 func (n *networkRefresh) invalidateKey(key Key) error {

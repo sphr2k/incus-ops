@@ -218,7 +218,7 @@ func (c *Controller) readLists(ctx context.Context, rt controller.Runtime, lists
 		seen := make(map[resource.ID]bool, len(items))
 		for _, item := range items {
 			seen[item.Metadata().ID()] = true
-			if err := publish(ctx, rt, item); err != nil {
+			if err := publishInventory(ctx, rt, item); err != nil {
 				return err
 			}
 		}
@@ -256,7 +256,7 @@ func (c *Controller) refresh(ctx context.Context, rt controller.Runtime, keys ma
 		if err != nil {
 			return err
 		}
-		if err := publish(ctx, rt, item); err != nil {
+		if err := publishInventory(ctx, rt, item); err != nil {
 			return err
 		}
 	}
@@ -285,6 +285,32 @@ func (c *Controller) listNetworks(ctx context.Context) ([]api.Network, error) {
 		result = append(result, *network)
 	}
 	return result, nil
+}
+
+// publishInventory publishes an inventory read. An instance read carries no
+// network state, so a running instance with unchanged configuration keeps
+// the network observation the refresh recorded; network invalidation stales
+// it where an event requires.
+func publishInventory(ctx context.Context, rt controller.Runtime, item resource.Resource) error {
+	read, ok := item.(*ObservedInstance)
+	if !ok {
+		return publish(ctx, rt, item)
+	}
+	return rt.Modify(ctx, item, func(existing resource.Resource) error {
+		if matched, ok := existing.(*ObservedInstance); ok {
+			*matched.TypedSpec() = keepNetwork(*matched.TypedSpec(), *read.TypedSpec())
+		}
+		return nil
+	})
+}
+
+// keepNetwork returns an instance read with the previous network
+// observation when the read leaves the instance running and unchanged.
+func keepNetwork(previous, read InstanceSpec) InstanceSpec {
+	if read.Power == api.Running && previous.Power == read.Power && previous.Observation == read.Observation {
+		read.Network = previous.Network
+	}
+	return read
 }
 
 func publish(ctx context.Context, rt controller.Runtime, item resource.Resource) error {

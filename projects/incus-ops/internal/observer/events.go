@@ -13,13 +13,33 @@ import (
 type invalidations struct {
 	keys  map[Key]struct{}
 	lists map[int]struct{}
-	full  bool
+	// names are instances named by events of a reread instance list. Their
+	// network observations alone are stale: instance names are project-wide,
+	// so the name identifies the instance even where the event's member
+	// does not.
+	names map[string]struct{}
+	// anonymous is set when a reread instance list was caused by an event
+	// that names no instance.
+	anonymous bool
+	full      bool
 }
 
 func (d invalidations) empty() bool { return len(d.keys) == 0 && len(d.lists) == 0 }
 
 func (c *Controller) addEvent(dirty *invalidations, event api.Event) error {
 	keys, lists, full := c.route(event)
+	if c.members != nil && len(lists) != 0 {
+		if name, ok := c.instanceEventName(event); ok && name == "" {
+			// A volume event: no instance network is affected.
+		} else if ok {
+			if dirty.names == nil {
+				dirty.names = make(map[string]struct{})
+			}
+			dirty.names[name] = struct{}{}
+		} else {
+			dirty.anonymous = true
+		}
+	}
 	dirty.full = dirty.full || full
 	if dirty.full {
 		clear(dirty.keys)
@@ -39,6 +59,32 @@ func (c *Controller) addEvent(dirty *invalidations, event api.Event) error {
 		return errDirtyOverflow
 	}
 	return nil
+}
+
+// instanceEventName returns the instance an instance lifecycle event names.
+func (c *Controller) instanceEventName(event api.Event) (string, bool) {
+	var lifecycle api.EventLifecycle
+	if err := json.Unmarshal(event.Metadata, &lifecycle); err != nil {
+		return "", false
+	}
+	source, err := url.Parse(lifecycle.Source)
+	if err != nil {
+		return "", false
+	}
+	parts := strings.Split(source.Path, "/")
+	if len(parts) < 4 || parts[1] != "1.0" {
+		return "", false
+	}
+	switch parts[2] {
+	case "instances", "containers", "virtual-machines":
+	default:
+		// Volume events reread a volume list and leave networks alone.
+		return "", true
+	}
+	if !validSegment(parts[3]) || strings.HasSuffix(lifecycle.Action, "-renamed") {
+		return "", false
+	}
+	return parts[3], true
 }
 
 func (c *Controller) route(event api.Event) ([]Key, []int, bool) {

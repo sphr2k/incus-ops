@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
@@ -35,6 +36,7 @@ type statusPublisher struct {
 	mapping ocipull.PublicIdentity
 	// latest is the last sampled document, served by the control API.
 	latest atomic.Pointer[deploymentstatus.Deployment]
+	logger *zap.Logger
 }
 
 // Latest returns the last sampled status document.
@@ -108,7 +110,30 @@ func condition(state, reason string) deploymentstatus.Condition {
 	return deploymentstatus.Condition{State: state, Reason: reason}
 }
 
+// statusSampleAttempts bounds how often a sample is taken again when the
+// journal or the source changed while it was read. In cluster mode the member
+// broker controller writes the journal continuously.
+const statusSampleAttempts = 3
+
 func (p *statusPublisher) sample(ctx context.Context) deploymentstatus.Deployment {
+	var d deploymentstatus.Deployment
+	for attempt := 1; ; attempt++ {
+		d = p.sampleOnce(ctx)
+		if attempt == statusSampleAttempts || !changedDuringRead(d) || ctx.Err() != nil {
+			return d
+		}
+		if p.logger != nil {
+			p.logger.Debug("status sample changed during read; sampling again",
+				zap.Int("attempt", attempt), zap.String("journal", d.Journal.Reason), zap.String("source", d.Source.Reason))
+		}
+	}
+}
+
+func changedDuringRead(d deploymentstatus.Deployment) bool {
+	return d.Journal.Reason == "journal_changed_during_read" || d.Source.Reason == "source_changed_during_read"
+}
+
+func (p *statusPublisher) sampleOnce(ctx context.Context) deploymentstatus.Deployment {
 	d := deploymentstatus.Deployment{
 		SchemaVersion: deploymentstatus.SchemaVersion,
 		ServerID:      p.binding.Server,
