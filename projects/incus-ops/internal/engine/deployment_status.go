@@ -421,19 +421,26 @@ func (p *statusPublisher) memberBrokers(ctx context.Context, d *deploymentstatus
 		member := deploymentstatus.MemberBroker{Member: brokers.byID[id].member.Name,
 			Condition: condition(deploymentstatus.Pending, "member_broker_unreported")}
 		if item, err := p.runtime.st.Get(ctx, metadata(memberBrokerType, id)); err == nil {
-			member = memberBrokerCondition(member.Member, *item.(*memberBrokerResource).TypedSpec())
+			member = memberBrokerCondition(member.Member, *item.(*memberBrokerResource).TypedSpec(), time.Now())
 		}
 		d.MemberBrokers = append(d.MemberBrokers, member)
 	}
 }
 
-func memberBrokerCondition(name string, status memberBrokerStatus) deploymentstatus.MemberBroker {
+// memberBrokerCondition is Verified only for a recent round that found the
+// broker ready on the pinned release; a broker that stopped answering keeps
+// no earlier readiness.
+func memberBrokerCondition(name string, status memberBrokerStatus, now time.Time) deploymentstatus.MemberBroker {
 	member := deploymentstatus.MemberBroker{Member: name, Release: status.Release, ReleaseHeld: status.ReleaseHeld,
 		PolicyGeneration: status.Revision.Generation, Condition: condition(deploymentstatus.Pending, status.Reason)}
 	if status.Reason == "" {
 		member.Reason = "member_broker_unreported"
 	}
-	if status.Ready && status.Reason == memberBrokerReady && !status.ReleaseHeld {
+	stale := status.ObservedAt.IsZero() || now.Sub(status.ObservedAt) > brokerAckMaxAge
+	if stale && status.Reason != "" {
+		member.Reason = "member_broker_status_stale"
+	}
+	if status.Ready && status.Reason == memberBrokerReady && !status.ReleaseHeld && !stale {
 		member.Condition = condition(deploymentstatus.Verified, memberBrokerReady)
 	}
 	return member

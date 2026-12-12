@@ -2,14 +2,20 @@ package engine
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 )
 
 func TestMemberBrokerConditionIsVerifiedOnlyWhenReadyOnThePinnedRelease(t *testing.T) {
-	ready := memberBrokerStatus{Ready: true, Reason: memberBrokerReady, Release: "r"}
-	if got := memberBrokerCondition("oci", ready); got.State != deploymentstatus.Verified || got.Member != "oci" {
+	now := time.Now()
+	ready := memberBrokerStatus{Ready: true, Reason: memberBrokerReady, Release: "r", ObservedAt: now.Add(-time.Second)}
+	if got := memberBrokerCondition("oci", ready, now); got.State != deploymentstatus.Verified || got.Member != "oci" {
 		t.Fatalf("ready broker: %+v", got)
+	}
+	ready.ObservedAt = now.Add(-time.Minute)
+	if got := memberBrokerCondition("oci", ready, now); got.State != deploymentstatus.Pending || got.Reason != "member_broker_status_stale" {
+		t.Fatalf("broker whose last round is old: %+v", got)
 	}
 	for name, status := range map[string]memberBrokerStatus{
 		"stopped":  {Reason: memberBrokerUnavailable},
@@ -17,7 +23,8 @@ func TestMemberBrokerConditionIsVerifiedOnlyWhenReadyOnThePinnedRelease(t *testi
 		"unacked":  {Launched: true, Reason: "policy_waiting_for_ack"},
 		"no round": {},
 	} {
-		if got := memberBrokerCondition("oci", status); got.State != deploymentstatus.Pending || got.Reason == "" {
+		status.ObservedAt = now
+		if got := memberBrokerCondition("oci", status, now); got.State != deploymentstatus.Pending || got.Reason == "" {
 			t.Fatalf("%s broker: %+v", name, got)
 		}
 	}
