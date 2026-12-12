@@ -20,9 +20,9 @@ digest=$(jq -er --arg version "$version" --arg source "$source" --arg repo "$rep
   | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$record")
 
 # Keep the plugin and installed CLI isolated. The workflow already puts its
-# lock-verified oras and cosign executables on PATH for the plugin to use.
+# lock-verified oras and gh executables on PATH for the plugin to use.
 command -v oras >/dev/null
-command -v cosign >/dev/null
+command -v gh >/dev/null
 export MISE_DATA_DIR="$work/mise-data" MISE_CONFIG_DIR="$work/mise-config" \
        MISE_CACHE_DIR="$work/mise-cache" MISE_STATE_DIR="$work/mise-state" MISE_YES=1
 export DOCKER_CONFIG="$work/docker"
@@ -30,7 +30,7 @@ mkdir -p "$DOCKER_CONFIG"
 mise --cd "$work" plugins link oci "$plugin" >&2
 cat > "$work/mise.toml" <<CONFIG
 [tools]
-"oci:incus-ops" = { version = "${version#v}", repository = "$repo", tag_prefix = "v", digest = "$digest", issuer = "https://token.actions.githubusercontent.com", subject = "https://github.com/$signer@$trusted_revision" }
+"oci:incus-ops" = { version = "${version#v}", repository = "$repo", tag_prefix = "v", digest = "$digest", source = "sphr2k/incus-ops", issuer = "https://token.actions.githubusercontent.com", subject = "https://github.com/$signer@$trusted_revision" }
 CONFIG
 mise --cd "$work" trust "$work/mise.toml" >&2
 mise --cd "$work" install >&2
