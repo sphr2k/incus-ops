@@ -77,6 +77,9 @@ type memberBrokerResource = typed.Resource[memberBrokerStatus, memberBrokerExten
 type memberBrokerController struct {
 	brokers *memberBrokers
 	st      state.State
+	// causes holds the last logged failure per member, so a retried round
+	// logs its cause once and again only when it changes.
+	causes map[string]string
 }
 
 func (c *memberBrokerController) Name() string { return "MemberBrokerController" }
@@ -87,12 +90,13 @@ func (c *memberBrokerController) Outputs() []controller.Output {
 	return []controller.Output{{Type: memberBrokerType, Kind: controller.OutputExclusive}}
 }
 
-func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, _ *zap.Logger) error {
+func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, logger *zap.Logger) error {
 	ticker := time.NewTicker(policyInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		for _, id := range c.brokers.ids() {
-			status := c.sync(ctx, c.brokers.byID[id])
+			status, cause := c.sync(ctx, c.brokers.byID[id])
+			c.logCause(logger, id, status, cause)
 			empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
 			if err := r.Modify(ctx, empty, func(value resource.Resource) error {
 				*value.(*memberBrokerResource).TypedSpec() = status
@@ -122,7 +126,32 @@ func (s *memberBrokers) ids() []string {
 }
 
 // sync runs one round for one member broker.
-func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (status memberBrokerStatus) {
+// logCause names why a member broker is not ready. The status carries only a
+// reason code; the error holds member, volume and native operation details,
+// never key material.
+func (c *memberBrokerController) logCause(logger *zap.Logger, id string, status memberBrokerStatus, cause error) {
+	if logger == nil {
+		return
+	}
+	text := ""
+	if cause != nil {
+		text = status.Reason + ": " + cause.Error()
+	}
+	if c.causes == nil {
+		c.causes = make(map[string]string)
+	}
+	if c.causes[id] == text {
+		return
+	}
+	c.causes[id] = text
+	if cause == nil {
+		logger.Info("member broker recovered", zap.String("member", status.Member), zap.String("reason", status.Reason))
+		return
+	}
+	logger.Warn("member broker not ready", zap.String("member", status.Member), zap.String("reason", status.Reason), zap.Error(cause))
+}
+
+func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (status memberBrokerStatus, cause error) {
 	// A member that stops answering must not hold the other members'
 	// rounds forever; an image import over a WAN link needs minutes.
 	ctx, cancel := context.WithTimeout(ctx, memberBrokerRound)
@@ -139,22 +168,22 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	}()
 	active, err := readSource(ctx, c.st)
 	if err != nil || active.graph == nil {
-		return status
+		return status, err
 	}
 	if active.graph.managementPending() {
 		status.Reason = statusReason(errManagementUnavailable)
-		return status
+		return status, err
 	}
 	w, _, err := s.members.writer(ctx, b.member.ID.String())
 	if err != nil {
 		// The last launcher stays: its fences read live broker state.
 		status.Reason = statusReason(err)
-		return status
+		return status, err
 	}
 	release, err := releaseOf(active.graph)
 	if err != nil {
 		status.Reason = memberBrokerUnavailable
-		return status
+		return status, err
 	}
 	launch, observed, err := s.provision(ctx, b, w, release)
 	status.Release, status.Architecture, status.Init, status.ReleaseHeld = observed.release, observed.architecture, observed.init, observed.held
@@ -163,7 +192,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		if errors.Is(err, errMemberBrokerPin) {
 			status.Reason = memberBrokerPinPending
 		}
-		return status
+		return status, err
 	}
 	b.setLauncher(w, launch)
 	status.Launched = true
@@ -171,7 +200,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	prepared, err := s.store.MemberPolicy(ctx, b.member.ID)
 	if err != nil || (prepared.Revision.Valid() && prepared.Revision.Epoch != b.epoch) {
 		status.Reason = "policy_journal_unavailable"
-		return status
+		return status, err
 	}
 	var blockedReason string
 	if active.Fresh {
@@ -179,40 +208,40 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		if prepared.Revision.Valid() {
 			if before, err = policy.DecodeBundle(prepared.Data); err != nil {
 				status.Reason = "policy_journal_unavailable"
-				return status
+				return status, err
 			}
 		}
 		served := func(n node) bool { return n.memberID() == b.member.ID.String() }
 		grants, pending, err := bindingGrants(ctx, s.store, w, active.graph, before.Bundle.Bindings, served)
 		if err != nil {
 			status.Reason = "policy_ownership_unavailable"
-			return status
+			return status, err
 		}
 		blockedReason = pending
 		if prepared, err = s.store.PrepareMemberPolicy(ctx, active.Revision, b.member.ID, b.epoch, grants); err != nil {
 			status.Reason = "policy_prepare_blocked"
-			return status
+			return status, err
 		}
 	}
 	if !prepared.Revision.Valid() {
-		return status
+		return status, err
 	}
 	status.Revision = prepared.Revision
 	ack, err := publishMemberPolicy(ctx, s.store, s.clients, b.member.ID, prepared)
 	if errors.Is(err, journal.ErrStale) {
 		status.Reason = "policy_publish_blocked"
-		return status
+		return status, err
 	}
 	snapshot, decodeErr := policy.DecodeBundle(prepared.Data)
 	if err != nil || decodeErr != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) ||
 		len(ack.Ready) != len(snapshot.Bundle.Bindings) {
 		status.Reason = "policy_waiting_for_ack"
-		return status
+		return status, err
 	}
 	for _, binding := range snapshot.Bundle.Bindings {
 		if !slices.Contains(ack.Ready, binding.ID) {
 			status.Reason = "policy_waiting_for_ack"
-			return status
+			return status, err
 		}
 	}
 	if live, err := b.rpc.GetStatus(ctx); err == nil {
@@ -225,7 +254,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		status.Material, status.MaterialReason = b.material.deliver(ctx, b.rpc, active.graph.protected, prepared.Revision, snapshot.Bundle.Bindings)
 		delivered = true
 		if status.MaterialReason != materialDelivered {
-			return status
+			return status, err
 		}
 	}
 	status.Ready = true
@@ -236,5 +265,5 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	case observed.held:
 		status.Reason = memberBrokerReleaseHeld
 	}
-	return status
+	return status, nil
 }
