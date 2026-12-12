@@ -12,7 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
-	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -33,11 +33,9 @@ func ObserveRole(ctx context.Context, live RoleReader, role, name, project strin
 // RoleObservation projects a single instance from a fresh native inventory.
 func RoleObservation(instance *api.Instance, role, name, project string, owner uuid.UUID, identity string) deploymentstatus.Role {
 	result := deploymentstatus.Role{Role: role, Name: name, State: deploymentstatus.Unknown}
-	if instance == nil || instance.Name != name ||
-		(instance.Project != "" && instance.Project != project) ||
-		instance.Type != string(api.InstanceTypeContainer) || instance.Config["image.type"] != "oci" ||
-		instance.Config[incusapi.BootstrapOwnerKey] != owner.String() ||
-		instance.Config[incusapi.BootstrapIdentityKey] != identity {
+	expected := managementplan.Role{Name: name, Project: project, Owner: owner, Identity: identity}
+	if expected.Classify(instance) != managementplan.Owned ||
+		instance.Type != string(api.InstanceTypeContainer) || instance.Config["image.type"] != "oci" {
 		return result
 	}
 	fingerprint := instance.Config["volatile.base_image"]

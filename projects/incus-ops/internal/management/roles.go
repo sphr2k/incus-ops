@@ -15,6 +15,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -149,24 +150,18 @@ func applySettings(config api.ConfigMap, devices api.DevicesMap, target, other m
 }
 
 func roleArgs(live *api.Instance, mode string) ([]string, error) {
-	argv, err := shellquote.Split(live.Config["oci.entrypoint"])
-	if err != nil || len(argv) < 3 || argv[1] != mode || argv[2] != "run" {
-		return nil, errUpgrade
-	}
-	// Homelab and newer images may launch via the runtime path; the
-	// management image keeps /ko-app/incus-ops as a compatibility entry.
-	if argv[0] != incusapi.BootstrapBinary && argv[0] != incusapi.RuntimeBinary {
+	argv, err := managementplan.Args(live, mode)
+	if err != nil {
 		return nil, errUpgrade
 	}
 	return argv, nil
 }
 
 func replaceArg(argv []string, name, from, to string) ([]string, error) {
-	i := slices.Index(argv, name)
-	if i < 3 || i+1 >= len(argv) || argv[i+1] != from || slices.Contains(argv[i+2:], name) {
+	argv, ok := managementplan.ReplaceFlag(argv, name, from, to)
+	if !ok {
 		return nil, errUpgrade
 	}
-	argv[i+1] = to
 	return argv, nil
 }
 

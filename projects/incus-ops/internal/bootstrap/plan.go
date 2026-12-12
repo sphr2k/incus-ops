@@ -5,15 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
-	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
 // LivePlan holds the public bootstrap comparison. Native payloads and ETags
@@ -54,7 +56,26 @@ func (p LivePlan) includesNetwork(scope, name string) bool {
 	})
 }
 
-func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set, plan manifest.BootstrapPlan, pin []byte) LivePlan {
+// planReader is the read-only native view of a bootstrap review. The review
+// receives only this view, so it cannot write to Incus. Its one write is the
+// local checkpoint reservation in reservePlan, before the review starts.
+type planReader interface {
+	Project() string
+	GetInstance(context.Context, string) (*api.Instance, string, error)
+	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
+	ObserveBootstrapProject(context.Context, string, uuid.UUID, api.ProjectPut, bool) incusapi.BootstrapObservation
+	ObserveBootstrapPool(context.Context, string, string, uuid.UUID, bool, []string, bool) incusapi.BootstrapObservation
+	ObserveBootstrapNetwork(context.Context, manifest.Network, uuid.UUID, bool, bool) incusapi.BootstrapObservation
+	ObserveBootstrapFallbackNetwork(context.Context, string, bool) incusapi.BootstrapObservation
+	ObserveBootstrapVolume(context.Context, string, string, uuid.UUID, string, bool) incusapi.BootstrapObservation
+}
+
+var _ planReader = (*incusapi.Writer)(nil)
+
+// livePlan observes the management subset read-only and plans it with the
+// decisions that the runtime shares: the pool, network and volume decisions
+// of incusapi and the management role decision of managementplan.
+func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set manifest.Set, plan manifest.BootstrapPlan, pin []byte) LivePlan {
 	review := LivePlan{Revision: cfg.Revision, Endpoint: cfg.Endpoint,
 		ServerPin: digestBytes(pin), Credentials: []string{}}
 	var observations []any
@@ -67,13 +88,13 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	}
 	scope := set.Project.Metadata.Name
 	project := set.Project.Spec.Incus
-	projectState := d.writer.ObserveBootstrapProject(ctx, scope, d.state.Owner,
+	projectState := r.ObserveBootstrapProject(ctx, scope, d.state.Owner,
 		api.ProjectPut{Description: project.Description, Config: project.Config}, d.state.Authorized)
 	add("Project", scope, "server", projectState)
 	var rootPoolState string
 	for _, pool := range set.StoragePools {
 		if slices.Contains(plan.Pools, pool.Metadata.Name) {
-			observed := d.writer.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, d.state.Authorized)
+			observed := r.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, d.state.Authorized)
 			add("StoragePool", pool.Metadata.Name, "server", observed)
 			if pool.Metadata.Name == d.layout.pool {
 				rootPoolState = observed.Action
@@ -81,7 +102,7 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 		}
 	}
 	for _, network := range plan.Networks {
-		add("Network", network.Metadata.Name, network.Spec.Project, d.writer.ObserveBootstrapNetwork(ctx, network, d.state.Owner,
+		add("Network", network.Metadata.Name, network.Spec.Project, r.ObserveBootstrapNetwork(ctx, network, d.state.Owner,
 			projectState.Action == "create", d.state.Authorized))
 	}
 	if cfg.Network != "" {
@@ -92,7 +113,7 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 		// Platform apply creates declared networks before checking the
 		// fallback. Reuse the same observation when both roles share it.
 		if !review.includesNetwork(effectiveScope, cfg.Network) {
-			add("Network", cfg.Network, effectiveScope, d.writer.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
+			add("Network", cfg.Network, effectiveScope, r.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
 				projectState.Action == "create" && effectiveScope == api.ProjectDefaultName))
 		}
 	}
@@ -120,38 +141,14 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 			add("StorageVolume", name, scope, incusapi.BootstrapObservation{Action: "create"})
 			continue
 		}
-		add("StorageVolume", name, scope, d.writer.ObserveBootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, d.state.Authorized))
+		add("StorageVolume", name, scope, r.ObserveBootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, d.state.Authorized))
 	}
 	for index, role := range d.layout.roles {
 		if projectState.Action == "create" {
 			add("Instance", role.Name, scope, incusapi.BootstrapObservation{Action: "create"})
 			continue
 		}
-		live, tag, err := d.writer.GetInstance(ctx, role.Name)
-		native := incusapi.BootstrapObservation{Action: "blocked", Blocker: "management instance is unavailable or conflicts with bootstrap", Live: tag}
-		switch {
-		case api.StatusErrorCheck(err, http.StatusNotFound) && !d.state.Authorized:
-			native.Action, native.Blocker = "create", ""
-		case err == nil && live != nil && d.reviewRole(ctx, cfg, set, index, live):
-			native.Live = []any{tag, live.StatusCode, live.Config["volatile.base_image"]}
-			switch live.StatusCode {
-			case api.Running:
-				native.Action, native.Blocker = "unchanged", ""
-			case api.Stopped:
-				native.Action, native.Blocker = "update", ""
-				native.Fields = []incusapi.BootstrapFieldChange{{Field: "power", Before: "stopped", After: "running"}}
-			}
-			desired := map[string]string(role.Config)
-			for _, change := range ownership.InstanceLimitChanges(live.Config, &desired) {
-				native.Fields = append(native.Fields, incusapi.BootstrapFieldChange{
-					Field: change.Key, Before: change.Before, After: change.After,
-				})
-				if native.Action == "unchanged" {
-					native.Action = "update"
-				}
-			}
-		}
-		add("Instance", role.Name, scope, native)
+		add("Instance", role.Name, scope, d.observeRole(ctx, r, cfg, set, index))
 	}
 	data, err := json.Marshal([]any{review, d.state, observations})
 	if err != nil {
@@ -164,15 +161,36 @@ func (d deployment) livePlan(ctx context.Context, cfg Options, set manifest.Set,
 	return review
 }
 
-func (d deployment) reviewRole(ctx context.Context, cfg Options, set manifest.Set, index int, live *api.Instance) bool {
-	if live.Config[incusapi.BootstrapOwnerKey] != d.state.Owner.String() ||
-		live.Config[incusapi.BootstrapIdentityKey] != d.identity {
-		return false
+// observeRole reads one management role and plans it with the shared
+// management role decision.
+func (d deployment) observeRole(ctx context.Context, r planReader, cfg Options, set manifest.Set, index int) incusapi.BootstrapObservation {
+	name := d.layout.roles[index].Name
+	live, tag, err := r.GetInstance(ctx, name)
+	observed := managementplan.Observation{Live: live, NotFound: api.StatusErrorCheck(err, http.StatusNotFound)}
+	if err != nil {
+		observed.Live = nil
 	}
+	role := managementplan.Role{Name: name, Project: r.Project(), Owner: d.state.Owner, Identity: d.identity}
+	var want *managementplan.Expected
+	if observed.Live != nil && role.Classify(live) != managementplan.Foreign {
+		want = d.expectRole(ctx, r, cfg, set, index, live)
+	}
+	decision := role.Bootstrap(observed, d.state.Authorized, want)
+	native := incusapi.BootstrapObservation{Action: string(decision.Action), Blocker: decision.Blocker, Fields: decision.Fields, Live: tag}
+	if observed.Live != nil {
+		native.Live = []any{tag, live.StatusCode, live.Config["volatile.base_image"]}
+	}
+	return native
+}
+
+// expectRole renders the role as this bootstrap would create it from the
+// live role's release image. It returns nil if that image has no verifiable
+// non-root user.
+func (d deployment) expectRole(ctx context.Context, r planReader, cfg Options, set manifest.Set, index int, live *api.Instance) *managementplan.Expected {
 	fingerprint := live.Config["volatile.base_image"]
-	process, err := d.writer.OCIImageProcess(ctx, fingerprint)
+	process, err := r.OCIImageProcess(ctx, fingerprint)
 	if err != nil || process.User.UID == 0 || process.User.GID == 0 {
-		return false
+		return nil
 	}
 	for i := range d.layout.roles {
 		role := &d.layout.roles[i]
@@ -183,7 +201,28 @@ func (d deployment) reviewRole(ctx context.Context, cfg Options, set manifest.Se
 		role.Config["oci.gid"] = defaults["oci.gid"]
 	}
 	d.commands(cfg, set, fingerprint)
-	return bootstrapRoleMatches(live, d.layout.roles[index], d.writer.Project())
+	want := &managementplan.Expected{Instance: d.layout.roles[index], Mode: managementplan.Reconcile}
+	if index == 1 {
+		want.Mode = managementplan.Broker
+	}
+	if cluster := set.Cluster(); cluster != nil {
+		want.StandaloneMember = cluster.StandaloneMember
+	}
+	return want
+}
+
+// approve accepts a reviewed plan only while it is still the live plan. The
+// digest binds every observation, the checkpoint and the Git revision, so
+// any native change since the review makes it stale. A plan with blockers
+// is never approved.
+func approve(review LivePlan, reviewed string) error {
+	if review.Digest == "" || review.Digest != reviewed {
+		return errors.New("the reviewed bootstrap plan is stale; run plan bootstrap again")
+	}
+	if review.Blocked() {
+		return errors.New("the reviewed bootstrap plan has blockers")
+	}
+	return nil
 }
 
 func digestBytes(data []byte) string {

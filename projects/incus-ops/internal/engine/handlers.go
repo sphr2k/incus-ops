@@ -10,6 +10,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -332,10 +333,14 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 		return errManagementUnavailable
 	}
 	live, tag, err := q.native.GetInstance(ctx, n.key.Name)
-	if err != nil || !q.managementRoleReady(live, n.key) {
+	if err != nil {
 		return errManagementUnavailable
 	}
-	changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config)
+	decision := q.managementRole(n.key).Runtime(live, n.instance.Spec.Incus.Config)
+	if !decision.Ready() {
+		return errManagementUnavailable
+	}
+	changes := decision.Limits
 	if len(changes) == 0 || !q.apply {
 		return nil
 	}
@@ -357,17 +362,18 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 		return errManagementUnavailable
 	}
 	observed, _, err := q.native.GetInstance(ctx, n.key.Name)
-	if err != nil || !q.managementRoleReady(observed, n.key) ||
-		len(ownership.InstanceLimitChanges(observed.Config, n.instance.Spec.Incus.Config)) != 0 {
+	if err != nil {
+		return errManagementUnavailable
+	}
+	if after := q.managementRole(n.key).Runtime(observed, n.instance.Spec.Incus.Config); !after.Ready() || len(after.Limits) != 0 {
 		return errManagementUnavailable
 	}
 	return nil
 }
 
-func (q *workQueue) managementRoleReady(live *api.Instance, key manifest.Identity) bool {
-	return live != nil && live.Name == key.Name && (live.Project == "" || live.Project == key.Project) &&
-		live.Config[incusapi.BootstrapOwnerKey] == q.controller.String() &&
-		live.Config[incusapi.BootstrapIdentityKey] == q.managementIdentity && live.StatusCode == api.Running
+// managementRole is the reconciler's own role under the active identity.
+func (q *workQueue) managementRole(key manifest.Identity) managementplan.Role {
+	return managementplan.Role{Name: key.Name, Project: key.Project, Owner: q.controller, Identity: q.managementIdentity}
 }
 
 func (q *workQueue) recoverJournal(ctx context.Context, n node, active sourceSpec) (journal.Digest, int, string, error) {

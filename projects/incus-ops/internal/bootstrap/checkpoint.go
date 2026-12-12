@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -272,12 +273,29 @@ func loadStoredCheckpoint(ctx context.Context, store CheckpointStore, want check
 			expected.Owner, expected.Epoch = uuid.New(), uuid.New()
 			return expected, saveStoredCheckpoint(ctx, store, expected)
 		}
+		// Name a rename or removal of a role that this checkpoint created.
+		if err := managementplan.NameChangeError(managementplan.Names{Reconciler: state.Reconciler, Broker: state.Broker}.
+			Changes(managementplan.Names{Reconciler: expected.Reconciler, Broker: expected.Broker})); err != nil && state.Reconciler != "" && state.Broker != "" {
+			return checkpoint{}, fmt.Errorf("bootstrap checkpoint does not match the declared management roles: %w", err)
+		}
 		return checkpoint{}, errors.New("bootstrap checkpoint does not match the authorized target, source and revision")
 	}
 	if changed {
 		return state, saveStoredCheckpoint(ctx, store, state)
 	}
 	return state, nil
+}
+
+// reservePlan is the only write of a bootstrap preview. It loads the
+// checkpoint for the review or, if there is none, reserves a local
+// PlanOnly checkpoint with a new owner and epoch, so that the plan digest
+// binds the identities that apply will use. A later review supersedes a
+// reservation; it never replaces a checkpoint that apply has used. The
+// reservation owns no Incus resource and is written only to the checkpoint
+// store, never to Incus.
+func reservePlan(ctx context.Context, store CheckpointStore, want checkpointExpectation) (checkpoint, error) {
+	want.state.PlanOnly = true
+	return loadStoredCheckpoint(ctx, store, want)
 }
 
 func saveStoredCheckpoint(ctx context.Context, store CheckpointStore, state checkpoint) error {
