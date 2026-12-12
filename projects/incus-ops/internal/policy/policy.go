@@ -102,6 +102,12 @@ func (binding Binding) Fingerprint() string {
 	return hash(data)
 }
 
+// SameGrant compares two complete grants without their assigned policy ID.
+func (binding Binding) SameGrant(other Binding) bool {
+	binding.ID, other.ID = "", ""
+	return binding.RefreshInterval == other.RefreshInterval && binding.Fingerprint() == other.Fingerprint()
+}
+
 func hash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
