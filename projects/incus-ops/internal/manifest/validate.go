@@ -70,6 +70,11 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 	if err := spec.validateHostPorts(); err != nil {
 		return err
 	}
+	if spec.NetworkRef != nil && spec.NetworkRef.Kind == "" {
+		// The kind is optional; spelling it or not is the same reference, also
+		// for the management identity.
+		spec.NetworkRef.Kind = NetworkKind
+	}
 	if err := spec.validateNetworkAttachment(); err != nil {
 		return err
 	}
