@@ -66,7 +66,6 @@ func (c *TCPControlConfig) tlsConfig() (*tls.Config, *brokercontrol.PeerTrust, b
 type ServiceConfig struct {
 	TCPControl        *TCPControlConfig
 	ControlDir        string
-	ImportPolicyDir   string
 	CredentialsDir    string
 	CertExportDir     string
 	StateDir          string

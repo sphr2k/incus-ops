@@ -239,38 +239,9 @@ func (s *service) openState(cfg ServiceConfig) error {
 	if s.current.Transport == "rpc" {
 		return nil
 	}
-	// A legacy state is imported only explicitly, against the exact
-	// accepted revision. No reset or recovery from a stale policy file.
-	if cfg.ImportPolicyDir == "" || !filepath.IsAbs(cfg.ImportPolicyDir) {
-		return errHighWater
-	}
-	importPath, err := filepath.EvalSymlinks(cfg.ImportPolicyDir)
-	if err != nil {
-		return errHighWater
-	}
-	for _, other := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
-		if other != nil && pathsOverlap(importPath, other.Name()) {
-			return errHighWater
-		}
-	}
-	dir, err := os.OpenRoot(importPath)
-	if err != nil {
-		return errHighWater
-	}
-	defer func() { _ = dir.Close() }()
-	if s.current.Generation != 0 {
-		raw, err := policy.ReadFile(dir, policy.BundleFile, policy.MaxBundleSize)
-		snapshot, decodeErr := policy.DecodeBundle(raw)
-		if err != nil || decodeErr != nil || snapshot.Revision != s.current.Revision {
-			return errHighWater
-		}
-		if _, err := s.next(snapshot); err != nil {
-			return errHighWater
-		}
-		s.current.Policy = raw
-	}
-	s.current.Transport = "rpc"
-	return s.saveState(s.current)
+	// A state of the file transport predates the RPC control; its one-time
+	// import is retired with the deployment's migration.
+	return errHighWater
 }
 
 func emptyDirectory(root *os.Root) bool {
