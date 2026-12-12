@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/observer"
 )
 
@@ -31,6 +32,7 @@ func newObserveCommand(state *cliState) *cobra.Command {
 		serverCert string
 		clientCert string
 		clientKey  string
+		logLevel   string
 	)
 	selector := output.NewSelector(output.Human, output.Human, output.JSON)
 
@@ -40,6 +42,10 @@ func newObserveCommand(state *cliState) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			format, err := selector.Format()
+			if err != nil {
+				return charmcli.Usage(err)
+			}
+			level, err := logging.Level("--log-level", logLevel, os.Getenv)
 			if err != nil {
 				return charmcli.Usage(err)
 			}
@@ -117,7 +123,9 @@ func newObserveCommand(state *cliState) *cobra.Command {
 			if err != nil {
 				return charmcli.Failure(err)
 			}
-			if err := reportCoverage(ctx, controller, cmd.OutOrStdout(), format); err != nil {
+			logger := logging.New(cmd.ErrOrStderr(), level)
+			defer func() { _ = logger.Sync() }()
+			if err := reportCoverage(ctx, controller, logger, cmd.OutOrStdout(), format); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return context.Canceled
 				}
@@ -135,14 +143,15 @@ func newObserveCommand(state *cliState) *cobra.Command {
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "Client certificate file")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "Client private key file")
 	cmd.Flags().StringArrayVar(&options.Pools, "pool", nil, "Custom-volume pool (repeatable)")
+	cmd.Flags().StringVar(&logLevel, "log-level", "", logging.FlagUsage)
 	return cmd
 }
 
-func reportCoverage(ctx context.Context, observerController *observer.Controller, out io.Writer, format output.Format) error {
+func reportCoverage(ctx context.Context, observerController *observer.Controller, logger *zap.Logger, out io.Writer, format output.Format) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	st := state.WrapCore(inmem.NewState())
-	engine, err := cosi.NewRuntime(st, zap.NewNop())
+	engine, err := cosi.NewRuntime(st, logger)
 	if err != nil {
 		return err
 	}

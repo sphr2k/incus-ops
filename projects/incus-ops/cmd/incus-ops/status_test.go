@@ -219,3 +219,48 @@ func TestUXPolishDiffFilteringGetSummaryAndUnknownKind(t *testing.T) {
 func onlyDeprecation(stderr string) bool {
 	return stderr == "" || (strings.HasPrefix(stderr, "Deprecated: --status-file/--reconciler") && strings.Count(stderr, "\n") == 1)
 }
+
+func TestStatusPrintsRedactedSourceDetail(t *testing.T) {
+	const sentinel = "fixture-secret-sentinel"
+	status := deploymentstatus.Deployment{
+		SchemaVersion: 1, ServerID: uuid.New(), ControllerID: uuid.New(), Project: "example",
+		ActiveRevision: strings.Repeat("a", 40), PublishedAt: time.Now().Add(-time.Second),
+		Source: deploymentstatus.Source{
+			Condition:         deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked"},
+			Detail:            "management identity changes from 38dbf1080000 to 779f82b60000: handoff refused token=" + sentinel,
+			CandidateRevision: strings.Repeat("b", 40),
+		},
+	}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "status.json")
+	if err := os.WriteFile(file, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var human, diagnostics bytes.Buffer
+	if got := run([]string{"status", "--status-file", file}, &human, &diagnostics); got != 0 {
+		t.Fatalf("status exit %d: %s", got, diagnostics.String())
+	}
+	if !strings.Contains(human.String(), "Source detail") || !strings.Contains(human.String(), "management identity changes from 38dbf1080000") {
+		t.Fatalf("status omits the source detail:\n%s", human.String())
+	}
+	var encoded bytes.Buffer
+	if got := run([]string{"status", "--status-file", file, "-o", "json"}, &encoded, &diagnostics); got != 0 {
+		t.Fatalf("status json exit %d: %s", got, diagnostics.String())
+	}
+	var payload struct {
+		Source struct {
+			Reason string `json:"reason"`
+			Detail string `json:"detail"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal(encoded.Bytes(), &payload); err != nil || payload.Source.Reason != "management_upgrade_blocked" ||
+		!strings.HasPrefix(payload.Source.Detail, "management identity changes from") {
+		t.Fatalf("json status omits the source detail: %s (%v)", encoded.String(), err)
+	}
+	if strings.Contains(human.String()+encoded.String(), sentinel) {
+		t.Fatal("status printed a secret from the source detail")
+	}
+}

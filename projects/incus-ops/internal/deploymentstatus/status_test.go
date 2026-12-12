@@ -70,6 +70,10 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		{"old file", "status_stale", func(d *Deployment) { d.PublishedAt = now.Add(-MaxAge - time.Second) }},
 		{"wrong revision", "revision_mismatch", func(d *Deployment) { d.ActiveRevision = strings.Repeat("1", 40) }},
 		{"rejected source", "source_unverified", func(d *Deployment) { d.Source.CandidateRevision = strings.Repeat("1", 40) }},
+		{"blocked candidate", BlockedReason, func(d *Deployment) {
+			d.Source.Condition = Condition{Unknown, BlockedReason}
+			d.Source.CandidateRevision = strings.Repeat("1", 40)
+		}},
 		{"incomplete inventory", "observation_incomplete", func(d *Deployment) { d.Observation.State = Unknown }},
 		{"journal read failure", "journal_unavailable", func(d *Deployment) { d.Journal.State = Unknown }},
 		{"pending operation", "pending_operations", func(d *Deployment) { *d.PendingOps = 1 }},
@@ -93,6 +97,22 @@ func TestStrictRolloutEvidence(t *testing.T) {
 				t.Fatalf("verification = %+v, want reason %s", got, test.reason)
 			}
 		})
+	}
+}
+
+// A running reconciler with a blocked candidate publishes fresh status, so
+// its summary is a pending rollout with the block's reason, not the stale
+// status of a reconciler that is down.
+func TestBlockedCandidateIsNotDown(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	d := Deployment{PublishedAt: now, ActiveRevision: strings.Repeat("a", 40),
+		Release: Release{PinnedDigest: "sha256:" + strings.Repeat("b", 64)},
+		Source:  Source{Condition: Condition{Unknown, BlockedReason}, Detail: "cause", CandidateRevision: strings.Repeat("c", 40)}}
+	if got := d.Summarize(now); got != (Condition{Pending, BlockedReason}) {
+		t.Fatalf("blocked candidate summarized as %+v", got)
+	}
+	if got := d.Summarize(now.Add(MaxAge + time.Second)); got.Reason != "status_stale" {
+		t.Fatalf("a reconciler that stopped publishing reads as %+v", got)
 	}
 }
 

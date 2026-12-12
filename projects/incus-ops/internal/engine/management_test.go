@@ -420,6 +420,10 @@ func TestSourceRejectsInvalidAndUnauthorizedManagementCandidates(t *testing.T) {
 		if next.Fresh || next.Reason != "management_upgrade_blocked" || next.Revision != rev1 {
 			t.Fatalf("expected management_upgrade_blocked, got %+v", next)
 		}
+		if !strings.HasPrefix(next.Detail, "management identity changes from "+id1[:12]+" to ") ||
+			!strings.Contains(next.Detail, "management handoff requires a digest change") {
+			t.Fatalf("blocked handoff hides its cause: %q", next.Detail)
+		}
 		if len(mod.published) == 0 || mod.published[0].Fresh || mod.published[0].Reason != "management_upgrade_candidate" {
 			t.Fatalf("expected fenced candidate publication before scheduling, got %+v", mod.published)
 		}
