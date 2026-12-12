@@ -33,12 +33,12 @@ func (s *sourceController) verifyIngressNetworks(ctx context.Context, g *graph) 
 			network, _, err = s.ingressNetworks.GetNetwork(ctx, requirement.Name)
 			if err != nil || network == nil || network.Name != requirement.Name ||
 				!network.Managed || network.Status != api.NetworkStatusCreated {
-				return fmt.Errorf("Ingress network %q is unavailable", requirement.Name)
+				return fmt.Errorf("ingress network %q is unavailable", requirement.Name)
 			}
 			observed[requirement.Name] = network
 		}
 		if requirement.CrossMember && network.Type != "ovn" {
-			return fmt.Errorf("Ingress network %q requires OVN for cross-member backends", requirement.Name)
+			return fmt.Errorf("ingress network %q requires OVN for cross-member backends", requirement.Name)
 		}
 		if requirement.DNSDomain == "" {
 			continue
@@ -48,7 +48,7 @@ func (s *sourceController) verifyIngressNetworks(ctx context.Context, g *graph) 
 			domain = "incus"
 		}
 		if domain != requirement.DNSDomain || network.Config["dns.mode"] == "none" {
-			return fmt.Errorf("Ingress network %q does not provide DNS for %q", requirement.Name, requirement.DNSDomain)
+			return fmt.Errorf("ingress network %q does not provide DNS for %q", requirement.Name, requirement.DNSDomain)
 		}
 	}
 	return nil
