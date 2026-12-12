@@ -241,8 +241,15 @@ func (n *networkRefresh) invalidate(dirty invalidations) error {
 // project-wide, so only those instances' networks are stale.
 func staleNetworks(dirty invalidations, fresh map[Key]time.Time, instanceList func(int) bool) (stale []Key, all, changed bool) {
 	for list := range dirty.lists {
-		if instanceList(list) && (dirty.anonymous || len(dirty.names) == 0) {
+		if !instanceList(list) {
+			continue
+		}
+		if dirty.anonymous || len(dirty.names) == 0 {
 			all = true
+		} else {
+			// A named instance may have no network observation yet: a new
+			// or started instance still needs a refresh.
+			changed = true
 		}
 	}
 	for key := range dirty.keys {
