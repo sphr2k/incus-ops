@@ -28,6 +28,31 @@ func (m *memoryRecords) List(_ context.Context, name string) ([]Record, error) {
 	return records, nil
 }
 
+func (m *memoryRecords) Owned(_ context.Context, comment string) ([]Record, error) {
+	var records []Record
+	for _, record := range m.records {
+		if strings.EqualFold(record.Comment, comment) {
+			records = append(records, record)
+		}
+	}
+	for _, record := range m.siblings {
+		if strings.EqualFold(record.Comment, comment) {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
+func (m *memoryRecords) Delete(_ context.Context, id string) error {
+	m.writes++
+	for name, record := range m.records {
+		if record.ID == id {
+			delete(m.records, name)
+		}
+	}
+	return nil
+}
+
 func (m *memoryRecords) Create(_ context.Context, record Record) error {
 	m.writes++
 	record.ID = fmt.Sprint(m.writes)
@@ -194,5 +219,49 @@ func TestReconcileInstanceDNSRejectsForeignLegacyComment(t *testing.T) {
 	}
 	if api.records["app.example.net"] != legacy {
 		t.Fatal("rejected legacy record was modified")
+	}
+}
+
+func TestStaleOwnedRecordsAreRemovedAndForeignOnesStay(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab", AllowedDomains: []string{"example.net"}, Projects: []string{"homelab"}}
+	api := &memoryRecords{records: map[string]Record{}}
+	publications := []Publication{
+		testInstance("web", "web.example.net"),
+		testInstance("mail", "mail.example.net"),
+	}
+	if _, err := Sync(t.Context(), cfg, publications, api, true); err != nil || len(api.records) != 2 {
+		t.Fatalf("publish: %v %v", api.records, err)
+	}
+	// Foreign records: another owner, another project, no comment.
+	api.records["other.example.net"] = Record{ID: "f1", Type: "A", Name: "other.example.net", Content: "192.0.2.9", TTL: 1, Comment: ownerComment("someone", "homelab")}
+	api.records["elsewhere.example.net"] = Record{ID: "f2", Type: "A", Name: "elsewhere.example.net", Content: "192.0.2.9", TTL: 1, Comment: ownerComment("homelab", "other")}
+	api.records["plain.example.net"] = Record{ID: "f3", Type: "A", Name: "plain.example.net", Content: "192.0.2.9", TTL: 1}
+
+	// mail is no longer published.
+	publications = publications[:1]
+	changes, err := Sync(t.Context(), cfg, publications, api, false)
+	if err != nil || len(changes) != 2 || changes[1] != (Change{Action: "delete", Name: "mail.example.net"}) {
+		t.Fatalf("plan: %v %v", changes, err)
+	}
+	if _, ok := api.records["mail.example.net"]; !ok {
+		t.Fatal("planning removed a record")
+	}
+	if _, err := Sync(t.Context(), cfg, publications, api, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := api.records["mail.example.net"]; ok {
+		t.Fatal("the unpublished owned record stayed")
+	}
+	for _, name := range []string{"web.example.net", "other.example.net", "elsewhere.example.net", "plain.example.net"} {
+		if _, ok := api.records[name]; !ok {
+			t.Fatalf("%s was removed", name)
+		}
+	}
+	// Nothing published any more: every owned record of the project goes.
+	if _, err := Sync(t.Context(), cfg, nil, api, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := api.records["web.example.net"]; ok || len(api.records) != 3 {
+		t.Fatalf("records after the last publication left: %v", api.records)
 	}
 }

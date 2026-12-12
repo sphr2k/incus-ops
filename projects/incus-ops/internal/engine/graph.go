@@ -251,6 +251,16 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 			g.dnsPlans[name] = plan
 		}
 	}
+	projects := []string{project}
+	for _, instance := range set.Instances {
+		if !slices.Contains(projects, instance.Metadata.Project) {
+			projects = append(projects, instance.Metadata.Project)
+		}
+	}
+	for name, plan := range g.dnsPlans {
+		plan.projects = projects
+		g.dnsPlans[name] = plan
+	}
 	g.registries, err = set.RegistryGrants()
 	if err != nil {
 		return nil, err

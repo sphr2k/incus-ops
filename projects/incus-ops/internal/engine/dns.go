@@ -17,8 +17,8 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/instancedns"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -28,6 +28,9 @@ const dnsStatusType = "DNSStatuses.incus-ops.io"
 type dnsPlan struct {
 	config       manifest.DNSProviderSpec
 	publications []instancedns.Publication
+	// projects are the deployment's projects, whose owned records the
+	// provider removes once their hostname is no longer published.
+	projects []string
 }
 type dnsStatus struct {
 	Revision, Reason string
@@ -118,11 +121,14 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 		reason := "dns_waiting_for_source"
 		if active.Fresh && !active.graph.managementPending() {
 			reason = "dns_waiting_for_broker"
-			if len(plan.publications) == 0 {
-				reason = "dns_idle"
-			} else if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
+			if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
 				ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
+				// Without publications the provider still removes the
+				// records it owns.
 				reason = c.reconcileProvider(ctx, active.graph.dns[provider], plan, prepared)
+				if reason == "dns_ready" && len(plan.publications) == 0 {
+					reason = "dns_idle"
+				}
 			}
 		}
 		statuses[provider] = dnsStatus{Revision: active.Revision.Commit, Reason: reason, ObservedAt: time.Now().UTC()}
@@ -157,7 +163,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, grant policy.DNSG
 			return write()
 		})
 	}}
-	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner, AllowedDomains: plan.config.AllowedDomains}, plan.publications, guarded, true)
+	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner, AllowedDomains: plan.config.AllowedDomains, Projects: plan.projects}, plan.publications, guarded, true)
 	if err != nil {
 		return "dns_reconcile_blocked"
 	}
@@ -174,4 +180,7 @@ func (w dnsWriter) Create(ctx context.Context, record instancedns.Record) error 
 }
 func (w dnsWriter) Update(ctx context.Context, id string, record instancedns.Record) error {
 	return w.submit(func() error { return w.Records.Update(ctx, id, record) })
+}
+func (w dnsWriter) Delete(ctx context.Context, id string) error {
+	return w.submit(func() error { return w.Records.Delete(ctx, id) })
 }

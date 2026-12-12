@@ -60,6 +60,35 @@ func (c *ExternalDNS) List(ctx context.Context, name string) ([]Record, error) {
 	return records, nil
 }
 
+// maxOwnedRecords bounds one owner comment's inventory.
+const maxOwnedRecords = 100
+
+func (c *ExternalDNS) Owned(ctx context.Context, comment string) ([]Record, error) {
+	page, err := c.client.DNS.Records.List(ctx, dns.RecordListParams{
+		ZoneID:  cloudflare.F(c.zoneID),
+		Comment: cloudflare.F(dns.RecordListParamsComment{Exact: cloudflare.F(comment)}),
+		PerPage: cloudflare.F(float64(maxOwnedRecords)),
+	})
+	if err != nil || page == nil || len(page.Result) >= maxOwnedRecords {
+		return nil, errCloudflare
+	}
+	records := make([]Record, 0, len(page.Result))
+	for _, r := range page.Result {
+		records = append(records, Record{ID: r.ID, Type: string(r.Type), Name: r.Name, Content: r.Content, TTL: int(r.TTL), Proxied: r.Proxied, Comment: r.Comment})
+	}
+	return records, nil
+}
+
+func (c *ExternalDNS) Delete(ctx context.Context, id string) error {
+	if id == "" {
+		return errCloudflare
+	}
+	if _, err := c.client.DNS.Records.Delete(ctx, id, dns.RecordDeleteParams{ZoneID: cloudflare.F(c.zoneID)}); err != nil {
+		return errCloudflare
+	}
+	return nil
+}
+
 func (c *ExternalDNS) Create(ctx context.Context, record Record) error {
 	return c.Update(ctx, "", record)
 }
