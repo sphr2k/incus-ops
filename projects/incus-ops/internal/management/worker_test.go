@@ -52,6 +52,19 @@ func TestTCPHandoffWorkerMountsBrokerTrustReadOnly(t *testing.T) {
 	if _, err := workerPayload(live, p); err == nil {
 		t.Fatal("TCP handoff admitted without its pinned broker trust")
 	}
+
+	live.Config["oci.entrypoint"] = strings.Replace(live.Config["oci.entrypoint"],
+		"-control-tls-cert /ops-broker-tls/client.crt -control-tls-key /ops-broker-tls/client.key -control-server-ca /ops-broker-tls/ca.crt",
+		"-control-self-signed-key /ops-certs/incus-ops-control/reconciler.key", 1)
+	live.Devices["certs"] = map[string]string{"type": "disk", "path": "/ops-certs", "pool": "local", "source": "ops-certs"}
+	worker, err = workerPayload(live, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device := worker.Devices["certs"]; device["readonly"] != "true" || device["path"] != "/ops-certs/incus-ops-control" ||
+		device["source"] != "ops-certs/incus-ops-control" {
+		t.Fatalf("worker needs only the pinned control key directory: %v", device)
+	}
 }
 
 func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {

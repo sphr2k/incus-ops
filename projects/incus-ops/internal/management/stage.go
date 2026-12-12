@@ -15,6 +15,7 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -358,8 +359,19 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 	}
 	required := []string{"/ops-handoff", "/ops-inputs"}
 	credentialFlags := []string{"-client-cert", "-client-key", "-server-cert"}
+	var controlKeyDir string
 	if slices.Contains(argv, "-control-url") {
-		credentialFlags = append(credentialFlags, "-control-tls-cert", "-control-tls-key", "-control-server-ca")
+		if idx := slices.Index(argv, "-control-self-signed-key"); idx >= 3 {
+			if idx+1 >= len(argv) || !path.IsAbs(argv[idx+1]) {
+				return api.InstancesPost{}, errUpgrade
+			}
+			controlKeyDir = path.Dir(argv[idx+1])
+			if path.Base(controlKeyDir) != brokercontrol.ReconcilerKeyDirectory {
+				return api.InstancesPost{}, errUpgrade
+			}
+		} else {
+			credentialFlags = append(credentialFlags, "-control-tls-cert", "-control-tls-key", "-control-server-ca")
+		}
 	} else {
 		idx := slices.Index(argv, "-control-dir")
 		if idx < 3 || idx+1 >= len(argv) || argv[idx+1] != "/ops-broker-control" {
@@ -375,7 +387,7 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 		required = append(required, path.Clean(argv[idx+1]))
 	}
 	devices := make(api.DevicesMap)
-	var roots, nics int
+	var roots, nics, keyMounts int
 	for name, d := range live.Devices {
 		switch {
 		case d["type"] == "nic" && d["network"] != "":
@@ -386,6 +398,17 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 			devices[name] = map[string]string{"type": "disk", "path": "/", "pool": d["pool"]}
 		case d["type"] == "disk" && d["pool"] != "" && strings.HasPrefix(d["path"], "/ops-"):
 			target := d["path"]
+			if controlKeyDir != "" && target == path.Dir(controlKeyDir) && d["source"] != "" {
+				// Mount only the control key directory. The remaining
+				// certificate store contains ACME and workload keys.
+				keyDevice := maps.Clone(d)
+				keyDevice["source"] = path.Join(d["source"], brokercontrol.ReconcilerKeyDirectory)
+				keyDevice["path"] = controlKeyDir
+				keyDevice["readonly"] = "true"
+				devices[name] = keyDevice
+				keyMounts++
+				continue
+			}
 			n := len(required)
 			required = slices.DeleteFunc(required, func(file string) bool { return file == target || strings.HasPrefix(file, target+"/") })
 			if len(required) < n {
@@ -396,7 +419,7 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 			}
 		}
 	}
-	if roots != 1 || nics != 1 || len(required) != 0 {
+	if roots != 1 || nics != 1 || len(required) != 0 || (controlKeyDir != "" && keyMounts != 1) {
 		return api.InstancesPost{}, errUpgrade
 	}
 	return api.InstancesPost{Name: workerName, Type: api.InstanceTypeContainer,

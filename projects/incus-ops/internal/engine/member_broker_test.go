@@ -1063,7 +1063,7 @@ func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
 		}
 	}
 	// The reconciler's own key stays in its storage, mode 0600.
-	info, err := os.Stat(filepath.Join(c.storage, reconcilerControlDir, "reconciler.key"))
+	info, err := os.Stat(filepath.Join(c.storage, brokercontrol.ReconcilerKeyDirectory, "reconciler.key"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("reconciler key: %v, %v", info, err)
 	}

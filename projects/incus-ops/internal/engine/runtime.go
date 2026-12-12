@@ -488,15 +488,11 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 	return nil
 }
 
-// reconcilerControlDir holds the reconciler's broker control key beside
-// CertMagic's trees in the retained certificate storage.
-const reconcilerControlDir = "incus-ops-control"
-
 // reconcilerControlIdentity returns the reconciler's self-signed broker
 // control identity (ADR-042). Its key is created once, mode 0600, and never
 // leaves the reconciler; the certificate derives from it and never expires.
 func reconcilerControlIdentity(storageDir string, deployment uuid.UUID) (tls.Certificate, error) {
-	dir := filepath.Join(storageDir, reconcilerControlDir)
+	dir := filepath.Join(storageDir, brokercontrol.ReconcilerKeyDirectory)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return tls.Certificate{}, fmt.Errorf("broker control key directory: %w", err)
 	}

@@ -135,15 +135,42 @@ func (f *tcpControlFlags) registerClient(flags *flag.FlagSet) {
 	flags.StringVar(&f.cert, "control-tls-cert", "", "Absolute reconciler certificate PEM path")
 	flags.StringVar(&f.key, "control-tls-key", "", "Absolute reconciler private key PEM path")
 	flags.StringVar(&f.ca, "control-server-ca", "", "Absolute broker trust roots PEM path")
+	flags.StringVar(&f.selfKey, "control-self-signed-key", "", "Absolute path of the retained reconciler control key")
 	flags.Func("control-broker-pin", "Allowed broker leaf certificate SHA-256 in hex (repeatable)", func(value string) error {
 		return appendControlPin(&f.pins, value)
 	})
 }
 
 func (f tcpControlFlags) client() (*brokercontrol.Client, error) {
+	if f.selfKey != "" {
+		return f.pinnedClient()
+	}
 	cfg, err := f.config()
 	if err != nil || cfg == nil {
 		return nil, err
 	}
 	return brokercontrol.NewTCPClient(cfg.Address, cfg.Scope, cfg.Identity, cfg.ClientRoots, cfg.ReconcilerPins)
+}
+
+func (f tcpControlFlags) pinnedClient() (*brokercontrol.Client, error) {
+	deployment, deploymentErr := uuid.Parse(f.deployment)
+	member, memberErr := uuid.Parse(f.member)
+	if deploymentErr != nil || memberErr != nil || deployment == uuid.Nil || member == uuid.Nil ||
+		f.address == "" || len(f.pins) == 0 || f.ca != "" || f.cert != "" || f.key != "" {
+		return nil, errors.New("pinned broker control requires an HTTPS origin, deployment/member UUIDs and a broker pin, without CA-based TLS flags")
+	}
+	key, err := brokercontrol.LoadControlKey(f.selfKey)
+	if err != nil {
+		return nil, errors.New("cannot load the retained reconciler control key")
+	}
+	local := brokercontrol.ReconcilerIdentity(deployment)
+	identity, _, err := brokercontrol.SelfSignedIdentity(local, key)
+	if err != nil {
+		return nil, err
+	}
+	trust, err := brokercontrol.NewPinnedPeerTrust(local, brokercontrol.BrokerIdentity(deployment, member), identity, f.pins)
+	if err != nil {
+		return nil, err
+	}
+	return brokercontrol.NewTCPClientWithTrust(f.address, trust)
 }

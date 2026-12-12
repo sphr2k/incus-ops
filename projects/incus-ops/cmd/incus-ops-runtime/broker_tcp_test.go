@@ -238,3 +238,67 @@ func TestSelfSignedBrokerFlagsCreateTheKeyOncePublishTheCertificateAndLoadThePin
 		t.Fatal("self-signed and CA-based control flags were mixed")
 	}
 }
+
+func TestBrokerReadyUsesRetainedReconcilerIdentityForPinnedControl(t *testing.T) {
+	deployment, member, epoch, session := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	scope := brokercontrol.Scope{Deployment: deployment, Member: member}
+	local, remote := brokercontrol.ReconcilerIdentity(deployment), brokercontrol.BrokerIdentity(deployment, member)
+	keyPath := filepath.Join(t.TempDir(), "reconciler.key")
+	key, err := brokercontrol.LoadOrCreateControlKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciler, _, err := brokercontrol.SelfSignedIdentity(local, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, brokerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, _, err := brokercontrol.SelfSignedIdentity(remote, brokerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := brokercontrol.NewPinnedPeerTrust(remote, local, broker,
+		[]brokercontrol.PeerPin{brokercontrol.PinOf(reconciler.Certificate[0])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := brokercontrol.NewScopedStatusHub(session, scope)
+	rev := policy.Revision{Epoch: epoch, Generation: 1, Hash: strings.Repeat("b", 64)}
+	now := time.Now()
+	hub.Publish(session, rev, policy.Ack{Version: policy.Version, Revision: rev, Ready: []string{}, RefreshedAt: now}, policy.RefreshReport{}, nil, now)
+
+	server := httptest.NewUnstartedServer(brokercontrol.TCPHandler(readyTestHandler{hub: hub}))
+	server.TLS, err = brokercontrol.TCPTLSConfigWithTrust(trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	args := []string{
+		"-control-url", server.URL,
+		"-control-deployment", deployment.String(),
+		"-control-member", member.String(),
+		"-control-self-signed-key", keyPath,
+		"-epoch", epoch.String(),
+	}
+	pin := brokercontrol.PinOf(broker.Certificate[0])
+	if code := runBrokerReady(append(args, "-control-broker-pin", hex.EncodeToString(pin[:])), io.Discard); code != 0 {
+		t.Fatalf("readiness with retained identity returned %d", code)
+	}
+	if code := runBrokerReady(append(args, "-control-broker-pin", strings.Repeat("a", 64)), io.Discard); code != 1 {
+		t.Fatalf("readiness with wrong broker pin returned %d", code)
+	}
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if code := runBrokerReady(append(args, "-control-broker-pin", hex.EncodeToString(pin[:])), io.Discard); code != 2 {
+		t.Fatalf("readiness without retained identity returned %d", code)
+	}
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("readiness unexpectedly wrote a control key: %v", err)
+	}
+}
