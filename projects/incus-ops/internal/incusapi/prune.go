@@ -3,7 +3,6 @@ package incusapi
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/google/uuid"
 )
@@ -29,13 +28,4 @@ func (w *Writer) DeleteWorkload(ctx context.Context, name string) (uuid.UUID, er
 		return uuid.Nil, errors.Join(ErrNotDispatched, ErrClusterMember)
 	}
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
-}
-
-func (w *Writer) CheckPruneProjection(ctx context.Context, pool, source string, owner uuid.UUID) bool {
-	name, found := strings.CutSuffix(source, fileProjectionContent)
-	if !found || !strings.HasPrefix(name, "ops-file-") || strings.Contains(name, "/") {
-		return false
-	}
-	volume, _, err := w.GetCustomVolume(ctx, pool, name)
-	return err == nil && volume != nil && volume.Name == name && ownedProjection(*volume, owner)
 }
