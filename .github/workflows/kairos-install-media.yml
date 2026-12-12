@@ -6,6 +6,10 @@ on:
         description: Approved Kairos OCI SHA-256 digest
         required: true
         type: string
+      historical:
+        description: Use the previous signer for images approved before the GHCR migration
+        type: boolean
+        default: false
       format:
         description: Installation media format
         type: choice
@@ -34,14 +38,25 @@ permissions: {}
 jobs:
   smoke:
     if: github.event_name == 'pull_request'
-    uses: sphr2k/ci/.github/workflows/kairos-release.yml@24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write
   iso:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.historical
+    uses: sphr2k/ci/.github/workflows/kairos-iso.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
+    with:
+      digest: ${{ inputs.digest }}
+      format: ${{ inputs.format }}
+      architecture: ${{ inputs.architecture }}
+      disk-size-mb: ${{ fromJSON(format('{0}', inputs.disk-size-mb)) }}
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+  historical-iso:
+    if: github.event_name == 'workflow_dispatch' && inputs.historical
     uses: sphr2k/ci/.github/workflows/kairos-iso.yml@24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0
     with:
       digest: ${{ inputs.digest }}
