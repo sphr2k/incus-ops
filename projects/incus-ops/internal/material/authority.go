@@ -118,6 +118,8 @@ type Authority struct {
 	// incarnation. The authority's own counter lives in memory, so after a
 	// restart or a denial it continues above what the broker already holds.
 	resident map[string]residentRevision
+	// reads is the last read outcome per canonical provider source.
+	reads map[string]SourceRead
 }
 
 type residentRevision struct {
@@ -588,7 +590,43 @@ func (a *Authority) handleResolveFailure(
 	return ResolveResult{}, err
 }
 
+// SourceRead is the outcome of the last read of one provider source.
+type SourceRead struct {
+	At  time.Time
+	Err error
+}
+
+// LastRead reports the last read of the source, by what it reads rather than
+// by the provider alias that declared it. ok is false for a source this
+// authority never read.
+func (a *Authority) LastRead(source policy.ProviderSource) (SourceRead, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	read, ok := a.reads[source.Canonical()]
+	return read, ok
+}
+
+// readProviderSource reads the source and records the outcome.
 func (a *Authority) readProviderSource(
+	ctx context.Context,
+	source policy.ProviderSource,
+	keys []string,
+	freshSince time.Time,
+	now time.Time,
+) (map[string]string, time.Time, error) {
+	values, expires, err := a.readSource(ctx, source, keys, freshSince, now)
+	if canonical := source.Canonical(); canonical != "" {
+		a.mu.Lock()
+		if a.reads == nil {
+			a.reads = make(map[string]SourceRead)
+		}
+		a.reads[canonical] = SourceRead{At: now, Err: err}
+		a.mu.Unlock()
+	}
+	return values, expires, err
+}
+
+func (a *Authority) readSource(
 	ctx context.Context,
 	source policy.ProviderSource,
 	keys []string,
