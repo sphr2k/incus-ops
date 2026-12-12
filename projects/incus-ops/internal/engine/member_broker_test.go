@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	cosi "github.com/cosi-project/runtime/pkg/controller/runtime"
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
@@ -1075,11 +1076,11 @@ func TestMemberBrokerCauseIsLoggedOncePerChange(t *testing.T) {
 	status := memberBrokerStatus{Member: "node-b", Reason: memberBrokerUnavailable}
 	cause := errors.New("native operation Failure: instance create refused")
 
-	c.logCause(logger, "b", status, cause)
-	c.logCause(logger, "b", status, cause)
-	c.logCause(logger, "b", status, errors.New("another cause"))
-	c.logCause(logger, "b", memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
-	c.logCause(logger, "b", memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
+	c.logCause(logger, status, cause)
+	c.logCause(logger, status, cause)
+	c.logCause(logger, status, errors.New("another cause"))
+	c.logCause(logger, memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
+	c.logCause(logger, memberBrokerStatus{Member: "node-b", Reason: memberBrokerReady}, nil)
 
 	entries := logs.All()
 	if len(entries) != 3 || entries[0].Level != zap.WarnLevel || entries[2].Message != "member broker recovered" {
@@ -1087,5 +1088,78 @@ func TestMemberBrokerCauseIsLoggedOncePerChange(t *testing.T) {
 	}
 	if got := fmt.Sprint(entries[0].ContextMap()["error"]); !strings.Contains(got, "instance create refused") {
 		t.Fatalf("cause: %s", got)
+	}
+}
+
+type stalledMemberWriter struct {
+	memberWriters
+	stalled chan struct{}
+	once    sync.Once
+}
+
+func (w *stalledMemberWriter) ForMember(ctx context.Context, name string) (*incusapi.Writer, error) {
+	if name == "node-stalled" {
+		w.once.Do(func() { close(w.stalled) })
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return w.memberWriters.ForMember(ctx, name)
+}
+
+func TestMemberBrokerControllerPublishesWhileAnotherMemberIsStalled(t *testing.T) {
+	cluster := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	blockedID := uuid.New()
+	blocked := &memberBroker{member: manifest.MemberEnrollment{Name: "node-stalled", ID: blockedID}}
+	dispatch := cluster.brokers.members
+	writer := &stalledMemberWriter{memberWriters: dispatch.cluster, stalled: make(chan struct{})}
+	dispatch.cluster = writer
+	dispatch.members[blockedID.String()] = blocked.member
+
+	st := cluster.queue.st
+	if err := st.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), cluster.queue.active)); err != nil {
+		t.Fatal(err)
+	}
+	loop, err := cosi.NewRuntime(st, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, broker := range []*memberBroker{blocked, cluster.memberB()} {
+		if err := loop.RegisterController(&memberBrokerController{brokers: cluster.brokers, broker: broker, st: st}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- loop.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("runtime: %v", err)
+		}
+	}()
+	select {
+	case <-writer.stalled:
+	case <-ctx.Done():
+		t.Fatal("stalled member did not enter its writer")
+	}
+
+	id := metadata(memberBrokerType, cluster.memberB().member.ID.String())
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		item, err := st.Get(ctx, id)
+		if err == nil && item.(*memberBrokerResource).TypedSpec().Ready {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("healthy member did not publish readiness during the stall: %v", item)
+		}
+	}
+	if _, err := st.Get(ctx, metadata(memberBrokerType, blockedID.String())); !state.IsNotFoundError(err) {
+		t.Fatalf("stalled member unexpectedly completed a round: %v", err)
 	}
 }
