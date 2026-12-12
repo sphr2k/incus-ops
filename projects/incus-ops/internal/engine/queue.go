@@ -278,6 +278,8 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		if publishErr := rt.Modify(ctx, item, func(value resource.Resource) error {
 			current := value.(*statusResource).TypedSpec()
 			if keepAppliedStatus(*current, result, err) {
+				// The pass still collected fresh delivery evidence.
+				current.Configuration = result.Configuration
 				return nil
 			}
 			*current = result
