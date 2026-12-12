@@ -419,6 +419,7 @@ type BrokerControlTCPProbe struct {
 	KeyPath    string
 	CAPath     string
 	BrokerPins []string
+	SelfSigned bool
 }
 
 func (p BrokerControlTCPProbe) Valid() bool {
@@ -429,7 +430,14 @@ func (p BrokerControlTCPProbe) Valid() bool {
 	if p.Deployment == uuid.Nil || p.Member == uuid.Nil || len(p.BrokerPins) == 0 {
 		return false
 	}
-	for _, file := range []string{p.CertPath, p.KeyPath, p.CAPath} {
+	files := []string{p.CertPath, p.KeyPath, p.CAPath}
+	if p.SelfSigned {
+		if p.CertPath != "" || p.CAPath != "" {
+			return false
+		}
+		files = []string{p.KeyPath}
+	}
+	for _, file := range files {
 		if !path.IsAbs(file) || path.Clean(file) != file {
 			return false
 		}
@@ -470,9 +478,11 @@ func (w *Writer) ProbeBrokerControlTCP(ctx context.Context, instance string, uid
 		"-control-url", probe.URL,
 		"-control-deployment", probe.Deployment.String(),
 		"-control-member", probe.Member.String(),
-		"-control-tls-cert", probe.CertPath,
-		"-control-tls-key", probe.KeyPath,
-		"-control-server-ca", probe.CAPath,
+	}
+	if probe.SelfSigned {
+		cmd = append(cmd, "-control-self-signed-key", probe.KeyPath)
+	} else {
+		cmd = append(cmd, "-control-tls-cert", probe.CertPath, "-control-tls-key", probe.KeyPath, "-control-server-ca", probe.CAPath)
 	}
 	for _, pin := range probe.BrokerPins {
 		cmd = append(cmd, "-control-broker-pin", pin)

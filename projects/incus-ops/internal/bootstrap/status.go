@@ -101,7 +101,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if err != nil {
 		return false, err
 	}
-	var pool, managementIdentity string
+	var pool, managementIdentity, reconcilerCommand string
 	var uid, gid uint64
 	for _, name := range []string{state.Broker, state.Reconciler} {
 		role, _, err := writer.GetInstance(ctx, name)
@@ -114,6 +114,7 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 		}
 		managementIdentity = identity
 		if name == state.Reconciler {
+			reconcilerCommand = role.Config["oci.entrypoint"]
 			for _, device := range role.Devices {
 				if device["type"] == "disk" && device["source"] == manifest.HandoffVolume {
 					pool = device["pool"]
@@ -149,12 +150,13 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 	if !ok || !gitRevision.MatchString(recordedRevision) || identity != managementIdentity+"\n" {
 		return false, errors.New("the live handoff marker does not match the running management roles")
 	}
+	probe, err := liveBrokerControlProbe(reconcilerCommand, state.Owner)
+	if err != nil {
+		return false, err
+	}
 	var done bool
-	if cfg.BrokerControl != nil {
-		if err := cfg.BrokerControl.validate(state.Owner); err != nil {
-			return false, err
-		}
-		done, err = writer.ProbeBrokerControlTCP(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch, cfg.BrokerControl.probe(state.Owner))
+	if probe != nil {
+		done, err = writer.ProbeBrokerControlTCP(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch, *probe)
 	} else {
 		done, err = writer.ProbeBrokerControl(ctx, state.Reconciler, uint32(uid), uint32(gid), state.Epoch)
 	}
@@ -175,6 +177,71 @@ func HandoffStatus(ctx context.Context, cfg Options, project, revision string) (
 		}
 	}
 	return true, nil
+}
+
+// liveBrokerControlProbe reads the broker control settings from the owned
+// reconciler. A completed transport handoff supersedes the original inputs.
+func liveBrokerControlProbe(entrypoint string, owner uuid.UUID) (*incusapi.BrokerControlTCPProbe, error) {
+	args, err := shellquote.Split(entrypoint)
+	invalid := errors.New("cannot verify the live reconciler's broker control configuration")
+	if err != nil || len(args) < 3 || args[1] != "reconcile" || args[2] != "run" {
+		return nil, invalid
+	}
+	var probe incusapi.BrokerControlTCPProbe
+	var deployment, member, selfSignedKey, unixDir string
+	fields := map[string]*string{
+		"-control-url": &probe.URL, "-control-tls-cert": &probe.CertPath,
+		"-control-tls-key": &probe.KeyPath, "-control-server-ca": &probe.CAPath,
+		"-control-deployment": &deployment, "-control-member": &member,
+		"-control-self-signed-key": &selfSignedKey, "-control-dir": &unixDir,
+	}
+	hasTCP := false
+	seen := make(map[string]bool)
+	for i := 3; i < len(args); i++ {
+		arg, value, inline := strings.Cut(args[i], "=")
+		field := fields[arg]
+		if field == nil && arg != "-control-broker-pin" {
+			continue
+		}
+		if field != nil && seen[arg] {
+			return nil, invalid
+		}
+		if !inline {
+			i++
+			if i >= len(args) {
+				return nil, invalid
+			}
+			value = args[i]
+		}
+		if value == "" || strings.HasPrefix(value, "-") {
+			return nil, invalid
+		}
+		seen[arg] = true
+		hasTCP = hasTCP || arg != "-control-dir"
+		if field == nil {
+			probe.BrokerPins = append(probe.BrokerPins, value)
+		} else {
+			*field = value
+		}
+	}
+	if !hasTCP && unixDir == "/ops-broker-control" {
+		return nil, nil
+	}
+	if selfSignedKey != "" {
+		if seen["-control-tls-key"] {
+			return nil, invalid
+		}
+		probe.KeyPath, probe.SelfSigned = selfSignedKey, true
+	}
+	probe.Deployment, err = uuid.Parse(deployment)
+	if err != nil || probe.Deployment != owner || seen["-control-dir"] {
+		return nil, invalid
+	}
+	probe.Member, err = uuid.Parse(member)
+	if err != nil || !probe.Valid() {
+		return nil, invalid
+	}
+	return &probe, nil
 }
 
 // reconcilerSourceMatches checks the project, Git source and controller that
