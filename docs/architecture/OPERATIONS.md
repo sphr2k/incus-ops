@@ -152,24 +152,17 @@ nach dem Stopp des alten Reconcilers die akzeptierte Revision und
 Broker-Session im vorhandenen Übergabe-Checkpoint. Erst ein neuer Broker
 mit passender Revision und frischer Session gibt den Nachfolger frei.
 
-Migriere bestehende Dateimodus-Installationen vor einem regulären
-Digest-Wechsel auf einen RPC-exklusiven Release. Für den explizit
-freigegebenen Cutover kann der neue Broker den privaten High-Water-State
-einmalig mit der vollständigen alten Policy übernehmen. Vorher den konsistenten Management-Checkpoint sichern und bei
-gestopptem Reconciler die letzte veröffentlichte und vom Broker akzeptierte
-Revision (Epoch, Generation, Hash) vergleichen; bei Abweichung abbrechen.
-Beide Managementrollen stoppen, unveränderte Journal-, Broker-State-,
-Credential-, Wrapper- und Workload-Volumes erhalten. Das neue
-`ops-broker-control`-Volume gehört ausschließlich den Managementrollen,
-mit gleicher effektiver UID/GID wie die gepinnten Release-Prozesse;
-Broker RW, Reconciler RO. Der einmalige Import der alten Datei-Policy
-(`-import-policy-dir`) ist entfernt; ein Broker-State des Datei-Transports
-wird abgelehnt. Initialisierung darf keinen bestehenden State ersetzen.
-Der neue Reconciler nutzt ausschließlich `-control-dir /ops-broker-control`
-und dieselbe Epoch und dasselbe Journal. Alte ACK-/Policy-Volumes erst
-nach erfolgreicher Prüfung aus den Managementrollen entfernen; zunächst
-als Recovery-Artefakt aufbewahren. Alte Startup-/Refresh-Nachweise sind
-nicht migrationsfähig; eine neue Broker-Session erfordert neue Baselines.
+Bestehende Dateimodus-Installationen benötigen für die Konvertierung
+einen Zwischenrelease mit `-import-policy-dir`, der die vollständige alte
+Policy und den privaten High-Water-State übernimmt. Der aktuelle Broker
+lehnt den Dateimodus-State ab. Initialisierung darf keinen bestehenden
+State ersetzen. Journal, Broker-State, Credentials, Wrapper und
+Workload-Volumes bleiben erhalten. Die Managementrollen verwenden
+`-control-dir /ops-broker-control` mit derselben Epoch. Das Control-Volume
+gehört den Rollen mit gleicher effektiver UID/GID, Broker RW und
+Reconciler RO. Legacy-Policy- und ACK-Volumes erst nach der Prüfung aus
+den Rollen entfernen und als Recovery-Artefakt aufbewahren. Eine neue
+Broker-Session erfordert neue Startup- und Refresh-Nachweise.
 
 Kein Rückwechsel auf den Dateitransport mit bereits konvertiertem Broker-State.
 Der alte Decoder weist das neue State-Format zurück, der neue Broker
