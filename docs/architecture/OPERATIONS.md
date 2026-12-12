@@ -261,6 +261,10 @@ Use Run Cloud for Go tests and build from the unmerged topic. Product CI can
 run in parallel. Keep the product PR open until the live test passes. Protected
 product integration and signed releases follow their separate delivery path.
 
+Install or update the workstation CLI from the repository root with
+`install -m 755 scripts/dev-queue ~/scripts/dev-queue`. The queue keeps its
+configuration and state separately from the executable.
+
 1. **Register and claim.** From the product topic worktree, register the
    test-ready revision with `~/scripts/dev-queue add incus-ops --repo incus-ops
    --ref HEAD --owner <thread-id> --issue <number>`. Use your full T3 thread ID.
@@ -296,7 +300,8 @@ product integration and signed releases follow their separate delivery path.
    the Build Coordinator runs `~/scripts/dev-queue rollout-claim incus-ops
    <build-id> --owner <thread-id>`. Proceed when `claimed` is true. When
    `claimed` is false, the response identifies the current holder and rollout
-   ID. Use `rollout-status` to check that rollout. Keep the claim from the
+   ID. Wait for that rollout with `rollout-wait` before trying to claim the
+   slot again. Keep the claim from the
    protected GitOps pin through handoff and workload testing. Record the build
    ID, rollout ID and coordinator thread ID in the rollout PR. A second build
    can be prepared and published while this rollout is active.
@@ -313,10 +318,23 @@ product integration and signed releases follow their separate delivery path.
 
 Agents sharing a claim use `~/scripts/dev-queue status incus-ops <build-id>` or
 `~/scripts/dev-queue wait incus-ops <build-id> --timeout 60`. Check the captured
-SHAs before using the result. `wait` reports the build artifact. The rollout PR
-and live readback show whether that artifact is running. After a polling timeout,
-continue with the same build ID. Record a build failure with `fail` after
-confirming the runner has stopped.
+SHAs before using the build artifact. After a build wait times out, continue
+with the same build ID. Record a build failure with `fail` after confirming the
+runner has stopped.
+
+Whenever your work depends on another agent's Dev rollout, use
+`~/scripts/dev-queue list incus-ops` to find the rollout ID for the relevant
+build in `active_rollout` or `rollout_history`. If the build has no rollout
+claim yet, keep checking the queue for its claim. Wait with
+`~/scripts/dev-queue rollout-wait incus-ops <rollout-id> --timeout 60`, even if
+you do not need a rollout claim of your own. The command returns the recorded
+readback and per-change outcomes once the coordinator runs `rollout-finish`.
+Exit 124 reports the current rollout and leaves the claim in place. Repeat the
+wait with the same rollout ID. Exit 0 means all changes passed. Exit 1 means
+at least one failed or was blocked, or there was a command error. Inspect the
+relevant outcome and confirm the readback satisfies your dependency before
+continuing. A green pin PR or a build artifact alone is insufficient live
+evidence. Use T3 messages for coordination and the queue for rollout results.
 
 Use `~/scripts/dev-queue describe rollout-finish` for JSON argument and schema
 metadata, and `~/scripts/dev-queue schema rollout-result` for the result file
