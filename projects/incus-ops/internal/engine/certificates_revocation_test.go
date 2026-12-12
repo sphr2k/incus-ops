@@ -155,20 +155,18 @@ func TestRestartStillRevokesHeldMaterialOfRemovedCertificate(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	storageDir, exportDir := filepath.Join(t.TempDir(), "storage"), filepath.Join(t.TempDir(), "export")
-	mgr, err := certs.NewManager(certs.Config{StorageDir: storageDir, ExportDir: exportDir, ACMEEmail: "ops@example.test"})
+	storageDir := filepath.Join(t.TempDir(), "storage")
+	mgr, err := certs.NewManager(certs.Config{StorageDir: storageDir, ACMEEmail: "ops@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Material left behind by a previous reconciler process.
-	private, exported := filepath.Join(storageDir, "incus-ops-certs", "gone"), filepath.Join(exportDir, "gone")
-	for _, dir := range []string{private, exported} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "key.pem"), []byte("synthetic"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	private := filepath.Join(storageDir, "incus-ops-certs", "gone")
+	if err := os.MkdirAll(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(private, "key.pem"), []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	// Deleting from a read-only parent fails until it is writable again.
 	lock := func(mode os.FileMode) {
@@ -224,9 +222,6 @@ func TestRestartStillRevokesHeldMaterialOfRemovedCertificate(t *testing.T) {
 		res, err := st.Get(ctx, metadata(certStatusType, "gone"))
 		return err == nil && res.(*certStatusResource).TypedSpec().Reason == certRevocationFailed
 	})
-	if exists(exported) {
-		t.Fatal("exported material is still served after a failed revocation")
-	}
 	if !exists(private) {
 		t.Fatal("fixture did not keep the private material whose deletion failed")
 	}

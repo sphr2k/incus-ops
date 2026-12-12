@@ -30,12 +30,15 @@ import (
 
 const renewalWindow = 30 * 24 * time.Hour
 
+var (
+	ErrInvalidExport = errors.New("invalid certificate export material")
+	ErrNotExported   = errors.New("certificate is not exported")
+)
+
 // Config configures the CertMagic DNS-01 manager inside reconcile.
-// StorageDir (private retained ACME account/cert storage) and ExportDir
-// (narrow read-only broker export boundary) MUST be distinct directories.
+// StorageDir retains private ACME account and certificate material.
 type Config struct {
 	StorageDir          string
-	ExportDir           string
 	ACMECA              string
 	ACMEEmail           string
 	TrustedRoots        *x509.CertPool
@@ -83,14 +86,13 @@ type EnsureResult struct {
 	Changed    bool
 }
 
-// Manager owns CertMagic issuance/renewal (DNS-01 only) and narrow export to
-// the broker's read-only volume. Per-certificate locking ensures independent
+// Manager owns CertMagic issuance and renewal (DNS-01 only).
+// Per-certificate locking ensures independent
 // certificates make parallel progress without blocking each other.
 type Manager struct {
-	cfg      Config
-	storage  certmagic.Storage
-	exporter *Exporter
-	logger   *zap.Logger
+	cfg     Config
+	storage certmagic.Storage
+	logger  *zap.Logger
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -110,21 +112,6 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, errors.New("certificate storage directory must be an absolute path")
 	}
 	cleanStorage := filepath.Clean(cfg.StorageDir)
-	var exporter *Exporter
-	if cfg.ExportDir != "" {
-		if !filepath.IsAbs(cfg.ExportDir) {
-			return nil, errors.New("certificate export directory must be an absolute path")
-		}
-		cleanExport := filepath.Clean(cfg.ExportDir)
-		if pathContains(cleanStorage, cleanExport) || pathContains(cleanExport, cleanStorage) {
-			return nil, errors.New("certificate storage and broker export directories must be strictly separate")
-		}
-		var err error
-		exporter, err = NewExporter(cleanExport)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := os.MkdirAll(cleanStorage, 0o700); err != nil {
 		return nil, err
 	}
@@ -136,18 +123,11 @@ func NewManager(cfg Config) (*Manager, error) {
 		logger = zap.NewNop()
 	}
 	return &Manager{
-		cfg:      cfg,
-		storage:  &certmagic.FileStorage{Path: cleanStorage},
-		exporter: exporter,
-		logger:   logger,
-		locks:    make(map[string]*sync.Mutex),
+		cfg:     cfg,
+		storage: &certmagic.FileStorage{Path: cleanStorage},
+		logger:  logger,
+		locks:   make(map[string]*sync.Mutex),
 	}, nil
-}
-
-// pathContains reports lexical containment, including equality.
-func pathContains(base, path string) bool {
-	rel, err := filepath.Rel(base, path)
-	return err == nil && filepath.IsLocal(rel)
 }
 
 func (m *Manager) lockFor(name string) func() {
@@ -170,7 +150,7 @@ func storageGenKey(name string) string  { return storagePrefix + "/" + name + "/
 
 // Ensure issues or renews one multi-SAN certificate containing the exact declared
 // DNSNames set using CertMagic DNS-01 only, persists it in private StorageDir,
-// and exports matching chain/key to ExportDir.
+// and retains the matching chain and private key in private storage.
 func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, error) {
 	if !policy.ValidFileKey(req.Name) || len(req.DNSNames) == 0 || req.DNSProvider == nil {
 		return EnsureResult{}, errors.New("invalid certificate request")
@@ -187,15 +167,7 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 	// Reuse persisted certificate from StorageDir if valid, matching exact SANs,
 	// and outside the renewal window (unless ForceRenew is requested).
 	if !req.ForceRenew {
-		if chainPEM, keyPEM, leaf, ok := m.loadReusable(ctx, req.Name, names); ok {
-			defer clear(keyPEM)
-			if m.exporter != nil {
-				gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
-				if err != nil {
-					return EnsureResult{}, err
-				}
-				return EnsureResult{Generation: gen, NotAfter: notAfter, SANs: names, Changed: changed}, nil
-			}
+		if leaf, ok := m.loadReusable(ctx, req.Name, names); ok {
 			gen, err := m.ensureOpaqueGeneration(ctx, req.Name)
 			if err != nil {
 				return EnsureResult{}, err
@@ -259,18 +231,6 @@ func (m *Manager) Ensure(ctx context.Context, req EnsureRequest) (EnsureResult, 
 		return EnsureResult{}, err
 	}
 
-	if m.exporter != nil {
-		gen, notAfter, changed, err := m.exporter.Export(req.Name, chainPEM, keyPEM)
-		if err != nil {
-			return EnsureResult{}, err
-		}
-		return EnsureResult{
-			Generation: gen,
-			NotAfter:   notAfter,
-			SANs:       gotSANs,
-			Changed:    changed,
-		}, nil
-	}
 	return EnsureResult{
 		Generation: opaqueGen,
 		NotAfter:   leaf.NotAfter.UTC(),
@@ -292,32 +252,30 @@ func (m *Manager) ensureOpaqueGeneration(ctx context.Context, name string) (stri
 	return gen, nil
 }
 
-func (m *Manager) loadReusable(ctx context.Context, name string, wantSANs []string) ([]byte, []byte, *x509.Certificate, bool) {
+func (m *Manager) loadReusable(ctx context.Context, name string, wantSANs []string) (*x509.Certificate, bool) {
 	chainPEM, err := m.storage.Load(ctx, storageCertKey(name))
 	if err != nil || len(chainPEM) == 0 {
-		return nil, nil, nil, false
+		return nil, false
 	}
 	keyPEM, err := m.storage.Load(ctx, storagePrivKey(name))
 	if err != nil || len(keyPEM) == 0 {
-		return nil, nil, nil, false
+		return nil, false
 	}
+	defer clear(keyPEM)
 	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
 	if err != nil || len(pair.Certificate) == 0 {
-		clear(keyPEM)
-		return nil, nil, nil, false
+		return nil, false
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		clear(keyPEM)
-		return nil, nil, nil, false
+		return nil, false
 	}
 	gotSANs := slices.Clone(leaf.DNSNames)
 	slices.Sort(gotSANs)
 	if !slices.Equal(gotSANs, wantSANs) || time.Until(leaf.NotAfter) <= renewalWindow {
-		clear(keyPEM)
-		return nil, nil, nil, false
+		return nil, false
 	}
-	return chainPEM, keyPEM, leaf, true
+	return leaf, true
 }
 
 // ReadProjection reads a coherent, valid certificate chain and private key
@@ -366,9 +324,8 @@ func (m *Manager) ReadProjection(ctx context.Context, name string) (Projection, 
 }
 
 // Revoke removes certificate material for a removed or revoked Certificate
-// while preserving CertMagic's private ACME account key. Exported material is
-// removed first so the broker stops serving it even if private storage cannot
-// be cleaned. Every step is attempted; any failure is returned so the caller
+// while preserving CertMagic's private ACME account key. Every deletion is
+// attempted. Any failure is returned so the caller
 // keeps its retry evidence. Revoking already absent material succeeds.
 func (m *Manager) Revoke(name string) error {
 	if !policy.ValidFileKey(name) {
@@ -378,16 +335,13 @@ func (m *Manager) Revoke(name string) error {
 	defer unlock()
 	ctx := context.Background()
 	var errs []error
-	if m.exporter != nil {
-		errs = append(errs, m.exporter.Revoke(name))
-	}
 	for _, key := range []string{storageCertKey(name), storagePrivKey(name), storageGenKey(name), storagePrefix + "/" + name} {
 		errs = append(errs, m.storage.Delete(ctx, key))
 	}
 	return errors.Join(errs...)
 }
 
-// Held lists every certificate name that still has private or exported
+// Held lists every certificate name that still has private
 // material, whether or not it is declared. Material is the durable evidence
 // that a removed Certificate still needs revocation; it survives a restart.
 func (m *Manager) Held(ctx context.Context) ([]string, error) {
@@ -398,15 +352,6 @@ func (m *Manager) Held(ctx context.Context) ([]string, error) {
 	}
 	for _, key := range keys {
 		names[path.Base(key)] = struct{}{}
-	}
-	if m.exporter != nil {
-		exported, err := m.exporter.names()
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range exported {
-			names[name] = struct{}{}
-		}
 	}
 	held := make([]string, 0, len(names))
 	for name := range names {

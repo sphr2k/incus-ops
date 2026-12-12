@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -15,7 +16,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,23 +27,9 @@ import (
 	"github.com/libdns/libdns"
 )
 
-func TestNewManagerEnforcesStrictStorageExportSeparation(t *testing.T) {
-	dir := t.TempDir()
-	for _, tc := range [][2]string{
-		{dir, dir},
-		{string(filepath.Separator), dir},
-		{dir, filepath.Join(dir, "export")},
-		{filepath.Join(dir, "storage"), dir},
-		{"relative/storage", filepath.Join(dir, "export")},
-	} {
-		if _, err := NewManager(Config{StorageDir: tc[0], ExportDir: tc[1]}); err == nil {
-			t.Fatalf("expected error for overlapping/relative dirs %v", tc)
-		}
-	}
-	storage := filepath.Join(dir, "state")
-	export := filepath.Join(dir, "state-export")
-	if _, err := NewManager(Config{StorageDir: storage, ExportDir: export}); err != nil {
-		t.Fatalf("expected sibling directories with a shared name prefix to be accepted: %v", err)
+func TestNewManagerRequiresAbsoluteStorage(t *testing.T) {
+	if _, err := NewManager(Config{StorageDir: "relative/storage"}); err == nil {
+		t.Fatal("expected relative storage path to be rejected")
 	}
 }
 
@@ -71,42 +57,6 @@ func TestCloudflareDNS01ProviderScopeEnforcement(t *testing.T) {
 		if _, _, err := p.validateRecord(rec.zone, rec.rec); err == nil {
 			t.Fatalf("expected scope rejection for %s", name)
 		}
-	}
-}
-
-func TestExporterValidatesMatchingKeypairAndRevokes(t *testing.T) {
-	exp, err := NewExporter(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	certA, keyA := selfSignedPair(t, []string{"*.apps.example.test"})
-	_, keyB := selfSignedPair(t, []string{"*.apps.example.test"})
-
-	// Mismatched keypair must be rejected.
-	if _, _, _, err := exp.Export("edge", certA, keyB); err == nil {
-		t.Fatal("exporter accepted mismatched chain and private key")
-	}
-
-	gen1, notAfter, changed, err := exp.Export("edge", certA, keyA)
-	if err != nil || !changed || gen1 == "" || notAfter.IsZero() {
-		t.Fatalf("first export failed: gen=%q changed=%t err=%v", gen1, changed, err)
-	}
-	// Second export with identical bytes is a no-op.
-	gen2, _, changed2, err := exp.Export("edge", certA, keyA)
-	if err != nil || changed2 || gen2 != gen1 {
-		t.Fatalf("idempotent export failed: gen=%q changed=%t err=%v", gen2, changed2, err)
-	}
-	// Metadata readback matches SANs and generation.
-	metaGen, _, sans, err := exp.ReadMetadata("edge")
-	if err != nil || metaGen != gen1 || !slices.Equal(sans, []string{"*.apps.example.test"}) {
-		t.Fatalf("metadata mismatch: gen=%q sans=%v err=%v", metaGen, sans, err)
-	}
-	// Revoke removes exported material.
-	if err := exp.Revoke("edge"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := exp.ReadMetadata("edge"); err != ErrNotExported {
-		t.Fatalf("expected ErrNotExported after revoke, got %v", err)
 	}
 }
 
@@ -379,16 +329,14 @@ func startACMEFixture(t *testing.T) (*httptest.Server, *x509.CertPool, *atomic.I
 	return srv, pool, &issuedCount
 }
 
-func TestCertMagicDNS01IssuanceExportRestartAndRenewal(t *testing.T) {
+func TestCertMagicDNS01IssuanceProjectionRestartAndRenewal(t *testing.T) {
 	srv, pool, issued := startACMEFixture(t)
 	base := t.TempDir()
 	storageDir := filepath.Join(base, "acme-storage")
-	exportDir := filepath.Join(base, "broker-export")
 
 	dnsProv := &memoryDNS01{}
 	cfg := Config{
 		StorageDir:          storageDir,
-		ExportDir:           exportDir,
 		ACMECA:              srv.URL + "/dir",
 		ACMEEmail:           "ops@example.test",
 		TrustedRoots:        pool,
@@ -415,21 +363,16 @@ func TestCertMagicDNS01IssuanceExportRestartAndRenewal(t *testing.T) {
 		t.Fatalf("expected 1 issuance, got %d", issued.Load())
 	}
 
-	// Verify ExportDir contains ONLY edge-wildcard/{gen}/chain.pem, key.pem, and current (no ACME account keys!).
-	entries, err := os.ReadDir(exportDir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "edge-wildcard" {
-		t.Fatalf("unexpected ExportDir top-level contents: %v, err=%v", entries, err)
+	projection, err := mgr.ReadProjection(t.Context(), "edge-wildcard")
+	if err != nil || projection.Generation != res1.Generation || !projection.NotAfter.Equal(res1.NotAfter) {
+		t.Fatalf("initial certificate projection differs from issuance: %v", err)
 	}
-	chainPath := filepath.Join(exportDir, "edge-wildcard", res1.Generation, "chain.pem")
-	keyPath := filepath.Join(exportDir, "edge-wildcard", res1.Generation, "key.pem")
-	if _, err := os.Stat(chainPath); err != nil {
-		t.Fatalf("missing exported chain.pem: %v", err)
-	}
-	if _, err := os.Stat(keyPath); err != nil {
-		t.Fatalf("missing exported key.pem: %v", err)
+	defer clear(projection.KeyPEM)
+	if _, err := tls.X509KeyPair(projection.ChainPEM, projection.KeyPEM); err != nil {
+		t.Fatalf("could not read a coherent certificate projection: %v", err)
 	}
 
-	// 2. Restart recovery: fresh Manager against persisted StorageDir + ExportDir does NOT re-issue.
+	// A fresh manager recovers the generation from persisted storage.
 	mgr2, err := NewManager(cfg)
 	if err != nil {
 		t.Fatal(err)
