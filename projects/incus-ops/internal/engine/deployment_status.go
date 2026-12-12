@@ -9,9 +9,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
-	"go.uber.org/zap"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
