@@ -105,6 +105,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/1.0/networks/isolated":
 		nativeReply(w, api.Network{Name: "isolated", Type: "bridge", Managed: true}, http.StatusOK)
 	case "/1.0/events":
+		// Count the subscription before the handshake completes: the client
+		// may list the inventory as soon as it has the upgrade response.
+		f.streamCount.Add(1)
 		upgrader := websocket.Upgrader{}
 		socket, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -112,7 +115,6 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer func() { _ = socket.Close() }()
-		f.streamCount.Add(1)
 		select {
 		case f.streams <- socket:
 		case <-r.Context().Done():
