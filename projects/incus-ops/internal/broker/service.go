@@ -14,9 +14,10 @@ import (
 )
 
 // TCPControlConfig opts into a dedicated mutually authenticated control listener.
-// The control directory is still needed for the separate local DNS socket.
+// Set Address for a fixed IP or Interface for a dedicated management NIC.
 type TCPControlConfig struct {
 	Address         string
+	Interface       string
 	Scope           brokercontrol.Scope
 	Identity        tls.Certificate
 	ClientRoots     *x509.CertPool

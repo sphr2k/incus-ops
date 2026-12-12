@@ -22,15 +22,17 @@ type tcpControlFlags struct {
 	// certificate it publishes for the reconciler, and the reconciler pins
 	// the reconciler writes for it.
 	selfKey, selfCert, pinsFile string
+	listenInterface             string
 }
 
 func (f *tcpControlFlags) anySet() bool {
 	return f.address != "" || f.deployment != "" || f.member != "" || f.cert != "" || f.key != "" || f.ca != "" || len(f.pins) > 0 ||
-		f.selfKey != "" || f.selfCert != "" || f.pinsFile != ""
+		f.selfKey != "" || f.selfCert != "" || f.pinsFile != "" || f.listenInterface != ""
 }
 
 func (f *tcpControlFlags) register(flags *flag.FlagSet) {
 	flags.StringVar(&f.address, "control-listen", "", "Explicit private IP:port for mTLS broker control")
+	flags.StringVar(&f.listenInterface, "control-interface", "", "Management interface with a private address for pinned mTLS broker control")
 	flags.StringVar(&f.deployment, "control-deployment", "", "Deployment UUID for broker control identity")
 	flags.StringVar(&f.member, "control-member", "", "Enrolled member UUID for broker control identity")
 	flags.StringVar(&f.cert, "control-tls-cert", "", "Absolute broker certificate PEM path")
@@ -56,7 +58,7 @@ func (f tcpControlFlags) config() (*broker.TCPControlConfig, error) {
 	if err != nil || member == uuid.Nil {
 		return nil, errors.New("broker TCP control requires a member enrollment UUID")
 	}
-	if f.selfKey != "" || f.selfCert != "" || f.pinsFile != "" {
+	if f.selfKey != "" || f.selfCert != "" || f.pinsFile != "" || f.listenInterface != "" {
 		return f.selfSignedConfig(deployment, member)
 	}
 	if f.address == "" || !filepath.IsAbs(f.cert) || !filepath.IsAbs(f.key) || !filepath.IsAbs(f.ca) || len(f.pins) == 0 {
@@ -85,9 +87,9 @@ func (f tcpControlFlags) config() (*broker.TCPControlConfig, error) {
 // self-signed certificate derived from it and trusts the reconciler by the
 // pins in the pin file only. The key never leaves the state volume.
 func (f tcpControlFlags) selfSignedConfig(deployment, member uuid.UUID) (*broker.TCPControlConfig, error) {
-	if f.address == "" || !filepath.IsAbs(f.selfKey) || !filepath.IsAbs(f.selfCert) || !filepath.IsAbs(f.pinsFile) ||
+	if (f.address == "") == (f.listenInterface == "") || !filepath.IsAbs(f.selfKey) || !filepath.IsAbs(f.selfCert) || !filepath.IsAbs(f.pinsFile) ||
 		f.cert != "" || f.key != "" || f.ca != "" || len(f.pins) > 0 {
-		return nil, errors.New("broker self-signed control requires an address, deployment/member UUIDs and absolute key, certificate and pin files, and no CA-based TLS flags")
+		return nil, errors.New("broker self-signed control requires an address or management interface, deployment/member UUIDs and absolute key, certificate and pin files, and no CA-based TLS flags")
 	}
 	key, err := brokercontrol.LoadOrCreateControlKey(f.selfKey)
 	if err != nil {
@@ -110,6 +112,7 @@ func (f tcpControlFlags) selfSignedConfig(deployment, member uuid.UUID) (*broker
 	}
 	return &broker.TCPControlConfig{
 		Address:         f.address,
+		Interface:       f.listenInterface,
 		Scope:           brokercontrol.Scope{Deployment: deployment, Member: member},
 		Trust:           trust,
 		CredentialPaths: []string{f.selfKey, f.selfCert, f.pinsFile},

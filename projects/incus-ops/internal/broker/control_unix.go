@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -97,11 +98,19 @@ const controlListenRetry = 2 * time.Second
 // member broker starts before its network assigns the address, for example
 // while OVN is still converging after a host restart; exiting would leave the
 // broker stopped until the reconciler starts it again.
-func listenControl(ctx context.Context, address string, retry time.Duration) (net.Listener, error) {
+func listenControl(ctx context.Context, address, iface string, retry time.Duration) (net.Listener, error) {
 	for {
-		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+		bind := address
+		var err error
+		if iface != "" {
+			bind, err = privateInterfaceAddress(iface)
+		}
 		if err == nil {
-			return listener, nil
+			var listener net.Listener
+			listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", bind)
+			if err == nil {
+				return listener, nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -111,11 +120,37 @@ func listenControl(ctx context.Context, address string, retry time.Duration) (ne
 	}
 }
 
+func privateInterfaceAddress(name string) (string, error) {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return "", err
+	}
+	addresses, err := iface.Addrs()
+	if err != nil {
+		return "", err
+	}
+	ips := make([]netip.Addr, 0, len(addresses))
+	for _, address := range addresses {
+		if prefix, err := netip.ParsePrefix(address.String()); err == nil {
+			ips = append(ips, prefix.Addr())
+		}
+	}
+	ip, err := brokercontrol.PrivateControlIP(ips)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(ip.String(), brokercontrol.PrivatePort), nil
+}
+
 func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub, tcp *TCPControlConfig) (func(), error) {
 	if tcp != nil {
-		host, port, err := net.SplitHostPort(tcp.Address)
-		if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
-			return nil, errors.New("broker TCP control requires an explicit bind IP and port")
+		if tcp.Interface == "" {
+			host, port, err := net.SplitHostPort(tcp.Address)
+			if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
+				return nil, errors.New("broker TCP control requires an explicit bind IP and port")
+			}
+		} else if tcp.Address != "" {
+			return nil, errors.New("broker TCP control requires either a bind address or a management interface")
 		}
 		if err := s.checkTCPCredentialIsolation(tcp.CredentialPaths); err != nil {
 			return nil, err
@@ -127,7 +162,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		if !scope.Valid() || hub.Scope() != scope {
 			return nil, errors.New("broker TCP control requires a matching deployment and member scope")
 		}
-		listener, err := listenControl(ctx, tcp.Address, controlListenRetry)
+		listener, err := listenControl(ctx, tcp.Address, tcp.Interface, controlListenRetry)
 		if err != nil {
 			return nil, errors.New("cannot listen on broker TCP control address")
 		}
