@@ -174,3 +174,28 @@ spec:
 ```
 
 The mapping must admit each emitted Gateway API v1 route kind. TCP, UDP and TLS passthrough use existing Envoy Backends with explicit IP or FQDN endpoints. The [standalone CI fixture](../../../projects/incus-ops/.ci/ingress/source.yaml) exercises the rendered routes, certificate checks and OIDC callbacks.
+
+## Managed Instance upstream
+
+Given a same-project Instance called `inventory` on the Gateway's network, the HTTP route can select it directly. The renderer emits a native Backend for that target and port.
+
+```yaml
+http:
+  hostname: "inventory.example.test"
+  routes:
+    inventory:
+      auth: "None"
+      instanceRef:
+        name: "inventory"
+        port: 8080
+```
+
+A rule that needs native matches or filters can use the same reference within `backendRefs`.
+
+```yaml
+backendRefs:
+  - instanceRef:
+      name: "inventory"
+      port: 8080
+    weight: 1
+```
