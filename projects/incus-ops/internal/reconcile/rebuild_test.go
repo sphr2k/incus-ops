@@ -45,6 +45,8 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		"path": "/etc/fixture.conf", "readonly": "true", "required": "true",
 	}
 	desired.Spec.Incus.Devices = &devices
+	profiles := []string{}
+	desired.Spec.Incus.Profiles = &profiles
 	if err := a.Instance(ctx, desired, revision); err != nil {
 		t.Fatal(err)
 	}
