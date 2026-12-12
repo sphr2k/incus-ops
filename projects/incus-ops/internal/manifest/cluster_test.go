@@ -181,7 +181,8 @@ func TestClusterBlockRendersTheReconcilerConfig(t *testing.T) {
 		file.Members[1].Enrollment != oci.String() || string(file.Members[1].Broker) != want {
 		t.Fatalf("unexpected cluster config: %s", data)
 	}
-	if BrokerEpoch(oci) == BrokerEpoch(xps) || BrokerEpoch(oci) != BrokerEpoch(oci) || BrokerEpoch(oci) == oci {
+	first, again := BrokerEpoch(oci), BrokerEpoch(oci)
+	if first == BrokerEpoch(xps) || first != again || first == oci {
 		t.Fatal("broker epochs are not stable and distinct per enrollment")
 	}
 	for name, enrollments := range map[string]map[string]uuid.UUID{
