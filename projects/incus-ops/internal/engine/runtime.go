@@ -454,7 +454,8 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	}
 	if r.management != nil && cfg.Apply {
 		q.statusDirectory = filepath.Join(cfg.ManagementDir, deploymentstatus.Directory)
-		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch}
+		r.status = &statusPublisher{runtime: r, queue: q, binding: binding, project: cfg.Incus.Project, epoch: cfg.BrokerPolicy.Epoch,
+			logger: logger.Named("status")}
 	}
 	return r.engine.RegisterQController(q)
 }

@@ -53,6 +53,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			continue
 		}
 		item := resourceStatus(key.Kind, key.Name, key.Project, key.Pool, false)
+		item.Member = key.Member
 		target, known := g.observationOf(key, func() string { return recordedMember(entry) })
 		item.Observed, _ = p.observed(ctx, target, known)
 		p.journalResource(&item, entry, actionStatus{})
@@ -126,7 +127,8 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		}
 	}
 	slices.SortFunc(result, func(a, b deploymentstatus.Resource) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Name, b.Name))
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Member, b.Member))
 	})
 	return result, absent
 }
@@ -208,6 +210,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	live *api.Instance, inventoryOK bool,
 ) deploymentstatus.Resource {
 	item := resourceStatus(n.key.Kind, n.key.Name, n.key.Project, n.key.Pool, true)
+	item.Member = n.key.Member
 	item.Desired = sanitizedDesired(n)
 	var observedVersion uint64
 	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
