@@ -34,14 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sphr2k/ci
-          ref: 8e3c1d27f2d69434eebe4c1ac56a6725ca29d20c
+          ref: c84aedf9d31475a26299091a0ec07378802340ef
           path: .ci
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sphr2k/mise-oci
-          ref: 735443a22ac705ed9fd0d7ab8d979a041086dc47
-          path: .mise-oci
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:

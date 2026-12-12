@@ -6,7 +6,7 @@ source=${SOURCE:?}
 [[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ && "$source" =~ ^[a-f0-9]{40}$ ]]
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-plugin="$PWD/.mise-oci"
+plugin="$PWD/.ci"
 
 # Recover the reviewed workflow pin from the exact published source, including
 # when the proof is retried after main has adopted a different shared CI pin.

@@ -42,7 +42,7 @@ oras manifest fetch "$repo@$index" |
     == [$digest]' >/dev/null
 
 binary=$(bash "$(dirname "$0")/../install-release-cli" "$work/verified.json" \
-  "$version" "$source" "$trusted_revision" "$work/install" "$GITHUB_WORKSPACE/.mise-oci")
+  "$version" "$source" "$trusted_revision" "$work/install" "$GITHUB_WORKSPACE/.release-ci")
 cp "$binary" "$work/incus-ops"
 
 docker pull --platform linux/amd64 "$repo@$platform"
