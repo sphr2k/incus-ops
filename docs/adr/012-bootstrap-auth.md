@@ -2,7 +2,9 @@
 
 **Status:** Als Zielarchitektur beschlossen. Umsetzung und Abnahme stehen in [Issue #75](https://github.com/sphr2k/incus-ops/issues/75).
 
-Eine GitOps-Quelle beschreibt genau ein Incus-Projekt, dessen benötigte serverweite StoragePools, das Management-Deployment und die Workloads. `incus-ops bootstrap` läuft lokal gegen eine bereits vertrauenswürdig erreichbare Incus-API und konvergiert aus dem verifizierten Snapshot die Basis und das Management-Deployment. Nach bestätigter Bereitschaft übernimmt der laufende Reconciler als alleiniger Writer auch sein Management-Deployment. Unterbrechungen bei Bootstrap, Übergabe und Reconciler-Ersatz müssen über einen dauerhaften Checkpoint wiederaufnehmbar sein.
+> **Änderung 2026-12-12 ([#529](https://github.com/sphr2k/incus-ops/issues/529)):** Projekt, Pools und Netze stellt OpenTofu bereit, bevor Bootstrap läuft. Bootstrap prüft sie nur noch lesend und blockiert mit dem fehlenden Objekt; es legt sie nicht an und übernimmt sie nicht ([ADR-006](006-ownership.md#amendment-2026-12-12-infrastructure-ownership-boundary)).
+
+Eine GitOps-Quelle beschreibt genau ein Incus-Projekt, die Referenzen auf dessen Pools und Netze, das Management-Deployment und die Workloads. `incus-ops bootstrap` läuft lokal gegen eine bereits vertrauenswürdig erreichbare Incus-API und konvergiert aus dem verifizierten Snapshot das Management-Deployment. Nach bestätigter Bereitschaft übernimmt der laufende Reconciler als alleiniger Writer auch sein Management-Deployment. Unterbrechungen bei Bootstrap, Übergabe und Reconciler-Ersatz müssen über einen dauerhaften Checkpoint wiederaufnehmbar sein.
 
 Der Reconciler erhält eine dedizierte native Identität mit den nötigen Projekt- und Serverrechten. Broker und Workloads erhalten keine Incus- oder Git-Zugangsdaten. Die Bootstrap-Konfiguration legt die privaten Credential-Quellen fest, etwa Doppler-Projekt, Config und Key pro benötigtem Zugang. Die Ressource `IncusOps` referenziert Reconciler und Broker als reguläre Instanzen sowie die Ziele für deren dauerhaft benötigte Credentials. Aus den Instanzreferenzen folgen Image und Storage für den Bootstrap.
 
