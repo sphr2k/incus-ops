@@ -21,7 +21,7 @@ import (
 const maxInput = 1 << 20
 
 const (
-	brokerControlVolume = "ops-broker-control"
+	brokerControlVolume = "ops-broker-control" // reserved for migration from earlier deployments
 	brokerState         = "ops-broker-state"
 	sockets             = "ops-sockets"
 	journalVolume       = "ops-journal"
@@ -35,14 +35,7 @@ const (
 	handoffMount        = "/ops-handoff"
 )
 
-var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
-
-func (cfg Options) managementVolumes() []string {
-	if cfg.BrokerControl != nil {
-		return slices.DeleteFunc(slices.Clone(controlVolumes), func(name string) bool { return name == brokerControlVolume })
-	}
-	return controlVolumes
-}
+var controlVolumes = []string{incusapi.BrokerExchangeVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec
@@ -214,7 +207,7 @@ func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential,
 	for _, provider := range set.Providers {
 		local := provider.Spec.LocalFile
 		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
-			!slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
+			local.Volume != brokerControlVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
 			return credential{local: *local, key: ref.Key}, nil
 		}
 	}

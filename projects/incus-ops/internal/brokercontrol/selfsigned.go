@@ -148,6 +148,11 @@ func LoadOrCreateControlKey(path string) (ed25519.PrivateKey, error) {
 // ReconcilerKeyDirectory isolates the control identity from other certificate state.
 const ReconcilerKeyDirectory = "incus-ops-control"
 
+// ReconcilerKeyPath locates the private control key in retained storage.
+func ReconcilerKeyPath(storage string) string {
+	return filepath.Join(storage, ReconcilerKeyDirectory, "reconciler.key")
+}
+
 // LoadControlKey reads an existing private control key without creating it.
 func LoadControlKey(path string) (ed25519.PrivateKey, error) {
 	if !filepath.IsAbs(path) {

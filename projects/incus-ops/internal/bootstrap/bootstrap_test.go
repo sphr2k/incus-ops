@@ -13,6 +13,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 	"time"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -72,7 +73,7 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	}
 }
 
-func TestRPCBootstrapLayout(t *testing.T) {
+func TestBootstrapWiresPinnedControlWithoutUnixVolume(t *testing.T) {
 	set := monitoringSnapshot(t)
 	plan, err := set.PlanBootstrap(true)
 	if err != nil {
@@ -81,50 +82,38 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := deployment{layout: l}
+	id := uuid.New()
+	d := deployment{layout: l, state: checkpoint{Owner: id, Broker: plan.Broker.Metadata.Name}}
 	d.commands(cfg, set, strings.Repeat("b", 64))
 	for i, role := range d.layout.roles {
-		for _, name := range []string{"ops-policy", "ops-broker-ack"} {
+		for _, name := range []string{"ops-policy", "ops-broker-ack", brokerControlVolume} {
 			if _, ok := role.Devices[name]; ok {
-				t.Fatal("legacy IPC volume in RPC bootstrap")
+				t.Fatalf("legacy IPC volume %s on role %d", name, i)
 			}
 		}
-		device := role.Devices[brokerControlVolume]
-		want := "true"
-		if i == 1 {
-			want = "false"
-		}
-		if device["readonly"] != want || device["path"] != "/ops-broker-control" || !strings.Contains(role.Config["oci.entrypoint"], "-control-dir /ops-broker-control") {
-			t.Fatalf("wrong RPC role configuration: %d", i)
+		if strings.Contains(role.Config["oci.entrypoint"], "-control-dir") {
+			t.Fatalf("legacy control flag on role %d", i)
 		}
 	}
-	cfg.BrokerControl = &TCPControlOptions{
-		Member: uuid.New(), ListenAddress: "192.0.2.10:8443", ConnectURL: "https://192.0.2.10:8443",
-		BrokerCertPath: "/ops-control-tls/broker.crt", BrokerKeyPath: "/ops-control-tls/broker.key",
-		ReconcilerCertPath: "/ops-control-tls/reconciler.crt", ReconcilerKeyPath: "/ops-control-tls/reconciler.key",
-		CAPath: "/ops-control-tls/ca.crt", BrokerPins: []string{strings.Repeat("a", 64)},
-		ReconcilerPins: []string{strings.Repeat("b", 64)},
+	reconciler, broker := d.layout.roles[0], d.layout.roles[1]
+	if device := broker.Devices[incusapi.BrokerExchangeVolume]; device["path"] != incusapi.BrokerExchangeMount ||
+		reconciler.Devices[incusapi.BrokerExchangeVolume] != nil {
+		t.Fatal("only the broker should mount the pin exchange volume")
 	}
-	l, err = makeLayout(set, plan, cfg)
-	if err != nil {
-		t.Fatal(err)
+	probe, err := liveBrokerControlProbe(reconciler.Config["oci.entrypoint"], id)
+	if err != nil || probe == nil || !probe.SelfSigned || probe.broker != broker.Name || probe.Member != id {
+		t.Fatalf("bootstrap did not wire a managed broker probe: %v, %v", probe, err)
 	}
-	d = deployment{layout: l}
-	d.commands(cfg, set, strings.Repeat("b", 64))
-	for i, role := range d.layout.roles {
-		if role.Devices[brokerControlVolume] != nil || strings.Contains(role.Config["oci.entrypoint"], "-control-dir") {
-			t.Fatalf("TCP control still needs a Unix socket on role %d", i)
-		}
-	}
-	if !strings.Contains(d.layout.roles[0].Config["oci.entrypoint"], "-control-url ") ||
-		!strings.Contains(d.layout.roles[1].Config["oci.entrypoint"], "-control-listen ") {
-		t.Fatal("TCP control did not reach both bootstrap roles")
+	if !strings.Contains(broker.Config["oci.entrypoint"], "-control-interface "+incusapi.BrokerControlInterface) ||
+		!strings.Contains(broker.Config["oci.entrypoint"], "-control-member "+id.String()) {
+		t.Fatal("broker did not receive the matching pinned interface and identity")
 	}
 }
 
@@ -294,44 +283,6 @@ func testInput(t *testing.T, data string) string {
 		t.Fatal(err)
 	}
 	return filename
-}
-
-func TestTCPControlOptionsValidationAndWorkloadIsolation(t *testing.T) {
-	deployment, member := uuid.New(), uuid.New()
-	pin := strings.Repeat("a", 64)
-	valid := &TCPControlOptions{
-		Member:             member,
-		ListenAddress:      "10.0.0.10:8443",
-		ConnectURL:         "https://10.0.0.10:8443",
-		BrokerCertPath:     "/ops-control-tls/broker.crt",
-		BrokerKeyPath:      "/ops-control-tls/broker.key",
-		ReconcilerCertPath: "/ops-control-tls/reconciler.crt",
-		ReconcilerKeyPath:  "/ops-control-tls/reconciler.key",
-		CAPath:             "/ops-control-tls/ca.crt",
-		BrokerPins:         []string{pin},
-		ReconcilerPins:     []string{strings.Repeat("b", 64)},
-	}
-	if err := valid.validate(deployment); err != nil {
-		t.Fatalf("expected valid TCPControlOptions, got %v", err)
-	}
-	// Reject plaintext connect URL.
-	badPlain := *valid
-	badPlain.ConnectURL = "http://10.0.0.10:8443"
-	if err := badPlain.validate(deployment); err == nil {
-		t.Fatal("accepted plaintext ConnectURL in bootstrap TCPControlOptions")
-	}
-	// Reject control TLS credentials placed under workload socket mount.
-	badLeak := *valid
-	badLeak.BrokerKeyPath = "/ops-socket/broker.key"
-	if err := badLeak.validate(deployment); err == nil {
-		t.Fatal("accepted control TLS key under /ops-socket")
-	}
-	// Reject wildcard listen address.
-	badWildcard := *valid
-	badWildcard.ListenAddress = "0.0.0.0:8443"
-	if err := badWildcard.validate(deployment); err == nil {
-		t.Fatal("accepted unspecified listen IP in bootstrap TCPControlOptions")
-	}
 }
 
 func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {

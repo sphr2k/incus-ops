@@ -360,7 +360,7 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 	required := []string{"/ops-handoff", "/ops-inputs"}
 	credentialFlags := []string{"-client-cert", "-client-key", "-server-cert"}
 	var controlKeyDir string
-	if slices.Contains(argv, "-control-url") {
+	if slices.Contains(argv, "-control-url") || slices.Contains(argv, "-control-broker") {
 		if idx := slices.Index(argv, "-control-self-signed-key"); idx >= 3 {
 			if idx+1 >= len(argv) || !path.IsAbs(argv[idx+1]) {
 				return api.InstancesPost{}, errUpgrade

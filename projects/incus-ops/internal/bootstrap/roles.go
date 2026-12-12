@@ -12,6 +12,7 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
@@ -112,7 +113,7 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		d.volumes[name] = volume
 		return volume, nil
 	}
-	for _, name := range cfg.managementVolumes() {
+	for _, name := range controlVolumes {
 		uid, gid, mode := d.uid, d.gid, 0700
 		switch name {
 		case wrapper:
@@ -132,6 +133,16 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 	if !d.state.Authorized {
 		if err := d.volumes[brokerState].Directory(ctx, "/private", d.uid, d.gid, 0700); err != nil {
 			return fmt.Errorf("prepare broker state directory: %w", err)
+		}
+		if err := d.volumes[brokerState].Directory(ctx, incusapi.BrokerControlKeyDir, d.uid, d.gid, 0700); err != nil {
+			return fmt.Errorf("prepare broker key directory: %w", err)
+		}
+		exchange := d.volumes[incusapi.BrokerExchangeVolume]
+		if err := exchange.PrepareBrokerExchange(ctx, d.uid, d.gid); err != nil {
+			return fmt.Errorf("prepare broker pin exchange: %w", err)
+		}
+		if err := exchange.InitializeReconcilerPins(ctx); err != nil {
+			return fmt.Errorf("initialize broker trust: %w", err)
 		}
 	}
 	publish := func(volume incusapi.BootstrapVolume, name string, data []byte) error {
@@ -195,10 +206,12 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	reconciler := &d.layout.roles[0]
-	var controlArgs []string
-	if cfg.BrokerControl == nil {
-		controlArgs = []string{"-control-dir", "/ops-broker-control"}
-		d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
+	primary := d.primary
+	if primary == uuid.Nil {
+		primary = d.state.Owner
+		if cluster := set.Cluster(); cluster != nil && cluster.Member(cluster.StandaloneMember).Enrollment != "" {
+			primary = uuid.MustParse(cluster.Member(cluster.StandaloneMember).Enrollment)
+		}
 	}
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
 	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
@@ -231,7 +244,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	} else if cfg.ClusterMember != "" {
 		args = append(args, "-cluster-member", cfg.ClusterMember)
 	}
-	args = append(args, controlArgs...)
+	args = append(args, "-control-broker", d.layout.roles[1].Name, "-control-member", primary.String(),
+		"-control-self-signed-key", brokercontrol.ReconcilerKeyPath("/ops-certs"))
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
@@ -251,48 +265,25 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	for _, pool := range set.ReferencedPools() {
 		args = append(args, "-pool", pool)
 	}
-	if cfg.BrokerControl != nil {
-		args = append(args,
-			"-control-url", cfg.BrokerControl.ConnectURL,
-			"-control-deployment", d.state.Owner.String(),
-			"-control-member", cfg.BrokerControl.Member.String(),
-			"-control-tls-cert", cfg.BrokerControl.ReconcilerCertPath,
-			"-control-tls-key", cfg.BrokerControl.ReconcilerKeyPath,
-			"-control-server-ca", cfg.BrokerControl.CAPath,
-		)
-		for _, pin := range cfg.BrokerControl.BrokerPins {
-			args = append(args, "-control-broker-pin", pin)
-		}
-	}
 	// Last, where an upgrade of an earlier deployment appends it as well.
 	args = append(args, "-credentials-dir", credentialTarget)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
-	if cfg.BrokerControl == nil {
-		d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
-	}
+	d.mount(broker, incusapi.BrokerExchangeVolume, incusapi.BrokerExchangeMount, "false")
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
 	d.mount(broker, certExportVolume, "/ops-cert-export", "true")
-	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
+	brokerArgs := []string{incusapi.BootstrapBinary, "broker", "run"}
 	// The broker holds no credential and ignores -credentials-dir and
 	// -cert-export-dir. They and the export mounts stay so that a new
 	// deployment has the same role layout as an upgraded one.
 	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-cert-export-dir", "/ops-cert-export", "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
-	if cfg.BrokerControl != nil {
-		brokerArgs = append(brokerArgs,
-			"-control-listen", cfg.BrokerControl.ListenAddress,
-			"-control-deployment", d.state.Owner.String(),
-			"-control-member", cfg.BrokerControl.Member.String(),
-			"-control-tls-cert", cfg.BrokerControl.BrokerCertPath,
-			"-control-tls-key", cfg.BrokerControl.BrokerKeyPath,
-			"-control-client-ca", cfg.BrokerControl.CAPath,
-		)
-		for _, pin := range cfg.BrokerControl.ReconcilerPins {
-			brokerArgs = append(brokerArgs, "-control-reconciler-pin", pin)
-		}
-	}
+	brokerArgs = append(brokerArgs, "-control-interface", incusapi.BrokerControlInterface,
+		"-control-deployment", d.state.Owner.String(), "-control-member", primary.String(),
+		"-control-self-signed-key", "/ops-state"+incusapi.BrokerControlKeyPath,
+		"-control-self-signed-cert", incusapi.BrokerExchangeMount+incusapi.BrokerCertPath,
+		"-control-reconciler-pins", incusapi.BrokerExchangeMount+incusapi.ReconcilerPinPath)
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
 }
 
@@ -306,7 +297,7 @@ const clusterConfigPath = handoffMount + "/" + manifest.ClusterConfigName
 // generated enrollments, so a rerun renders the same file. After
 // authorization a rerun only verifies it: a later management handoff owns
 // the file from then on.
-func (d deployment) stageClusterConfig(ctx context.Context, cluster *manifest.ClusterSpec) error {
+func (d *deployment) stageClusterConfig(ctx context.Context, cluster *manifest.ClusterSpec) error {
 	enrollments := make(map[string]uuid.UUID, len(cluster.Members))
 	for _, member := range cluster.Members {
 		var want uuid.UUID
@@ -319,6 +310,7 @@ func (d deployment) stageClusterConfig(ctx context.Context, cluster *manifest.Cl
 		}
 		enrollments[member.Name] = id
 	}
+	d.primary = enrollments[cluster.StandaloneMember]
 	data, err := cluster.ConfigFile(enrollments)
 	if err != nil {
 		return err

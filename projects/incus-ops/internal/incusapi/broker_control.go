@@ -2,30 +2,21 @@ package incusapi
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
+	"net/http"
 	"net/netip"
+	"strconv"
 
-	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 )
 
-// BrokerControlOrigin observes the private control endpoint of a management
+// brokerControlOrigin observes the private control endpoint of a management
 // broker via the authenticated, member-scoped Incus API. It uses the same
 // address selection as the broker's listener inside the guest.
-func (c *Client) BrokerControlOrigin(ctx context.Context, instance, iface string, owner uuid.UUID) (string, error) {
-	if instance == "" || iface == "" || owner == uuid.Nil {
-		return "", ErrBootstrapResource
-	}
-	live, _, err := c.GetInstance(ctx, instance)
-	if err != nil {
-		return "", err
-	}
-	if live == nil || live.Name != instance || live.Type != string(api.InstanceTypeContainer) ||
-		live.Config[BootstrapOwnerKey] != owner.String() {
-		return "", ErrBootstrapResource
-	}
+func (c *Client) brokerControlOrigin(ctx context.Context, live *api.Instance, iface string) (string, error) {
 	matches := 0
 	for _, d := range live.Devices {
 		if d["type"] == "nic" && d["name"] == iface && d["network"] != "" {
@@ -35,7 +26,7 @@ func (c *Client) BrokerControlOrigin(ctx context.Context, instance, iface string
 	if matches != 1 {
 		return "", ErrBootstrapResource
 	}
-	state, err := c.GetInstanceState(ctx, instance)
+	state, err := c.GetInstanceState(ctx, live.Name)
 	if err != nil {
 		return "", err
 	}
@@ -56,17 +47,61 @@ func (c *Client) BrokerControlOrigin(ctx context.Context, instance, iface string
 	return "https://" + net.JoinHostPort(ip.String(), brokercontrol.PrivatePort), nil
 }
 
+// ObservePinnedBrokerControl checks the owned broker and its exchange mount,
+// then obtains the HTTPS origin and verifies the published public identity.
+func (w *Writer) ObservePinnedBrokerControl(ctx context.Context, instance, iface, pool, keyPath string, scope brokercontrol.Scope) (BrokerControlTCPProbe, error) {
+	var probe BrokerControlTCPProbe
+	if instance == "" || iface == "" || pool == "" || !scope.Valid() {
+		return probe, ErrBootstrapResource
+	}
+	live, _, err := w.GetInstance(ctx, instance)
+	if err != nil {
+		return probe, err
+	}
+	if live == nil || live.Name != instance || live.Type != string(api.InstanceTypeContainer) ||
+		live.Config[BootstrapOwnerKey] != scope.Deployment.String() {
+		return probe, ErrBootstrapResource
+	}
+	device := live.Devices[BrokerExchangeVolume]
+	if device["type"] != "disk" || device["pool"] != pool ||
+		device["source"] != BrokerExchangeVolume || device["path"] != BrokerExchangeMount {
+		return probe, ErrBootstrapResource
+	}
+	uid, uidErr := strconv.ParseUint(live.Config["oci.uid"], 10, 32)
+	gid, gidErr := strconv.ParseUint(live.Config["oci.gid"], 10, 32)
+	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
+		return probe, ErrBootstrapResource
+	}
+	exchange, err := w.RetainedBootstrapVolume(ctx, pool, BrokerExchangeVolume, scope.Deployment)
+	if err != nil {
+		return probe, err
+	}
+	origin, err := w.brokerControlOrigin(ctx, live, iface)
+	if err != nil {
+		return probe, err
+	}
+	pin, err := exchange.ReadBrokerCertificatePin(ctx, brokercontrol.BrokerIdentity(scope.Deployment, scope.Member), uint32(uid), uint32(gid))
+	if err != nil {
+		return probe, err
+	}
+	return BrokerControlTCPProbe{
+		URL: origin, Deployment: scope.Deployment, Member: scope.Member,
+		KeyPath: keyPath, SelfSigned: true, BrokerPins: []string{hex.EncodeToString(pin[:])},
+	}, nil
+}
+
 const (
-	BrokerExchangeVolume = "ops-broker-tls"
-	BrokerExchangeMount  = "/ops-broker-tls"
-	BrokerControlKeyDir  = "/control"
-	BrokerControlKeyPath = BrokerControlKeyDir + "/key.pem"
-	BrokerCertDir        = "/broker"
-	BrokerCertPath       = BrokerCertDir + "/cert.pem"
-	ReconcilerPinDir     = "/reconciler"
-	ReconcilerPinPath    = ReconcilerPinDir + "/pins"
-	BrokerCertMode       = 0o644
-	ReconcilerPinMode    = 0o444
+	BrokerControlInterface = "eth0"
+	BrokerExchangeVolume   = "ops-broker-tls"
+	BrokerExchangeMount    = "/ops-broker-tls"
+	BrokerControlKeyDir    = "/control"
+	BrokerControlKeyPath   = BrokerControlKeyDir + "/key.pem"
+	BrokerCertDir          = "/broker"
+	BrokerCertPath         = BrokerCertDir + "/cert.pem"
+	ReconcilerPinDir       = "/reconciler"
+	ReconcilerPinPath      = ReconcilerPinDir + "/pins"
+	BrokerCertMode         = 0o644
+	ReconcilerPinMode      = 0o444
 )
 
 // PrepareBrokerExchange assigns the certificate directory to the broker and
@@ -76,6 +111,20 @@ func (v BootstrapVolume) PrepareBrokerExchange(ctx context.Context, uid, gid uin
 		return err
 	}
 	return v.AppendDirectory(ctx, ReconcilerPinDir)
+}
+
+// InitializeReconcilerPins allows the broker to publish its certificate before
+// the reconciler starts. An empty pin set allows no control calls.
+func (v BootstrapVolume) InitializeReconcilerPins(ctx context.Context) error {
+	data, err := v.Read(ctx, ReconcilerPinPath, 0, 0, ReconcilerPinMode, brokercontrol.MaxControlFile)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return v.Publish(ctx, ReconcilerPinPath, 0, 0, ReconcilerPinMode, nil)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = brokercontrol.ParsePins(data)
+	return err
 }
 
 // PublishReconcilerPin stages the reconciler's public identity before the

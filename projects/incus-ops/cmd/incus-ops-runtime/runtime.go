@@ -30,6 +30,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	control.registerClient(flags)
+	controlBroker := flags.String("control-broker", "", "Resolve pinned control from the owned broker through Incus")
 	incusMetrics := flags.Bool("incus-metrics", false, "Serve project metrics on the dedicated consumer socket")
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	logLevel := flags.String("log-level", "", logging.FlagUsage)
@@ -166,10 +167,12 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	cfg.BrokerPolicy.TCPClient, err = control.client()
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 2
+	if *controlBroker == "" {
+		cfg.BrokerPolicy.TCPClient, err = control.client()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	if cfg.BrokerPolicy.TCPClient != nil {
 		defer cfg.BrokerPolicy.TCPClient.Close()
@@ -178,13 +181,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" || cfg.BrokerPolicy.TCPClient != nil {
+	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" || cfg.BrokerPolicy.TCPClient != nil || *controlBroker != "" {
 		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
 		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil {
 			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an epoch UUID")
 			return 2
 		}
-		if cfg.BrokerPolicy.TCPClient == nil && !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
+		if *controlBroker == "" && cfg.BrokerPolicy.TCPClient == nil && !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
 			_, _ = fmt.Fprintln(stderr, "Unix broker control requires an absolute control directory")
 			return 2
 		}
@@ -206,6 +209,18 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *controlBroker != "" {
+		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
+			_, _ = fmt.Fprintln(stderr, "managed broker control requires bootstrap runtime configuration")
+			return 2
+		}
+		cfg.BrokerPolicy.TCPClient, err = control.managedClient(ctx, cfg, *controlBroker)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer cfg.BrokerPolicy.TCPClient.Close()
+	}
 	if *bootstrapDir != "" || *bootstrapRevision != "" || cfg.ManagementIdentity != "" {
 		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
 			_, _ = fmt.Fprintln(stderr, "management handoff requires apply mode and a valid state directory, revision and identity")

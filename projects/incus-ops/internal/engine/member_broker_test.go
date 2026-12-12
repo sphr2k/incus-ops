@@ -363,7 +363,7 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 	}
 
 	storage := t.TempDir()
-	identity, err := reconcilerControlIdentity(storage, controller)
+	identity, err := ReconcilerControlIdentity(storage, controller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func (c *brokerCluster) sync(t *testing.T) memberBrokerStatus {
 // reconcilerPin is the pin of the reconciler identity in c.storage.
 func (c *brokerCluster) reconcilerPin(t *testing.T) brokercontrol.PeerPin {
 	t.Helper()
-	identity, err := reconcilerControlIdentity(c.storage, c.cfg.ControllerID)
+	identity, err := ReconcilerControlIdentity(c.storage, c.cfg.ControllerID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func (c *brokerCluster) brokerPin(t *testing.T) journal.BrokerPin {
 // with the control key in storage would build them.
 func (c *brokerCluster) restartReconciler(t *testing.T, storage string) {
 	t.Helper()
-	identity, err := reconcilerControlIdentity(storage, c.cfg.ControllerID)
+	identity, err := ReconcilerControlIdentity(storage, c.cfg.ControllerID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1002,7 @@ func TestUnenrolledMemberLosesItsBrokerPinAtOnce(t *testing.T) {
 	}
 	cluster := *c.cfg.Cluster
 	cluster.Members = cluster.Members[:1]
-	identity, err := reconcilerControlIdentity(c.storage, c.cfg.ControllerID)
+	identity, err := ReconcilerControlIdentity(c.storage, c.cfg.ControllerID)
 	if err != nil {
 		t.Fatal(err)
 	}
