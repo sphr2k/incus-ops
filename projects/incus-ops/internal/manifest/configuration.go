@@ -341,7 +341,7 @@ func walkStructuredDoc(node any, depth int, onValueFrom func(ValueFrom) error) e
 // entry is the projection as the root of its tree; a file projection carries
 // the activation its whole tree shares.
 func (p FileProjection) entry() TreeEntry {
-	return TreeEntry{Value: p.Value, ValueFrom: p.ValueFrom, YAML: p.YAML, JSON: p.JSON, Tree: p.Tree}
+	return TreeEntry{Value: p.Value, ValueFrom: p.ValueFrom, YAML: p.YAML, JSON: p.JSON, Tree: p.Tree, ManifestMappingRef: p.ManifestMappingRef}
 }
 
 // valueSite says where a valueFrom reference stands, which decides what its
@@ -701,10 +701,11 @@ type InstanceBinding struct {
 // CompiledInstanceConfig is the complete effective configuration for one Instance
 // across all referenced Configurations.
 type CompiledInstanceConfig struct {
-	StaticEnv   map[string]string
-	StaticFiles []StaticFileProjection
-	SecretFiles []SecretMountProjection
-	Binding     *InstanceBinding
+	IngressNetworks []IngressNetworkRequirement
+	StaticEnv       map[string]string
+	StaticFiles     []StaticFileProjection
+	SecretFiles     []SecretMountProjection
+	Binding         *InstanceBinding
 }
 
 // CompileInstanceConfigurations validates all Configuration resources and compiles
@@ -718,7 +719,8 @@ func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Ident
 	if err != nil {
 		return nil, err
 	}
-	configurations, err := set.compileIngressBundles(mapped, allowUnboundAssets)
+	networks := make(map[MetadataKey][]IngressNetworkRequirement)
+	configurations, err := set.compileIngressBundles(mapped, allowUnboundAssets, networks)
 	if err != nil {
 		return nil, err
 	}
@@ -773,6 +775,9 @@ func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Ident
 		}
 		if len(inst.Spec.PreStart) > 0 && cfg.Binding == nil {
 			return nil, errors.New("Instance preStart currently requires a broker-bound Configuration")
+		}
+		for _, ref := range inst.Spec.ConfigurationRefs {
+			cfg.IngressNetworks = append(cfg.IngressNetworks, networks[MetadataKey{inst.Metadata.Project, ref.Name}]...)
 		}
 		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
 		compiled[id] = cfg
@@ -934,6 +939,10 @@ func (set Set) compileOneInstance(
 			fp := cfg.Files[target]
 			activation := defaultString(fp.Activation, policy.ActivationRestart)
 			entry := fp.entry()
+			if fp.ManifestMappingRef != nil {
+				content := string(mapped[MetadataKey{project, fp.ManifestMappingRef.Name}][0].Content)
+				entry = TreeEntry{Value: &content}
+			}
 
 			// Determine whether this outer target is a directory tree or single file.
 			isTree := entry.Tree != nil || (entry.ValueFrom != nil && entry.ValueFrom.GitPath != "" && set.Assets[entry.ValueFrom.GitPath].IsDir)

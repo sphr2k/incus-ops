@@ -363,7 +363,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		return err
 	}
 	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
-		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity}
+		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity, ingressNetworks: r.client}
 	if cfg.Cluster != nil {
 		s.members = cfg.Cluster.Enrollments()
 	}
