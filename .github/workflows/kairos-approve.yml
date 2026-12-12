@@ -15,22 +15,20 @@ permissions: {}
 jobs:
   approve:
     if: inputs.image == 'xps'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     with:
       digest: ${{ inputs.digest }}
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write
   ingress:
     if: inputs.image == 'ingress'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@a34481acc41aea87f2c33cf0a60a565511c16186
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     with:
       digest: ${{ inputs.digest }}
       ingress: true
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write
