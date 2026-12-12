@@ -195,8 +195,9 @@ func (c *Client) WaitOperationOnMember(ctx context.Context, member string, enrol
 // it starts for its original member, through this client's endpoint: the
 // member record is online with an address, the member answers at that
 // address as itself under the pinned identity, and its inventory over pools
-// passes CheckMemberInventory. It does not read the enrollment marker,
-// which callers verify separately.
+// passes CheckMemberInventory as a Cluster writer: other members' entries
+// belong to them. It does not read the enrollment marker, which callers
+// verify separately.
 func (c *Client) CheckMemberStartup(ctx context.Context, name string, pools []string) error {
 	if !c.clustered || !validMember.MatchString(name) || len(pools) == 0 {
 		return ErrClusterMember
@@ -223,6 +224,9 @@ func (c *Client) CheckMemberStartup(ctx context.Context, name string, pools []st
 		return fmt.Errorf("member %s at %s: %w", name, record.URL, err)
 	}
 	defer scoped.server.Disconnect()
+	// The runtime checks its original member through a Cluster writer,
+	// which leaves the other members' instances and volumes to them.
+	scoped.shared = true
 	if err := (&Writer{Client: scoped}).CheckMemberInventory(ctx, pools); err != nil {
 		return fmt.Errorf("member %s inventory: %w", name, err)
 	}

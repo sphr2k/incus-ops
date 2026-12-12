@@ -174,6 +174,8 @@ type fakeNative struct {
 	// startupErr fails the successor's startup check on a member.
 	startupErr error
 	startups   []string
+	// imported is the fingerprint ImportOCIImage returns.
+	imported string
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {

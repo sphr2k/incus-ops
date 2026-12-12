@@ -40,8 +40,10 @@ type workerCluster struct {
 	operations string
 	poolStatus string
 	poolErrors int
-	requests   []clusterRequest
-	config     Config
+	// volumes are the custom volumes of pool local on every member.
+	volumes  []api.StorageVolume
+	requests []clusterRequest
+	config   Config
 }
 
 const workerImage = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -142,7 +144,8 @@ func (f *workerCluster) serve(server string) http.HandlerFunc {
 			}
 			reply(w, map[string]any{"name": "local", "driver": "dir", "status": f.poolStatus, "locations": []string{"node-a", "node-b"}})
 		case path == "/1.0/storage-pools/local/volumes/custom":
-			reply(w, []any{})
+			volumes := append([]api.StorageVolume{}, f.volumes...)
+			reply(w, volumes)
 		case path == "/1.0/images/"+workerImage:
 			reply(w, map[string]any{"fingerprint": workerImage, "type": "container", "architecture": "x86_64", "properties": map[string]string{"type": "oci"}})
 		case path == "/1.0/images" && r.Method == http.MethodPost:
@@ -328,6 +331,38 @@ func TestMemberInventoryCheckDefersReadFailuresAndRejectsMismatches(t *testing.T
 	}
 	if err := writer.CheckMemberInventory(t.Context(), []string{"missing"}); !errors.Is(err, ErrClusterMember) {
 		t.Fatalf("missing pool: %v", err)
+	}
+}
+
+// The successor's startup check reads the project-wide inventory like the
+// cluster-mode runtime it predicts: another member's instances and volumes,
+// such as that member's broker, belong to it and do not fail the check.
+func TestMemberStartupCheckAcceptsOtherMembersInventory(t *testing.T) {
+	f := newWorkerCluster(t)
+	f.instances["ops-broker-node-b"] = &api.Instance{Name: "ops-broker-node-b", Project: testProject, Type: "container",
+		Status: "Stopped", StatusCode: api.Stopped, Location: "node-b"}
+	f.volumes = []api.StorageVolume{{Name: "ops-broker-state", Type: "custom", ContentType: "filesystem", Location: "node-b"}}
+	cluster, err := ConnectCluster(t.Context(), f.config, f.enrolled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cluster.Close)
+	writer, err := cluster.ForMember(t.Context(), "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.CheckMemberInventory(t.Context(), []string{"local"}); err != nil {
+		t.Fatalf("the runtime's own check fails: %v", err)
+	}
+	if err := writer.CheckMemberStartup(t.Context(), "node-a", []string{"local"}); err != nil {
+		t.Fatalf("the startup check refuses another member's inventory: %v", err)
+	}
+	// An entry without a member location is still a scope violation.
+	f.mu.Lock()
+	f.volumes = append(f.volumes, api.StorageVolume{Name: "orphan", Type: "custom", ContentType: "filesystem"})
+	f.mu.Unlock()
+	if err := writer.CheckMemberStartup(t.Context(), "node-a", []string{"local"}); !errors.Is(err, ErrClusterMember) {
+		t.Fatalf("an unlocated volume passed: %v", err)
 	}
 }
 
