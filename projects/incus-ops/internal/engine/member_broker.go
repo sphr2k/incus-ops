@@ -666,6 +666,8 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 			Profiles: []string{},
 			Config:   config,
 			Devices: map[string]map[string]string{
+				// No profile is inherited, so the root disk is explicit.
+				"root":                    {"type": "disk", "path": "/", "pool": pool},
 				"eth0":                    {"type": "nic", "network": release.network, "name": "eth0", "ipv4.address": ip.String()},
 				memberBrokerControlVolume: disk(memberBrokerControlVolume, memberBrokerControlTarget, "false"),
 				memberBrokerStateVolume:   disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
