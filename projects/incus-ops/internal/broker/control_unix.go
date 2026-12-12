@@ -89,6 +89,28 @@ func (s *service) checkTCPCredentialIsolation(paths []string) error {
 	return nil
 }
 
+// controlListenRetry is the pause between attempts to bind the TCP control
+// address.
+const controlListenRetry = 2 * time.Second
+
+// listenControl binds the TCP control address and retries until it can. A
+// member broker starts before its network assigns the address, for example
+// while OVN is still converging after a host restart; exiting would leave the
+// broker stopped until the reconciler starts it again.
+func listenControl(ctx context.Context, address string, retry time.Duration) (net.Listener, error) {
+	for {
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+		if err == nil {
+			return listener, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(retry):
+		}
+	}
+}
+
 func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub, tcp *TCPControlConfig) (func(), error) {
 	if tcp != nil {
 		host, port, err := net.SplitHostPort(tcp.Address)
@@ -105,7 +127,7 @@ func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub
 		if !scope.Valid() || hub.Scope() != scope {
 			return nil, errors.New("broker TCP control requires a matching deployment and member scope")
 		}
-		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", tcp.Address)
+		listener, err := listenControl(ctx, tcp.Address, controlListenRetry)
 		if err != nil {
 			return nil, errors.New("cannot listen on broker TCP control address")
 		}
