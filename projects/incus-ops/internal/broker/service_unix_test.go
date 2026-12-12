@@ -205,7 +205,7 @@ func TestInitializingBrokerReopensItsOwnStateAfterARestart(t *testing.T) {
 	cfg := rpcControlFixture(t)
 	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
 	first := openBroker(t, cfg, provider)
-	revision := applyTestPolicy(t, first, cfg, 1, testRecord("one", "web"))
+	revision := applyTestPolicy(t, first, cfg, 1)
 	first.close()
 	reopened := openBroker(t, cfg, provider)
 	if reopened.current.Revision != revision {
