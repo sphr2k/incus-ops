@@ -75,7 +75,6 @@ func (set Set) decodedManagementIdentity() (string, error) {
 		Spec      IncusOpsSpec
 		Roles     map[string]InstanceSpec
 		Providers map[string]SecretProviderSpec
-		Networks  map[string]NetworkSpec `json:",omitempty"`
 	}{
 		Metadata:  identityMetadata(set.IncusOps.Metadata),
 		Spec:      set.IncusOps.Spec,
@@ -95,12 +94,8 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = identitySpec(role.Spec)
 	}
-	for _, network := range set.managementNetworks(roles) {
-		if config.Networks == nil {
-			config.Networks = make(map[string]NetworkSpec)
-		}
-		config.Networks[network.Metadata.Name] = network.Spec
-	}
+	// Networks belong to OpenTofu; removing a transitional Network document
+	// is not a management change.
 	for _, provider := range set.managementProviders() {
 		config.Providers[provider.Metadata.Name] = provider.Spec
 	}

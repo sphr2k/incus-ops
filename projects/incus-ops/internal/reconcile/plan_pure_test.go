@@ -142,21 +142,6 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 		removalPlan.Payload.Config["user.foreign"] != "untouched" {
 		t.Fatalf("expected shared removal plan, got %+v", removalPlan)
 	}
-
-	// PlanProject projects description and config identically.
-	proj := manifest.Project{
-		Metadata: manifest.Metadata{Name: "demo"},
-		Spec: manifest.ProjectSpec{
-			Incus: manifest.ProjectFields{
-				Description: "demo project",
-				Config:      map[string]string{"features.images": "true"},
-			},
-		},
-	}
-	gotProj := PlanProject(proj)
-	if gotProj.Description != "demo project" || gotProj.Config["features.images"] != "true" {
-		t.Fatalf("unexpected PlanProject output: %+v", gotProj)
-	}
 }
 
 func TestApplierVolumeNoDuplicateWritesOnRetry(t *testing.T) {

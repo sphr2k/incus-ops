@@ -19,7 +19,7 @@ func TestFinalizeAbsentInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.Project.Metadata.Name, Name: "prune-fixture"}
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.ProjectName(), Name: "prune-fixture"}
 	req := request(active, Create)
 	req.Key = key
 	intent := prepare(t, j, req)

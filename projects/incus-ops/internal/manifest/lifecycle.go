@@ -41,9 +41,6 @@ type lifecycleSources struct {
 }
 
 func (sources lifecycleSources) normalize(set Set, project string) error {
-	if set.Project != nil {
-		project = set.Project.Metadata.Name
-	}
 	if len(sources.images) > 0 && len(sources.refs) == 0 {
 		return errors.New("image declarations require a v1alpha3 instance imageRef")
 	}
@@ -51,7 +48,7 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 	for _, image := range sources.images {
 		scope := defaultString(image.Metadata.Project, project)
 		key := MetadataKey{scope, image.Metadata.Name}
-		if !validName(scope) || (set.Project != nil && scope != project) || images[key].Architecture != "" {
+		if !validName(scope) || images[key].Architecture != "" {
 			return fmt.Errorf("image %s has invalid scope or duplicate identity", image.Metadata.Name)
 		}
 		images[key] = image.Spec

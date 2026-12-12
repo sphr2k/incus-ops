@@ -1,6 +1,6 @@
 # ADR-035 — Declarative OVN workload networks on Incus clusters
 
-> **Amendment 2026-12-12 ([#529](https://github.com/sphr2k/incus-ops/issues/529)):** OpenTofu provisions OVN networks too, including the logical workload networks. incus-ops only attaches workloads to a declared `Network` reference after verifying it read-only. Where this ADR says incus-ops reconciles the logical network, read: OpenTofu provisions it ([ADR-006](006-ownership.md#amendment-2026-12-12-infrastructure-ownership-boundary)).
+> **Amendment 2026-12-12 ([#529](https://github.com/sphr2k/incus-ops/issues/529)):** OpenTofu provisions OVN networks too, including the logical workload networks. incus-ops has no `Network` kind; it attaches workloads to a native network named in `networkRef` after verifying it read-only. Where this ADR says incus-ops reconciles the logical network, read: OpenTofu provisions it ([ADR-006](006-ownership.md#amendment-2026-12-12-infrastructure-ownership-boundary)).
 
 **Status:** Proposed. [#404](https://github.com/sphr2k/incus-ops/issues/404) tracks implementation and native cluster acceptance. The manifest API already describes OVN networks; that does not establish operational support across members.
 

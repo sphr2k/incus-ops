@@ -15,6 +15,8 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
+var errManagementUnavailable = errors.New("management deployment handoff unavailable")
+
 type managementCoordinator interface {
 	Maintain(ctx context.Context) (management.HandoffState, error)
 	Supersede(ctx context.Context, commit string) error

@@ -9,4 +9,4 @@
 - GitHub Issues are the sole task and acceptance ledger. No parallel planning checklist or OpenSpec requirement.
 
 ## Check twice
-Before implementing read relevant docs/ADRs and actual source; identify contested assumptions. Before completion compare final diff/tests/safe runtime observation to acceptance; update affected contracts and ADRs in the same PR only if material semantics/rationale changed. Do not make mandatory empty doc edits. Distinguish intended design, implemented behavior and observed live state. If a check cannot run, retain a specific issue gate. Keep private deployment settings out of public docs.
+Before implementing read relevant docs/ADRs and actual source; identify contested assumptions. Before completion compare final diff/tests/safe runtime observation to acceptance; update affected contracts and ADRs in the same PR only if material semantics/rationale changed. Do not make mandatory empty doc edits. Distinguish intended design, implemented behavior and observed live state. If approval/compatibility prevents verification, retain a specific issue gate. Keep private deployment settings out of public docs.

@@ -1,13 +1,4 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata:
-  name: metrics
-spec:
-  deletionPolicy: Retain
-  incus:
-    driver: dir
----
-apiVersion: incus-ops.io/v1alpha1
 kind: StorageVolume
 metadata:
   name: victoriametrics-data

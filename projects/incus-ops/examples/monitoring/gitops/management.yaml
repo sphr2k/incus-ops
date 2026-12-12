@@ -2,6 +2,7 @@ apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
 metadata:
   name: incus-ops
+  project: monitoring
 spec:
   reconcilerRef: {name: incus-ops-reconcile}
   brokerRef: {name: incus-ops-broker}
@@ -22,7 +23,7 @@ spec:
       repository: sphr2k/incus-ops
       # Replace this placeholder with the verified release digest.
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  networkRef: {kind: Network, name: monitoring-net}
+  networkRef: {name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:
@@ -43,7 +44,7 @@ spec:
       repository: sphr2k/incus-ops
       # Replace this placeholder with the verified release digest.
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  networkRef: {kind: Network, name: monitoring-net}
+  networkRef: {name: monitoring-net}
   storagePool: metrics
   powerState: Running
   incus:

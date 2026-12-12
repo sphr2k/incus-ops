@@ -738,13 +738,6 @@ func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Ident
 	for _, item := range set.Certificates {
 		certs[MetadataKey{item.Metadata.Project, item.Metadata.Name}] = true
 	}
-	pools := make(map[string]bool, len(set.StoragePools))
-	for _, item := range set.StoragePools {
-		if pools[item.Metadata.Name] || ManagementName(item.Metadata.Name) {
-			return nil, errors.New("duplicate or reserved StoragePool name")
-		}
-		pools[item.Metadata.Name] = true
-	}
 
 	var brokerProviders []string
 	if set.IncusOps != nil {

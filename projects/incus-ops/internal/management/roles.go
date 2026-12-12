@@ -24,7 +24,7 @@ type native interface {
 	GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error)
 	CheckVolumeProject(context.Context) error
 	CheckRebuild(context.Context, string) error
-	NetworkUsable(context.Context, manifest.Network) bool
+	NetworkUsable(context.Context, string) bool
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
 	ImportOCIImage(context.Context, api.InstanceSource, string, bool) (string, error)
 	LocalOCIImage(context.Context, string, string, bool) error

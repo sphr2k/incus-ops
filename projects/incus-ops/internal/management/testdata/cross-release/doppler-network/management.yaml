@@ -4,6 +4,7 @@ apiVersion: "incus-ops.io/v1alpha1"
 kind: "IncusOps"
 metadata:
   name: "incus-ops"
+  project: "monitoring"
 spec:
   reconcilerRef:
     name: "incus-ops-reconcile"

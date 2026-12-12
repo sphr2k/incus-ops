@@ -102,3 +102,4 @@ spec:
 		t.Fatal("expected rejection of missing Image")
 	}
 }
+

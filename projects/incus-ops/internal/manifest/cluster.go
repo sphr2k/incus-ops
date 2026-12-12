@@ -353,30 +353,11 @@ func (set Set) validateCluster() error {
 		return nil
 	}
 	// Each member broker attaches to the broker role's network with its
-	// address, and the reconciler dials it there: the network must span the
-	// members, and a declared subnet must contain every address.
+	// address, and the reconciler dials it there. The network belongs to
+	// OpenTofu and must span the members; its type and subnet are verified
+	// against the native network, not declared here.
 	if broker == nil || broker.Spec.NetworkRef == nil {
 		return errors.New("member brokers require a broker role with a networkRef")
-	}
-	network, ok := set.NetworkIndex()[broker.Spec.NetworkRef.Name]
-	if !ok || network.Spec.Type != "ovn" {
-		return fmt.Errorf("member brokers require the broker role network %s to be an ovn network that spans the members", broker.Spec.NetworkRef.Name)
-	}
-	if subnet := network.Spec.Config["ipv4.address"]; subnet != "" && subnet != "none" && subnet != "auto" {
-		gateway, err := netip.ParsePrefix(subnet)
-		if err != nil {
-			return fmt.Errorf("network %s has an invalid ipv4.address", network.Metadata.Name)
-		}
-		prefix := gateway.Masked()
-		for _, member := range cluster.Members {
-			if member.Broker == nil {
-				continue
-			}
-			address, _ := brokerAddress(member.Broker.Address)
-			if !prefix.Contains(address.Addr()) || address.Addr() == gateway.Addr() {
-				return fmt.Errorf("broker address of cluster member %s is not a host address of network %s", member.Name, network.Metadata.Name)
-			}
-		}
 	}
 	return nil
 }

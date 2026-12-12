@@ -403,17 +403,11 @@ func (c Coordinator) checkNetworks(ctx context.Context, p Plan) error {
 	if len(p.Settings) == 0 {
 		return nil
 	}
-	set, err := p.Desired()
-	if err != nil {
-		return err
-	}
-	index := set.NetworkIndex()
 	for _, change := range p.Settings {
 		if change.To.Network == "" || change.To.Network == change.From.Network {
 			continue
 		}
-		network, ok := index[change.To.Network]
-		if !ok || !c.Writer.NetworkUsable(ctx, network) {
+		if !c.Writer.NetworkUsable(ctx, change.To.Network) {
 			return fmt.Errorf("%w: role network %s is not usable", errUpgrade, change.To.Network)
 		}
 	}

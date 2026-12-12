@@ -406,11 +406,11 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 	if err := admin.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "dir"}); err != nil {
 		return err
 	}
-	if !writer.ProjectMatches(ctx, project, want) {
+	if !writer.ProjectExists(ctx, project) {
 		return incusapi.ErrManagedProject
 	}
 	live, _, err := writer.GetPool(ctx, pool)
-	if err != nil || !incusapi.PoolManaged(live, pool, "dir") {
+	if err != nil || !incusapi.PoolManaged(live, pool) {
 		return incusapi.ErrManagedPool
 	}
 	return nil
