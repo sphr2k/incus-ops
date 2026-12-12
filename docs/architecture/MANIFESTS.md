@@ -79,6 +79,54 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 
+### Cluster-Deklaration
+
+`IncusOps.spec.cluster` meldet die Mitglieder eines Cluster-Deployments an. Kein Feld ist geheim, und kein Wert muss von Hand erzeugt werden.
+
+- `standaloneMember` nennt das Mitglied, auf dem das Deployment läuft. Es behält die Managementrollen, seinen Broker am Control-Socket und alle Einträge des Standalone-Journals.
+- `members[].name` und `members[].pools` binden ein Incus-Mitglied an seine freigegebenen lokalen Pools.
+- `members[].enrollment` ist optional. Ohne Angabe übernimmt incus-ops die Markierung `user.incus-ops.enrollment` des Mitglieds oder erzeugt eine UUID und schreibt sie dort hin; die Markierung hält die Anmeldung über Neustarts stabil. Eine angegebene UUID muss einer vorhandenen Markierung gleichen; eine abweichende Markierung überschreibt incus-ops nie, der Handoff bricht vorher ab.
+- Jedes andere Mitglied deklariert `broker.address`: `ip:port` des privaten mTLS-Endpunkts seines Brokers, eine IP-Adresse im OVN-Netz der Broker-Rolle (liegt im `ipv4.address`-Subnetz, falls deklariert). Die Epoch leitet incus-ops aus der Anmeldung ab, die Pins lernt der Reconciler selbst ([#500](https://github.com/sphr2k/incus-ops/issues/500)). Das Standalone-Mitglied deklariert keinen Broker.
+
+Ein Manifestsatz mit Deklaration ist ein Cluster-Manifest: Jede Instance und jedes StorageVolume braucht `spec.placement.member` auf einem angemeldeten Mitglied, die Managementrollen auf `standaloneMember`. Der Pool eines lokalen Volumes muss auf dessen Mitglied freigegeben sein, und ein IncusOps `v1alpha3` setzt `prune: false`. Eine Laufzeit im Cluster-Modus lehnt eine Deklaration anderer Mitglieder oder Anmeldungen ab.
+
+Die Deklaration gehört zur Management-Identität. Fügt eine Revision sie einem Deployment hinzu, das mit `--cluster-member` gebootstrapt wurde, schaltet der Management-Handoff den Reconciler ohne manuellen Schritt in den Cluster-Modus: Er markiert die Mitglieder, legt `cluster-config.json` im Handoff-Verzeichnis ab und ersetzt `-cluster-member` durch `-cluster-config`; der Reconciler migriert sein Journal beim ersten Start. Die laufende Version muss das Feld bereits kennen, ein Image-Wechsel gehört deshalb in eine eigene Revision. Spätere Handoffs übernehmen geänderte Pools und Broker-Adressen; Entfernen, Hinzufügen oder Neuanmelden von Mitgliedern lehnen sie ab. Ein frischer Bootstrap mit `--cluster-member <standaloneMember>` startet den Reconciler direkt im Cluster-Modus. [Vertrag](CLUSTER-DEPLOYMENT.md#5-transition-upgrades-and-observability)
+
+Beispiel: Das Deployment läuft auf `xps` und meldet `oci` an. Die Broker-Rolle hängt am OVN-Netz `mesh` (`ipv4.address: 10.20.0.1/24`).
+
+```yaml
+apiVersion: incus-ops.io/v1alpha3
+kind: IncusOps
+metadata: {name: incus-ops, project: ops}
+spec:
+  # reconcilerRef, brokerRef, brokerProviders, credentials wie bisher
+  prune: false
+  cluster:
+    standaloneMember: xps
+    members:
+      - name: xps
+        pools: [local]
+      - name: oci
+        pools: [local]
+        broker:
+          address: 10.20.0.12:7443
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: ops-reconciler, project: ops}
+spec:
+  placement: {member: xps}
+  networkRef: {kind: Network, name: mesh}
+  # übrige Felder unverändert; ebenso die Broker-Rolle auf xps
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: edge, project: ops}
+spec:
+  placement: {member: oci}
+  storagePool: local
+```
+
 ### Zielvertrag für Mounts und Dateien
 
 `Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.
