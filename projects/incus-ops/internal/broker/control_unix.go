@@ -31,7 +31,7 @@ func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) 
 	if err != nil {
 		return nil, errVolumes
 	}
-	for _, other := range []string{cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir, cfg.ImportPolicyDir} {
+	for _, other := range []string{cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir} {
 		if other == "" {
 			continue
 		}

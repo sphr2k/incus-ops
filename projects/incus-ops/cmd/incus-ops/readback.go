@@ -941,9 +941,6 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			details = append(details, render.Detail{Key: "Material", Value: strings.TrimSpace(material.State + " " + material.Reason), Tone: conditionTone(material.State)})
 		}
 	}
-	for _, member := range report.MemberBrokers {
-		details = append(details, memberBrokerDetail(member))
-	}
 	details = append(details, render.Detail{Key: "Published", Value: report.PublishedAt.Format(time.RFC3339)})
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)
@@ -1257,17 +1254,4 @@ func readStatusFile(file string) (deploymentstatus.Deployment, error) {
 		return deploymentstatus.Deployment{}, err
 	}
 	return deploymentstatus.Decode(bytes.NewReader(data))
-}
-
-// memberBrokerDetail is the human line of one member broker, from the same
-// document the machine formats print.
-func memberBrokerDetail(member deploymentstatus.MemberBroker) render.Detail {
-	value := strings.TrimSpace(member.State + " " + member.Reason)
-	if member.PolicyGeneration > 0 {
-		value = fmt.Sprintf("%s (gen %d)", value, member.PolicyGeneration)
-	}
-	if member.ReleaseHeld {
-		value += ", earlier release"
-	}
-	return render.Detail{Key: "Broker " + member.Member, Value: value, Tone: conditionTone(member.State)}
 }

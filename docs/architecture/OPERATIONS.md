@@ -162,13 +162,9 @@ Beide Managementrollen stoppen, unveränderte Journal-, Broker-State-,
 Credential-, Wrapper- und Workload-Volumes erhalten. Das neue
 `ops-broker-control`-Volume gehört ausschließlich den Managementrollen,
 mit gleicher effektiver UID/GID wie die gepinnten Release-Prozesse;
-Broker RW, Reconciler RO. Legacy-Policy einmalig RO für den Broker
-verfügbar halten und den neuen Broker mit
-`-control-dir /ops-broker-control -import-policy-dir /ops-policy`
-anstelle der beiden alten IPC-Flags starten. Initialisierung darf keinen
-bestehenden State ersetzen. Der Import akzeptiert nur die exakte vorhandene
-High-Water-Revision und erhält die retired IDs. Nach erfolgreicher
-Konvertierung ist `-import-policy-dir` nicht mehr erforderlich.
+Broker RW, Reconciler RO. Der einmalige Import der alten Datei-Policy
+(`-import-policy-dir`) ist entfernt; ein Broker-State des Datei-Transports
+wird abgelehnt. Initialisierung darf keinen bestehenden State ersetzen.
 Der neue Reconciler nutzt ausschließlich `-control-dir /ops-broker-control`
 und dieselbe Epoch und dasselbe Journal. Alte ACK-/Policy-Volumes erst
 nach erfolgreicher Prüfung aus den Managementrollen entfernen; zunächst
