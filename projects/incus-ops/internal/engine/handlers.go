@@ -342,7 +342,7 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 		return errManagementUnavailable
 	}
 	changes := decision.Limits
-	levelChanged := live.Config[logging.EnvConfigKey] != level
+	levelChanged := logLevelDiffers(live.Config, level)
 	if (len(changes) == 0 && !levelChanged) || !q.apply {
 		return nil
 	}
@@ -385,11 +385,17 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 	return nil
 }
 
-// withLogLevel sets or removes the role's log level environment key.
+// logLevelDiffers reports whether a declared log level differs from the
+// role's environment key. Without a declared level the key is left to the
+// operator.
+func logLevelDiffers(config api.ConfigMap, level string) bool {
+	return level != "" && config[logging.EnvConfigKey] != level
+}
+
+// withLogLevel sets the role's log level environment key to a declared
+// level and leaves it unchanged without one.
 func withLogLevel(config api.ConfigMap, level string) api.ConfigMap {
-	if level == "" {
-		delete(config, logging.EnvConfigKey)
-	} else {
+	if level != "" {
 		config[logging.EnvConfigKey] = level
 	}
 	return config

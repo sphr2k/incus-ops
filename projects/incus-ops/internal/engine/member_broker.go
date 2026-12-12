@@ -22,7 +22,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
@@ -449,7 +448,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		return nil, observed, err
 	}
 	entrypoint := shellquote.Join(b.args(s.cfg.deployment, listen)...)
-	if live.Config["oci.entrypoint"] != entrypoint || live.Config[logging.EnvConfigKey] != release.logLevel {
+	if live.Config["oci.entrypoint"] != entrypoint || logLevelDiffers(live.Config, release.logLevel) {
 		if live.StatusCode == api.Running {
 			if err := settled(ctx, w)(w.ChangePower(ctx, name, "stop")); err != nil {
 				return nil, observed, err

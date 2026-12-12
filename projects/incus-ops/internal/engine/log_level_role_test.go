@@ -8,13 +8,23 @@ import (
 	"github.com/sphr2k/incus-ops/internal/logging"
 )
 
-func TestWithLogLevelSetsAndRemovesTheRoleKey(t *testing.T) {
+func TestWithLogLevelSetsADeclaredLevelAndKeepsTheKeyWithoutOne(t *testing.T) {
 	config := withLogLevel(api.ConfigMap{"limits.cpu": "2"}, "debug")
 	if config[logging.EnvConfigKey] != "debug" || config["limits.cpu"] != "2" {
 		t.Fatalf("set: %v", config)
 	}
 	config = withLogLevel(config, "")
-	if _, set := config[logging.EnvConfigKey]; set || config["limits.cpu"] != "2" {
-		t.Fatalf("remove: %v", config)
+	if config[logging.EnvConfigKey] != "debug" || config["limits.cpu"] != "2" {
+		t.Fatalf("omitted level changed the key: %v", config)
+	}
+}
+
+func TestOnlyADeclaredLogLevelIsDrift(t *testing.T) {
+	manual := api.ConfigMap{logging.EnvConfigKey: "debug"}
+	if logLevelDiffers(manual, "") {
+		t.Fatal("omitted level treated a manual key as drift")
+	}
+	if logLevelDiffers(manual, "debug") || !logLevelDiffers(manual, "warn") || !logLevelDiffers(api.ConfigMap{}, "info") {
+		t.Fatal("declared level drift misreported")
 	}
 }

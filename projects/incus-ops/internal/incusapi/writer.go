@@ -109,7 +109,7 @@ func instanceUpdateDenied(err error) bool {
 // ChangePower takes a freshly checked instance identity at its caller. The
 // native state endpoint in Incus 7.7 does not enforce If-Match.
 func (w *Writer) ChangePower(ctx context.Context, name, action string) (uuid.UUID, error) {
-	if action != "start" && action != "stop" {
+	if action != "start" && action != "stop" && action != "restart" {
 		return uuid.Nil, ErrUnsafeMutation
 	}
 	if err := w.checkInstanceMember(ctx, name); err != nil {
