@@ -45,12 +45,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.mode == 'build'
     permissions:
-      actions: read
       contents: write
       packages: write
       id-token: write
-      attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@b8e126d2f0b9b29626af87eef5e22c8c745a9f13
+    uses: sphr2k/ci/.github/workflows/go-product.yml@52193161570c99a328870453b89c190f5b342097
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -60,7 +58,6 @@ jobs:
       dockerfile: Dockerfile.management
       native-runtime-script: scripts/build-runtime-payload
       release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
-      reuse-source-checks: false
       verify-in-finalizer: true
       version: ${{ needs.plan.outputs.version }}
 
@@ -73,9 +70,8 @@ jobs:
     permissions:
       contents: write
       packages: write
-      attestations: read
       id-token: write
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@b8e126d2f0b9b29626af87eef5e22c8c745a9f13
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@52193161570c99a328870453b89c190f5b342097
     with:
       oci-only: true
       oci-record: true
@@ -97,10 +93,11 @@ jobs:
     if: needs.finalize.outputs.version != ''
     permissions:
       contents: read
-      attestations: write
+      packages: write
       id-token: write
     uses: ./.github/workflows/release-installer-proof.yml
     with:
+      publish-proof: true
       version: ${{ needs.finalize.outputs.version }}
       source-revision: ${{ needs.finalize.outputs.source-revision }}
 
@@ -118,7 +115,7 @@ jobs:
 
   notify:
     # GitOps verifies the installer attestation before its protected merge.
-    needs: finalize
+    needs: [finalize, installer-smoke]
     if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
