@@ -395,11 +395,17 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 	if err != nil {
 		return err
 	}
-	// The fixture provisions project and pool itself, as OpenTofu does in a
-	// deployment; incus-ops only verifies them.
+	// The fixture provisions project and pool with its admin client, as
+	// OpenTofu does in a deployment; incus-ops only verifies them.
 	want := api.ProjectPut{Config: api.ConfigMap{
 		"features.profiles": "true", "features.images": "true", "features.storage.volumes": "true",
 	}}
+	if err := admin.CreateProject(api.ProjectsPost{Name: project, ProjectPut: want}); err != nil {
+		return err
+	}
+	if err := admin.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "dir"}); err != nil {
+		return err
+	}
 	if !writer.ProjectMatches(ctx, project, want) {
 		return incusapi.ErrManagedProject
 	}
