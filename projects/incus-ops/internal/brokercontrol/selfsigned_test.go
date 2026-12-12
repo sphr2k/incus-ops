@@ -225,7 +225,8 @@ func TestReplacedPinFileTakesEffectBeforeTheNextRequest(t *testing.T) {
 		t.Fatal("the replaced reconciler key was still accepted")
 	}
 	// An unreadable pin file admits nobody.
-	if err := os.WriteFile(p.pinsFile, []byte("garbage"), 0o444); err != nil {
+	// Replace it the way the reconciler does: the file itself is read-only.
+	if err := WriteControlFile(p.pinsFile, []byte("garbage"), 0o444); err != nil {
 		t.Fatal(err)
 	}
 	if err := status(t, p.client(t, next, brokerPin), p.member); err == nil {
