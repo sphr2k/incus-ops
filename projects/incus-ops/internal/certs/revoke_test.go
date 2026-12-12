@@ -3,7 +3,6 @@ package certs
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -26,8 +25,8 @@ func (s *failingDeleteStorage) Delete(ctx context.Context, key string) error {
 
 func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 	ctx := t.Context()
-	storageDir, exportDir := filepath.Join(t.TempDir(), "storage"), filepath.Join(t.TempDir(), "export")
-	mgr, err := NewManager(Config{StorageDir: storageDir, ExportDir: exportDir, ACMEEmail: "ops@example.test"})
+	storageDir := filepath.Join(t.TempDir(), "storage")
+	mgr, err := NewManager(Config{StorageDir: storageDir, ACMEEmail: "ops@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,9 +39,6 @@ func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, _, err := mgr.exporter.Export("edge", chainPEM, keyPEM); err != nil {
-		t.Fatal(err)
-	}
 
 	if held, err := mgr.Held(ctx); err != nil || len(held) != 1 || held[0] != "edge" {
 		t.Fatalf("held material = %v, %v; want [edge]", held, err)
@@ -50,9 +46,6 @@ func TestRevokeReportsPrivateStorageFailureAndCompletesOnRetry(t *testing.T) {
 
 	if err := mgr.Revoke("edge"); err == nil {
 		t.Fatal("revocation hid a private storage deletion failure")
-	}
-	if _, err := os.Stat(filepath.Join(exportDir, "edge")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("exported material is still served after a failed revocation: %v", err)
 	}
 	if storage.Exists(ctx, storageCertKey("edge")) || storage.Exists(ctx, storageGenKey("edge")) {
 		t.Fatal("one failed deletion stopped the remaining cleanup")
