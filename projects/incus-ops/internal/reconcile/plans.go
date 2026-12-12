@@ -300,11 +300,6 @@ func (a *Applier) planOCIIdentity(ctx context.Context, live resourceState, spec 
 	return live, nil
 }
 
-// planOCIGroup keeps the historical helper name used by unit tests.
-func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
-	return a.planOCIIdentity(ctx, live, spec, entry)
-}
-
 func planOCIIdentityDefault(instance *api.Instance, key, imageDefault string) *api.Instance {
 	if imageDefault != instance.Config[key] {
 		return instance // The ownership planner rejects the foreign value.
@@ -315,10 +310,6 @@ func planOCIIdentityDefault(instance *api.Instance, key, imageDefault string) *a
 	delete(planning.Config, key)
 	delete(planning.ExpandedConfig, key)
 	return &planning
-}
-
-func planOCIGroupDefault(instance *api.Instance, imageGroup string) *api.Instance {
-	return planOCIIdentityDefault(instance, "oci.gid", imageGroup)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
