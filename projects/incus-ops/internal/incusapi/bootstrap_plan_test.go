@@ -36,24 +36,19 @@ func TestBootstrapVolumeDecision(t *testing.T) {
 
 func TestBootstrapNetworkDecision(t *testing.T) {
 	declared := manifest.Network{Metadata: manifest.Metadata{Name: "ops-net"}, Spec: manifest.NetworkSpec{Project: "ops", Type: "bridge"}}
+	created := &api.Network{Name: "ops-net", Type: "bridge", Managed: true, Status: api.NetworkStatusCreated}
 	for name, tc := range map[string]struct {
-		view      networkView
-		existing  bool
-		handedOff bool
-		action    string
+		live   *api.Network
+		err    error
+		action string
 	}{
-		"missing and creatable":         {networkView{missing: true, creatable: true}, false, false, "create"},
-		"missing on a scoped member":    {networkView{missing: true, creatable: true, memberScoped: true}, false, false, "blocked"},
-		"missing after the handoff":     {networkView{missing: true, creatable: true, err: api.StatusErrorf(http.StatusNotFound, "")}, false, true, "blocked"},
-		"missing but declared existing": {networkView{missing: true, creatable: true, err: api.StatusErrorf(http.StatusNotFound, "")}, true, false, "blocked"},
-		"unsupported type":              {networkView{missing: true, err: api.StatusErrorf(http.StatusNotFound, "")}, false, false, "blocked"},
-		"existing and unmanaged":        {networkView{live: &api.Network{Name: "ops-net", Type: "bridge"}}, true, false, "blocked"},
-		"existing and declared existing": {networkView{live: &api.Network{Name: "ops-net", Type: "bridge", Managed: true,
-			Status: api.NetworkStatusCreated}}, true, false, "unchanged"},
+		// OpenTofu provisions networks; bootstrap never creates one.
+		"missing":      {nil, api.StatusErrorf(http.StatusNotFound, ""), "blocked"},
+		"unmanaged":    {&api.Network{Name: "ops-net", Type: "bridge"}, nil, "blocked"},
+		"another type": {&api.Network{Name: "ops-net", Type: "ovn", Managed: true, Status: api.NetworkStatusCreated}, nil, "blocked"},
+		"provisioned":  {created, nil, "unchanged"},
 	} {
-		network := declared
-		network.Spec.Existing = tc.existing
-		if got := compareBootstrapNetwork(tc.view, network, uuid.New(), tc.handedOff); got.Action != tc.action {
+		if got := compareBootstrapNetwork(tc.live, tc.err, declared); got.Action != tc.action {
 			t.Errorf("%s: %s (%s)", name, got.Action, got.Blocker)
 		}
 	}

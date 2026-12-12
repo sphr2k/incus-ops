@@ -413,7 +413,7 @@ func (c Coordinator) checkNetworks(ctx context.Context, p Plan) error {
 			continue
 		}
 		network, ok := index[change.To.Network]
-		if !ok || !c.Writer.NetworkUsable(ctx, network, p.Owner) {
+		if !ok || !c.Writer.NetworkUsable(ctx, network) {
 			return fmt.Errorf("%w: role network %s is not usable", errUpgrade, change.To.Network)
 		}
 	}

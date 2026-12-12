@@ -288,4 +288,4 @@ func TestPlanRejectsInvalidSettings(t *testing.T) {
 	}
 }
 
-func (n *fakeNative) NetworkUsable(context.Context, manifest.Network, uuid.UUID) bool { return n.usable }
+func (n *fakeNative) NetworkUsable(context.Context, manifest.Network) bool { return n.usable }

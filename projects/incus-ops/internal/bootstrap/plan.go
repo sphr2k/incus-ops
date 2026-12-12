@@ -63,10 +63,10 @@ type planReader interface {
 	Project() string
 	GetInstance(context.Context, string) (*api.Instance, string, error)
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
-	ObserveBootstrapProject(context.Context, string, uuid.UUID, api.ProjectPut, bool) incusapi.BootstrapObservation
-	ObserveBootstrapPool(context.Context, string, string, uuid.UUID, bool, []string, bool) incusapi.BootstrapObservation
-	ObserveBootstrapNetwork(context.Context, manifest.Network, uuid.UUID, bool, bool) incusapi.BootstrapObservation
-	ObserveBootstrapFallbackNetwork(context.Context, string, bool) incusapi.BootstrapObservation
+	ObserveBootstrapProject(context.Context, string, api.ProjectPut) incusapi.BootstrapObservation
+	ObserveBootstrapPool(context.Context, string, string) incusapi.BootstrapObservation
+	ObserveBootstrapNetwork(context.Context, manifest.Network) incusapi.BootstrapObservation
+	ObserveBootstrapFallbackNetwork(context.Context, string) incusapi.BootstrapObservation
 	ObserveBootstrapVolume(context.Context, string, string, uuid.UUID, string, bool) incusapi.BootstrapObservation
 }
 
@@ -88,33 +88,23 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 	}
 	scope := set.Project.Metadata.Name
 	project := set.Project.Spec.Incus
-	projectState := r.ObserveBootstrapProject(ctx, scope, d.state.Owner,
-		api.ProjectPut{Description: project.Description, Config: project.Config}, d.state.Authorized)
-	add("Project", scope, "server", projectState)
-	var rootPoolState string
+	add("Project", scope, "server", r.ObserveBootstrapProject(ctx, scope, api.ProjectPut{Config: project.Config}))
 	for _, pool := range set.StoragePools {
 		if slices.Contains(plan.Pools, pool.Metadata.Name) {
-			observed := r.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, pool.Spec.Existing, cfg.PoolApprovals, d.state.Authorized)
-			add("StoragePool", pool.Metadata.Name, "server", observed)
-			if pool.Metadata.Name == d.layout.pool {
-				rootPoolState = observed.Action
-			}
+			add("StoragePool", pool.Metadata.Name, "server", r.ObserveBootstrapPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver))
 		}
 	}
 	for _, network := range plan.Networks {
-		add("Network", network.Metadata.Name, network.Spec.Project, r.ObserveBootstrapNetwork(ctx, network, d.state.Owner,
-			projectState.Action == "create", d.state.Authorized))
+		add("Network", network.Metadata.Name, network.Spec.Project, r.ObserveBootstrapNetwork(ctx, network))
 	}
 	if cfg.Network != "" {
 		effectiveScope := scope
 		if project.Config["features.networks"] != "true" {
 			effectiveScope = api.ProjectDefaultName
 		}
-		// Platform apply creates declared networks before checking the
-		// fallback. Reuse the same observation when both roles share it.
+		// Reuse the declared network's observation when both roles share it.
 		if !review.includesNetwork(effectiveScope, cfg.Network) {
-			add("Network", cfg.Network, effectiveScope, r.ObserveBootstrapFallbackNetwork(ctx, cfg.Network,
-				projectState.Action == "create" && effectiveScope == api.ProjectDefaultName))
+			add("Network", cfg.Network, effectiveScope, r.ObserveBootstrapFallbackNetwork(ctx, cfg.Network))
 		}
 	}
 	volumes := make(map[string]bool)
@@ -137,17 +127,9 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		if projectState.Action == "create" || rootPoolState == "create" {
-			add("StorageVolume", name, scope, incusapi.BootstrapObservation{Action: "create"})
-			continue
-		}
 		add("StorageVolume", name, scope, r.ObserveBootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, d.state.Authorized))
 	}
 	for index, role := range d.layout.roles {
-		if projectState.Action == "create" {
-			add("Instance", role.Name, scope, incusapi.BootstrapObservation{Action: "create"})
-			continue
-		}
 		add("Instance", role.Name, scope, d.observeRole(ctx, r, cfg, set, index))
 	}
 	data, err := json.Marshal([]any{review, d.state, observations})

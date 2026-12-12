@@ -52,19 +52,19 @@ func (f *planFake) observed(call string) incusapi.BootstrapObservation {
 	return incusapi.BootstrapObservation{Action: "unchanged", Live: call}
 }
 
-func (f *planFake) ObserveBootstrapProject(_ context.Context, name string, _ uuid.UUID, _ api.ProjectPut, _ bool) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapProject(_ context.Context, name string, _ api.ProjectPut) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapProject " + name)
 }
 
-func (f *planFake) ObserveBootstrapPool(_ context.Context, name, _ string, _ uuid.UUID, _ bool, _ []string, _ bool) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapPool(_ context.Context, name, _ string) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapPool " + name)
 }
 
-func (f *planFake) ObserveBootstrapNetwork(_ context.Context, network manifest.Network, _ uuid.UUID, _, _ bool) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapNetwork(_ context.Context, network manifest.Network) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapNetwork " + network.Metadata.Name)
 }
 
-func (f *planFake) ObserveBootstrapFallbackNetwork(_ context.Context, name string, _ bool) incusapi.BootstrapObservation {
+func (f *planFake) ObserveBootstrapFallbackNetwork(_ context.Context, name string) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapFallbackNetwork " + name)
 }
 

@@ -205,13 +205,9 @@ func (q *workQueue) handleProject(ctx context.Context, _ reconcileTarget, active
 }
 
 func (q *workQueue) handlePool(ctx context.Context, target reconcileTarget, active sourceSpec) handlerResult {
-	approval, err := q.reconcilePool(ctx, target.id, active)
+	err := q.reconcilePool(ctx, target.id, active)
 	return handlerResult{
-		status: actionStatus{
-			Revision:         active.Revision,
-			AdoptionApproval: journal.Digest(approval),
-			Ready:            err == nil,
-		},
+		status:    actionStatus{Revision: active.Revision, Ready: err == nil},
 		attempted: true,
 		err:       err,
 	}

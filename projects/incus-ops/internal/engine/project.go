@@ -3,12 +3,10 @@ package engine
 import (
 	"context"
 	"errors"
-	"reflect"
 
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
-	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
@@ -21,38 +19,22 @@ func desiredProject(project *manifest.Project) api.ProjectPut {
 	return reconcile.PlanProject(*project)
 }
 
+// reconcileProject verifies the referenced project. OpenTofu provisions it;
+// incus-ops never writes it.
 func (q *workQueue) reconcileProject(ctx context.Context, active sourceSpec) error {
-	project := active.graph.project
-	if project == nil {
+	if active.graph.project == nil {
 		return nil
-	}
-	if active.graph.managementPending() {
-		return errManagementUnavailable
 	}
 	if !active.Fresh {
 		return errDependency
 	}
-	if !q.apply {
-		return errPaused
-	}
-	if q.native == nil {
-		return incusapi.ErrManagedProject
-	}
-	guard := func() error {
-		current, err := readSource(ctx, q.st)
-		if err != nil || !current.Fresh || current.Revision != active.Revision || current.graph == nil ||
-			!reflect.DeepEqual(project, current.graph.project) {
-			return journal.ErrStale
-		}
-		return nil
-	}
-	return q.native.EnsureManagedProject(ctx, project.Metadata.Name, q.controller, desiredProject(project), guard)
+	return q.checkProject(ctx, active)
 }
 
 func (q *workQueue) checkProject(ctx context.Context, active sourceSpec) error {
 	project := active.graph.project
 	if project != nil && (q.native == nil ||
-		!q.native.ProjectMatches(ctx, project.Metadata.Name, q.controller, desiredProject(project))) {
+		!q.native.ProjectMatches(ctx, project.Metadata.Name, desiredProject(project))) {
 		return incusapi.ErrManagedProject
 	}
 	return nil

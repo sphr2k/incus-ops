@@ -395,18 +395,23 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 	if err != nil {
 		return err
 	}
-	// Scope this test to names generated for this disposable fixture.
-	guard := func() error { return ctx.Err() }
+	// The fixture provisions project and pool with its admin client, as
+	// OpenTofu does in a deployment; incus-ops only verifies them.
 	want := api.ProjectPut{Config: api.ConfigMap{
 		"features.profiles": "true", "features.images": "true", "features.storage.volumes": "true",
 	}}
-	for range 2 {
-		if err := writer.EnsureManagedProject(ctx, project, owner, want, guard); err != nil {
-			return err
-		}
-		if _, err := writer.EnsureManagedPool(ctx, pool, "dir", owner, false, nil, guard); err != nil {
-			return err
-		}
+	if err := admin.CreateProject(api.ProjectsPost{Name: project, ProjectPut: want}); err != nil {
+		return err
+	}
+	if err := admin.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "dir"}); err != nil {
+		return err
+	}
+	if !writer.ProjectMatches(ctx, project, want) {
+		return incusapi.ErrManagedProject
+	}
+	live, _, err := writer.GetPool(ctx, pool)
+	if err != nil || !incusapi.PoolManaged(live, pool, "dir") {
+		return incusapi.ErrManagedPool
 	}
 	return nil
 }

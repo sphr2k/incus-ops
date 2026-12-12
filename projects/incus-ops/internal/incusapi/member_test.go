@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 )
 
@@ -98,9 +97,6 @@ func TestMemberScopedWriter(t *testing.T) {
 	}
 	if _, err := writer.ChangePower(t.Context(), "app", "start"); !errors.Is(err, ErrClusterMember) {
 		t.Fatalf("foreign power: %v", err)
-	}
-	if err := writer.EnsureManagedProject(t.Context(), "lab", uuid.New(), api.ProjectPut{}, func() error { t.Error("global project dispatch"); return nil }); err == nil {
-		t.Fatal("project drift accepted")
 	}
 	if got := dispatches.Load(); got != 2 {
 		t.Fatalf("issued %d mutations, want 2", got)

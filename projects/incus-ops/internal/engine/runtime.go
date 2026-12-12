@@ -41,7 +41,6 @@ type Config struct {
 	ManagementIdentity string
 	ManagementDir      string
 	BootstrapRevision  string
-	PoolApprovals      []string
 	Incus              incusapi.Config
 	Git                gitsource.Config
 	Observer           observer.Options
@@ -578,7 +577,7 @@ func (r *Runtime) Close() error {
 
 func newWorkQueue(cfg Config, st state.State, store *journal.Journal, w *incusapi.Writer, members *memberDispatch) *workQueue {
 	return &workQueue{st: st, native: w, members: members, managementIdentity: cfg.ManagementIdentity, filePools: slices.Clone(cfg.Observer.Pools),
-		controller: cfg.ControllerID, poolApprovals: slices.Clone(cfg.PoolApprovals), store: store, apply: cfg.Apply,
+		controller: cfg.ControllerID, store: store, apply: cfg.Apply,
 		project: cfg.Incus.Project, metrics: cfg.Metrics}
 }
 

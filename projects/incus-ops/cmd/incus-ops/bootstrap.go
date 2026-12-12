@@ -23,7 +23,6 @@ type bootstrapFlags struct {
 	git          gitsource.Config
 	opts         bootstrap.Options
 	brokerTokens []string
-	approvals    []string
 }
 
 func (f *bootstrapFlags) addCommonFlags(cmd *cobra.Command) {
@@ -43,7 +42,6 @@ func (f *bootstrapFlags) addCommonFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.opts.ACMECA, "acme-ca", "", "Optional ACME directory URL override for CertMagic (defaults to Let's Encrypt)")
 	cmd.Flags().StringVar(&f.opts.ACMEEmail, "acme-email", "", "Optional ACME account contact email for CertMagic")
 	cmd.Flags().StringArrayVar(&f.brokerTokens, "broker-token-file", nil, "Doppler provider name and private token file as provider=/path (repeatable)")
-	cmd.Flags().StringArrayVar(&f.approvals, "approve-pool-adoption", nil, "Approve the exact reported pool adoption digest (repeatable)")
 }
 
 func (f *bootstrapFlags) resolve() (bootstrap.Options, error) {
@@ -59,12 +57,6 @@ func (f *bootstrapFlags) resolve() (bootstrap.Options, error) {
 			return bootstrap.Options{}, fmt.Errorf("invalid --broker-token-file %q: expected a unique provider=/path", value)
 		}
 		cfg.BrokerTokens[provider] = file
-	}
-	for _, value := range f.approvals {
-		if !policy.ValidDigest(value) {
-			return bootstrap.Options{}, fmt.Errorf("invalid --approve-pool-adoption %q: expected sha256:<hex>", value)
-		}
-		cfg.PoolApprovals = append(cfg.PoolApprovals, value)
 	}
 	return cfg, nil
 }
@@ -253,9 +245,6 @@ func renderBootstrapPlan(w io.Writer, review bootstrap.LivePlan) error {
 		}
 		for _, field := range change.Fields {
 			row.Details = append(row.Details, fmt.Sprintf("%s: %q → %q", field.Field, field.Before, field.After))
-		}
-		if change.Approval != "" {
-			row.Details = append(row.Details, "--approve-pool-adoption "+change.Approval)
 		}
 		presentation.Changes = append(presentation.Changes, row)
 	}
