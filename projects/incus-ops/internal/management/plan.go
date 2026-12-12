@@ -77,6 +77,10 @@ type Plan struct {
 	IdentityScheme int `json:",omitempty"`
 	// Reason records why an aborted plan could not be executed.
 	Reason string `json:",omitempty"`
+	// Cluster marks a handoff that stages the cluster declaration of the
+	// desired snapshot, such as the switch of a standalone reconciler to
+	// cluster mode. Plans without it omit the field.
+	Cluster bool `json:",omitempty"`
 }
 
 // scheme returns the identity scheme of To.
@@ -109,7 +113,7 @@ func (p Plan) valid() bool {
 			return false
 		}
 	}
-	if p.FromImage == p.ToImage && len(p.Settings) == 0 {
+	if p.FromImage == p.ToImage && len(p.Settings) == 0 && !p.Cluster {
 		return false
 	}
 	if (p.ControlRevision == nil) != (p.ControlSession == nil) || (p.ControlRevision != nil && (!p.ControlRevision.Valid() || *p.ControlSession == uuid.Nil || p.Phase == staged || p.Phase == aborted)) {

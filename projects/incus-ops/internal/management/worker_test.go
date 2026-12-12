@@ -165,6 +165,15 @@ type fakeNative struct {
 	owner     uuid.UUID
 	interrupt bool
 	usable    bool
+	// markers are the cluster members' enrollment markers; members lists
+	// the members of the cluster and pools its pools.
+	markers      map[string]uuid.UUID
+	members      []string
+	pools        []string
+	markerWrites int
+	// startupErr fails the successor's startup check on a member.
+	startupErr error
+	startups   []string
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {

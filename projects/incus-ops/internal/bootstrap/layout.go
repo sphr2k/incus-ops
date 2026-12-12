@@ -32,6 +32,7 @@ const (
 	handoff             = manifest.HandoffVolume
 	inputs              = "ops-bootstrap-inputs"
 	credentialTarget    = "/ops-credentials"
+	handoffMount        = "/ops-handoff"
 )
 
 var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
@@ -63,6 +64,10 @@ type layout struct {
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
 	var l layout
+	cluster := set.Cluster()
+	if cluster != nil && cfg.ClusterMember != cluster.StandaloneMember {
+		return l, fmt.Errorf("a cluster manifest bootstraps on its standalone member: use --cluster-member %s", cluster.StandaloneMember)
+	}
 	for i, instance := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		image, _ := instance.Spec.ImportImage()
 		oci := image.Source.OCI
@@ -114,6 +119,11 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 			req.Devices["ops-network"] = map[string]string{"type": "nic", "network": cfg.Network, "name": "eth0"}
 		}
 		l.roles[i] = req
+	}
+	// The launch artifacts and every management volume live in the
+	// bootstrap pool, which cluster mode admits only as an approved pool.
+	if cluster != nil && !slices.Contains(cluster.Member(cluster.StandaloneMember).Pools, l.pool) {
+		return l, fmt.Errorf("the management pool %s is not an approved pool of the standalone member %s", l.pool, cluster.StandaloneMember)
 	}
 
 	spec := set.IncusOps.Spec

@@ -355,7 +355,14 @@ func (ref Reference) identity(project string) (Identity, error) {
 }
 
 func (set Set) validate(members []string, allowUnboundAssets bool) error {
+	members, err := set.placementMembers(members)
+	if err != nil {
+		return err
+	}
 	if err := set.validatePlacement(members); err != nil {
+		return err
+	}
+	if err := set.validateCluster(); err != nil {
 		return err
 	}
 	if err := set.validateScrapeTargets(); err != nil {
