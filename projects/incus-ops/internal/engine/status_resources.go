@@ -469,16 +469,16 @@ func (p *statusPublisher) volumeDiff(ctx context.Context, n node, entry journal.
 	if !markerMatches(live.Config, entry) {
 		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}
 	}
-	planned, next, changed, err := ownership.PlanVolume(*live, n.volume.Spec.Incus, entry.Applied.OwnedFields)
+	planned, err := reconcile.PlanVolume(live, n.key.Name, n.volume.Spec.Incus, entry.Applied.OwnedFields)
 	if err != nil {
 		return managedDiffError(err)
 	}
 	var fields []string
-	if changed || !slices.Equal(next, entry.Applied.OwnedFields) {
-		if live.Description != planned.Description {
+	if planned.Changed || !slices.Equal(planned.Fields, entry.Applied.OwnedFields) {
+		if live.Description != planned.Update.Description {
 			fields = append(fields, "description")
 		}
-		if !maps.Equal(live.Config, planned.Config) {
+		if !maps.Equal(live.Config, planned.Update.Config) {
 			fields = append(fields, "config")
 		}
 		if len(fields) == 0 {
@@ -499,7 +499,7 @@ func managedDiffError(err error) deploymentstatus.Diff {
 	switch {
 	case errors.As(err, &conflict):
 		return deploymentstatus.Diff{State: "Blocked", Reason: "unowned_field_conflict"}
-	case errors.Is(err, ownership.ErrImmutableChange):
+	case errors.Is(err, reconcile.ErrUnsupported), errors.Is(err, ownership.ErrImmutableChange):
 		return deploymentstatus.Diff{State: "Blocked", Reason: "lifecycle_change_required"}
 	default:
 		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "managed_fields_unverified"}
