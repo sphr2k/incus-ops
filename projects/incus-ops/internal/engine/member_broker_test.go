@@ -1107,7 +1107,7 @@ func (w *stalledMemberWriter) ForMember(ctx context.Context, name string) (*incu
 }
 
 func TestMemberBrokerControllerPublishesWhileAnotherMemberIsStalled(t *testing.T) {
-	cluster := newBrokerCluster(t, nil)
+	cluster := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
