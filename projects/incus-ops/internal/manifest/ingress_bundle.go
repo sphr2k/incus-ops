@@ -31,7 +31,7 @@ type ingressPolicyKey struct {
 	policy  string
 }
 
-func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, allowUnboundAssets bool) ([]Configuration, error) {
+func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, allowUnboundAssets bool, networks map[MetadataKey][]IngressNetworkRequirement) ([]Configuration, error) {
 	if len(set.Ingresses) == 0 {
 		for _, config := range set.Configurations {
 			if err := walkTreeEntries(config.Spec, func(entry TreeEntry) error {
@@ -57,31 +57,6 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, a
 				if profile.OIDC != nil {
 					oidcHosts[http.Hostname] = true
 				}
-			}
-		}
-	}
-	compiled := make(map[MetadataKey]compiledIngress, len(set.Ingresses))
-	for _, ingress := range set.Ingresses {
-		if _, exists := compiled[ingress.id()]; exists || ManagementName(ingress.Metadata.Name) {
-			return nil, errors.New("duplicate or reserved Ingress identity")
-		}
-		if _, exists := mappings[ingress.mapping()]; !exists {
-			return nil, ingress.error(errors.New("manifestMappingRef must select a same-project ManifestMapping"))
-		}
-		isolateCookies := ingress.Spec.HTTP != nil && oidcHosts[ingress.Spec.HTTP.Hostname]
-		output, err := ingress.compile(isolateCookies)
-		if err != nil {
-			return nil, ingress.error(err)
-		}
-		compiled[ingress.id()] = output
-		for _, obj := range output.docs {
-			for key, mapping := range mappings {
-				if mapping.matches(obj.doc) != (key == ingress.mapping()) {
-					return nil, ingress.error(errors.New("generated document must match only the selected ManifestMapping"))
-				}
-			}
-			if !validFileContent(string(obj.doc.Content)) {
-				return nil, ingress.error(errors.New("generated native document exceeds file limits"))
 			}
 		}
 	}
@@ -111,9 +86,40 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, a
 			}
 		}
 	}
+	compiled := make(map[MetadataKey]compiledIngress, len(set.Ingresses))
 	for _, ingress := range set.Ingresses {
-		key := locations[ingress.mapping()]
+		if _, exists := compiled[ingress.id()]; exists || ManagementName(ingress.Metadata.Name) {
+			return nil, errors.New("duplicate or reserved Ingress identity")
+		}
+		if _, exists := mappings[ingress.mapping()]; !exists {
+			return nil, ingress.error(errors.New("manifestMappingRef must select a same-project ManifestMapping"))
+		}
+		key, ok := locations[ingress.mapping()]
+		if !ok {
+			return nil, ingress.error(errors.New("Ingress requires a ManifestMapping projected into a Configuration tree"))
+		}
+		ingress, backends, err := set.bindIngressInstances(ingress, key.config, networks)
+		if err != nil {
+			return nil, ingress.error(err)
+		}
+		isolateCookies := ingress.Spec.HTTP != nil && oidcHosts[ingress.Spec.HTTP.Hostname]
+		output, err := ingress.compile(isolateCookies)
+		if err != nil {
+			return nil, ingress.error(err)
+		}
+		output.docs = append(output.docs, backends...)
+		compiled[ingress.id()] = output
 		bundles[key].ingresses = append(bundles[key].ingresses, ingress)
+		for _, obj := range output.docs {
+			for key, mapping := range mappings {
+				if mapping.matches(obj.doc) != (key == ingress.mapping()) {
+					return nil, ingress.error(errors.New("generated document must match only the selected ManifestMapping"))
+				}
+			}
+			if !validFileContent(string(obj.doc.Content)) {
+				return nil, ingress.error(errors.New("generated native document exceeds file limits"))
+			}
+		}
 	}
 
 	configs := slices.Clone(set.Configurations)
@@ -301,6 +307,9 @@ func readIngressNative(content []byte) ([]nativeObject, error) {
 		if err != nil {
 			return nil, err
 		}
+		if doc.Name == "" {
+			return nil, errors.New("native document in Ingress Configuration tree requires metadata.name")
+		}
 		spec, _ := root["spec"].(map[string]any)
 		docs = append(docs, nativeObject{doc: doc, spec: spec})
 	}
@@ -323,6 +332,16 @@ func (bundle ingressBundle) check(compiled map[MetadataKey]compiledIngress) erro
 	for _, doc := range bundle.native {
 		if err := add(doc); err != nil {
 			return err
+		}
+	}
+	// Resolve references against all generated backends before checking routes.
+	for _, ingress := range bundle.ingresses {
+		for _, obj := range compiled[ingress.id()].docs {
+			if obj.doc.Kind == "Backend" {
+				if err := add(obj); err != nil {
+					return ingress.error(err)
+				}
+			}
 		}
 	}
 	type claim struct {
@@ -358,6 +377,9 @@ func (bundle ingressBundle) check(compiled map[MetadataKey]compiledIngress) erro
 			return ingress.error(err)
 		}
 		for _, obj := range output.docs {
+			if obj.doc.Kind == "Backend" {
+				continue
+			}
 			if err := add(obj); err != nil {
 				return ingress.error(err)
 			}

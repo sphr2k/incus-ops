@@ -10,7 +10,7 @@
 
 Introduce an Incus-Ops `ManifestMapping` as a declarative source of non-sensitive workload documents. It matches rendered documents by exact API version, optional kind allowlist and optional exact labels. A foreign document must match exactly one mapping, independent of file or directory. The native decoder remains strict for every Incus-Ops document. Mapped documents and native resources may share one multi-document template.
 
-Configuration explicitly projects a mapping into a file tree. Instance remains the sole owner of the Configuration association and workload lifecycle. A mapping neither targets a running instance directly nor writes files. Existing Configuration delivery owns staging and activation; the destination application interprets the foreign documents. Trust and material delivery do not change: structured secret/certificate projections remain explicit and independent of selection.
+Configuration explicitly projects a mapping into a file tree or delivers one selected document to a fixed filename. The single-file form admits startup configuration formats without Kubernetes metadata by requiring one exact match and an explicit kind. See [#578](https://github.com/sphr2k/incus-ops/issues/578). Instance remains the sole owner of the Configuration association and workload lifecycle. A mapping neither targets a running instance directly nor writes files. Existing Configuration delivery owns staging and activation; the destination application interprets the foreign documents. Trust and material delivery do not change: structured secret/certificate projections remain explicit and independent of selection.
 
 ## Alternatives
 

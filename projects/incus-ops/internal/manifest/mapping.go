@@ -12,7 +12,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// ManifestMapping selects foreign (non-Incus-Ops) documents for Configuration trees.
+// ManifestMapping selects foreign (non-Incus-Ops) documents for Configuration files and trees.
 type ManifestMapping = Object[ManifestMappingSpec]
 
 // ManifestMappingSpec declares nonempty match rules. Rules OR; fields within a rule AND.
@@ -133,17 +133,19 @@ func extractForeignDocument(value any) (ForeignDocument, error) {
 	if apiVersion == "v1" && kind == "Secret" {
 		return ForeignDocument{}, errors.New("authored core Secret documents are rejected on the mapping path")
 	}
-	rawMeta, ok := root["metadata"]
-	if !ok {
-		return ForeignDocument{}, errors.New("foreign document requires metadata")
+	var meta map[string]any
+	if raw, present := root["metadata"]; present {
+		meta, ok = raw.(map[string]any)
+		if !ok {
+			return ForeignDocument{}, errors.New("foreign document metadata must be an object")
+		}
 	}
-	meta, ok := rawMeta.(map[string]any)
-	if !ok {
-		return ForeignDocument{}, errors.New("foreign document metadata must be an object")
-	}
-	name, err := requiredString(meta, "name")
-	if err != nil || !validName(name) {
-		return ForeignDocument{}, errors.New("foreign document requires a valid metadata.name")
+	var name string
+	if _, present := meta["name"]; present {
+		name, err = requiredString(meta, "name")
+		if err != nil || !validName(name) {
+			return ForeignDocument{}, errors.New("foreign document requires a valid metadata.name")
+		}
 	}
 	var namespace string
 	if rawNS, present := meta["namespace"]; present {
@@ -357,28 +359,14 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 		}
 	}
 
-	for key, docs := range assigned {
-		seen := make(map[ForeignIdentity]bool, len(docs))
-		for _, doc := range docs {
-			id, err := doc.Identity()
-			if err != nil {
-				return nil, err
-			}
-			if seen[id] {
-				return nil, errors.New("duplicate foreign document identity within ManifestMapping")
-			}
-			seen[id] = true
-			if _, err := mappingFilename(id); err != nil {
-				return nil, err
-			}
-		}
-		sortMappedDocuments(assigned[key])
-	}
-
 	refCounts := make(map[MetadataKey]int, len(mappings))
+	fileMappings := make(map[MetadataKey]bool)
 	for _, cfg := range set.Configurations {
 		for _, file := range cfg.Spec.Files {
 			entry := file.entry()
+			if file.ManifestMappingRef != nil {
+				fileMappings[MetadataKey{cfg.Metadata.Project, file.ManifestMappingRef.Name}] = true
+			}
 			if file.Activation == policy.ActivationLive && treeContainsMappingRef(entry) {
 				return nil, errors.New("live activation cannot project a ManifestMapping")
 			}
@@ -400,15 +388,51 @@ func (set Set) validateManifestMappings() (map[MetadataKey][]ForeignDocument, er
 			return nil, err
 		}
 	}
-	for key := range mappings {
-		switch refCounts[key] {
-		case 0:
-			return nil, errors.New("manifestMapping must be referenced by exactly one tree entry")
-		case 1:
-		default:
-			return nil, errors.New("manifestMapping must be referenced by exactly one tree entry")
+	for key, spec := range mappings {
+		if refCounts[key] != 1 {
+			return nil, errors.New("manifestMapping must be referenced by exactly one tree entry or file")
+		}
+		if !fileMappings[key] {
+			continue
+		}
+		docs := assigned[key]
+		if len(docs) != 1 {
+			return nil, fmt.Errorf("manifestMapping %q for a Configuration file requires exactly one document", key.Name)
+		}
+		doc := docs[0]
+		if doc.Name == "" && !slices.ContainsFunc(spec.Match, func(rule ManifestMatchRule) bool {
+			return len(rule.Kinds) != 0 && rule.matches(doc)
+		}) {
+			return nil, errors.New("manifestMapping for a document without metadata.name requires an explicit matching kind")
+		}
+		if !validFileContent(string(doc.Content)) {
+			return nil, errors.New("mapped document exceeds size or encoding limits")
 		}
 	}
+	for key, docs := range assigned {
+		if fileMappings[key] {
+			continue
+		}
+		seen := make(map[ForeignIdentity]bool, len(docs))
+		for _, doc := range docs {
+			if doc.Name == "" {
+				return nil, errors.New("foreign document in a tree mapping requires metadata.name")
+			}
+			id, err := doc.Identity()
+			if err != nil {
+				return nil, err
+			}
+			if seen[id] {
+				return nil, errors.New("duplicate foreign document identity within ManifestMapping")
+			}
+			seen[id] = true
+			if _, err := mappingFilename(id); err != nil {
+				return nil, err
+			}
+		}
+		sortMappedDocuments(assigned[key])
+	}
+
 	return assigned, nil
 }
 

@@ -37,7 +37,8 @@ type IngressListenerRef struct {
 }
 
 type IngressTransport struct {
-	BackendRef IngressBackendRef `json:"backendRef"`
+	BackendRef  *IngressBackendRef  `json:"backendRef,omitempty"`
+	InstanceRef *IngressInstanceRef `json:"instanceRef,omitempty"`
 }
 
 type IngressTLS struct {
@@ -52,11 +53,18 @@ type IngressHTTP struct {
 }
 
 type IngressHTTPRoute struct {
-	Auth              string             `json:"auth"`
-	BackendRef        *IngressBackendRef `json:"backendRef,omitempty"`
-	Rules             []map[string]any   `json:"rules,omitempty"`
-	RequestTimeout    string             `json:"requestTimeout,omitempty"`
-	TimeoutPolicyName string             `json:"timeoutPolicyName,omitempty"`
+	Auth              string              `json:"auth"`
+	BackendRef        *IngressBackendRef  `json:"backendRef,omitempty"`
+	InstanceRef       *IngressInstanceRef `json:"instanceRef,omitempty"`
+	Rules             []map[string]any    `json:"rules,omitempty"`
+	RequestTimeout    string              `json:"requestTimeout,omitempty"`
+	TimeoutPolicyName string              `json:"timeoutPolicyName,omitempty"`
+}
+
+type IngressInstanceRef struct {
+	Name      string `json:"name"`
+	Port      int    `json:"port"`
+	DNSDomain string `json:"dnsDomain,omitempty"`
 }
 
 type IngressBackendRef struct {
@@ -95,7 +103,8 @@ type IngressOIDC struct {
 	ForwardTo             []IngressTokenBinding    `json:"forwardTo,omitempty"`
 	// BackendRef sends token requests to a local Backend instead of resolving
 	// the public token endpoint. The endpoint URLs remain the provider's.
-	BackendRef *IngressBackendRef `json:"backendRef,omitempty"`
+	BackendRef  *IngressBackendRef  `json:"backendRef,omitempty"`
+	InstanceRef *IngressInstanceRef `json:"instanceRef,omitempty"`
 }
 
 type IngressOIDCDenyRedirect struct {
@@ -123,7 +132,8 @@ type IngressJWT struct {
 	RequiredClaims map[string][]IngressClaimValue `json:"requiredClaims,omitempty"`
 	// BackendRef fetches the JWKS from a local Backend instead of resolving
 	// the public JWKS URI.
-	BackendRef *IngressBackendRef `json:"backendRef,omitempty"`
+	BackendRef  *IngressBackendRef  `json:"backendRef,omitempty"`
+	InstanceRef *IngressInstanceRef `json:"instanceRef,omitempty"`
 }
 
 type IngressClaimValue struct {
@@ -364,7 +374,7 @@ func (spec IngressSpec) routeScope() (kind, protocol, host string) {
 	}
 }
 
-func (spec IngressSpec) transportBackend() IngressBackendRef {
+func (spec IngressSpec) transportBackend() *IngressBackendRef {
 	switch {
 	case spec.TCP != nil:
 		return spec.TCP.BackendRef
@@ -378,7 +388,7 @@ func (spec IngressSpec) transportBackend() IngressBackendRef {
 func (ing Ingress) compileTransport() (nativeObject, error) {
 	kind, protocol, host := ing.Spec.routeScope()
 	backend := ing.Spec.transportBackend()
-	if !exactHostname(ing.Metadata.Name) || !backend.valid() || (protocol == "TLS" && !exactHostname(host)) {
+	if !exactHostname(ing.Metadata.Name) || backend == nil || !backend.valid() || (protocol == "TLS" && !exactHostname(host)) {
 		return nativeObject{}, errors.New("Ingress transport requires a valid route name, backendRef and exact SNI hostname for TLS")
 	}
 	ref := ing.Spec.ListenerRef
