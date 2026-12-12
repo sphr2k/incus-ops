@@ -150,6 +150,8 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 		t.Fatalf("expected an applied workload: %v", err)
 	}
 	config := entry.Applied.Marker.Values()
+	nativeUUID := uuid.NewString()
+	config["volatile.uuid"] = nativeUUID
 	config["image.type"] = "oci"
 	config["boot.autostart"] = "false"
 	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
@@ -160,7 +162,7 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 	controller := &policyController{store: store, native: policyReaderFixture{live: live}}
 	request := journal.Request{
 		Key: key, Revision: revision, Action: journal.Rebuild, Lifecycle: journal.Disposable,
-		Live:        journal.Live{Present: true, Marker: entry.Applied.Marker, Fingerprint: journal.Hash([]byte("previous read"))},
+		Live:        journal.Live{Present: true, Marker: entry.Applied.Marker, Fingerprint: journal.Hash([]byte("previous read")), NativeUUID: nativeUUID},
 		DesiredHash: entry.Applied.Marker.Desired, Postcondition: journal.Hash([]byte("replacement state")),
 		RebuildSubject: journal.Hash([]byte("previous root")), RootSource: journal.Hash([]byte("new root")),
 	}
@@ -173,6 +175,18 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 		grants, reason, err := controller.grants(ctx, desired, snapshot.Bundle.Bindings)
 		if err != nil || reason != "" || len(grants) != 1 {
 			t.Errorf("refresh dropped the unchanged rebuild grant: %q, %v", reason, err)
+		}
+		config["volatile.uuid"] = uuid.NewString()
+		grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+		if err != nil || len(grants) != 0 {
+			t.Errorf("refresh kept the grant for a foreign native incarnation: %v", err)
+		}
+		config["volatile.uuid"] = nativeUUID
+		node := desired.nodes[nativeID(key)]
+		node.binding.Env = map[string]string{"APP_KEY": "OTHER_KEY"}
+		grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+		if err != nil || len(grants) != 0 {
+			t.Errorf("refresh kept a changed rebuild grant: %v", err)
 		}
 		// Check the journal independently of the engine filter.
 		current, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})

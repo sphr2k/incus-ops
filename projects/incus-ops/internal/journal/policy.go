@@ -354,8 +354,8 @@ func (j *Journal) preparePolicy(ctx context.Context, expected Revision, member, 
 				maps.EqualFunc(existing.Outputs, grant.Outputs, func(a, b policy.Projection) bool {
 					return a.Selector() == b.Selector()
 				})
-			if pending := entry.Pending; pending != nil && (!unchanged || pending.Marker.Resource != grant.ResourceID ||
-				(pending.Action != Update && pending.Action != Power)) {
+			if pending := entry.Pending; pending != nil && (!unchanged || !pending.RetainsResource(grant.ResourceID) ||
+				pending.Action == Rebuild && !existing.SameGrant(grant)) {
 				continue
 			}
 			if unchanged {
