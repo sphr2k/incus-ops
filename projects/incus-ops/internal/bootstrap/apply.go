@@ -220,7 +220,11 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	want.state.Binding = bindingDigest(scope.target.Endpoint, scope.target.ServerKey)
 	want.legacyBinding = bindingDigest(cfg.Endpoint, string(pin))
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume), brokerControl: cfg.BrokerControl}
-	d.state, err = loadStoredCheckpoint(ctx, store, want)
+	if cfg.Preview != nil {
+		d.state, err = reservePlan(ctx, store, want)
+	} else {
+		d.state, err = loadStoredCheckpoint(ctx, store, want)
+	}
 	if err != nil {
 		return err
 	}
@@ -233,16 +237,16 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 			return errors.New("the Git revision changed after the bootstrap plan was reviewed")
 		}
 	}
-	if cfg.Preview != nil || cfg.ReviewedPlan != "" {
-		review := d.livePlan(ctx, cfg, set, plan, pin)
-		if cfg.Preview != nil {
-			return cfg.Preview(review)
-		}
-		if review.Digest != cfg.ReviewedPlan {
-			return errors.New("the reviewed bootstrap plan is stale; run plan bootstrap again")
-		}
-		if review.Blocked() {
-			return errors.New("the reviewed bootstrap plan has blockers")
+	// Observe and plan read-only. Preview ends here; the explicitly
+	// authorized executor below starts only after the reviewed plan is
+	// still the live plan.
+	if cfg.Preview != nil {
+		return cfg.Preview(d.livePlan(ctx, writer, cfg, set, plan, pin))
+	}
+	if cfg.ReviewedPlan != "" {
+		review := d.livePlan(ctx, writer, cfg, set, plan, pin)
+		if err := approve(review, cfg.ReviewedPlan); err != nil {
+			return err
 		}
 		if cfg.OnReviewed != nil {
 			cfg.OnReviewed(review)

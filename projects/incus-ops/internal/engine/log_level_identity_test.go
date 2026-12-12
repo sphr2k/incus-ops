@@ -62,7 +62,7 @@ func TestLogLevelStaysOutOfManagementIdentity(t *testing.T) {
 		}
 	}
 	q := &workQueue{controller: owner, managementIdentity: identity}
-	if !q.managementRoleReady(live, key) {
+	if !q.managementRole(key).Runtime(live, n.instance.Spec.Incus.Config).Ready() {
 		t.Fatal("debug log level made the running role unready")
 	}
 	if changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config); len(changes) != 0 {

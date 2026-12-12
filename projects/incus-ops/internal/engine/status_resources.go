@@ -18,6 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/ownership"
@@ -378,18 +379,22 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 		return deploymentstatus.Diff{State: "Missing", Reason: "native_instance_missing"}
 	}
 	if managementRole {
-		if live.Config[incusapi.BootstrapOwnerKey] == p.binding.Controller.String() &&
-			live.Config[incusapi.BootstrapIdentityKey] == p.runtime.source.managementIdentity && live.StatusCode == api.Running {
-			if changes := ownership.InstanceLimitChanges(live.Config, n.instance.Spec.Incus.Config); len(changes) != 0 {
-				fields := make([]string, 0, len(changes))
-				for _, change := range changes {
-					fields = append(fields, "config."+change.Key)
-				}
-				return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
-			}
-			return deploymentstatus.Diff{State: "InSync", Reason: "management_identity_matched"}
+		// The same decision as the reconciler's role handler. The live
+		// instance is read by name from the project inventory.
+		role := managementplan.Role{Name: live.Name, Project: live.Project, Owner: p.binding.Controller,
+			Identity: p.runtime.source.managementIdentity}
+		decision := role.Runtime(live, n.instance.Spec.Incus.Config)
+		if !decision.Ready() {
+			return deploymentstatus.Diff{State: "Drifted", Reason: "management_identity_mismatch"}
 		}
-		return deploymentstatus.Diff{State: "Drifted", Reason: "management_identity_mismatch"}
+		if len(decision.Limits) != 0 {
+			fields := make([]string, 0, len(decision.Limits))
+			for _, change := range decision.Limits {
+				fields = append(fields, "config."+change.Key)
+			}
+			return deploymentstatus.Diff{State: "Drifted", Reason: "managed_fields_differ", Fields: fields}
+		}
+		return deploymentstatus.Diff{State: "InSync", Reason: "management_identity_matched"}
 	}
 	if !markerMatches(live.Config, entry) {
 		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}

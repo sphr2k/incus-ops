@@ -101,21 +101,40 @@ func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.
 	}
 	client := w.server.WithContext(ctx).UseProject(project)
 	live, tag, err := client.GetNetwork(declared.Metadata.Name)
-	if (api.StatusErrorCheck(err, http.StatusNotFound) || (projectMissing && project == w.Project())) && !declared.Spec.Existing && !handedOff {
-		if (project == api.ProjectDefaultName || client.HasExtension("projects_networks")) &&
-			(declared.Spec.Type != "ovn" || client.HasExtension("network_type_ovn")) {
-			if w.member != "" {
-				return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing network"}
-			}
-			return BootstrapObservation{Action: "create"}
+	creatable := (project == api.ProjectDefaultName || client.HasExtension("projects_networks")) &&
+		(declared.Spec.Type != "ovn" || client.HasExtension("network_type_ovn"))
+	return compareBootstrapNetwork(networkView{live: live, tag: tag, err: err,
+		missing:   api.StatusErrorCheck(err, http.StatusNotFound) || (projectMissing && project == w.Project()),
+		creatable: creatable, memberScoped: w.member != ""}, declared, owner, handedOff)
+}
+
+// networkView is a read-only observation of a declared network.
+type networkView struct {
+	live *api.Network
+	tag  string
+	err  error
+	// missing reports that the network does not exist yet, including in a
+	// project that bootstrap still creates.
+	missing bool
+	// creatable reports that the server supports the network in its project.
+	creatable    bool
+	memberScoped bool
+}
+
+// compareBootstrapNetwork is the pure decision for a declared network.
+func compareBootstrapNetwork(view networkView, declared manifest.Network, owner uuid.UUID, handedOff bool) BootstrapObservation {
+	if view.missing && !declared.Spec.Existing && !handedOff && view.creatable {
+		if view.memberScoped {
+			return BootstrapObservation{Action: "blocked", Blocker: "a member-scoped deployment needs an existing network"}
 		}
+		return BootstrapObservation{Action: "create"}
 	}
-	if err == nil && networkMatches(live, declared, owner) {
+	if view.err == nil && networkMatches(view.live, declared, owner) {
 		// Native network reads may lack an ETag. Hash only the configuration
 		// used by the bootstrap visibility and ownership checks.
-		return BootstrapObservation{Action: "unchanged", Live: live.Writable()}
+		return BootstrapObservation{Action: "unchanged", Live: view.live.Writable()}
 	}
-	return BootstrapObservation{Action: "blocked", Blocker: "network is unavailable, incompatible or owned by another writer", Live: tag}
+	return BootstrapObservation{Action: "blocked", Blocker: "network is unavailable, incompatible or owned by another writer", Live: view.tag}
 }
 
 func (w *Writer) ObserveBootstrapFallbackNetwork(ctx context.Context, name string, projectWillInherit bool) BootstrapObservation {
@@ -132,13 +151,20 @@ func (w *Writer) ObserveBootstrapFallbackNetwork(ctx context.Context, name strin
 
 func (w *Writer) ObserveBootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID, identity string, handedOff bool) BootstrapObservation {
 	live, tag, err := w.GetCustomVolume(ctx, pool, name)
+	return compareBootstrapVolume(live, tag, err, w.Project(), name, owner, identity, handedOff)
+}
+
+// compareBootstrapVolume is the pure decision for a management control
+// volume. Bootstrap creates a missing volume before authorization only; a
+// handed-off volume is retained and never recreated.
+func compareBootstrapVolume(live *api.StorageVolume, tag string, err error, project, name string, owner uuid.UUID, identity string, handedOff bool) BootstrapObservation {
 	if api.StatusErrorCheck(err, http.StatusNotFound) && !handedOff {
 		return BootstrapObservation{Action: "create"}
 	}
 	if err != nil || live == nil || live.Name != name || live.Type != "custom" ||
 		live.ContentType != "filesystem" || live.Config[BootstrapOwnerKey] != owner.String() ||
 		live.Config[BootstrapIdentityKey] != identity || live.Config["security.shifted"] != "true" ||
-		(live.Project != "" && live.Project != w.Project()) {
+		(live.Project != "" && live.Project != project) {
 		return BootstrapObservation{Action: "blocked", Blocker: "volume is unavailable or has conflicting ownership", Live: tag}
 	}
 	return BootstrapObservation{Action: "unchanged", Live: tag}

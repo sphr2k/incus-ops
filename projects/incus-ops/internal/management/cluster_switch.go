@@ -12,6 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -23,12 +24,8 @@ import (
 // replaces that flag, in place, by -cluster-config <file>. The reconciler
 // then migrates its journal on its first start. Like the credential cutover,
 // the role hash is taken over the layout before the switch, so a staged plan
-// identifies the reconciler on either side of it.
-const (
-	clusterMemberArg = "-cluster-member"
-	clusterConfigArg = "-cluster-config"
-	stateDirArg      = "-bootstrap-state-dir"
-)
+// identifies the reconciler on either side of it. The argv transformation is
+// managementplan.SwitchToCluster, which bootstrap planning shares.
 
 // desiredCluster returns the cluster declaration of the plan's snapshot, or
 // nil for a standalone deployment.
@@ -43,58 +40,34 @@ func desiredCluster(p Plan) (*manifest.ClusterSpec, error) {
 // clusterConfigPath is the staged enrollment file in the reconciler's
 // handoff directory.
 func clusterConfigPath(argv []string) (string, error) {
-	i := slices.Index(argv, stateDirArg)
-	if i < 3 || i+1 >= len(argv) || !path.IsAbs(argv[i+1]) || path.Clean(argv[i+1]) != argv[i+1] {
-		return "", fmt.Errorf("%w: the reconciler has no absolute %s for the cluster config", errUpgrade, stateDirArg)
+	file, err := managementplan.ClusterConfigPath(argv)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", errUpgrade, err.Error())
 	}
-	return path.Join(argv[i+1], manifest.ClusterConfigName), nil
-}
-
-// flagValue reports whether argv carries flag exactly once, after the mode,
-// with value.
-func flagValue(argv []string, flag, value string) (int, bool) {
-	i := slices.Index(argv, flag)
-	return i, i >= 3 && i+1 < len(argv) && argv[i+1] == value && !slices.Contains(argv[i+2:], flag)
+	return file, nil
 }
 
 // switchToCluster returns the reconciler argv in cluster mode. It is
-// idempotent and leaves a standalone declaration unchanged.
+// idempotent and leaves a standalone declaration unchanged. Bootstrap
+// planning recognizes the same switch through managementplan.Diff.
 func switchToCluster(argv []string, cluster *manifest.ClusterSpec) ([]string, error) {
 	if cluster == nil {
 		return argv, nil
 	}
-	file, err := clusterConfigPath(argv)
+	switched, err := managementplan.SwitchToCluster(argv, cluster.StandaloneMember)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %s", errUpgrade, err.Error())
 	}
-	if _, switched := flagValue(argv, clusterConfigArg, file); switched && !slices.Contains(argv, clusterMemberArg) {
-		return argv, nil
-	}
-	i, scoped := flagValue(argv, clusterMemberArg, cluster.StandaloneMember)
-	if !scoped || slices.Contains(argv, clusterConfigArg) {
-		return nil, fmt.Errorf("%w: the reconciler does not run as %s %s, so it cannot switch to cluster mode",
-			errUpgrade, clusterMemberArg, cluster.StandaloneMember)
-	}
-	argv = slices.Clone(argv)
-	argv[i], argv[i+1] = clusterConfigArg, file
-	return argv, nil
+	return switched, nil
 }
 
 // beforeClusterSwitch is the inverse of switchToCluster and leaves an
 // unswitched reconciler unchanged.
 func beforeClusterSwitch(argv []string, cluster *manifest.ClusterSpec) []string {
-	if cluster == nil || slices.Contains(argv, clusterMemberArg) {
+	if cluster == nil {
 		return argv
 	}
-	file, err := clusterConfigPath(argv)
-	if err != nil {
-		return argv
-	}
-	if i, switched := flagValue(argv, clusterConfigArg, file); switched {
-		argv = slices.Clone(argv)
-		argv[i], argv[i+1] = clusterMemberArg, cluster.StandaloneMember
-	}
-	return argv
+	return managementplan.BeforeClusterSwitch(argv, cluster.StandaloneMember)
 }
 
 // clusterSwitched verifies the switch on the live reconciler.

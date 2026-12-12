@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,8 +14,8 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
-	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
 func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, pin []byte) error {
@@ -347,22 +346,13 @@ func (d deployment) readRole(ctx context.Context, expected api.InstancesPost) (*
 	return live, nil
 }
 
+// bootstrapRoleMatches reports that a live role is exactly the role that
+// bootstrap renders, apart from the always-owned overrides that the
+// reconciler repairs. It uses the management role diff that bootstrap
+// planning shares, without the handoff normalization.
 func bootstrapRoleMatches(live *api.Instance, expected api.InstancesPost, project string) bool {
-	if live == nil || live.Name != expected.Name || (live.Project != "" && live.Project != project) ||
-		live.Type != string(expected.Type) || live.Architecture != expected.Architecture ||
-		live.Config["volatile.base_image"] != expected.Source.Fingerprint ||
-		!slices.Equal(live.Profiles, expected.Profiles) ||
-		!maps.EqualFunc(live.Devices, expected.Devices, maps.Equal[map[string]string]) {
-		return false
-	}
-	for key, value := range expected.Config {
-		// Always-owned managed keys are planned as updates and repaired by the
-		// reconciler; they do not identify the handed-off role.
-		if !ownership.InstanceLimit(key) && live.Config[key] != value {
-			return false
-		}
-	}
-	return true
+	return live != nil && (live.Project == "" || live.Project == project) &&
+		len(managementplan.Diff(live, managementplan.Expected{Instance: expected})) == 0
 }
 
 func (d deployment) prepareRole(ctx context.Context, expected api.InstancesPost) error {

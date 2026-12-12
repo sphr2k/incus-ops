@@ -16,6 +16,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -36,6 +37,11 @@ type Coordinator struct {
 // Schedule consumes a candidate that has already passed the source's Git
 // history check and the engine's graph validation.
 func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string, previous, desired manifest.Set) error {
+	// A handoff never renames or removes a role. Name the change instead of
+	// the generic transition error.
+	if err := managementplan.NameChangeError(roleNames(previous).Changes(roleNames(desired))); err != nil {
+		return fmt.Errorf("%w: %w", errUpgrade, err)
+	}
 	transition, err := desired.ManagementTransition(previous)
 	if err != nil {
 		return err
@@ -163,6 +169,14 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		return err
 	}
 	return c.ensureWorker(ctx, p)
+}
+
+// roleNames are the declared management role names of a set.
+func roleNames(set manifest.Set) managementplan.Names {
+	if set.IncusOps == nil {
+		return managementplan.Names{}
+	}
+	return managementplan.Names{Reconciler: set.IncusOps.Spec.ReconcilerRef.Name, Broker: set.IncusOps.Spec.BrokerRef.Name}
 }
 
 // supersededReason prefixes the reason of a plan that a newer revision
