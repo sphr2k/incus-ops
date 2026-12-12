@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sphr2k/ci
-          ref: 52193161570c99a328870453b89c190f5b342097
+          ref: 9c8c4cbc2a8cef3f72fe77df932a97d5b505a415
           path: .ci
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: sphr2k/ci
-          ref: 52193161570c99a328870453b89c190f5b342097
+          ref: 9c8c4cbc2a8cef3f72fe77df932a97d5b505a415
           path: .ci
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
@@ -95,15 +95,35 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish the installer result for the exact release invocation
+      - name: Authenticate publication and sign this installer invocation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ inputs.source-revision }}
         run: |
           set -euo pipefail
+          base="$GITHUB_WORKSPACE/.ci/scripts"
           cd "$RUNNER_TEMP/installer-evidence"
-          jq -e '.evidence.transport == "ghcr-v1" and .sourceRevision == env.GITHUB_SHA and
-            .evidence.runId == env.GITHUB_RUN_ID and .evidence.runAttempt == env.GITHUB_RUN_ATTEMPT' release.json >/dev/null
-          jq -e --slurpfile record release.json '. == {version: $record[0].version,
-            sourceRevision: env.GITHUB_SHA, cliDigest: $record[0].artifacts.cli.digest, result: "passed"}' predicate.json >/dev/null
-          base="$GITHUB_WORKSPACE/.ci/scripts/registry"
-          npm ci --prefix "$base" --ignore-scripts --no-audit --no-fund
-          "$base/publish.sh" --file "$PWD/release.json" "$GITHUB_REPOSITORY/.github/workflows/release-installer-proof.yml" \
-            "$GITHUB_SHA" https://sphr2k.github.io/ci/installer-result/v1 "$PWD/predicate.json"
+          python3 -B "$base/release/verify.py" --repository "$GITHUB_REPOSITORY" \
+            --version "$VERSION" --binary incus-ops --protected-shared-ci-main \
+            --record-only --record-output "$RUNNER_TEMP/authenticated.json" >/dev/null
+          cmp release.json "$RUNNER_TEMP/authenticated.json"
+          jq -e '.evidence.transport == "ghcr-v1" and .sourceRevision == env.SOURCE' release.json >/dev/null
+          if [[ $SOURCE != "$GITHUB_SHA" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE...$GITHUB_SHA" |
+              jq -e '.status == "ahead" and .merge_base_commit.sha == env.SOURCE' >/dev/null
+            file="repos/$GITHUB_REPOSITORY/contents/.github/workflows/release-installer-proof.yml"
+            original=$(gh api "$file?ref=$SOURCE" --jq .sha)
+            current=$(gh api "$file?ref=$GITHUB_SHA" --jq .sha)
+            [[ $original =~ ^[0-9a-f]{40}$ && $original == "$current" ]]
+          fi
+          jq -e --slurpfile record release.json '. == {version: env.VERSION,
+            sourceRevision: env.SOURCE, cliDigest: $record[0].artifacts.cli.digest, result: "passed"}' predicate.json >/dev/null
+          jq --slurpfile record release.json '. + {
+            publication: ($record[0].evidence | {runId, runAttempt}),
+            qualification: {revision: env.GITHUB_SHA,
+              invocation: (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "/actions/runs/" +
+                env.GITHUB_RUN_ID + "/attempts/" + env.GITHUB_RUN_ATTEMPT)}}' predicate.json > result.json
+          npm ci --prefix "$base/registry" --ignore-scripts --no-audit --no-fund
+          "$base/registry/publish.sh" --file "$PWD/release.json" "$GITHUB_REPOSITORY/.github/workflows/release-installer-proof.yml" \
+            "$GITHUB_SHA" https://sphr2k.github.io/ci/installer-result/v1 "$PWD/result.json"
