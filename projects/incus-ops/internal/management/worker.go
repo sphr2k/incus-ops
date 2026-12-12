@@ -336,7 +336,8 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 			if argv, err = switchToCluster(argv, cluster); err != nil {
 				return nil, err
 			}
-			if cluster != nil {
+			// A plan that keeps the declaration keeps the staged config.
+			if cluster != nil && p.Cluster {
 				if err := w.stageClusterConfig(ctx, cluster); err != nil {
 					return nil, err
 				}

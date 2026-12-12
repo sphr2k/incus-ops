@@ -165,10 +165,18 @@ func (c Coordinator) clusterConfig(cluster *manifest.ClusterSpec, enrollments ma
 // config.
 // The runtime refuses to start in cluster mode otherwise, after both roles
 // stopped.
+//
+// A plan that keeps the active cluster declaration (Cluster unset) stages
+// nothing for the cluster: the reconciler already runs in cluster mode and
+// reads the config staged by the switch, so only that is checked, and no
+// other member is required.
 func (c Coordinator) checkCluster(ctx context.Context, p Plan) error {
 	cluster, err := desiredCluster(p)
 	if err != nil || cluster == nil {
 		return err
+	}
+	if !p.Cluster {
+		return c.checkClusterKept(ctx, p, cluster)
 	}
 	original := cluster.Member(cluster.StandaloneMember)
 	for _, r := range p.roles() {
@@ -230,13 +238,39 @@ func (c Coordinator) checkCluster(ctx context.Context, p Plan) error {
 	return err
 }
 
+// checkClusterKept proves that the reconciler of a plan that keeps the
+// cluster declaration already runs in cluster mode from the handoff
+// directory.
+func (c Coordinator) checkClusterKept(ctx context.Context, p Plan, cluster *manifest.ClusterSpec) error {
+	live, _, err := c.Writer.GetInstance(ctx, p.Reconciler)
+	if err != nil {
+		return err
+	}
+	argv, err := roleArgs(live, "reconcile")
+	if err != nil {
+		return err
+	}
+	file, err := clusterConfigPath(argv)
+	if err != nil {
+		return err
+	}
+	if !clusterSwitched(live, cluster) {
+		return fmt.Errorf("%w: the active revision declares a cluster, but the reconciler does not run in cluster mode", errUpgrade)
+	}
+	if c.Dir != "" && file != path.Join(c.Dir, manifest.ClusterConfigName) {
+		return fmt.Errorf("%w: the reconciler reads its cluster config outside the handoff directory", errUpgrade)
+	}
+	return nil
+}
+
 // markMembers writes the enrollment marker of every unmarked member and
 // proves that the runtime accepts the config under the resulting
 // enrollments. The markers persist generated enrollments, so a resumed
-// worker resolves the same ones.
+// worker resolves the same ones. A plan that keeps the cluster declaration
+// marks nothing.
 func (c Coordinator) markMembers(ctx context.Context, p Plan) error {
 	cluster, err := desiredCluster(p)
-	if err != nil || cluster == nil {
+	if err != nil || cluster == nil || !p.Cluster {
 		return err
 	}
 	enrollments, err := c.memberEnrollments(ctx, cluster, true)

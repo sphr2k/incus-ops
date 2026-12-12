@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -186,5 +187,73 @@ func TestClusterSwitchRefusesToMoveExistingResources(t *testing.T) {
 	next := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, nil, active, commit1)
 	if next.Reason != "management_upgrade_blocked" || next.Revision != rev1 || coordinator.scheduleCalls != 0 {
 		t.Fatalf("the moving switch was scheduled: %+v (%d calls)", next, coordinator.scheduleCalls)
+	}
+}
+
+// After the switch, the deployment runs in cluster mode: the journal is
+// migrated and the runtime holds the member enrollment. A revision that
+// changes only the release image is a management handoff like any other;
+// the cluster block it carries unchanged must not block it.
+func TestClusterModeReleaseUpgradeSchedules(t *testing.T) {
+	ctx := t.Context()
+	commit1, commit2, commit3 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	digest, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	base, _ := decodeManagementFixture(t, managementManifestYAML(digest, false))
+	switched, id2 := decodeManagementFixture(t, twoMemberSwitchYAML(digest, "xps"))
+	upgradeDoc := twoMemberSwitchYAML(next, "xps")
+	upgraded, id3 := decodeManagementFixture(t, upgradeDoc)
+	if id2 == id3 {
+		t.Fatal("the release does not change the management identity")
+	}
+	if transition, err := upgraded.ManagementTransition(switched); err != nil || transition.Cluster || !transition.ImageChanged {
+		t.Fatalf("a release-only revision is not a release handoff: %+v %v", transition, err)
+	}
+
+	// The successor migrated the standalone journal and activated the
+	// switch revision.
+	file := filepath.Join(t.TempDir(), "journal")
+	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
+	standalone, err := journal.Initialize(ctx, file, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev1, err := standalone.ActivateDesiredSnapshot(ctx, journal.Revision{}, commit1, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = standalone.Close()
+	enrolled := []manifest.MemberEnrollment{{Name: "oci", ID: uuid.New()}, {Name: "xps", ID: uuid.New()}}
+	store, migrated, err := journal.OpenOrMigrateCluster(ctx, file, binding,
+		journal.ClusterMigration{Members: enrolled, Original: "xps", Pools: []string{"local"}})
+	if err != nil || !migrated {
+		t.Fatalf("migration: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.ActivateDesiredSnapshot(ctx, rev1, commit2, switched, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	coordinator := &fakeManagementCoordinator{}
+	var previous, desired manifest.Set
+	coordinator.onSchedule = func(_, _ string, before, after manifest.Set) error { previous, desired = before, after; return nil }
+	sc := &sourceController{
+		git: &fakeSnapshotSource{result: gitsource.Result{
+			Snapshot:        gitsource.SnapshotFromFiles(commit3, "test", [][]byte{[]byte(upgradeDoc)}),
+			FetchedRevision: commit3, Fresh: true,
+		}},
+		store: store, project: "test", pools: []string{"local"}, members: enrolled, managementIdentity: id2,
+		handoff: &managementLifecycle{coordinator: coordinator, store: store, dir: t.TempDir(), identity: id2},
+	}
+	active, err := sc.restore(ctx)
+	if err != nil || active.graph == nil {
+		t.Fatalf("restore: %+v %v", active, err)
+	}
+	active.Fresh = true
+	result := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, nil, active, active.Revision.Commit)
+	if result.Reason != "management_upgrade_pending" || coordinator.scheduleCalls != 1 {
+		t.Fatalf("the release upgrade of a cluster deployment was not scheduled: %+v (%d calls)", result, coordinator.scheduleCalls)
+	}
+	if previous.Cluster() == nil || desired.Cluster() == nil {
+		t.Fatal("the scheduled handoff lost the cluster declaration")
 	}
 }
