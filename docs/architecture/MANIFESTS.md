@@ -79,6 +79,29 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 
+### Cluster-Deklaration
+
+`IncusOps.spec.cluster` meldet die Mitglieder eines Cluster-Deployments an. `standaloneMember` nennt das Mitglied, auf dem das Deployment bisher lief; es behält die Managementrollen, seinen Broker am Control-Socket und alle Einträge des Standalone-Journals. Jeder Eintrag in `members` bindet `name` an eine kanonische `enrollment`-UUID (dieselbe UUID trägt die Incus-Mitgliedskonfiguration `user.incus-ops.enrollment`) und an die freigegebenen lokalen `dir`-Pools in `pools`. Jedes andere Mitglied deklariert `broker` mit `address` (`host:port` des privaten mTLS-Endpunkts), `epoch` und `pins` (SHA-256 in Kleinbuchstaben-Hex); das Standalone-Mitglied deklariert keinen. Bis der Reconciler Broker-Vertrauen selbst ausstellt ([#500](https://github.com/sphr2k/incus-ops/issues/500)), sind Epoch und Pins Pflicht. Kein Feld ist geheim.
+
+Ein Manifestsatz mit Deklaration ist ein Cluster-Manifest: Jede Instance und jedes StorageVolume braucht `spec.placement.member` auf einem angemeldeten Mitglied, die Managementrollen auf `standaloneMember`. Der Pool eines lokalen Volumes muss auf dessen Mitglied freigegeben sein, und eine IncusOps-Lifecycle-Version setzt `prune: false`. Eine Laufzeit mit eigener Anmeldung lehnt eine abweichende Deklaration ab. Die Deklaration gehört zur Management-Identität: Fügt eine Revision sie einem Standalone-Deployment hinzu, schaltet der Management-Handoff den Reconciler in den Cluster-Modus, ohne manuellen Schritt. Spätere Handoffs übernehmen geänderte Pools und Broker; Entfernen oder Neuanmelden lehnen sie ab. [Vertrag](CLUSTER-DEPLOYMENT.md#5-transition-upgrades-and-observability) · [Beispiel](../../projects/incus-ops/examples/cluster/management.yaml)
+
+```yaml
+spec:
+  cluster:
+    standaloneMember: xps
+    members:
+      - name: xps
+        enrollment: 5d0c2a6e-8f0b-4b8e-9a51-3c1f7d2e4b60
+        pools: [metrics]
+      - name: oci
+        enrollment: 9b7e4f12-6c3a-4d85-b0e9-1a2f3c4d5e6f
+        pools: [local]
+        broker:
+          address: 198.51.100.20:7443
+          epoch: 0f8e7d6c-5b4a-4392-8170-6e5d4c3b2a19
+          pins: ["2b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d"]
+```
+
 ### Zielvertrag für Mounts und Dateien
 
 `Instance.spec.storagePool` setzt den Standardpool für die Rootdisk und für Einträge in `spec.mounts`. Jeder Mount benennt ein Volume und einen absoluten Pfad. Optional sind `pool` und `readOnly`. Die Normalisierung erzeugt daraus dieselben nativen Disk-Geräte wie die explizite Schreibweise. Sie weist Kollisionen bei Gerätenamen und Zielpfaden ab. Eine Änderung am Pool einer vorhandenen Rootdisk erfordert eine separate Migration.

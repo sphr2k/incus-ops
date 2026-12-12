@@ -20,6 +20,12 @@ live on the pinned member. Do not migrate managed instances between members
 while reconciliation is running. Without the option, the runtime continues to
 reject cluster writes.
 
+A deployment in this mode moves to cluster mode through Git: a revision that
+declares `IncusOps.spec.cluster` with this member as `standaloneMember` is a
+management handoff that rewrites the reconciler to `-cluster-config`, with no
+operator step ([contract](CLUSTER-DEPLOYMENT.md#5-transition-upgrades-and-observability),
+[example](../../projects/incus-ops/examples/cluster/README.md)).
+
 #### One deployment per member
 
 Workloads on a second member run under a second, independent deployment: its

@@ -1,0 +1,76 @@
+# The monitoring example's management.yaml in cluster mode: the deployment
+# ran on member xps and enrolls a second member oci. Every other Instance and
+# StorageVolume of the snapshot also declares spec.placement.member.
+apiVersion: incus-ops.io/v1alpha1
+kind: IncusOps
+metadata:
+  name: incus-ops
+spec:
+  reconcilerRef: {name: incus-ops-reconcile}
+  brokerRef: {name: incus-ops-broker}
+  brokerProviders: [doppler]
+  credentials:
+    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
+    incusClientKey: {provider: reconcile-files, key: incus-client.key}
+    gitToken: {provider: reconcile-files, key: git-token}
+  cluster:
+    # The member the deployment runs on. It keeps the management roles, its
+    # broker on the control socket and every record of the standalone journal.
+    standaloneMember: xps
+    members:
+      - name: xps
+        # The same UUID is the member's Incus config user.incus-ops.enrollment.
+        enrollment: 5d0c2a6e-8f0b-4b8e-9a51-3c1f7d2e4b60
+        pools: [metrics]
+      - name: oci
+        enrollment: 9b7e4f12-6c3a-4d85-b0e9-1a2f3c4d5e6f
+        pools: [local]
+        broker:
+          # host:port of the broker's private mTLS control endpoint.
+          address: 198.51.100.20:7443
+          epoch: 0f8e7d6c-5b4a-4392-8170-6e5d4c3b2a19
+          # SHA-256 of the broker's control certificate (synthetic).
+          pins: ["2b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d"]
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata:
+  name: incus-ops-reconcile
+spec:
+  # Management roles stay on the standalone member.
+  placement: {member: xps}
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/incus-ops
+      # Replace this placeholder with the verified release digest.
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  networkRef: {kind: Network, name: monitoring-net}
+  storagePool: metrics
+  powerState: Running
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /ko-app/incus-ops reconcile run
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata:
+  name: incus-ops-broker
+spec:
+  placement: {member: xps}
+  source:
+    oci:
+      registry: https://ghcr.io
+      repository: sphr2k/incus-ops
+      # Replace this placeholder with the verified release digest.
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  networkRef: {kind: Network, name: monitoring-net}
+  storagePool: metrics
+  powerState: Running
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /ko-app/incus-ops broker run

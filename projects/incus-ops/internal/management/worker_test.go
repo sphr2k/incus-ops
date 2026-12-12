@@ -165,6 +165,8 @@ type fakeNative struct {
 	owner     uuid.UUID
 	interrupt bool
 	usable    bool
+	pools     map[string]*api.StoragePool
+	markers   map[string]string
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {
