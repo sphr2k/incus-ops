@@ -46,7 +46,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if !rebuildable(live.instance) {
 		return entry, live, ErrImageChanged
 	}
-	if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
+	if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
 		return entry, live, err
 	}
 	var fingerprint string
@@ -89,7 +89,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		if err != nil {
 			return entry, live, err
 		}
-		if err := a.checkRebuild(ctx, desired.Spec.Incus, live.instance, bound); err != nil {
+		if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
 			return entry, live, err
 		}
 		p, err = a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, bound)
@@ -118,7 +118,8 @@ func canRebuild(instance *api.Instance) bool {
 	return rebuildable(instance) && nativeBootDisabled(instance)
 }
 
-func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, instance *api.Instance, bound bool) error {
+func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, live resourceState, bound bool) error {
+	instance := live.instance
 	if !rebuildable(instance) || a.native.CheckVolumeProject(ctx) != nil {
 		return ErrUnsupported
 	}
@@ -137,11 +138,17 @@ func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFie
 		if bound && (name == "ops-init" || name == "ops-launch" || name == "ops-socket") && device["readonly"] == "true" {
 			continue
 		}
-		// Every data disk crossing a replacement is an explicit retained
-		// custom-volume attachment. Host paths and remote devices are blocked.
 		if desired.Devices == nil || !maps.Equal((*desired.Devices)[name], device) ||
-			!launchVolumeName.MatchString(device["pool"]) || !launchVolumeName.MatchString(device["source"]) ||
-			device["path"] == "" || path.Clean(device["path"]) == "/" {
+			!launchVolumeName.MatchString(device["pool"]) || device["path"] == "" || path.Clean(device["path"]) == "/" {
+			return ErrUnsupported
+		}
+		if strings.HasPrefix(name, "ops-file-") && device["readonly"] == "true" &&
+			a.native.CheckFileProjection(ctx, device["pool"], device["source"], live.marker.Controller) {
+			continue
+		}
+		// Other disks must be retained custom volumes. Host paths, arbitrary
+		// volume subpaths and remote devices are blocked.
+		if !launchVolumeName.MatchString(device["source"]) {
 			return ErrUnsupported
 		}
 		volume, _, err := a.native.GetCustomVolume(ctx, device["pool"], device["source"])
