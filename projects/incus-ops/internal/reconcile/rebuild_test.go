@@ -35,14 +35,25 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		"root": {"type": "disk", "path": "/", "pool": pool},
 		"data": {"type": "disk", "path": "/data", "pool": pool, "source": volumeName},
 	}
+	owner := journalStore.Binding().Controller
+	fileDigest := string(journal.Hash([]byte("generated configuration")))
+	projectionSource := incusapi.FileProjectionPath(owner, fileDigest)
+	projectionVolume := strings.TrimSuffix(projectionSource, "/content")
+	const fileDevice = "ops-file-test"
+	devices[fileDevice] = map[string]string{
+		"type": "disk", "pool": pool, "source": projectionSource,
+		"path": "/etc/fixture.conf", "readonly": "true", "required": "true",
+	}
 	desired.Spec.Incus.Devices = &devices
+	profiles := []string{}
+	desired.Spec.Incus.Profiles = &profiles
 	if err := a.Instance(ctx, desired, revision); err != nil {
 		t.Fatal(err)
 	}
 	oldImage := strings.Repeat("d", 64)
 	newImage := strings.Repeat("e", 64)
 	var rebuilds int
-	var snapshots, autoUpdate bool
+	var snapshots, autoUpdate, foreignProjection bool
 	daemon.change(func(f *fixture) {
 		f.workload.Architecture = "x86_64"
 		f.workload.Config["image.type"] = "oci"
@@ -59,6 +70,17 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		f.etag++
 		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
 			switch r.URL.Path {
+			case volumePath + "/" + projectionVolume:
+				fileOwner := owner.String()
+				if foreignProjection {
+					fileOwner = "foreign-owner"
+				}
+				reply(w, http.StatusOK, api.StorageVolume{
+					Name: projectionVolume, Project: project, Type: "custom", ContentType: "filesystem",
+					StorageVolumePut: api.StorageVolumePut{Config: map[string]string{
+						"user.incus-ops.file-owner": fileOwner, "user.incus-ops.file-digest": fileDigest, "security.shifted": "true",
+					}},
+				})
 			case "/1.0/images/" + newImage:
 				reply(w, http.StatusOK, api.Image{Fingerprint: newImage, Architecture: "x86_64", Type: "container",
 					ImagePut: api.ImagePut{AutoUpdate: autoUpdate, Properties: map[string]string{"type": "oci"}}})
@@ -111,6 +133,11 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	if err := journalStore.RecordStagedImage(ctx, next, imageKey, journal.Digest(newImage)); err != nil {
 		t.Fatal(err)
 	}
+	daemon.change(func(_ *fixture) { foreignProjection = true })
+	if err := a.Instance(ctx, desired, next); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("foreign file projection must block root replacement: %v", err)
+	}
+	daemon.change(func(_ *fixture) { foreignProjection = false })
 	daemon.change(func(_ *fixture) { autoUpdate = true })
 	if err := a.Instance(ctx, desired, next); !errors.Is(err, incusapi.ErrOCIImage) {
 		t.Fatalf("auto-updating image must not authorize a root replacement: %v", err)
@@ -157,7 +184,8 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	daemon.change(func(f *fixture) {
 		if rebuilds != 1 || f.workload.StatusCode != api.Running || f.workload.Config["volatile.base_image"] != newImage ||
 			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "modified after plan" ||
-			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName {
+			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName ||
+			f.workload.Devices[fileDevice]["source"] != projectionSource {
 			t.Fatal("controlled replacement did not preserve the instance identity and retained attachments")
 		}
 		if f.workload.Config["boot.autostart"] != "true" {
