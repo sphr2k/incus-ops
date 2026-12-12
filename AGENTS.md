@@ -10,7 +10,7 @@ Own the [GitHub issue](docs/agents/issue-tracker.md) before editing. Check its d
 
 Coordinate concurrent agents working on this repository through T3 thread messages. GitHub Issues remain the actionable task and acceptance tracker.
 
-Before starting a dev build, testing Go on Run Cloud or rolling out a dev image, follow the [shared dev loop](docs/architecture/OPERATIONS.md#dev-loop) for queue claims, snapshot reuse and Build Coordinator responsibilities.
+Before starting a dev build, testing Go on Run Cloud or changing the dev image pin, follow the [shared dev loop](docs/architecture/OPERATIONS.md#dev-loop) for build and rollout claims, snapshot reuse and live acceptance.
 
 Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus validation, protected integration and runtime acceptance. Use a Conventional Commit pull request title, including for documentation changes. Merge through GitHub's protected integration. If acceptance extends beyond the source merge, record a dated `Current scope` section in the issue requiring `Refs #N` until the remaining evidence gates pass.
 

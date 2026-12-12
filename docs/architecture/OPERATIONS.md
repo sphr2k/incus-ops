@@ -285,14 +285,25 @@ passes, then use protected integration and the regular signed release path.
    version and source revision of the outputs. Record `sourceRevision`,
    `version`, the digest-qualified `image` and the local versioned `cli` path
    with `~/scripts/dev-queue finish incus-ops <build-id> --owner <thread-id>
-   --result <file>`.
-4. **Roll out and notify.** The Build Coordinator owns the protected GitOps
-   pin of that exact digest, the live handoff and workload verification.
-   Record the build ID and coordinator thread ID in the rollout PR. Record
-   the live evidence in the owning issues and notify each distinct thread
-   in the captured requests with the build ID, digest, rollout PR and live
-   result. If the build or rollout is blocked, notify the affected threads
-   with the concrete reason.
+   --result <file>`. This releases the build slot so the next build can start.
+4. **Reserve the rollout and test.** Before changing the shared management pin,
+   the Build Coordinator runs `~/scripts/dev-queue rollout-claim incus-ops
+   <build-id> --owner <thread-id>`. Proceed when `claimed` is true. When
+   `claimed` is false, the response identifies the current holder and rollout
+   ID. Use `rollout-status` to check that rollout. Keep the claim from the
+   protected GitOps pin through handoff and workload testing. Record the build
+   ID, rollout ID and coordinator thread ID in the rollout PR. A second build
+   can be prepared and published while this rollout is active.
+5. **Record the results and notify.** Record live evidence in the owning issues.
+   Submit one outcome per distinct `(repo, issue, revision)` from the build
+   snapshot with `~/scripts/dev-queue rollout-finish incus-ops <rollout-id>
+   --owner <thread-id> --result <file>`. Include deployment readback and each
+   change's evidence. A passing change requires the GitOps PR and the claimed
+   image digest in the live readback. For a failed or blocked rollout, record
+   the resulting stable deployment state before releasing the slot. Notify
+   every distinct thread in the captured requests with the build ID, digest,
+   rollout PR and its live outcome or concrete blocker. Keep the product PRs
+   and their acceptance records separate.
 
 Agents sharing a claim use `~/scripts/dev-queue status incus-ops <build-id>` or
 `~/scripts/dev-queue wait incus-ops <build-id> --timeout 60`. Check the captured
@@ -300,6 +311,10 @@ SHAs before using the result. `wait` reports the build artifact. The rollout PR
 and live readback show whether that artifact is running. After a polling timeout,
 continue with the same build ID. Record a build failure with `fail` after
 confirming the runner has stopped.
+
+Use `~/scripts/dev-queue describe rollout-finish` for JSON argument and schema
+metadata, and `~/scripts/dev-queue schema rollout-result` for the result file
+schema. `describe` without a command lists the full command surface.
 
 ## Read-only deployment status
 
