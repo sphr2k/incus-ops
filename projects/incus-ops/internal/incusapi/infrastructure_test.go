@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-
-	"github.com/lxc/incus/v7/shared/api"
 )
 
 // OpenTofu provisions project, pools and networks. incus-ops reads them and
@@ -42,26 +40,18 @@ func TestInfrastructureIsVerifiedAndNeverWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	required := api.ProjectPut{Config: api.ConfigMap{"features.storage.volumes": "true"}}
-	if !writer.ProjectMatches(t.Context(), testProject, required) {
+	if !writer.ProjectExists(t.Context(), testProject) {
 		t.Fatal("provisioned project not accepted")
 	}
-	if got := writer.ObserveBootstrapProject(t.Context(), testProject, required); got.Action != "unchanged" {
+	if got := writer.ObserveBootstrapProject(t.Context(), testProject); got.Action != "unchanged" {
 		t.Fatalf("provisioned project observation: %+v", got)
 	}
-	required.Config["restricted.devices.proxy"] = "allow"
-	if writer.ProjectMatches(t.Context(), testProject, required) {
-		t.Fatal("project without a required restriction accepted")
-	}
-	if got := writer.ObserveBootstrapProject(t.Context(), testProject, required); got.Action != "blocked" || len(got.Fields) != 1 {
-		t.Fatalf("project lacking a setting: %+v", got)
-	}
-	if got := writer.ObserveBootstrapPool(t.Context(), "shared", "dir"); got.Action != "unchanged" {
+	if got := writer.ObserveBootstrapPool(t.Context(), "shared"); got.Action != "unchanged" {
 		t.Fatalf("provisioned pool observation: %+v", got)
 	}
-	for name, driver := range map[string]string{"shared": "zfs", "pending": "dir", "absent": "dir"} {
-		if got := writer.ObserveBootstrapPool(t.Context(), name, driver); got.Action != "blocked" {
-			t.Fatalf("pool %s (%s) observation: %+v", name, driver, got)
+	for _, name := range []string{"pending", "absent"} {
+		if got := writer.ObserveBootstrapPool(t.Context(), name); got.Action != "blocked" {
+			t.Fatalf("pool %s observation: %+v", name, got)
 		}
 	}
 	if got := writes.Load(); got != 0 {

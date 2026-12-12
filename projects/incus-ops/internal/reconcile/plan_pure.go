@@ -38,14 +38,6 @@ type VolumePlan struct {
 	Changed bool
 }
 
-// PlanProject projects a declarative Project manifest into its native Incus put payload.
-func PlanProject(project manifest.Project) api.ProjectPut {
-	return api.ProjectPut{
-		Description: project.Spec.Incus.Description,
-		Config:      project.Spec.Incus.Config,
-	}
-}
-
 // PlanInstanceUpdate computes the owned-field diff and safety checks for an
 // existing native Incus instance without performing any I/O.
 func PlanInstanceUpdate(live api.Instance, spec manifest.InstanceFields, last []ownership.Field) (InstancePlan, error) {

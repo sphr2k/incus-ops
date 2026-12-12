@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-const hostPortNetwork = `---
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata: {name: services}
-spec: {type: bridge, existing: true}
-`
-
 func TestHostPortsBecomeLoopbackProxyDevices(t *testing.T) {
 	const ports = `networkRef: {kind: "Network", name: "services"},
     hostPorts: [
@@ -20,7 +13,7 @@ func TestHostPortsBecomeLoopbackProxyDevices(t *testing.T) {
       {protocol: "udp", hostPort: 443, port: 8443},
       {protocol: "udp", hostPort: 8443, port: 8443},
     ],`
-	set, err := Decode("demo-project", strings.NewReader(hostPortNetwork+instanceFixture("", ports)))
+	set, err := Decode("demo-project", strings.NewReader(instanceFixture("", ports)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,27 +39,8 @@ func TestHostPortsBecomeLoopbackProxyDevices(t *testing.T) {
 		"zero port":      `networkRef: {kind: "Network", name: "services"}, hostPorts: [{protocol: "tcp", hostPort: 443, port: 0}],`,
 		"duplicate":      `networkRef: {kind: "Network", name: "services"}, hostPorts: [{protocol: "tcp", hostPort: 443, port: 8443}, {protocol: "tcp", hostPort: 443, port: 9443}],`,
 	} {
-		if _, err := Decode("demo-project", strings.NewReader(hostPortNetwork+instanceFixture("", fields))); err == nil || !strings.Contains(err.Error(), "hostPorts") {
+		if _, err := Decode("demo-project", strings.NewReader(instanceFixture("", fields))); err == nil || !strings.Contains(err.Error(), "hostPorts") {
 			t.Fatalf("%s: %v", name, err)
 		}
-	}
-}
-
-func TestHostPortsNeedTheProjectToAllowProxyDevices(t *testing.T) {
-	manifests := func(proxy string) string {
-		return `---
-apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata: {name: demo-project}
-spec:
-  incus:
-    config: {restricted.networks.access: services` + proxy + `}
-` + hostPortNetwork + instanceFixture("", `networkRef: {kind: "Network", name: "services"}, hostPorts: [{protocol: "tcp", hostPort: 443, port: 8443}],`)
-	}
-	if _, err := Decode("", strings.NewReader(manifests(""))); err == nil || !strings.Contains(err.Error(), "restricted.devices.proxy") {
-		t.Fatalf("project without proxy devices: %v", err)
-	}
-	if _, err := Decode("", strings.NewReader(manifests(`, restricted.devices.proxy: allow`))); err != nil {
-		t.Fatal(err)
 	}
 }

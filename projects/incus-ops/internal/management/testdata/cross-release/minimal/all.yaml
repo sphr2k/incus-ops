@@ -1,24 +1,6 @@
 # The smallest management installation: roles on the default profile
 # network with local file credentials.
 apiVersion: "incus-ops.io/v1alpha1"
-kind: "Project"
-metadata:
-  name: "ops"
-spec:
-  incus:
-    config:
-      restricted: "true"
-      features.storage.volumes: "true"
----
-apiVersion: "incus-ops.io/v1alpha1"
-kind: "StoragePool"
-metadata:
-  name: "local"
-spec:
-  incus:
-    driver: "dir"
----
-apiVersion: "incus-ops.io/v1alpha1"
 kind: "SecretProvider"
 metadata:
   name: "files"
@@ -42,6 +24,7 @@ apiVersion: "incus-ops.io/v1alpha1"
 kind: "IncusOps"
 metadata:
   name: "incus-ops"
+  project: "ops"
 spec:
   reconcilerRef:
     name: "reconcile"

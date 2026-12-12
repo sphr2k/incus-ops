@@ -16,7 +16,6 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
-	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -71,26 +70,6 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		} else if entry.Pending != nil {
 			item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
 		}
-		result = append(result, item)
-	}
-	if g.project != nil {
-		item := configurationStatus(manifest.ProjectKind, g.project.Metadata)
-		ok := p.queue.native.ProjectMatches(ctx, g.project.Metadata.Name, desiredProject(g.project))
-		p.infrastructure(&item, ctx, active.Revision, managedProjectID, ok)
-		result = append(result, item)
-	}
-	for name, network := range g.networks {
-		item := configurationStatus(manifest.NetworkKind, network.Metadata)
-		item.Project = network.Spec.Project
-		ok := p.queue.native.NetworkReady(ctx, network)
-		p.infrastructure(&item, ctx, active.Revision, networkID(name), ok)
-		result = append(result, item)
-	}
-	for name, pool := range g.pools {
-		item := configurationStatus(manifest.StoragePoolKind, pool.Metadata)
-		native, _, err := p.queue.native.GetPool(ctx, name)
-		ok := err == nil && incusapi.PoolManaged(native, name, pool.Spec.Incus.Driver)
-		p.infrastructure(&item, ctx, active.Revision, poolID(name), ok)
 		result = append(result, item)
 	}
 	for _, declaration := range set.Configurations {

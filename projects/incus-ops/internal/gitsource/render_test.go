@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestPollRenderedPlatformSnapshot(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(localSet, firstSet) {
 		t.Fatalf("local and Git desired states differ: %v", err)
 	}
-	if len(firstSet.StorageVolumes) != 1 || firstSet.StorageVolumes[0].Metadata.Name != "data" {
+	if len(firstSet.StorageVolumes) != 2 || !slices.ContainsFunc(firstSet.StorageVolumes, func(v manifest.StorageVolume) bool { return v.Metadata.Name == "data" }) {
 		t.Fatal("plain manifest was lost")
 	}
 

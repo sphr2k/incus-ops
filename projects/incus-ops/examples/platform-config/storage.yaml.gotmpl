@@ -1,8 +1,9 @@
 apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
+kind: StorageVolume
 metadata:
-  name: {{ .Platform.storage.defaultPool | quote }}
+  name: platform-data
 spec:
+  pool: {{ .Platform.storage.defaultPool | quote }}
   deletionPolicy: Retain
   incus:
-    driver: dir
+    content_type: filesystem

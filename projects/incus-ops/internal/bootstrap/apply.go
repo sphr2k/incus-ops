@@ -138,7 +138,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	if plan.Reconciler.Spec.NetworkRef != nil && plan.Broker.Spec.NetworkRef != nil {
 		cfg.Network = ""
 	}
-	project := set.Project.Metadata.Name
+	project := set.ProjectName()
 	identity, err := set.ManagementIdentity()
 	if err != nil {
 		return err
@@ -322,27 +322,18 @@ func openCheckpoint(dir string) (*os.Root, error) {
 func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifest.BootstrapPlan, cfg Options) error {
 	// OpenTofu provisions project, pools and networks; bootstrap only
 	// verifies them (ADR-006, 2026-12-12 amendment).
-	if !d.writer.ProjectMatches(ctx, set.Project.Metadata.Name, api.ProjectPut{Config: set.Project.Spec.Incus.Config}) {
-		return fmt.Errorf("verify Project %s: %w", set.Project.Metadata.Name, incusapi.ErrManagedProject)
+	if !d.writer.ProjectExists(ctx, set.ProjectName()) {
+		return fmt.Errorf("verify Project %s: %w", set.ProjectName(), incusapi.ErrManagedProject)
 	}
-	for _, pool := range set.StoragePools {
-		if !slices.Contains(plan.Pools, pool.Metadata.Name) {
-			continue
-		}
-		live, _, err := d.writer.GetPool(ctx, pool.Metadata.Name)
-		if err != nil || !incusapi.PoolManaged(live, pool.Metadata.Name, pool.Spec.Incus.Driver) {
-			return fmt.Errorf("verify pool %s: %w", pool.Metadata.Name, incusapi.ErrManagedPool)
+	for _, pool := range plan.Pools {
+		live, _, err := d.writer.GetPool(ctx, pool)
+		if err != nil || !incusapi.PoolManaged(live, pool) {
+			return fmt.Errorf("verify pool %s: %w", pool, incusapi.ErrManagedPool)
 		}
 	}
 	for _, network := range plan.Networks {
-		if !d.writer.NetworkReady(ctx, network) {
-			return fmt.Errorf("verify network %s: %w", network.Metadata.Name, incusapi.ErrManagedNetwork)
-		}
-	}
-	index := set.NetworkIndex()
-	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
-		if ref := role.Spec.NetworkRef; ref != nil && !d.writer.NetworkUsable(ctx, index[ref.Name]) {
-			return fmt.Errorf("network %s is unavailable in the declared project", ref.Name)
+		if !d.writer.NetworkUsable(ctx, network) {
+			return fmt.Errorf("verify network %s: %w", network, incusapi.ErrManagedNetwork)
 		}
 	}
 	if cfg.Network == "" {

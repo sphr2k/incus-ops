@@ -111,37 +111,6 @@ func (f *fakeManagementCoordinator) HandoffSettled() bool {
 
 func managementManifestYAML(digest string, extraWorkload bool) string {
 	doc := fmt.Sprintf(`apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata:
-  name: test
-spec:
-  incus:
-    config:
-      features.images: "true"
-      features.profiles: "true"
-      features.storage.volumes: "true"
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata:
-  name: local
-spec:
-  deletionPolicy: Retain
-  incus:
-    driver: dir
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata:
-  name: mgmt-net
-spec:
-  type: bridge
-  config:
-    ipv4.address: 10.200.0.1/24
-    ipv4.nat: "false"
-    ipv6.address: none
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
   name: local-files

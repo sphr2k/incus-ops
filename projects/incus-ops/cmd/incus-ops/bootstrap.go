@@ -176,10 +176,10 @@ func newApplyBootstrapCommand(state *cliState) *cobra.Command {
 			}
 
 			if err := ui.ConfirmExact(ctx, state.runtime, ui.ConfirmExactOptions{
-				Title:       fmt.Sprintf("Apply bootstrap plan to project %s?", desired.Project.Metadata.Name),
+				Title:       fmt.Sprintf("Apply bootstrap plan to project %s?", desired.ProjectName()),
 				Description: fmt.Sprintf("Endpoint %s · revision %s · plan %s", cfg.Endpoint, result.Snapshot.Revision, cfg.ReviewedPlan),
-				Expected:    desired.Project.Metadata.Name,
-				Placeholder: desired.Project.Metadata.Name,
+				Expected:    desired.ProjectName(),
+				Placeholder: desired.ProjectName(),
 				Bypass:      yes,
 			}); err != nil {
 				if errors.Is(err, ui.ErrNonInteractive) {
@@ -201,7 +201,7 @@ func newApplyBootstrapCommand(state *cliState) *cobra.Command {
 
 			res := bootstrap.ApplyResult{
 				Revision: result.Snapshot.Revision,
-				Project:  desired.Project.Metadata.Name,
+				Project:  desired.ProjectName(),
 				Status:   "handed-off",
 				Plan:     reviewed,
 			}

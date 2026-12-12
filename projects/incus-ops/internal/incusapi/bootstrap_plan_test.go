@@ -6,8 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
-
-	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 func TestBootstrapVolumeDecision(t *testing.T) {
@@ -35,7 +33,6 @@ func TestBootstrapVolumeDecision(t *testing.T) {
 }
 
 func TestBootstrapNetworkDecision(t *testing.T) {
-	declared := manifest.Network{Metadata: manifest.Metadata{Name: "ops-net"}, Spec: manifest.NetworkSpec{Project: "ops", Type: "bridge"}}
 	created := &api.Network{Name: "ops-net", Type: "bridge", Managed: true, Status: api.NetworkStatusCreated}
 	for name, tc := range map[string]struct {
 		live   *api.Network
@@ -43,12 +40,11 @@ func TestBootstrapNetworkDecision(t *testing.T) {
 		action string
 	}{
 		// OpenTofu provisions networks; bootstrap never creates one.
-		"missing":      {nil, api.StatusErrorf(http.StatusNotFound, ""), "blocked"},
-		"unmanaged":    {&api.Network{Name: "ops-net", Type: "bridge"}, nil, "blocked"},
-		"another type": {&api.Network{Name: "ops-net", Type: "ovn", Managed: true, Status: api.NetworkStatusCreated}, nil, "blocked"},
-		"provisioned":  {created, nil, "unchanged"},
+		"missing":     {nil, api.StatusErrorf(http.StatusNotFound, ""), "blocked"},
+		"unmanaged":   {&api.Network{Name: "ops-net", Type: "bridge"}, nil, "blocked"},
+		"provisioned": {created, nil, "unchanged"},
 	} {
-		if got := compareBootstrapNetwork(tc.live, tc.err, declared); got.Action != tc.action {
+		if got := compareBootstrapNetwork(tc.live, "", tc.err, "ops-net"); got.Action != tc.action {
 			t.Errorf("%s: %s (%s)", name, got.Action, got.Blocker)
 		}
 	}

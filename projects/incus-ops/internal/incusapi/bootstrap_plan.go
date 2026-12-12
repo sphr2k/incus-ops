@@ -2,14 +2,10 @@ package incusapi
 
 import (
 	"context"
-	"maps"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
-
-	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 type BootstrapObservation struct {
@@ -24,55 +20,36 @@ type BootstrapFieldChange struct {
 	After  string `json:"after"`
 }
 
-// ObserveBootstrapProject verifies the project OpenTofu provisioned. A
-// missing project or a missing required setting blocks bootstrap; bootstrap
-// never creates or changes it.
-func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string, required api.ProjectPut) BootstrapObservation {
+// ObserveBootstrapProject verifies that the project OpenTofu provisioned
+// exists. Bootstrap never creates or changes it.
+func (w *Writer) ObserveBootstrapProject(ctx context.Context, name string) BootstrapObservation {
 	live, tag, err := w.server.WithContext(ctx).GetProject(name)
 	if err != nil || live == nil || live.Name != name {
 		return BootstrapObservation{Action: "blocked", Blocker: "project does not exist; provision it with OpenTofu", Live: tag}
 	}
-	observed := BootstrapObservation{Action: "unchanged", Live: tag}
-	for _, key := range slices.Sorted(maps.Keys(required.Config)) {
-		if before := live.Config[key]; before != required.Config[key] {
-			observed.Fields = append(observed.Fields, BootstrapFieldChange{Field: key, Before: before, After: required.Config[key]})
-		}
-	}
-	if len(observed.Fields) != 0 {
-		observed.Action, observed.Blocker = "blocked", "project lacks a required setting; set it with OpenTofu"
-	}
-	return observed
+	return BootstrapObservation{Action: "unchanged", Live: tag}
 }
 
 // ObserveBootstrapPool verifies a pool OpenTofu provisioned.
-func (w *Writer) ObserveBootstrapPool(ctx context.Context, name, driver string) BootstrapObservation {
+func (w *Writer) ObserveBootstrapPool(ctx context.Context, name string) BootstrapObservation {
 	pool, tag, err := w.GetPool(ctx, name)
-	if err != nil || !PoolManaged(pool, name, driver) {
-		return BootstrapObservation{Action: "blocked", Blocker: "pool does not exist or has another driver; provision it with OpenTofu", Live: tag}
+	if err != nil || !PoolManaged(pool, name) {
+		return BootstrapObservation{Action: "blocked", Blocker: "pool does not exist; provision it with OpenTofu", Live: tag}
 	}
 	return BootstrapObservation{Action: "unchanged", Live: tag}
 }
 
-// ObserveBootstrapNetwork verifies a network OpenTofu provisioned.
-func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, declared manifest.Network) BootstrapObservation {
-	live, err := w.networkClient(ctx, declared)
-	return compareBootstrapNetwork(live, err, declared)
+// ObserveBootstrapNetwork verifies a network OpenTofu provisioned, as seen
+// from the deployment project.
+func (w *Writer) ObserveBootstrapNetwork(ctx context.Context, name string) BootstrapObservation {
+	live, tag, err := w.GetNetwork(ctx, name)
+	return compareBootstrapNetwork(live, tag, err, name)
 }
 
-// compareBootstrapNetwork is the pure decision for a declared network.
-func compareBootstrapNetwork(live *api.Network, err error, declared manifest.Network) BootstrapObservation {
-	if err == nil && networkMatches(live, declared) {
-		// Native network reads may lack an ETag. Hash only the configuration
-		// used by the bootstrap visibility checks.
-		return BootstrapObservation{Action: "unchanged", Live: live.Writable()}
-	}
-	return BootstrapObservation{Action: "blocked", Blocker: "network does not exist, has another type or is not visible; provision it with OpenTofu"}
-}
-
-func (w *Writer) ObserveBootstrapFallbackNetwork(ctx context.Context, name string) BootstrapObservation {
-	live, tag, err := w.server.WithContext(ctx).GetNetwork(name)
-	if err != nil || live == nil || !live.Managed || live.Name != name {
-		return BootstrapObservation{Action: "blocked", Blocker: "fallback network is unavailable in the declared project"}
+// compareBootstrapNetwork is the pure decision for a referenced network.
+func compareBootstrapNetwork(live *api.Network, tag string, err error, name string) BootstrapObservation {
+	if err != nil || !networkUsable(live, name) {
+		return BootstrapObservation{Action: "blocked", Blocker: "network does not exist or is not visible in the project; provision it with OpenTofu"}
 	}
 	return BootstrapObservation{Action: "unchanged", Live: []any{tag, live.Writable()}}
 }

@@ -220,9 +220,6 @@ func TestClassifyTargetRoutesAllResourceKinds(t *testing.T) {
 		want targetKind
 	}{
 		{fileProjectionGC, targetFileCollection},
-		{managedProjectID, targetProject},
-		{poolID("local"), targetPool},
-		{networkID("mgmt"), targetNetwork},
 		{nativeID(volKey), targetNode},
 		{nativeID(retiredKey), targetRetired},
 	}

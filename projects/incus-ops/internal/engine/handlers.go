@@ -2,13 +2,11 @@ package engine
 
 import (
 	"context"
-	"strings"
 	"sync"
 
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/lxc/incus/v7/shared/api"
 
-	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
@@ -26,9 +24,6 @@ type targetKind uint8
 
 const (
 	targetFileCollection targetKind = iota
-	targetProject
-	targetPool
-	targetNetwork
 	targetRetired
 	targetNode
 )
@@ -123,12 +118,6 @@ func classifyTarget(id resource.ID, active sourceSpec) reconcileTarget {
 	switch {
 	case id == fileProjectionGC:
 		return reconcileTarget{kind: targetFileCollection, id: id}
-	case id == managedProjectID:
-		return reconcileTarget{kind: targetProject, id: id}
-	case strings.HasPrefix(id, poolPrefix):
-		return reconcileTarget{kind: targetPool, id: id}
-	case strings.HasPrefix(id, networkPrefix):
-		return reconcileTarget{kind: targetNetwork, id: id}
 	}
 	if n, desired := active.graph.nodes[id]; desired {
 		return reconcileTarget{kind: targetNode, id: id, node: n}
@@ -180,45 +169,12 @@ func (q *workQueue) handlerFor(kind targetKind) nativeHandler {
 		}
 	}
 	switch kind {
-	case targetProject:
-		return q.handleProject
-	case targetPool:
-		return q.handlePool
-	case targetNetwork:
-		return q.handleNetwork
 	case targetRetired:
 		return q.handleRetired
 	case targetNode:
 		return q.handleNode
 	default:
 		return nil
-	}
-}
-
-func (q *workQueue) handleProject(ctx context.Context, _ reconcileTarget, active sourceSpec) handlerResult {
-	err := q.reconcileProject(ctx, active)
-	return handlerResult{
-		status:    actionStatus{Revision: active.Revision, Ready: err == nil},
-		attempted: true,
-		err:       err,
-	}
-}
-
-func (q *workQueue) handlePool(ctx context.Context, target reconcileTarget, active sourceSpec) handlerResult {
-	err := q.reconcilePool(ctx, target.id, active)
-	return handlerResult{
-		status:    actionStatus{Revision: active.Revision, Ready: err == nil},
-		attempted: true,
-		err:       err,
-	}
-}
-
-func (q *workQueue) handleNetwork(ctx context.Context, target reconcileTarget, active sourceSpec) handlerResult {
-	err := q.reconcileNetwork(ctx, target.id, active)
-	return handlerResult{
-		status:    actionStatus{Revision: active.Revision, Ready: err == nil},
-		attempted: true,
-		err:       err,
 	}
 }
 
@@ -254,8 +210,6 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	}
 	var err error
 	switch {
-	case q.checkProject(ctx, active) != nil:
-		err = incusapi.ErrManagedProject
 	case active.graph.managementPending():
 		err = errManagementUnavailable
 	case active.graph.managementRole(n.key):

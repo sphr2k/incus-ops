@@ -28,27 +28,6 @@ func TestHostStartOnIncus(t *testing.T) {
 	const oci = `source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@` + digest + `"}`
 	manifests := `
 apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata: {name: hoststart}
-spec:
-  incus:
-    config:
-      features.storage.volumes: "true"
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata: {name: local}
-spec:
-  incus: {driver: dir}
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata: {name: mgmt-net}
-spec:
-  type: bridge
-  project: default
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: reconcile-files}
 spec:

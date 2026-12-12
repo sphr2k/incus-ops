@@ -516,28 +516,6 @@ func TestManagementIdentityIgnoresReleaseDerivedRestart(t *testing.T) {
 func managementRoleManifests(digest string) string {
 	return `
 apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata: {name: project}
-spec:
-  incus:
-    config:
-      restricted: "true"
-      features.storage.volumes: "true"
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata: {name: local}
-spec:
-  incus: {driver: dir}
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata: {name: mgmt-net}
-spec:
-  type: bridge
-  project: default
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: reconcile-files}
 spec:

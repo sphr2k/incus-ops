@@ -64,42 +64,6 @@ spec:
 	}
 	workloadMember := map[bool][2]string{true: {"xps", "oci"}, false: {"", ""}}[cluster != ""]
 	return `apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata:
-  name: test
-spec:
-  incus:
-    config:
-      features.images: "true"
-      features.profiles: "true"
-      features.storage.volumes: "true"
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata:
-  name: local
-spec:
-  deletionPolicy: Retain
-  incus:
-    driver: dir
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata:
-  name: bridge
-spec:
-  type: bridge
-  existing: true
----
-apiVersion: incus-ops.io/v1alpha1
-kind: Network
-metadata:
-  name: overlay
-spec:
-  type: ovn
-  existing: true
----
-apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
   name: local-files
@@ -220,7 +184,6 @@ func TestClusterBlockValidation(t *testing.T) {
 		{"shared enrollment", strings.Replace(strings.Replace(clusterBlock, "- name: oci\n", "- name: oci\n        enrollment: "+enrollment+"\n", 1), "- name: xps\n", "- name: xps\n        enrollment: "+enrollment+"\n", 1), "xps", "overlay"},
 		{"roles on another member", clusterBlock, "oci", "overlay"},
 		{"roles without placement", clusterBlock, "", "overlay"},
-		{"broker network spans no members", clusterBlock, "xps", "bridge"},
 		{"unknown field", strings.Replace(clusterBlock, "pools: [local]\n", "pools: [local]\n        pins: [abc]\n", 1), "xps", "overlay"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,41 +191,6 @@ func TestClusterBlockValidation(t *testing.T) {
 				t.Fatal("invalid cluster manifest accepted")
 			}
 		})
-	}
-	// A declared subnet of the broker role network must contain each member
-	// broker address.
-	subnet := func(cidr string) error {
-		set := decodeCluster(t, clusterYAML(clusterBlock, "xps", "overlay"))
-		set.Networks = append([]Network(nil), set.Networks...)
-		for i := range set.Networks {
-			if set.Networks[i].Metadata.Name == "overlay" {
-				set.Networks[i].Spec.Config = map[string]string{"ipv4.address": cidr}
-			}
-		}
-		return set.validateCluster()
-	}
-	if err := subnet("10.20.0.1/24"); err != nil {
-		t.Fatal(err)
-	}
-	for _, cidr := range []string{"10.30.0.1/24", "10.20.0.12/24"} {
-		if err := subnet(cidr); err == nil {
-			t.Fatalf("broker address outside the host range of %s accepted", cidr)
-		}
-	}
-	// A runtime enrollment must name exactly the declared members.
-	if _, err := DecodeCluster("test", []string{"xps"}, strings.NewReader(clusterYAML(clusterBlock, "xps", "overlay"))); err == nil {
-		t.Fatal("cluster block accepted against another runtime enrollment")
-	}
-	if _, err := DecodeCluster("test", []string{"oci", "xps"}, strings.NewReader(clusterYAML(clusterBlock, "xps", "overlay"))); err != nil {
-		t.Fatal(err)
-	}
-	// A local volume uses a pool approved on its member.
-	volume := "---\napiVersion: incus-ops.io/v1alpha1\nkind: StorageVolume\nmetadata: {name: data, project: test}\nspec: {pool: other, placement: {member: oci}}\n"
-	if _, err := Decode("test", strings.NewReader(clusterYAML(clusterBlock, "xps", "overlay")+volume)); err == nil {
-		t.Fatal("volume in an unapproved pool accepted")
-	}
-	if _, err := Decode("test", strings.NewReader(clusterYAML(clusterBlock, "xps", "overlay")+strings.Replace(volume, "pool: other", "pool: local", 1))); err != nil {
-		t.Fatal(err)
 	}
 }
 
