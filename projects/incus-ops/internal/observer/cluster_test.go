@@ -297,8 +297,12 @@ func TestClusterObserverHoldsInstanceCoverageForAnUnenrolledLocation(t *testing.
 	st, _ := startClusterObserver(t, f)
 	next(t, f.streams)
 	for _, member := range []string{"node-a", "node-b"} {
-		await(t, func() bool { return coverageOf(t, st, memberScope(VolumeType, "local", member)).Complete })
-		if report := coverageOf(t, st, memberScope(InstanceType, "", member)); report.Complete || report.Reason != "unknown_location" {
+		// The scopes of one inventory are published one after the other.
+		await(t, func() bool {
+			return coverageOf(t, st, memberScope(VolumeType, "local", member)).Complete &&
+				coverageOf(t, st, memberScope(InstanceType, "", member)).Reason == "unknown_location"
+		})
+		if report := coverageOf(t, st, memberScope(InstanceType, "", member)); report.Complete {
 			t.Fatalf("%s instance coverage %+v", member, report)
 		}
 	}
