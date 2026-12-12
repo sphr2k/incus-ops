@@ -21,6 +21,9 @@ import (
 // no -log-level flag is given.
 const EnvLevel = "INCUS_OPS_LOG_LEVEL"
 
+// EnvConfigKey is the Incus instance key that sets EnvLevel in a role.
+const EnvConfigKey = "environment." + EnvLevel
+
 // DefaultLevel keeps routine controller progress out of the instance log.
 const DefaultLevel = zapcore.WarnLevel
 

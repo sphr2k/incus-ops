@@ -90,6 +90,8 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	// The reconciler applies its control API trust from the accepted
 	// revision; changing it does not change either role.
 	config.Spec.ControlAPI = nil
+	// The log level is applied to the running roles without a handoff.
+	config.Spec.LogLevel = ""
 	for _, role := range []Instance{roles.Reconciler, roles.Broker} {
 		config.Roles[role.Metadata.Name] = identitySpec(role.Spec)
 	}
