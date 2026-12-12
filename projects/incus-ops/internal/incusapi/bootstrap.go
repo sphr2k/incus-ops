@@ -363,6 +363,28 @@ func (w *Writer) RemoveManagementWorker(ctx context.Context, name string, owner 
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
 
+// RemoveMemberBroker removes only an owned, stopped member broker on the
+// writer's member, so that it can be created again from another release. Its
+// control, state, socket and exchange volumes are custom volumes this call
+// cannot remove.
+func (w *Writer) RemoveMemberBroker(ctx context.Context, name string, owner uuid.UUID) (uuid.UUID, error) {
+	if !strings.HasPrefix(name, "ops-broker-") || owner == uuid.Nil {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return uuid.Nil, err
+	}
+	live, _, err := w.GetInstance(ctx, name)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Stopped ||
+		live.Config[BootstrapOwnerKey] != owner.String() {
+		return uuid.Nil, ErrBootstrapResource
+	}
+	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
+}
+
 // ProbeBrokerControl executes only the pinned management binary's read-only
 // readiness command. No shell, output recording, or credential transport.
 func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, gid uint32, epoch uuid.UUID) (bool, error) {

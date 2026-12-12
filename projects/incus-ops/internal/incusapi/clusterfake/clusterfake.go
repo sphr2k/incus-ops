@@ -262,6 +262,15 @@ func (c *Cluster) Instance(memberName, name string) (Instance, bool) {
 	return copied, true
 }
 
+// SetInstanceConfig sets one configuration key of an instance, as Incus
+// would after an operation outside the reconciler.
+func (c *Cluster) SetInstanceConfig(memberName, name, key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	instance := c.member(memberName).instances[name]
+	instance.Config[key], instance.ExpandedConfig[key] = value, value
+}
+
 // SetInstanceState sets an instance's power state, as a crash or a host
 // restart would.
 func (c *Cluster) SetInstanceState(memberName, name string, status api.StatusCode) {
@@ -467,6 +476,15 @@ func (c *Cluster) serveInstance(w http.ResponseWriter, r *http.Request, name str
 	case len(rest) == 0 && r.Method == http.MethodGet:
 		w.Header().Set("ETag", instanceETag(copied.Instance))
 		reply(w, copied.Instance)
+	case len(rest) == 0 && r.Method == http.MethodDelete:
+		c.mu.Lock()
+		for _, m := range c.members {
+			if m.instances[name] == instance {
+				delete(m.instances, name)
+			}
+		}
+		c.mu.Unlock()
+		c.accept(w, nil)
 	case len(rest) == 0 && r.Method == http.MethodPut:
 		var put api.InstancePut
 		if err := json.NewDecoder(r.Body).Decode(&put); err != nil {

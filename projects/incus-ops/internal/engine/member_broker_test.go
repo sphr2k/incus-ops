@@ -890,6 +890,29 @@ func TestRecreatedMemberBrokerIsPinnedAgainFromWhatItPublishes(t *testing.T) {
 	}
 }
 
+func TestMemberBrokerOfAnEarlierReleaseIsRecreatedFromThePinnedRelease(t *testing.T) {
+	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
+	if status := c.sync(t); status.Reason != memberBrokerReady {
+		t.Fatalf("first launch: %+v", status)
+	}
+	first := c.brokerPin(t)
+	// The broker still runs the release of an earlier management upgrade.
+	c.fake.SetInstanceConfig("node-b", brokerOnB, "volatile.base_image", strings.Repeat("e", 64))
+	status := c.sync(t)
+	if status.Reason != memberBrokerReady || status.ReleaseHeld || status.Release != releaseOnB {
+		t.Fatalf("rolled broker: %+v", status)
+	}
+	instance, ok := c.fake.Instance("node-b", brokerOnB)
+	if !ok || instance.StatusCode != api.Running || instance.Config["volatile.base_image"] != releaseOnB ||
+		instance.Config[memberBrokerInitKey] != string(journal.Hash(memberBInit)) {
+		t.Fatalf("broker after the roll: %+v", instance.Instance)
+	}
+	second := c.brokerPin(t)
+	if second.Incarnation == first.Incarnation || second.Incarnation.String() != instance.Config["volatile.uuid"] || second.Certificate != first.Certificate {
+		t.Fatalf("rolled broker with kept state pinned %+v after %+v", second, first)
+	}
+}
+
 func TestStaleCertificateOfAnEarlierIncarnationIsNeverPinned(t *testing.T) {
 	c := newBrokerCluster(t, nil, plainDoc("plain-a", "node-a"))
 	if status := c.sync(t); status.Reason != memberBrokerReady {
