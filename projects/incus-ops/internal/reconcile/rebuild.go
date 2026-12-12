@@ -59,7 +59,19 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if err != nil {
 		return entry, live, err
 	}
-	p, err := a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, bound)
+	previousFingerprint := live.instance.Config["volatile.base_image"]
+	previous, err := a.native.OCIImageProcess(ctx, previousFingerprint)
+	if err != nil {
+		return entry, live, incusapi.ErrOCIImage
+	}
+	target := previous
+	if fingerprint != previousFingerprint {
+		target, err = a.native.OCIImageProcess(ctx, fingerprint)
+		if err != nil {
+			return entry, live, incusapi.ErrOCIImage
+		}
+	}
+	p, err := a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, previous, target, bound)
 	if err != nil {
 		return entry, live, err
 	}
@@ -79,7 +91,10 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		}
 	}
 	if live.instance.StatusCode == api.Running {
-		before := rebuildSubject(live.instance)
+		before := p.request.RebuildSubject
+		if rebuildSubject(live.instance) != before {
+			return entry, live, ErrGuard
+		}
 		if err := a.power(ctx, key, rev, "Stopped", func(r resourceState) bool {
 			return canRebuild(r.instance) && rebuildSubject(r.instance) == before
 		}); err != nil {
@@ -92,7 +107,12 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
 			return entry, live, err
 		}
-		p, err = a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, bound)
+		// Native profiles, attachments and authorization still need fresh
+		// checks. Only reuse immutable image metadata for the same subject.
+		if rebuildSubject(live.instance) != before {
+			return entry, live, ErrGuard
+		}
+		p, err = a.rebuildPlan(ctx, desired, key, rev, entry, live, targetSource, fingerprint, previous, target, bound)
 		if err != nil {
 			return entry, live, err
 		}
@@ -197,16 +217,9 @@ func (a *Applier) stageOCIImage(ctx context.Context, key manifest.Identity, rev 
 }
 
 func (a *Applier) rebuildPlan(ctx context.Context, desired manifest.Instance, key manifest.Identity, rev journal.Revision,
-	entry journal.Entry, live resourceState, targetSource journal.Digest, fingerprint string, bound bool,
+	entry journal.Entry, live resourceState, targetSource journal.Digest, fingerprint string,
+	previous, target incusapi.OCIProcess, bound bool,
 ) (plan, error) {
-	previous, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
-	if err != nil {
-		return plan{}, incusapi.ErrOCIImage
-	}
-	target, err := a.native.OCIImageProcess(ctx, fingerprint)
-	if err != nil {
-		return plan{}, incusapi.ErrOCIImage
-	}
 	updated := *live.instance
 	updated.Config = maps.Clone(live.instance.Config)
 	updated.ExpandedConfig = maps.Clone(live.instance.ExpandedConfig)
@@ -231,7 +244,7 @@ func (a *Applier) rebuildPlan(ctx context.Context, desired manifest.Instance, ke
 		if err != nil {
 			return plan{}, err
 		}
-		if _, err := a.native.OCIArgv(ctx, &original); err != nil {
+		if _, err := target.LaunchArgs(ctx, &original); err != nil {
 			return plan{}, ErrLaunch
 		}
 	}

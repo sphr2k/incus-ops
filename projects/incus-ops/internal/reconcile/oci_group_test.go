@@ -3,6 +3,8 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -71,5 +73,48 @@ func TestOCIUserChangeRefusesRunningWorkload(t *testing.T) {
 	_, err := (&Applier{}).planOCIIdentity(context.Background(), resourceState{instance: live}, spec, journal.Entry{})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("running user change: got %v, want ErrUnsupported", err)
+	}
+}
+
+func TestOCIIdentityPlanningExportsImageOnceForUserAndGroup(t *testing.T) {
+	a, daemon, _, _, _ := testApplier(t)
+	fingerprint := strings.Repeat("d", 64)
+	exports := 0
+	daemon.change(func(f *fixture) {
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/1.0/images/"+fingerprint+"/export" {
+				return false
+			}
+			exports++
+			fixtureImageConfig(t, w, `{"process":{"args":["/bin/app"],"cwd":"/","user":{"uid":1000,"gid":1001}}}`)
+			return true
+		}
+	})
+	wanted := map[string]string{"oci.uid": "4242", "oci.gid": "4343"}
+	spec := manifest.InstanceFields{Type: api.InstanceTypeContainer, Config: &wanted}
+	live := &api.Instance{Type: string(api.InstanceTypeContainer), StatusCode: api.Stopped,
+		InstancePut: api.InstancePut{Config: api.ConfigMap{
+			"image.type": "oci", "volatile.base_image": fingerprint, "oci.uid": "1000", "oci.gid": "1001",
+		}}}
+	planned, err := a.planOCIIdentity(t.Context(), resourceState{instance: live}, spec, journal.Entry{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put, _, changed, err := ownership.PlanManagedInstance(*planned.instance, spec, nil)
+	if err != nil || !changed || put.Config["oci.uid"] != "4242" || put.Config["oci.gid"] != "4343" {
+		t.Fatalf("owned OCI identity plan = %+v, changed = %t, err = %v", put, changed, err)
+	}
+	daemon.change(func(_ *fixture) {
+		if exports != 1 {
+			t.Fatalf("image exports for UID and GID = %d, want 1", exports)
+		}
+	})
+	live.Config["oci.gid"] = "9999"
+	planned, err = a.planOCIIdentity(t.Context(), resourceState{instance: live}, spec, journal.Entry{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ownership.PlanManagedInstance(*planned.instance, spec, nil); err == nil {
+		t.Fatal("foreign group override became managed")
 	}
 }
