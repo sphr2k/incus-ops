@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Build an unreleased management image from a pushed commit and publish it as
-# ghcr.io/sphr2k/incus-ops:dev-<sha7>. Go builds on the build sprite; the image
-# is assembled locally with crane. Prints the index digest to pin.
+# Build an unreleased management image and CLI from a commit. Go builds on the
+# build sprite; the image is assembled locally with crane and pushed as
+# ghcr.io/sphr2k/incus-ops:dev-<sha7>; the CLI for darwin/arm64 and linux
+# lands in ~/.local/share/incus-ops-dev/. Prints the version, the image index
+# digest to pin and the local CLI. Dev builds never go through CI and are never
+# signed.
 #
 #   scripts/dev-image [git-ref]          (default: HEAD)
 #
@@ -36,7 +39,9 @@ cd $remote/src/projects/incus-ops
 export GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false RELEASE_SOURCE_REVISION=$rev
 for arch in arm64 amd64; do
     GOOS=linux GOARCH=\$arch ./scripts/build-runtime-payload $version $remote/out/\$arch/ko-app >&2
+    GOOS=linux GOARCH=\$arch ./scripts/build $version $remote/out/cli/incus-ops-linux-\$arch incus-ops >&2
 done
+GOOS=darwin GOARCH=arm64 ./scripts/build $version $remote/out/cli/incus-ops-darwin-arm64 incus-ops >&2
 cp cmd/incus-ops/kodata/third-party-notices.tar.gz $remote/out/
 tar czf $remote/out.tgz -C $remote out
 "
@@ -77,5 +82,14 @@ done
 crane index append -m "$registry:$tag-arm64" -m "$registry:$tag-amd64" -t "$registry:$tag" >/dev/null
 digest=$(crane digest "$registry:$tag")
 sprite exec --no-stdin -s "$sprite_name" -- rm -rf "$remote" >/dev/null 2>&1 || true
+cli_dir="${INCUS_OPS_DEV_DIR:-$HOME/.local/share/incus-ops-dev}/$version"
+mkdir -p "$cli_dir"
+cp "$work/out/cli/"incus-ops-* "$cli_dir/"
+chmod 755 "$cli_dir/"incus-ops-*
+local_cli="$cli_dir/incus-ops-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+if [[ -x "$local_cli" ]]; then
+    ln -sfn "$local_cli" "${INCUS_OPS_DEV_DIR:-$HOME/.local/share/incus-ops-dev}/incus-ops"
+fi
 echo "$version $registry:$tag"
 echo "$registry@$digest"
+echo "cli $cli_dir"
