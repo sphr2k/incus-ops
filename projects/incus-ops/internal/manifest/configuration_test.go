@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -256,6 +258,31 @@ spec:
 	}
 	if len(compiled) != 2 {
 		t.Fatalf("expected 2 independent consumer compilations, got %d", len(compiled))
+	}
+	// The compiled result is byte-stable: compiling the unchanged set again,
+	// also from the authored set before the snapshot round trip, yields the
+	// same bytes. Activation and grants are derived from it.
+	encode := func(compiled map[Identity]CompiledInstanceConfig) []byte {
+		t.Helper()
+		byName := make(map[string]CompiledInstanceConfig, len(compiled))
+		for id, config := range compiled {
+			byName[string(id.Kind)+"/"+id.Project+"/"+id.Name] = config
+		}
+		data, err := json.Marshal(byName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	first := encode(compiled)
+	for name, source := range map[string]Set{"restored": restored, "authored": set} {
+		again, err := source.CompileInstanceConfigurations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(first, encode(again)) {
+			t.Fatalf("compiling the %s set changed the output", name)
+		}
 	}
 	gw := compiled[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}]
 	if gw.StaticEnv["LOG_LEVEL"] != "info" || gw.StaticEnv["SETTINGS"] != `{"mode":"fast"}` {
