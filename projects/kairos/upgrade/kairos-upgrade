@@ -20,12 +20,12 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
     xps)
         package=kairos
         workflow=kairos-release.yml
-        signers=(24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0 fdebcaf46a1e344862964fcb07a2204496b4878c 90176e11e5f24363e8b154e1a6c94d014710719e)
+        signers=(cf03332027602f07ffc397a3436e947c1f5ff45b 24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0 fdebcaf46a1e344862964fcb07a2204496b4878c 90176e11e5f24363e8b154e1a6c94d014710719e)
         ;;
     ingress)
         package=kairos-ingress
         workflow=kairos-ingress-release.yml
-        signers=(bbce0117aeaaee457b2bd44e36d9d6c057f18e31 a34481acc41aea87f2c33cf0a60a565511c16186)
+        signers=(cf03332027602f07ffc397a3436e947c1f5ff45b bbce0117aeaaee457b2bd44e36d9d6c057f18e31 a34481acc41aea87f2c33cf0a60a565511c16186)
         ;;
     *) fail 'Set KAIROS_UPGRADE_PROFILE to xps or ingress.' ;;
 esac

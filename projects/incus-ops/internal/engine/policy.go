@@ -260,9 +260,10 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&
 			maps.Equal(old.Env, grant.Env) && maps.Equal(old.Files, grant.Files) && sameOutputSelectors(old.Outputs, grant.Outputs)
-		inPlace := entry.Pending != nil && (entry.Pending.Action == journal.Update || entry.Pending.Action == journal.Power) &&
-			entry.Pending.Marker.Resource == grant.ResourceID
-		if entry.Pending != nil && (!inPlace || !unchanged) {
+		pending := entry.Pending
+		inPlace := pending != nil && pending.RetainsResource(grant.ResourceID)
+		if pending != nil && (!inPlace || !unchanged ||
+			pending.Action == journal.Rebuild && !old.SameGrant(grant)) {
 			continue
 		}
 		live, etag, err := native.GetInstance(ctx, n.key.Name)
@@ -283,8 +284,12 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 			blockedReason = "policy_ownership_unavailable"
 			continue
 		}
+		if pending != nil && pending.Action == journal.Rebuild && pending.NativeUUID != "" &&
+			live.Config["volatile.uuid"] != pending.NativeUUID {
+			continue
+		}
 		marker, err := journal.ReadMarker(live.Config)
-		if err != nil || (marker != entry.Applied.Marker && (!inPlace || marker != entry.Pending.Marker)) {
+		if err != nil || (marker != entry.Applied.Marker && (!inPlace || marker != pending.Marker)) {
 			continue
 		}
 		if entry.Launch == nil && !reconcile.HeldOCIInstance(live) || entry.Launch != nil && !reconcile.OwnedOCIInstance(live) {

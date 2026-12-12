@@ -92,6 +92,8 @@ def main():
         "--bundle-from-oci", "--repo", REPO,
         "--source-ref", "refs/heads/main", "--predicate-type", PREDICATE,
         "--signer-workflow", "sphr2k/ci/.github/workflows/kairos-approve.yml",
+        "--signer-digest", "cf03332027602f07ffc397a3436e947c1f5ff45b",
+        "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
         "--deny-self-hosted-runners", "--format", "json", stdout=subprocess.PIPE,
     ).stdout)
     if not any(
