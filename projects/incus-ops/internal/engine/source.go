@@ -11,6 +11,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/owned"
+	"github.com/lxc/incus/v7/shared/api"
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
@@ -62,7 +63,12 @@ func metadata(kind resource.Type, id resource.ID) resource.Metadata {
 	return resource.NewMetadata(observer.Namespace, kind, id, resource.VersionUndefined)
 }
 
+type ingressNetworkReader interface {
+	GetNetwork(context.Context, string) (*api.Network, string, error)
+}
+
 type sourceController struct {
+	ingressNetworks    ingressNetworkReader
 	git                snapshotSource
 	store              *journal.Journal
 	project            string
@@ -169,7 +175,8 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 		if err != nil {
 			return last
 		}
-		if _, err := s.compileGraph(set); err != nil {
+		g, err := s.compileGraph(set)
+		if err != nil || s.verifyIngressNetworks(ctx, g) != nil {
 			return last
 		}
 		// Retire the staged plan and its helper before the newer revision
@@ -191,6 +198,14 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 	default:
 		var candidate *handoffCandidate
 		last, candidate = s.accept(ctx, last, result.Snapshot)
+		if last.Fresh && logger != nil {
+			for requirement := range last.graph.ingressNetworkRequirements() {
+				if requirement.DNSDomain != "" {
+					logger.Warn("Ingress backend uses instance DNS", zap.String("network", requirement.Name),
+						zap.String("domain", requirement.DNSDomain))
+				}
+			}
+		}
 		if candidate != nil && s.handoff != nil {
 			if err := publishSource(ctx, r, last); err != nil {
 				return last
@@ -251,6 +266,10 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
+	if err := s.verifyIngressNetworks(ctx, g); err != nil {
+		active.Reason, active.Detail = "ingress_network_unverified", redact.Detail(err)
+		return active, nil
+	}
 	// A standalone runtime admits a cluster declaration only as the
 	// management handoff that switches it to cluster mode; it never
 	// activates a cluster snapshot itself.
@@ -301,6 +320,9 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit, commit string, set manifest.Set) error {
 	g, err := s.compile(set)
 	if err != nil {
+		return err
+	}
+	if err := s.verifyIngressNetworks(ctx, g); err != nil {
 		return err
 	}
 	rev, _, err := s.store.ActiveSnapshot(ctx)

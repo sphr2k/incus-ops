@@ -601,3 +601,47 @@ spec: {}
 		t.Fatalf("accepted projection changed: %+v", files)
 	}
 }
+
+func TestManifestMappingProjectsSingletonFile(t *testing.T) {
+	const document = `
+---
+apiVersion: example.test/v1
+kind: StartupConfig
+settings: { enabled: true }
+`
+	tmp := strings.Replace(mappingFixture(""),
+		"apiVersion: gateway.networking.k8s.io/v1\n      kinds: [HTTPRoute]\n      matchLabels: {incus-ops.io/target: public}",
+		"apiVersion: example.test/v1\n      kinds: [StartupConfig]", 1)
+	tmp = strings.Replace(tmp, "/dev/shm/envoy-gateway/resources:\n      activation: Restart\n      tree:\n        native:\n          manifestMappingRef:",
+		"/etc/example/startup.yaml:\n      manifestMappingRef:", 1)
+	set, err := Decode("prod", strings.NewReader(tmp+document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := restored.CompileInstanceConfigurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := compiled[Identity{Kind: InstanceKind, Project: "prod", Name: "gateway"}].StaticFiles
+	if len(files) != 1 || files[0].IsTree || files[0].Target != "/etc/example/startup.yaml" ||
+		!strings.Contains(files[0].Content, "StartupConfig") || strings.Contains(files[0].Content, "metadata") {
+		t.Fatalf("expected native singleton at fixed path, got %#v", files)
+	}
+	for _, source := range []string{tmp, tmp + document + document} {
+		if _, err := Decode("prod", strings.NewReader(source)); err == nil || !strings.Contains(err.Error(), "exactly one document") {
+			t.Fatalf("expected singleton cardinality error, got %v", err)
+		}
+	}
+	missingKind := strings.Replace(tmp, "      kinds: [StartupConfig]\n", "", 1) + document
+	if _, err := Decode("prod", strings.NewReader(missingKind)); err == nil || !strings.Contains(err.Error(), "explicit matching kind") {
+		t.Fatalf("expected explicit kind error, got %v", err)
+	}
+}

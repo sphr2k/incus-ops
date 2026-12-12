@@ -21,10 +21,24 @@ spec:
       matchLabels: {incus-ops.io/target: public}
 ---
 apiVersion: incus-ops.io/v1alpha1
+kind: ManifestMapping
+metadata: { name: gateway-bootstrap }
+spec:
+  match:
+    - apiVersion: example.test/v1
+      kinds: [StartupConfig]
+---
+apiVersion: example.test/v1
+kind: StartupConfig
+settings: { enabled: true }
+---
+apiVersion: incus-ops.io/v1alpha1
 kind: Configuration
 metadata: { name: gateway-resources }
 spec:
   files:
+    /etc/gateway/standalone.yaml:
+      manifestMappingRef: { name: gateway-bootstrap }
     /dev/shm/envoy-gateway/resources:
       tree:
         native:
@@ -67,6 +81,14 @@ spec: { hostnames: [ok.example.test] }
 		t.Fatal(err)
 	}
 	id := manifest.Identity{Kind: manifest.InstanceKind, Project: fixture.config.Project, Name: "gateway"}
+	if first := compiled[id].StaticFiles[0]; first.Target != "/dev/shm/envoy-gateway/resources" {
+		t.Fatalf("unexpected first target %s", first.Target)
+	}
+	singleton := compiled[id].StaticFiles[1]
+	if singleton.Target != "/etc/gateway/standalone.yaml" || singleton.IsTree ||
+		!strings.Contains(singleton.Content, "StartupConfig") {
+		t.Fatalf("singleton projection is missing: %+v", singleton)
+	}
 	files := compiled[id].StaticFiles[0].Files
 	mapped := files["native/gateway.networking.k8s.io__HTTPRoute__default__app.yaml"]
 	if !strings.Contains(mapped, "ok.example.test") {
@@ -90,7 +112,7 @@ spec: { hostnames: [ok.example.test] }
 	}
 
 	acceptedRevision := res.Snapshot.Revision
-	bad := strings.Replace(good, "labels: {incus-ops.io/target: public}", "", 1)
+	bad := good + "\n---\napiVersion: example.test/v1\nkind: StartupConfig\n"
 	fixture.commit("manifests/gateway.yaml", bad)
 	rejected, err := source.Poll(t.Context())
 	if err == nil || rejected.Fresh || rejected.Snapshot.Revision != acceptedRevision {

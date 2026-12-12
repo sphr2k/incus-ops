@@ -115,12 +115,13 @@ type EnvProjection struct {
 
 // FileProjection projects one outer absolute file or directory tree.
 type FileProjection struct {
-	Value      *string              `json:"value,omitempty"`
-	ValueFrom  *ValueFrom           `json:"valueFrom,omitempty"`
-	YAML       json.RawMessage      `json:"yaml,omitempty"`
-	JSON       json.RawMessage      `json:"json,omitempty"`
-	Tree       map[string]TreeEntry `json:"tree,omitempty"`
-	Activation string               `json:"activation,omitempty"`
+	Value              *string              `json:"value,omitempty"`
+	ValueFrom          *ValueFrom           `json:"valueFrom,omitempty"`
+	YAML               json.RawMessage      `json:"yaml,omitempty"`
+	JSON               json.RawMessage      `json:"json,omitempty"`
+	Tree               map[string]TreeEntry `json:"tree,omitempty"`
+	ManifestMappingRef *NamedReference      `json:"manifestMappingRef,omitempty"`
+	Activation         string               `json:"activation,omitempty"`
 }
 
 // TreeEntry projects one relative child inside a directory tree (no child activation).
