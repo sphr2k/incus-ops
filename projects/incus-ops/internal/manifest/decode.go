@@ -128,7 +128,9 @@ func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, memb
 	if err := set.bindProject(defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := sources.normalize(set, defaultProject); err != nil {
+	// An Image without metadata.project belongs to the deployment's project,
+	// the configured one or, without it, the project of IncusOps.
+	if err := sources.normalize(set, defaultString(defaultProject, set.ProjectName())); err != nil {
 		return Set{}, err
 	}
 	if err := set.validate(members, mode == decodeLive); err != nil {
