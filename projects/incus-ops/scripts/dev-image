@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Build an unreleased management image from a pushed commit and publish it as
+# ghcr.io/sphr2k/incus-ops:dev-<sha7>. Go builds on the build sprite; the image
+# is assembled locally with crane. Prints the index digest to pin.
+#
+#   scripts/dev-image [git-ref]          (default: HEAD)
+#
+# Needs: sprite (logged in), gh (with write:packages), mise, python3.
+# The sprite builds from a local git archive, so the commit need not be pushed.
+set -euo pipefail
+
+ref=${1:-HEAD}
+sprite_name=${INCUS_OPS_BUILD_SPRITE:-incus-ops-build}
+registry=${INCUS_OPS_DEV_REGISTRY:-ghcr.io/sphr2k/incus-ops}
+base=cgr.dev/chainguard/static@sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
+
+top=$(git rev-parse --show-toplevel)
+rev=$(git -C "$top" rev-parse "$ref^{commit}")
+short=${rev:0:7}
+last=$(git -C "$top" describe --tags --abbrev=0 --match 'v*' "$rev" 2>/dev/null || echo v0.0.0)
+version="$last-dev.$short"
+tag="dev-$short"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export DOCKER_CONFIG="$work/docker"
+mkdir -p "$DOCKER_CONFIG"
+crane() { mise x crane@0.22.1 -- crane "$@"; }
+
+echo "building $version on $sprite_name" >&2
+remote=/tmp/incus-ops-dev-image/$rev
+git -C "$top" archive "$rev" projects/incus-ops | sprite exec --stdin -s "$sprite_name" -- bash -c "
+set -e
+rm -rf $remote && mkdir -p $remote/src && tar -x -C $remote/src
+cd $remote/src/projects/incus-ops
+export GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false RELEASE_SOURCE_REVISION=$rev
+for arch in arm64 amd64; do
+    GOOS=linux GOARCH=\$arch ./scripts/build-runtime-payload $version $remote/out/\$arch/ko-app >&2
+done
+cp cmd/incus-ops/kodata/third-party-notices.tar.gz $remote/out/
+tar czf $remote/out.tgz -C $remote out
+"
+sprite file pull -s "$sprite_name" "$remote/out.tgz" "$work/out.tgz" >/dev/null
+tar xzf "$work/out.tgz" -C "$work"
+
+# The image layout matches the released management image: the runtime, its
+# compatible /ko-app/incus-ops entry, the init with its digest and the notices.
+python3 -I - "$work/out" <<'EOF'
+import os, sys, tarfile
+out = sys.argv[1]
+for arch in ("arm64", "amd64"):
+    with tarfile.open(f"{out}/{arch}.tar", "w") as t:
+        def directory(name):
+            info = tarfile.TarInfo(name); info.type = tarfile.DIRTYPE; info.mode = 0o755; t.addfile(info)
+        def file(name, source, mode):
+            info = tarfile.TarInfo(name); info.size = os.path.getsize(source); info.mode = mode
+            with open(source, "rb") as handle:
+                t.addfile(info, handle)
+        directory("ko-app")
+        file("ko-app/incus-ops-runtime", f"{out}/{arch}/ko-app/incus-ops-runtime", 0o755)
+        link = tarfile.TarInfo("ko-app/incus-ops"); link.type = tarfile.LNKTYPE
+        link.linkname = "ko-app/incus-ops-runtime"; link.mode = 0o755; t.addfile(link)
+        file("ko-app/incus-ops-init", f"{out}/{arch}/ko-app/incus-ops-init", 0o755)
+        file("ko-app/incus-ops-init.sha256", f"{out}/{arch}/ko-app/incus-ops-init.sha256", 0o644)
+        for name in ("var", "var/run", "var/run/ko"):
+            directory(name)
+        file("var/run/ko/third-party-notices.tar.gz", f"{out}/third-party-notices.tar.gz", 0o644)
+EOF
+
+gh auth token | crane auth login ghcr.io -u "$(gh api user --jq .login)" --password-stdin >/dev/null
+for arch in arm64 amd64; do
+    crane append --platform "linux/$arch" -b "$base" -f "$work/out/$arch.tar" -t "$registry:$tag-$arch" >/dev/null
+    crane mutate "$registry:$tag-$arch" --entrypoint /ko-app/incus-ops-runtime --user 65532:65532 --workdir / \
+        -l "org.opencontainers.image.version=$version" -l "org.opencontainers.image.revision=$rev" \
+        -l org.opencontainers.image.source=https://github.com/sphr2k/incus-ops -t "$registry:$tag-$arch" >/dev/null
+done
+crane index append -m "$registry:$tag-arm64" -m "$registry:$tag-amd64" -t "$registry:$tag" >/dev/null
+digest=$(crane digest "$registry:$tag")
+sprite exec --no-stdin -s "$sprite_name" -- rm -rf "$remote" >/dev/null 2>&1 || true
+echo "$version $registry:$tag"
+echo "$registry@$digest"

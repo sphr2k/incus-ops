@@ -259,9 +259,21 @@ Public issues cover generic integration and test evidence. Private host installa
 
 1. Run the required GitHub Actions workflows for the change. Native Incus fixtures are optional evidence and do not gate acceptance. Check the pinned server's capabilities and review the public diff for private details before pushing.
 2. Before source integration, verify the required GitHub checks for the exact PR head against the current protected base. Recheck if the base advances. Squash-merge with an exact-head guard and verify the resulting merge revision.
-3. For runtime changes, follow [product publication](#product-releases) and the authorized private GitOps promotion. Verify that the signed immutable release includes the accepted source change and that the deployment pins reference the verified artifacts. Check current target health before promotion.
+3. For runtime changes, check behavior on the target with a [dev image](#dev-loop) first, then follow [product publication](#product-releases) and the private GitOps promotion. Verify that the signed immutable release includes the accepted source change and that the deployment pins reference the verified artifacts. Check current target health before promotion.
 4. After rollout, use [exact read-only deployment status](#read-only-deployment-status) on the target, including XPS when the issue targets XPS. Match the desired Git revision, source revision, release version and actual platform digests for both management roles. Require a fresh broker policy acknowledgment, completed handoff, settled operations and the issue-specific runtime checks.
 5. Stop further promotion on failed or unknown readback and use the reviewed recovery path. Record redacted evidence in the owning issue and keep private operational evidence in the deployment repository. Close after the applicable source and runtime acceptance gates pass.
+
+## Dev loop
+
+Runtime changes are tried on the target with a dev image before, or instead of, waiting for the release workflow. A dev image needs no CI run, release, attestation or approval; it is built from any local commit:
+
+```sh
+projects/incus-ops/scripts/dev-image [git-ref]
+```
+
+The script builds the runtime payload for linux/arm64 and linux/amd64 on the build sprite `incus-ops-build`, assembles the management image locally with crane in the released layout and pushes `ghcr.io/sphr2k/incus-ops:dev-<sha7>`. It prints the version `<last release>-dev.<sha7>` and the index digest. Pin that digest in `spec.source.oci.digest` of both management instances in the private deployment repository; the management upgrade then runs as for a release, and member brokers follow the pinned image. `incus-ops status` accepts the dev version and reports it like a release.
+
+A dev image is evidence for runtime behavior, not a release. Once the change is merged, the release workflow publishes the signed release; promote it when it is ready, without blocking the dev loop on it.
 
 ## Read-only deployment status
 

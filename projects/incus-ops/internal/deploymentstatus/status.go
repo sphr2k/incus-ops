@@ -48,7 +48,7 @@ var (
 	commitPattern      = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	descriptorPattern  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	fingerprintPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	versionPattern     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	versionPattern     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9a-f]{7})?$`) // dev images: v0.41.0-dev.6f214e6
 )
 
 func ValidCommit(value string) bool  { return commitPattern.MatchString(value) }
