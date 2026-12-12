@@ -276,7 +276,11 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	if result.Ready || result.Retained || result.Reason != "" {
 		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
 		if publishErr := rt.Modify(ctx, item, func(value resource.Resource) error {
-			*value.(*statusResource).TypedSpec() = result
+			current := value.(*statusResource).TypedSpec()
+			if keepAppliedStatus(*current, result, err) {
+				return nil
+			}
+			*current = result
 			return nil
 		}); publishErr != nil {
 			return publishErr
@@ -296,6 +300,16 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
+}
+
+// keepAppliedStatus reports whether a pass that lost a race keeps the
+// resource's applied status. A guard or journal conflict means another
+// writer moved first (a material delivery, a refresh, a newer source tick);
+// the pass is retried. The resource stays applied at the same revision, and
+// readback still compares it against the native state.
+func keepAppliedStatus(current, next actionStatus, err error) bool {
+	contended := errors.Is(err, reconcile.ErrGuard) || errors.Is(err, journal.ErrStale)
+	return contended && current.Ready && current.Revision == next.Revision
 }
 
 func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revision) (bool, error) {
