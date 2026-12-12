@@ -243,8 +243,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 		item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
 		return item
 	}
-	if !active.Fresh || !action.Ready || item.Observed.State != "Present" || observedVersion == 0 ||
-		action.Observed != observedVersion || item.Diff.State != "InSync" {
+	if !postconditionVerified(active.Fresh, action, item.Observed.State, observedVersion, item.Diff.State) {
 		if action.Ready {
 			item.Reconciliation = condition(deploymentstatus.Pending, "postcondition_unverified")
 		}
@@ -253,6 +252,16 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	item.Reconciliation = condition(deploymentstatus.Verified, "postcondition_verified")
 	item.AppliedRevision = active.Revision.Commit
 	return item
+}
+
+// postconditionVerified reports whether a resource is applied at the active
+// revision: its action for that revision succeeded and the native state read
+// for this sample matches the desired state. The diff against that read is
+// the evidence. Whether the observer republished the resource since the
+// action ran does not matter; in cluster mode a network refresh or another
+// member's event republishes unchanged resources all the time.
+func postconditionVerified(fresh bool, action actionStatus, observed string, observedVersion uint64, diff string) bool {
+	return fresh && action.Ready && observed == "Present" && observedVersion != 0 && diff == "InSync"
 }
 
 func (p *statusPublisher) action(ctx context.Context, id resource.ID, rev journal.Revision) actionStatus {

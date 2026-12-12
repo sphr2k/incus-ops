@@ -58,8 +58,17 @@ func (p *statusPublisher) run(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		query, cancel := context.WithTimeout(ctx, 10*time.Second)
+		query, cancel := context.WithTimeout(ctx, statusSampleTimeout)
+		started := time.Now()
 		status := p.sample(query)
+		if query.Err() != nil && ctx.Err() == nil && p.logger != nil {
+			// Reads cut off by the deadline surface as journal, broker and
+			// native conditions that are not verified.
+			p.logger.Warn("status sample exceeded its deadline", zap.Duration("took", time.Since(started)))
+		} else if p.logger != nil {
+			p.logger.Debug("status sampled", zap.Duration("took", time.Since(started)),
+				zap.String("journal", status.Journal.Reason), zap.String("applied", status.AppliedRevision))
+		}
 		cancel()
 		raw, err := json.Marshal(status)
 		if err == nil && len(raw) > deploymentstatus.MaxBytes {
@@ -114,6 +123,10 @@ func condition(state, reason string) deploymentstatus.Condition {
 // journal or the source changed while it was read. In cluster mode the member
 // broker controller writes the journal continuously.
 const statusSampleAttempts = 3
+
+// statusSampleTimeout bounds one sample with its retries. A cluster sample
+// reads every member's inventory.
+const statusSampleTimeout = 30 * time.Second
 
 func (p *statusPublisher) sample(ctx context.Context) deploymentstatus.Deployment {
 	var d deploymentstatus.Deployment
