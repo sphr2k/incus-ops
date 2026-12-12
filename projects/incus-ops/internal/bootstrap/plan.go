@@ -92,7 +92,7 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 		add("Network", network, scope, r.ObserveBootstrapNetwork(ctx, network))
 	}
 	volumes := make(map[string]bool)
-	for _, name := range controlVolumes {
+	for _, name := range cfg.managementVolumes() {
 		volumes[name] = true
 	}
 	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {

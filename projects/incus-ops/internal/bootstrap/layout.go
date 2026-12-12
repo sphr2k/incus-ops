@@ -37,6 +37,13 @@ const (
 
 var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
 
+func (cfg Options) managementVolumes() []string {
+	if cfg.BrokerControl != nil {
+		return slices.DeleteFunc(slices.Clone(controlVolumes), func(name string) bool { return name == brokerControlVolume })
+	}
+	return controlVolumes
+}
+
 type credential struct {
 	local manifest.LocalFileSpec
 	key   string
@@ -56,10 +63,10 @@ type stagedFile struct {
 }
 
 type layout struct {
-	pool      string
-	roles     [2]api.InstancesPost
-	image     manifest.ImageSpec
-	files     [2][]stagedFile
+	pool  string
+	roles [2]api.InstancesPost
+	image manifest.ImageSpec
+	files [2][]stagedFile
 }
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {

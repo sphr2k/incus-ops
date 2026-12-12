@@ -168,10 +168,12 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.locks = append(s.locks, lock)
 	}
-	var err error
-	s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
-	if err != nil {
-		return nil, err
+	if cfg.TCPControl == nil {
+		var err error
+		s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := s.openState(cfg); err != nil {
 		return nil, errHighWater

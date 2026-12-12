@@ -592,7 +592,7 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	if exchange := instance.Devices[memberBrokerTLSVolume]; exchange["readonly"] != "false" {
 		t.Fatalf("the broker cannot publish its certificate: %v", exchange)
 	}
-	for volume, target := range map[string]string{memberBrokerControlVolume: memberBrokerControlTarget, memberBrokerStateVolume: memberBrokerStateTarget,
+	for volume, target := range map[string]string{memberBrokerStateVolume: memberBrokerStateTarget,
 		"ops-sockets": memberBrokerSocketTarget, memberBrokerTLSVolume: memberBrokerTLSTarget} {
 		if device := instance.Devices[volume]; device["source"] != volume || device["path"] != target || device["pool"] != "local" {
 			t.Fatalf("broker volume %s: %v", volume, device)
@@ -624,7 +624,7 @@ func TestMemberBrokerIsCreatedOnItsMemberReadsInitAndExchangesPinsAroundItsFirst
 	}
 	if flag("-control-listen") != listen || flag("-control-member") != c.members[1].ID.String() ||
 		flag("-epoch") != c.memberB().epoch.String() || !slices.Contains(args, "-initialize-state") ||
-		flag("-control-dir") != memberBrokerControlTarget ||
+		slices.Contains(args, "-control-dir") ||
 		flag("-control-self-signed-key") != memberBrokerStateTarget+memberBrokerKey ||
 		flag("-control-self-signed-cert") != memberBrokerTLSTarget+memberBrokerCert ||
 		flag("-control-reconciler-pins") != memberBrokerTLSTarget+memberReconcilerPins {

@@ -104,6 +104,28 @@ func TestRPCBootstrapLayout(t *testing.T) {
 			t.Fatalf("wrong RPC role configuration: %d", i)
 		}
 	}
+	cfg.BrokerControl = &TCPControlOptions{
+		Member: uuid.New(), ListenAddress: "192.0.2.10:8443", ConnectURL: "https://192.0.2.10:8443",
+		BrokerCertPath: "/ops-control-tls/broker.crt", BrokerKeyPath: "/ops-control-tls/broker.key",
+		ReconcilerCertPath: "/ops-control-tls/reconciler.crt", ReconcilerKeyPath: "/ops-control-tls/reconciler.key",
+		CAPath: "/ops-control-tls/ca.crt", BrokerPins: []string{strings.Repeat("a", 64)},
+		ReconcilerPins: []string{strings.Repeat("b", 64)},
+	}
+	l, err = makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+	for i, role := range d.layout.roles {
+		if role.Devices[brokerControlVolume] != nil || strings.Contains(role.Config["oci.entrypoint"], "-control-dir") {
+			t.Fatalf("TCP control still needs a Unix socket on role %d", i)
+		}
+	}
+	if !strings.Contains(d.layout.roles[0].Config["oci.entrypoint"], "-control-url ") ||
+		!strings.Contains(d.layout.roles[1].Config["oci.entrypoint"], "-control-listen ") {
+		t.Fatal("TCP control did not reach both bootstrap roles")
+	}
 }
 
 func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {

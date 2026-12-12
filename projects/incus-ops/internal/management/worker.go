@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,15 +31,13 @@ type upgradeWorker struct {
 
 // RunWorker continues the checkpoint independently of both management
 // containers. It keeps polling through transient API and readiness failures.
-func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uuid.UUID, output io.Writer) error {
-	if !filepath.IsAbs(controlDir) {
+func (c Coordinator) RunWorker(ctx context.Context, client *brokercontrol.Client, epoch uuid.UUID, output io.Writer) error {
+	if client == nil || epoch == uuid.Nil {
 		return errUpgrade
 	}
-	client, err := brokercontrol.NewClient(filepath.Join(controlDir, brokercontrol.SocketName))
-	if err != nil {
-		return err
+	if scope := client.Scope(); scope.Valid() && scope.Deployment != c.Owner {
+		return errUpgrade
 	}
-	defer client.Close()
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
 		return errUpgrade
@@ -53,7 +50,7 @@ func (c Coordinator) RunWorker(ctx context.Context, controlDir string, epoch uui
 	}
 	defer func() { _ = lock.Close() }()
 	p, err := ReadPlan(worker.root)
-	if err != nil || p.Owner != c.Owner || epoch == uuid.Nil {
+	if err != nil || p.Owner != c.Owner {
 		return errUpgrade
 	}
 	run, err := worker.admit(ctx, p, output)

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -42,6 +43,18 @@ type BrokerPolicyConfig struct {
 
 func (cfg BrokerPolicyConfig) enabled() bool {
 	return cfg != (BrokerPolicyConfig{})
+}
+
+// OpenClient selects the broker transport for both the reconciler and the
+// management handoff worker. The caller closes the returned client.
+func (cfg BrokerPolicyConfig) OpenClient() (*brokercontrol.Client, error) {
+	if !cfg.valid() {
+		return nil, errors.New("invalid broker policy configuration")
+	}
+	if cfg.TCPClient != nil {
+		return cfg.TCPClient, nil
+	}
+	return brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
 }
 
 type policyStatus struct {
@@ -321,5 +334,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.ControlDir)
+	return cfg.Epoch != uuid.Nil && (cfg.TCPClient != nil || filepath.IsAbs(cfg.ControlDir))
 }

@@ -112,7 +112,7 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		d.volumes[name] = volume
 		return volume, nil
 	}
-	for _, name := range controlVolumes {
+	for _, name := range cfg.managementVolumes() {
 		uid, gid, mode := d.uid, d.gid, 0700
 		switch name {
 		case wrapper:
@@ -195,8 +195,11 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	reconciler := &d.layout.roles[0]
-	controlArgs := []string{"-control-dir", "/ops-broker-control"}
-	d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
+	var controlArgs []string
+	if cfg.BrokerControl == nil {
+		controlArgs = []string{"-control-dir", "/ops-broker-control"}
+		d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
+	}
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
 	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
 	d.mount(reconciler, certExportVolume, "/ops-cert-export", "false")
@@ -266,7 +269,9 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
-	d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
+	if cfg.BrokerControl == nil {
+		d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
+	}
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
 	d.mount(broker, certExportVolume, "/ops-cert-export", "true")

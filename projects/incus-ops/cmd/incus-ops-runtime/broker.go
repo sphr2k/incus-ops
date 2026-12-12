@@ -50,9 +50,9 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	for _, path := range []string{config.StateDir, config.SocketDir, config.ControlDir} {
+	for _, path := range []string{config.StateDir, config.SocketDir} {
 		if !filepath.IsAbs(path) {
-			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its control, state and socket volumes")
+			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its state and socket volumes")
 			return 2
 		}
 	}
@@ -65,6 +65,10 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	config.TCPControl, err = control.config()
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if config.TCPControl == nil && !filepath.IsAbs(config.ControlDir) {
+		_, _ = fmt.Fprintln(stderr, "Unix broker control requires an absolute control directory")
 		return 2
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

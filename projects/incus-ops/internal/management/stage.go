@@ -351,15 +351,23 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 	if err != nil || slices.Contains(argv, WorkerFlag) {
 		return api.InstancesPost{}, errUpgrade
 	}
-	// The worker uses the pinned Incus identity and read-only policy data. It
-	// has no journal, broker state, workload volume, or writable policy mount.
-	idx := slices.Index(argv, "-control-dir")
-	if idx < 3 || idx+1 >= len(argv) || argv[idx+1] != "/ops-broker-control" ||
-		slices.Contains(argv, "-policy-dir") || slices.Contains(argv, "-ack-dir") {
+	// The worker gets only the identities used to fence the handoff. It has
+	// no journal, broker state, workload volume, or writable credential mount.
+	if slices.Contains(argv, "-policy-dir") || slices.Contains(argv, "-ack-dir") {
 		return api.InstancesPost{}, errUpgrade
 	}
-	required := []string{"/ops-handoff", "/ops-inputs", "/ops-broker-control"}
-	for _, flag := range []string{"-client-cert", "-client-key", "-server-cert"} {
+	required := []string{"/ops-handoff", "/ops-inputs"}
+	credentialFlags := []string{"-client-cert", "-client-key", "-server-cert"}
+	if slices.Contains(argv, "-control-url") {
+		credentialFlags = append(credentialFlags, "-control-tls-cert", "-control-tls-key", "-control-server-ca")
+	} else {
+		idx := slices.Index(argv, "-control-dir")
+		if idx < 3 || idx+1 >= len(argv) || argv[idx+1] != "/ops-broker-control" {
+			return api.InstancesPost{}, errUpgrade
+		}
+		required = append(required, "/ops-broker-control")
+	}
+	for _, flag := range credentialFlags {
 		idx := slices.Index(argv, flag)
 		if idx < 3 || idx+1 >= len(argv) || !path.IsAbs(argv[idx+1]) {
 			return api.InstancesPost{}, errUpgrade

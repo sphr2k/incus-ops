@@ -43,16 +43,14 @@ const (
 	// volume under that digest. Only the Incus API writes instance config.
 	memberBrokerInitKey = "user.incus-ops.init-digest"
 
-	memberBrokerControlVolume = "ops-broker-control"
-	memberBrokerStateVolume   = "ops-broker-state"
+	memberBrokerStateVolume = "ops-broker-state"
 	// memberBrokerTLSVolume is the exchange volume: the reconciler writes
 	// its pin under /reconciler, the broker its certificate under /broker.
 	memberBrokerTLSVolume = "ops-broker-tls"
 
-	memberBrokerControlTarget = "/ops-broker-control"
-	memberBrokerStateTarget   = "/ops-state"
-	memberBrokerSocketTarget  = "/ops-socket"
-	memberBrokerTLSTarget     = "/ops-broker-tls"
+	memberBrokerStateTarget  = "/ops-state"
+	memberBrokerSocketTarget = "/ops-socket"
+	memberBrokerTLSTarget    = "/ops-broker-tls"
 
 	// The broker's key stays in this directory of its state volume; the
 	// reconciler creates the directory and never reads it.
@@ -336,7 +334,6 @@ func originAddress(origin string) (string, net.IP, error) {
 // never changes for one broker, so nothing about trust restarts it.
 func (b *memberBroker) args(deployment uuid.UUID, listen string) []string {
 	return []string{incusapi.BootstrapBinary, "broker", "run",
-		"-control-dir", memberBrokerControlTarget,
 		"-state-dir", memberBrokerStateTarget + "/private",
 		"-socket-dir", memberBrokerSocketTarget,
 		"-epoch", b.epoch.String(), "-initialize-state",
@@ -494,7 +491,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 				return nil, observed, err
 			}
 		}
-		for _, target := range []string{memberBrokerControlTarget, memberBrokerStateTarget, memberBrokerSocketTarget, memberBrokerTLSTarget} {
+		for _, target := range []string{memberBrokerStateTarget, memberBrokerSocketTarget, memberBrokerTLSTarget} {
 			if err := w.EnsureBootstrapGuestMount(ctx, name, target); err != nil {
 				return nil, observed, err
 			}
@@ -655,7 +652,6 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 	uid, gid := process.User.UID, process.User.GID
 	pool, owner := s.cfg.launch.Pool, s.cfg.deployment
 	if err := w.EnsureLaunchVolumes(ctx, pool, owner, s.cfg.identity, []incusapi.LaunchVolume{
-		{Name: memberBrokerControlVolume, UID: uid, GID: gid, Mode: 0700},
 		{Name: memberBrokerStateVolume, UID: uid, GID: gid, Mode: 0700},
 		{Name: memberBrokerTLSVolume, UID: uid, GID: gid, Mode: 0700},
 		// The socket volume belongs to the broker, as PrepareMember later
@@ -705,12 +701,11 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 			Config:   config,
 			Devices: map[string]map[string]string{
 				// No profile is inherited, so the root disk is explicit.
-				"root":                    {"type": "disk", "path": "/", "pool": pool},
-				"eth0":                    {"type": "nic", "network": release.network, "name": "eth0", "ipv4.address": ip.String()},
-				memberBrokerControlVolume: disk(memberBrokerControlVolume, memberBrokerControlTarget, "false"),
-				memberBrokerStateVolume:   disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
-				s.cfg.launch.Sockets:      disk(s.cfg.launch.Sockets, memberBrokerSocketTarget, "false"),
-				memberBrokerTLSVolume:     disk(memberBrokerTLSVolume, memberBrokerTLSTarget, "false"),
+				"root":                  {"type": "disk", "path": "/", "pool": pool},
+				"eth0":                  {"type": "nic", "network": release.network, "name": "eth0", "ipv4.address": ip.String()},
+				memberBrokerStateVolume: disk(memberBrokerStateVolume, memberBrokerStateTarget, "false"),
+				s.cfg.launch.Sockets:    disk(s.cfg.launch.Sockets, memberBrokerSocketTarget, "false"),
+				memberBrokerTLSVolume:   disk(memberBrokerTLSVolume, memberBrokerTLSTarget, "false"),
 			},
 		},
 	}

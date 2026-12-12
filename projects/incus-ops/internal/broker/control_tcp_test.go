@@ -85,6 +85,9 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := rpcControlFixture(t)
+	legacyControlDir := cfg.ControlDir
+	cfg.ControlDir = ""
+	cfg.TCPControl = &TCPControlConfig{Scope: scope}
 	s := openBroker(t, cfg, providerFunc(func(context.Context, []string) (map[string]string, error) {
 		return map[string]string{"ALPHA": "synthetic-private"}, nil
 	}))
@@ -98,7 +101,10 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 	t.Cleanup(stop)
 
 	// No control.sock is created when serving TCP/mTLS.
-	if _, err := os.Lstat(filepath.Join(cfg.ControlDir, brokercontrol.SocketName)); !errors.Is(err, os.ErrNotExist) {
+	if s.controlRoot != nil {
+		t.Fatal("TCP control opened a Unix control directory")
+	}
+	if _, err := os.Lstat(filepath.Join(legacyControlDir, brokercontrol.SocketName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected control.sock alongside TCP listener: %v", err)
 	}
 

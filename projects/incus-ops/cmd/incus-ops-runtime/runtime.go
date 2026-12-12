@@ -166,13 +166,6 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" {
-		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
-		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
-			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an absolute control directory and an epoch UUID")
-			return 2
-		}
-	}
 	cfg.BrokerPolicy.TCPClient, err = control.client()
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -180,8 +173,19 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	if cfg.BrokerPolicy.TCPClient != nil {
 		defer cfg.BrokerPolicy.TCPClient.Close()
-		if !cfg.Apply || *upgradeWorker || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.TCPClient.Scope().Deployment != cfg.ControllerID {
-			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode, matching deployment/controller ID, a control directory and epoch, and no upgrade worker")
+		if !cfg.Apply || cfg.BrokerPolicy.TCPClient.Scope().Deployment != cfg.ControllerID {
+			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode and a matching deployment/controller ID")
+			return 2
+		}
+	}
+	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" || cfg.BrokerPolicy.TCPClient != nil {
+		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
+		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an epoch UUID")
+			return 2
+		}
+		if cfg.BrokerPolicy.TCPClient == nil && !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
+			_, _ = fmt.Fprintln(stderr, "Unix broker control requires an absolute control directory")
 			return 2
 		}
 	}
@@ -231,7 +235,12 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
 						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
 						CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
-					err = upgrade.RunWorker(ctx, cfg.BrokerPolicy.ControlDir, cfg.BrokerPolicy.Epoch, stdout)
+					brokerClient, brokerErr := cfg.BrokerPolicy.OpenClient()
+					if brokerErr == nil {
+						defer brokerClient.Close()
+						brokerErr = upgrade.RunWorker(ctx, brokerClient, cfg.BrokerPolicy.Epoch, stdout)
+					}
+					err = brokerErr
 				}
 			}
 			if err != nil {

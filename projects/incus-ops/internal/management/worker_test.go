@@ -20,6 +20,40 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
+func TestTCPHandoffWorkerMountsBrokerTrustReadOnly(t *testing.T) {
+	p := Plan{Owner: uuid.New(), Architecture: "x86_64", ToImage: strings.Repeat("a", 64)}
+	live := &api.Instance{InstancePut: api.InstancePut{
+		Config: api.ConfigMap{"oci.entrypoint": incusapi.RuntimeBinary + " reconcile run" +
+			" -client-cert /ops-inputs/client.crt -client-key /ops-inputs/client.key" +
+			" -server-cert /ops-inputs/server.crt -control-url https://broker.example.test:8443" +
+			" -control-tls-cert /ops-broker-tls/client.crt -control-tls-key /ops-broker-tls/client.key" +
+			" -control-server-ca /ops-broker-tls/ca.crt"},
+		Devices: api.DevicesMap{
+			"root":    {"type": "disk", "path": "/", "pool": "local"},
+			"eth0":    {"type": "nic", "name": "eth0", "network": "private"},
+			"handoff": {"type": "disk", "path": "/ops-handoff", "pool": "local", "source": "handoff"},
+			"inputs":  {"type": "disk", "path": "/ops-inputs", "pool": "local", "source": "inputs"},
+			"trust":   {"type": "disk", "path": "/ops-broker-tls", "pool": "local", "source": "trust"},
+			"control": {"type": "disk", "path": "/ops-broker-control", "pool": "local", "source": "control"},
+			"journal": {"type": "disk", "path": "/ops-journal", "pool": "local", "source": "journal"},
+		},
+	}}
+	worker, err := workerPayload(live, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.Devices["trust"]["readonly"] != "true" || worker.Devices["control"] != nil || worker.Devices["journal"] != nil {
+		t.Fatalf("unexpected worker devices: %v", worker.Devices)
+	}
+	if live.Devices["trust"]["readonly"] != "" || !strings.Contains(worker.Config["oci.entrypoint"], "-control-url") {
+		t.Fatal("worker planning changed the live role or dropped the broker endpoint")
+	}
+	delete(live.Devices, "trust")
+	if _, err := workerPayload(live, p); err == nil {
+		t.Fatal("TCP handoff admitted without its pinned broker trust")
+	}
+}
+
 func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 	ctx := t.Context()
 	p := Plan{
@@ -159,7 +193,7 @@ func openTestRoot(t *testing.T, dir string) *os.Root {
 }
 
 type fakeNative struct {
-	native //nolint:unused // promotes the methods these tests leave unstubbed
+	native    //nolint:unused // promotes the methods these tests leave unstubbed
 	instances map[string]*api.Instance
 	rebuilds  map[string]int
 	owner     uuid.UUID

@@ -81,8 +81,8 @@ const policyPoll = 2 * time.Second
 // Run serves the accepted policy until shutdown. Status receives only generic
 // readiness transitions and can be nil.
 func Run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
-	if cfg.ControlDir == "" {
-		return errors.New("broker runtime requires the control socket")
+	if cfg.ControlDir == "" && cfg.TCPControl == nil {
+		return errors.New("broker runtime requires a management listener")
 	}
 	return run(ctx, cfg, provider, status)
 }
