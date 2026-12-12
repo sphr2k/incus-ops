@@ -57,6 +57,8 @@ type memberBrokerStatus struct {
 	Material       journal.Digest
 	MaterialReason string
 	ReleaseHeld    bool
+	// ObservedAt is when the round that produced this status ended.
+	ObservedAt time.Time
 }
 
 func (s memberBrokerStatus) DeepCopy() memberBrokerStatus { return s }
@@ -96,6 +98,7 @@ func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, 
 	for ctx.Err() == nil {
 		for _, id := range c.brokers.ids() {
 			status, cause := c.sync(ctx, c.brokers.byID[id])
+			status.ObservedAt = time.Now().UTC()
 			c.logCause(logger, id, status, cause)
 			empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
 			if err := r.Modify(ctx, empty, func(value resource.Resource) error {
