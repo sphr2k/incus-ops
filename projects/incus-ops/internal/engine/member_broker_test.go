@@ -42,7 +42,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
+	zapobserver "go.uber.org/zap/zaptest/observer"
 )
 
 // memberTestBroker plays the broker on member B behind its private mTLS
@@ -1042,7 +1042,7 @@ func TestBrokerPrivateKeyNeverLeavesTheBrokerStateVolume(t *testing.T) {
 }
 
 func TestMemberBrokerCauseIsLoggedOncePerChange(t *testing.T) {
-	core, logs := observer.New(zap.InfoLevel)
+	core, logs := zapobserver.New(zap.InfoLevel)
 	logger := zap.New(core)
 	var c memberBrokerController
 	status := memberBrokerStatus{Member: "node-b", Reason: memberBrokerUnavailable}
