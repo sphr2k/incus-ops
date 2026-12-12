@@ -265,3 +265,20 @@ func TestStaleOwnedRecordsAreRemovedAndForeignOnesStay(t *testing.T) {
 		t.Fatalf("records after the last publication left: %v", api.records)
 	}
 }
+
+func TestRecordsOfAnotherProviderWithTheSameOwnerStay(t *testing.T) {
+	cfg := Config{Zone: "example.net", Target: "203.0.113.8", Owner: "homelab", AllowedDomains: []string{"example.net"}, Projects: []string{"homelab"}}
+	api := &memoryRecords{records: map[string]Record{}}
+	if _, err := Sync(t.Context(), cfg, []Publication{testInstance("web", "web.example.net"), testInstance("mail", "mail.example.net")}, api, true); err != nil {
+		t.Fatal(err)
+	}
+	// mail.example.net moved to another provider with the same owner.
+	cfg.Published = []string{"mail.example.net"}
+	changes, err := Sync(t.Context(), cfg, []Publication{testInstance("web", "web.example.net")}, api, true)
+	if err != nil || len(changes) != 1 {
+		t.Fatalf("changes %v, %v", changes, err)
+	}
+	if _, ok := api.records["mail.example.net"]; !ok {
+		t.Fatal("a hostname published by another provider was removed")
+	}
+}

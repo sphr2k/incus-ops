@@ -31,6 +31,15 @@ type dnsPlan struct {
 	// projects are the deployment's projects, whose owned records the
 	// provider removes once their hostname is no longer published.
 	projects []string
+	// elsewhere are the hostnames the deployment's other providers publish.
+	elsewhere []string
+}
+
+// publishes reports whether the provider is configured to publish address
+// records. An ACME-only provider has no target or owner.
+func (p dnsPlan) publishes() bool {
+	cfg := p.config.Cloudflare
+	return len(p.publications) > 0 || (cfg != nil && cfg.Target != "" && cfg.Owner != "")
 }
 type dnsStatus struct {
 	Revision, Reason string
@@ -121,7 +130,9 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 		reason := "dns_waiting_for_source"
 		if active.Fresh && !active.graph.managementPending() {
 			reason = "dns_waiting_for_broker"
-			if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
+			if !plan.publishes() {
+				reason = "dns_idle"
+			} else if policyErr == nil && ackErr == nil && prepared.Source == active.Revision &&
 				ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 				// Without publications the provider still removes the
 				// records it owns.
@@ -163,7 +174,7 @@ func (c *dnsController) reconcileProvider(ctx context.Context, grant policy.DNSG
 			return write()
 		})
 	}}
-	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner, AllowedDomains: plan.config.AllowedDomains, Projects: plan.projects}, plan.publications, guarded, true)
+	_, err = instancedns.Sync(ctx, instancedns.Config{Zone: cfg.Zone, Target: cfg.Target, Owner: cfg.Owner, AllowedDomains: plan.config.AllowedDomains, Projects: plan.projects, Published: plan.elsewhere}, plan.publications, guarded, true)
 	if err != nil {
 		return "dns_reconcile_blocked"
 	}

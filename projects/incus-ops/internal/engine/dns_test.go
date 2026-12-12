@@ -152,3 +152,16 @@ func TestDNSControllerWaitsForRevisionAndCredential(t *testing.T) {
 	}
 	check("dns_idle", 2)
 }
+
+func TestACMEOnlyProviderStaysOutOfRecordReconciliation(t *testing.T) {
+	acme := dnsPlan{config: manifest.DNSProviderSpec{Type: "cloudflare", AllowedDomains: []string{"example.net"},
+		Cloudflare: &manifest.CloudflareDNSSpec{ZoneID: strings.Repeat("a", 32), Zone: "example.net"}}}
+	if acme.publishes() {
+		t.Fatal("an ACME-only provider reconciles address records")
+	}
+	publishing := acme
+	publishing.config.Cloudflare = &manifest.CloudflareDNSSpec{ZoneID: strings.Repeat("a", 32), Zone: "example.net", Target: "192.0.2.1", Owner: "fixture"}
+	if !publishing.publishes() {
+		t.Fatal("a publishing provider without publications does not clean up")
+	}
+}

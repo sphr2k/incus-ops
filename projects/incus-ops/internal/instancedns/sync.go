@@ -20,6 +20,9 @@ type Config struct {
 	// Projects are the deployment's projects. Records carrying one of their
 	// owner comments whose hostname is no longer published are removed.
 	Projects []string
+	// Published are hostnames other providers publish. Owner comments do
+	// not name the provider, so their records are never removed here.
+	Published []string
 }
 
 type Publication struct {
@@ -201,9 +204,12 @@ func Sync(ctx context.Context, cfg Config, publications []Publication, api Recor
 // whose hostname is no longer published. Only address and alias records
 // within the allowed domains are candidates; anything else stays.
 func (cfg Config) stale(ctx context.Context, desired []desiredRecord, api Records) ([]Record, error) {
-	published := make(map[string]bool, len(desired))
+	published := make(map[string]bool, len(desired)+len(cfg.Published))
 	for _, item := range desired {
 		published[item.record.Name] = true
+	}
+	for _, name := range cfg.Published {
+		published[name] = true
 	}
 	var stale []Record
 	projects := slices.Clone(cfg.Projects)
