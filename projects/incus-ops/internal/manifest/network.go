@@ -43,6 +43,9 @@ func (set *Set) applyDefaultNetwork() {
 func (set Set) validateNetworks() error {
 	for _, instance := range set.Instances {
 		spec := instance.Spec
+		if spec.Health != nil && spec.Health.Mode == "TCP" && spec.NetworkRef == nil {
+			return errors.New("TCP health requires a port and a private static IPv4 address on a managed network")
+		}
 		if spec.NetworkRef == nil && (len(spec.HostPorts) != 0 || spec.IPv4Address != "" || spec.IPv6Address != "") {
 			return errors.New("hostPorts and instance addresses require a networkRef or IncusOps.spec.defaultNetwork")
 		}

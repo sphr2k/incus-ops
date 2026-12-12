@@ -55,3 +55,31 @@ func TestDefaultNetworkStaysOutOfTheManagementIdentity(t *testing.T) {
 		t.Fatalf("defaultNetwork changed the identity: %v", err)
 	}
 }
+
+func TestDecodeTCPHealthOnDefaultNetwork(t *testing.T) {
+	deployment := managementRoleManifests(strings.Repeat("a", 64))
+	workload := strings.Replace(readerInstance, "  storagePool: local", "  storagePool: local\n  ipv4Address: 10.0.0.5\n  health: {mode: TCP, port: 8080}", 1)
+	withDefault := strings.Replace(deployment, "  brokerProviders: [doppler]", "  brokerProviders: [doppler]\n  defaultNetwork: services", 1)
+	for _, version := range []string{InstanceVersion, LifecycleVersion} {
+		t.Run(version, func(t *testing.T) {
+			doc := strings.Replace(workload, Version, version, 1)
+			set := decodeManagement(t, withDefault+doc)
+			found := false
+			for _, instance := range set.Instances {
+				if instance.Metadata.Name == "reader" {
+					found = true
+					if ref := instance.Spec.NetworkRef; ref == nil || ref.Name != "services" {
+						t.Fatalf("TCP workload network = %+v", ref)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("TCP workload missing")
+			}
+			_, err := Decode("project", strings.NewReader(deployment+doc))
+			if err == nil || !strings.Contains(err.Error(), "TCP health requires") {
+				t.Fatalf("TCP workload without a network: %v", err)
+			}
+		})
+	}
+}
