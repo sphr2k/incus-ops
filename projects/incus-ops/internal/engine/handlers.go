@@ -8,6 +8,7 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
@@ -262,7 +263,7 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	case active.graph.managementPending():
 		err = errManagementUnavailable
 	case active.graph.managementRole(n.key):
-		err = q.reconcileManagementRole(ctx, n, active.Revision)
+		err = q.reconcileManagementRole(ctx, n, active.Revision, active.graph.logLevel())
 	case q.adopter != nil:
 		targetAdoption := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
 		result.AdoptionApproval, err = q.adopter.Adopt(ctx, targetAdoption, active.Revision, q.adoptionApprovals)
@@ -326,7 +327,7 @@ func (q *workQueue) reconcileInstanceNode(ctx context.Context, n node, rev journ
 	return "", applier.Instance(ctx, *n.instance, rev)
 }
 
-func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision) error {
+func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev journal.Revision, level string) error {
 	// The management roles live on the original member in cluster mode,
 	// whose writer is the queue's native one.
 	if q.native == nil {
@@ -341,7 +342,8 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 		return errManagementUnavailable
 	}
 	changes := decision.Limits
-	if len(changes) == 0 || !q.apply {
+	levelChanged := live.Config[logging.EnvConfigKey] != level
+	if (len(changes) == 0 && !levelChanged) || !q.apply {
 		return nil
 	}
 	if live.Type != string(api.InstanceTypeContainer) || live.Ephemeral {
@@ -351,7 +353,7 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 		return err
 	}
 	payload := live.Writable()
-	payload.Config = ownership.ApplyInstanceLimitChanges(live.Config, changes)
+	payload.Config = withLogLevel(ownership.ApplyInstanceLimitChanges(live.Config, changes), level)
 	payload.Restore, payload.Stateful = "", false
 	id, err := q.native.UpdateInstance(ctx, n.key.Name, tag, payload)
 	if err != nil {
@@ -368,7 +370,29 @@ func (q *workQueue) reconcileManagementRole(ctx context.Context, n node, rev jou
 	if after := q.managementRole(n.key).Runtime(observed, n.instance.Spec.Incus.Config); !after.Ready() || len(after.Limits) != 0 {
 		return errManagementUnavailable
 	}
+	if levelChanged && observed.StatusCode == api.Running {
+		// The process reads its log level at start. Restarting the
+		// reconciler's own role ends this process; it resumes from the
+		// journal like after any restart.
+		id, err := q.native.ChangePower(ctx, n.key.Name, "restart")
+		if err != nil {
+			return err
+		}
+		if op, err := q.native.WaitOperation(ctx, id); err != nil || op.StatusCode != api.Success {
+			return errManagementUnavailable
+		}
+	}
 	return nil
+}
+
+// withLogLevel sets or removes the role's log level environment key.
+func withLogLevel(config api.ConfigMap, level string) api.ConfigMap {
+	if level == "" {
+		delete(config, logging.EnvConfigKey)
+	} else {
+		config[logging.EnvConfigKey] = level
+	}
+	return config
 }
 
 // managementRole is the reconciler's own role under the active identity.

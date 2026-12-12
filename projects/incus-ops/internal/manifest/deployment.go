@@ -67,6 +67,12 @@ type IncusOpsSpec struct {
 	// to a standalone deployment switches the reconciler to cluster mode
 	// through the management handoff.
 	Cluster *ClusterSpec `json:"cluster,omitempty"`
+	// LogLevel sets the stderr log level of the reconciler, its broker and
+	// every member broker (debug, info, warn or error; empty keeps the
+	// process default). The reconciler applies it to the running roles
+	// without a management handoff; it is not part of the management
+	// identity.
+	LogLevel string `json:"logLevel,omitempty"`
 }
 
 type ManagementCredentials struct {
@@ -174,6 +180,11 @@ func (spec *ProjectSpec) normalize() error {
 }
 
 func (spec *IncusOpsSpec) normalize() error {
+	switch spec.LogLevel {
+	case "", "debug", "info", "warn", "error":
+	default:
+		return errors.New("logLevel must be debug, info, warn or error")
+	}
 	if !validName(spec.ReconcilerRef.Name) || !validName(spec.BrokerRef.Name) || spec.ReconcilerRef == spec.BrokerRef {
 		return errors.New("two distinct Instance references are required for reconciler and broker")
 	}

@@ -45,7 +45,7 @@ type authoredKey struct {
 // workloadOnlyIncusOpsFields name IncusOps fields that attach workloads, and
 // the control API trust that the reconciler applies from the accepted
 // revision. They change neither management role, as in identity scheme 1.
-var workloadOnlyIncusOpsFields = []string{"statusConsumerRef", "prune", "scrapeDiscoveryConsumerRefs", "controlAPI"}
+var workloadOnlyIncusOpsFields = []string{"statusConsumerRef", "prune", "scrapeDiscoveryConsumerRefs", "controlAPI", "logLevel"}
 
 // captureAuthored records the authored spec of a resource that can take part
 // in the management identity. Specs come from canonical JSON with sorted keys.

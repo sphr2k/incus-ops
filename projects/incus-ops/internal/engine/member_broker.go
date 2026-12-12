@@ -19,6 +19,7 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/logging"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
@@ -101,6 +102,8 @@ type memberBrokerConfig struct {
 // network, as the accepted snapshot declares them for the broker role.
 type memberRelease struct {
 	source api.InstanceSource
+	// logLevel is the declared log level of the management roles.
+	logLevel string
 	// network is the managed network of the broker role.
 	network string
 }
@@ -299,7 +302,8 @@ func releaseOf(g *graph) (memberRelease, error) {
 	if source == nil {
 		return memberRelease{}, errors.New("the broker role's release image is not public")
 	}
-	release := memberRelease{source: api.InstanceSource{Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias}}
+	release := memberRelease{source: api.InstanceSource{Type: source.Type, Server: source.Server, Protocol: source.Protocol, Alias: source.Alias},
+		logLevel: g.logLevel()}
 	if n.instance.Spec.NetworkRef != nil {
 		release.network = n.instance.Spec.NetworkRef.Name
 	}
@@ -445,7 +449,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		return nil, observed, err
 	}
 	entrypoint := shellquote.Join(b.args(s.cfg.deployment, listen)...)
-	if live.Config["oci.entrypoint"] != entrypoint {
+	if live.Config["oci.entrypoint"] != entrypoint || live.Config[logging.EnvConfigKey] != release.logLevel {
 		if live.StatusCode == api.Running {
 			if err := settled(ctx, w)(w.ChangePower(ctx, name, "stop")); err != nil {
 				return nil, observed, err
@@ -457,6 +461,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		put := live.Writable()
 		put.Config = maps.Clone(put.Config)
 		put.Config["oci.entrypoint"] = entrypoint
+		put.Config = withLogLevel(put.Config, release.logLevel)
 		if err := settled(ctx, w)(w.UpdateInstance(ctx, name, etag, put)); err != nil {
 			return nil, observed, err
 		}
@@ -659,6 +664,7 @@ func (s *memberBrokers) create(ctx context.Context, b *memberBroker, w *incusapi
 	config[incusapi.BootstrapOwnerKey] = owner.String()
 	config[incusapi.BootstrapIdentityKey] = s.cfg.identity
 	config["oci.entrypoint"] = shellquote.Join(b.args(s.cfg.deployment, listen)...)
+	config = withLogLevel(config, release.logLevel)
 	request := api.InstancesPost{
 		Name: b.instanceName(), Type: api.InstanceTypeContainer,
 		Source: api.InstanceSource{Type: "image", Fingerprint: fingerprint},

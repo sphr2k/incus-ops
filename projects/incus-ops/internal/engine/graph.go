@@ -185,6 +185,14 @@ func dependencyID(dependency observer.Key) (resource.ID, bool) {
 }
 
 // compileGraph compiles a standalone snapshot, which must not carry placement.
+// logLevel is the declared log level of the management roles.
+func (g *graph) logLevel() string {
+	if g == nil || g.incusOps == nil {
+		return ""
+	}
+	return g.incusOps.Spec.LogLevel
+}
+
 func compileGraph(set manifest.Set, project string, pools []string, launch reconcile.LaunchConfig) (*graph, error) {
 	return compileMemberGraph(set, project, pools, launch, nil)
 }
