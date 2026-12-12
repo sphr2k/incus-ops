@@ -194,7 +194,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return err
 	}
 	if desired.Spec.Incus.Source != nil {
-		source, err := digest(desired.Spec.Incus.Source)
+		source, err := InstanceRootSource(desired, nil)
 		if err != nil {
 			return err
 		}
@@ -241,25 +241,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return ErrUnsupported
 	}
 	command := launchCommand(launch)
-	filesChanged := fileDevicesChanged(live.instance, desired.Spec.Incus, appliedFields(entry))
 	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
-	if a.liveFileBlocked(live.instance, desired.Spec.Incus, appliedFields(entry), desired.Spec.PowerState,
-		netChanged || !matchesLaunch(live.instance, devices, command)) {
-		return ErrLiveFileUpdate
+	stop, err := planConfigurationStop(live.instance, desired.Spec, appliedFields(entry), a.liveFiles,
+		a.options.AllowPower, netChanged, !matchesLaunch(live.instance, devices, command))
+	if err != nil {
+		return err
 	}
-	if isRunning && (!matchesLaunch(live.instance, devices, command) || filesChanged || netChanged) {
-		if desired.Spec.PowerState == "Unmanaged" || !a.options.AllowPower || (desired.Spec.PowerState != "Stopped" &&
-			(desired.Spec.AllowRestart == nil || !*desired.Spec.AllowRestart)) {
-			if netChanged {
-				return ErrNetworkChange
-			}
-			if filesChanged {
-				return ErrFileUpdatePending
-			}
-			return ErrUnsupported
-		}
+	if stop {
 		if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 			return err
 		}
@@ -404,15 +394,16 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 // existing journal binding. It never publishes or reads a launch contract.
 func StatusLaunchInstance(desired manifest.Instance, live *api.Instance, volumes *LaunchVolumes, entry journal.Entry,
 	hasSecretFiles bool, mountRoots ...string,
-) (manifest.Instance, error) {
+) (manifest.Instance, bool, error) {
 	if volumes == nil || entry.Launch == nil || live == nil {
-		return manifest.Instance{}, ErrLaunch
+		return manifest.Instance{}, false, ErrLaunch
 	}
 	devices, err := launchDevices(volumes, *entry.Launch, live, desired.Spec.Incus.Config, hasSecretFiles, mountRoots)
 	if err != nil {
-		return manifest.Instance{}, err
+		return manifest.Instance{}, false, err
 	}
-	return renderLaunch(desired, devices, launchCommand(*entry.Launch)), nil
+	command := launchCommand(*entry.Launch)
+	return renderLaunch(desired, devices, command), !matchesLaunch(live, devices, command), nil
 }
 
 func renderLaunch(instance manifest.Instance, reserved api.DevicesMap, command string) manifest.Instance {

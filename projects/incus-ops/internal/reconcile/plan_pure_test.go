@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"errors"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -13,6 +14,51 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
+
+func TestPlanInstanceConfigurationClassifiesLiveChangesAndStops(t *testing.T) {
+	const file = "ops-file-example"
+	currentDevices := map[string]map[string]string{file: {"type": "disk", "path": "/etc/config", "source": "before"}}
+	live := api.Instance{
+		Type: "container", StatusCode: api.Running,
+		InstancePut: api.InstancePut{
+			Architecture: "x86_64",
+			Config:       api.ConfigMap{"limits.cpu": "1"},
+			Devices:      currentDevices,
+		},
+	}
+	last := []ownership.Field{{Kind: ownership.Config, Name: "limits.cpu"}, {Kind: ownership.Device, Name: file}}
+	limit := map[string]string{"limits.cpu": "2"}
+	replaced := map[string]map[string]string{file: {"type": "disk", "path": "/etc/config", "source": "after"}}
+	architecture := "aarch64"
+	allowRestart := true
+	for _, tt := range []struct {
+		name        string
+		fields      manifest.InstanceFields
+		restart     *bool
+		liveFiles   []string
+		wantChanged bool
+		wantStop    bool
+		wantError   error
+	}{
+		{name: "unchanged", fields: manifest.InstanceFields{Config: &map[string]string{"limits.cpu": "1"}, Devices: &currentDevices}},
+		{name: "live limit", fields: manifest.InstanceFields{Config: &limit, Devices: &currentDevices}, wantChanged: true},
+		{name: "authorized file restart", fields: manifest.InstanceFields{Devices: &replaced}, restart: &allowRestart, wantChanged: true, wantStop: true},
+		{name: "denied file restart", fields: manifest.InstanceFields{Devices: &replaced}, wantError: ErrFileUpdatePending},
+		{name: "static live file", fields: manifest.InstanceFields{Devices: &replaced}, restart: &allowRestart, liveFiles: []string{file}, wantError: ErrLiveFileUpdate},
+		{name: "migration", fields: manifest.InstanceFields{Architecture: &architecture, Devices: &currentDevices}, wantError: ownership.ErrImmutableChange},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			desired := manifest.InstanceSpec{PowerState: "Running", AllowRestart: tt.restart, Incus: tt.fields}
+			plan, stop, err := PlanInstanceConfiguration(live, desired, tt.fields, last, tt.liveFiles, true, false)
+			if !errors.Is(err, tt.wantError) || plan.Changed != tt.wantChanged || stop != tt.wantStop {
+				t.Fatalf("changed=%t stop=%t error=%v", plan.Changed, stop, err)
+			}
+			if live.StatusCode != api.Running || live.Devices[file]["source"] != "before" || live.Config["limits.cpu"] != "1" {
+				t.Fatal("planning changed the live observation")
+			}
+		})
+	}
+}
 
 func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 	// Verify internal/reconcile/plan_pure.go does not import COSI runtime so

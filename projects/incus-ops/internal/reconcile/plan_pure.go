@@ -3,9 +3,25 @@ package reconcile
 import (
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
+
+// InstanceRootSource computes the desired root identity recorded by the applier.
+// An omitted source leaves the existing root identity unchanged.
+func InstanceRootSource(instance manifest.Instance, disk *manifest.ImageSpec) (journal.Digest, error) {
+	if disk != nil {
+		return digest(struct {
+			Project string
+			Image   manifest.ImageSpec
+		}{instance.Metadata.Project, *disk})
+	}
+	if instance.Spec.Incus.Source == nil {
+		return "", nil
+	}
+	return digest(instance.Spec.Incus.Source)
+}
 
 // PlanAction classifies the pure native mutation required to converge a resource.
 type PlanAction string
@@ -26,6 +42,27 @@ type InstancePlan struct {
 	Fields  []ownership.Field
 	Changes []ownership.LimitChange
 	Changed bool
+}
+
+// PlanInstanceConfiguration reads the same stop and native update decisions
+// as reconciliation. The projected spec contains the native devices and
+// configuration the writer will use after an authorized stop.
+func PlanInstanceConfiguration(live api.Instance, desired manifest.InstanceSpec, projected manifest.InstanceFields,
+	last []ownership.Field, liveFiles []string, allowPower, launchChanged bool,
+) (InstancePlan, bool, error) {
+	if err := checkNetworkChange(&live, desired, last, allowPower); err != nil {
+		return InstancePlan{}, false, err
+	}
+	netChanged := networkChanged(&live, desired, last)
+	stop, err := planConfigurationStop(&live, desired, last, liveFiles, allowPower, netChanged, launchChanged)
+	if err != nil {
+		return InstancePlan{}, false, err
+	}
+	if stop {
+		live.StatusCode = api.Stopped
+	}
+	planned, err := PlanInstanceUpdate(live, projected, last)
+	return planned, stop, err
 }
 
 // VolumePlan is the pure, COSI-independent create/update plan for a native
