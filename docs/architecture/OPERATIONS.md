@@ -251,15 +251,55 @@ Public issues cover generic integration and test evidence. Private host installa
 
 ## Dev loop
 
-Runtime changes are tried on the target with a dev image before, or instead of, waiting for the release workflow. A dev image needs no CI run, release, attestation or approval; it is built from any local commit:
+Use Run Cloud for Go tests and unsigned dev builds from the unmerged topic.
+Product CI can run in parallel. Keep the product PR open until the target test
+passes, then use protected integration and the regular signed release path.
 
-```sh
-projects/incus-ops/scripts/dev-image [git-ref]
-```
+1. **Register and claim.** From the product topic worktree, register the
+   test-ready revision with `~/scripts/dev-queue add incus-ops --repo incus-ops
+   --ref HEAD --owner <thread-id> --issue <number>`. Use your full T3 thread ID.
+   When you need the image, run `~/scripts/dev-queue claim incus-ops
+   --owner <thread-id>`. The agent who wins the claim is the **Build Coordinator**.
+   Build the recorded revision from the prepared checkout. The claim freezes
+   its base and requests. Update requests for later builds with `add` and remove
+   them when you no longer need them.
+2. **Restore and build.** Use a [Run Cloud Linux sandbox](https://docs.run.cloud/sandboxes/run-sandbox)
+   with 4 vCPU, 8 GiB RAM and Go package parallelism `-p=1`. Load
+   `RUN_CLOUD_API_KEY` locally using `keyring get runcloud api`. Read the snapshot
+   ID from `~/.config/dev-queue/incus-ops-run-cloud.json` (`snapshotId`). If the
+   file is absent, use `snapshots.list()` and select the ready
+   `incus-ops-562-warm4` snapshot by label. Restore by ID with
+   `snapshots.restore(id, options)` and name the build sandbox
+   `incus-ops-dev-<build-id>`. The benchmark snapshot stores `GOCACHE` at
+   `/opt/bench/cache/build` and `GOMODCACHE` at `/opt/bench/cache/mod`.
+   Set those paths and put `GOTMPDIR` on the sandbox disk. Record the sandbox handle
+   and snapshot ID with `progress`. The [cache benchmark](https://github.com/sphr2k/incus-ops/issues/562)
+   records the snapshot lineage. Refresh the local snapshot ID when a new
+   cache snapshot is ready, after removing temporary registry credentials.
+3. **Publish the exact artifact.** Archive the prepared Git commit to the
+   sandbox and use `scripts/build-runtime-payload` for Linux ARM64 and AMD64
+   and `scripts/build` for the matching workstation CLI. Use the same version
+   and source SHA for all outputs. The existing `projects/incus-ops/scripts/dev-image`
+   is a Sprite-specific helper and documents the OCI image layout. Run the
+   build and OCI assembly on Run Cloud. Verify both OCI platforms and the
+   version and source revision of the outputs. Record `sourceRevision`,
+   `version`, the digest-qualified `image` and the local versioned `cli` path
+   with `~/scripts/dev-queue finish incus-ops <build-id> --owner <thread-id>
+   --result <file>`.
+4. **Roll out and notify.** The Build Coordinator owns the protected GitOps
+   pin of that exact digest, the live handoff and workload verification.
+   Record the build ID and coordinator thread ID in the rollout PR. Record
+   the live evidence in the owning issues and notify each distinct thread
+   in the captured requests with the build ID, digest, rollout PR and live
+   result. If the build or rollout is blocked, notify the affected threads
+   with the concrete reason.
 
-The script builds the runtime payload for linux/arm64 and linux/amd64 and the CLI for this machine on the build sprite `incus-ops-build`, in parallel. The sprite assembles the management image with crane in the released layout and pushes `ghcr.io/sphr2k/incus-ops:dev-<sha7>` itself; only the CLI comes back, into `~/.local/share/incus-ops-dev/<version>/`, with `~/.local/share/incus-ops-dev/incus-ops` pointing at it. `INCUS_OPS_DEV_CLI_ALL=1` also brings the linux/arm64 and linux/amd64 CLIs. It prints the version `<last release>-dev.<sha7>`, the index digest and the CLI directory. Validate and pin with that local CLI; dev builds are never built in CI and never signed. Pin that digest in `spec.source.oci.digest` of both management instances in the private deployment repository; the management upgrade then runs as for a release, and member brokers follow the pinned image. `incus-ops status` accepts the dev version and reports it like a release.
-
-A dev image is evidence for runtime behavior, not a release. Once the change is merged, the release workflow publishes the signed release; promote it when it is ready, without blocking the dev loop on it.
+Agents sharing a claim use `~/scripts/dev-queue status incus-ops <build-id>` or
+`~/scripts/dev-queue wait incus-ops <build-id> --timeout 60`. Check the captured
+SHAs before using the result. `wait` reports the build artifact. The rollout PR
+and live readback show whether that artifact is running. After a polling timeout,
+continue with the same build ID. Record a build failure with `fail` after
+confirming the runner has stopped.
 
 ## Read-only deployment status
 
