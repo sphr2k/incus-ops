@@ -200,6 +200,9 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 		case path == "/1.0/storage-pools/local/volumes/custom" && r.Method == http.MethodGet:
 			volumes := make([]*api.StorageVolume, 0, len(f.volumes))
 			for _, volume := range f.volumes {
+				if r.URL.Query().Get("target") != "" && volume.Location != target {
+					continue
+				}
 				volumes = append(volumes, volume)
 			}
 			f.reply(w, volumes)
@@ -207,7 +210,7 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 			var payload api.StorageVolumesPost
 			_ = json.NewDecoder(r.Body).Decode(&payload)
 			f.volumes[target+"/"+payload.Name] = &api.StorageVolume{StorageVolumePut: payload.StorageVolumePut, Name: payload.Name,
-				Type: "custom", ContentType: payload.ContentType, Project: "lab", Location: target}
+				Type: "custom", ContentType: payload.ContentType, Project: "lab", Location: target, CreatedAt: time.Now().UTC()}
 			f.reply(w, nil)
 		case strings.HasPrefix(path, "/1.0/storage-pools/local/volumes/custom/"):
 			volume, known := f.volumes[target+"/"+strings.TrimPrefix(path, "/1.0/storage-pools/local/volumes/custom/")]

@@ -129,3 +129,23 @@ func (c *Client) ProveProjectInstanceAbsent(ctx context.Context, name string) bo
 	instance, _, err := scoped.GetInstance(name)
 	return ctx.Err() == nil && instance == nil && api.StatusErrorCheck(err, http.StatusNotFound)
 }
+
+// ProveProjectInstanceIdentityAbsent excludes a rename or a lingering copy
+// before a caller discards the journal association. The native name check
+// proves visibility; the project-wide list proves the identity is unclaimed.
+func (c *Client) ProveProjectInstanceIdentityAbsent(ctx context.Context, name, incarnation, trackingID string) bool {
+	if (incarnation == "" && trackingID == "") || !c.ProveProjectInstanceAbsent(ctx, name) {
+		return false
+	}
+	items, err := c.ListIdentityInstances(ctx)
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.Name == name || (incarnation != "" && item.Config["volatile.uuid"] == incarnation) ||
+			(trackingID != "" && item.Config["user.incus-ops.resource-id"] == trackingID) {
+			return false
+		}
+	}
+	return true
+}
