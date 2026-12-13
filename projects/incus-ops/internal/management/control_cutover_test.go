@@ -134,7 +134,8 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 		t.Fatal("the old broker session released the successor")
 	}
 	if live := n.instances[p.Broker]; live.Devices[legacyControlVolume] != nil ||
-		live.Devices[incusapi.BrokerExchangeVolume]["path"] != incusapi.BrokerExchangeMount {
+		live.Devices[incusapi.BrokerExchangeVolume]["path"] != incusapi.BrokerExchangeMount ||
+		!strings.Contains(live.Config["oci.entrypoint"], "-control-self-signed-key /ops-state/private/broker-control.pem") {
 		t.Fatal("the broker did not switch its management volume")
 	}
 	future := revision

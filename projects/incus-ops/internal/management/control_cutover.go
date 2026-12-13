@@ -125,8 +125,10 @@ func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*Cont
 	if err != nil {
 		return nil, err
 	}
-	if err := state.Directory(ctx, incusapi.BrokerControlKeyDir, uint32(uid), uint32(gid), 0o700); err != nil {
-		return nil, waitReason("broker control key directory could not be prepared")
+	// The legacy broker already owns this directory. The key is created by
+	// the new runtime inside it; the worker does not change the in-use volume.
+	if err := state.Directory(ctx, incusapi.BrokerPrivateStateDir, uint32(uid), uint32(gid), 0o700); err != nil {
+		return nil, waitReason("retained broker private directory failed verification")
 	}
 	if err := native.EnsureLaunchVolumes(ctx, pool, p.Owner, p.From, []incusapi.LaunchVolume{{
 		Name: incusapi.BrokerExchangeVolume, UID: uint32(uid), GID: uint32(gid), Mode: 0o700,

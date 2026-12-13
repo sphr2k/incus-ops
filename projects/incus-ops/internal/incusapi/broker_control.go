@@ -95,6 +95,7 @@ const (
 	BrokerControlInterface = "eth0"
 	BrokerExchangeVolume   = "ops-broker-tls"
 	BrokerExchangeMount    = "/ops-broker-tls"
+	BrokerPrivateStateDir  = "/private"
 	BrokerControlKeyDir    = "/control"
 	BrokerControlKeyPath   = BrokerControlKeyDir + "/key.pem"
 	BrokerCertDir          = "/broker"
@@ -154,7 +155,7 @@ func PinnedReconcilerArgs(broker string, member uuid.UUID) []string {
 func PinnedBrokerArgs(scope brokercontrol.Scope) []string {
 	return []string{"-control-interface", BrokerControlInterface,
 		"-control-deployment", scope.Deployment.String(), "-control-member", scope.Member.String(),
-		"-control-self-signed-key", "/ops-state" + BrokerControlKeyPath,
+		"-control-self-signed-key", "/ops-state" + BrokerPrivateStateDir + "/broker-control.pem",
 		"-control-self-signed-cert", BrokerExchangeMount + BrokerCertPath,
 		"-control-reconciler-pins", BrokerExchangeMount + ReconcilerPinPath}
 }

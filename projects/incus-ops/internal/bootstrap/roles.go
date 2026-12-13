@@ -129,11 +129,8 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		}
 	}
 	if !d.state.Authorized {
-		if err := d.volumes[brokerState].Directory(ctx, "/private", d.uid, d.gid, 0700); err != nil {
+		if err := d.volumes[brokerState].Directory(ctx, incusapi.BrokerPrivateStateDir, d.uid, d.gid, 0700); err != nil {
 			return fmt.Errorf("prepare broker state directory: %w", err)
-		}
-		if err := d.volumes[brokerState].Directory(ctx, incusapi.BrokerControlKeyDir, d.uid, d.gid, 0700); err != nil {
-			return fmt.Errorf("prepare broker key directory: %w", err)
 		}
 		exchange := d.volumes[incusapi.BrokerExchangeVolume]
 		if err := exchange.PrepareBrokerExchange(ctx, d.uid, d.gid); err != nil {
@@ -269,7 +266,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
 	brokerArgs := []string{incusapi.BootstrapBinary, "broker", "run"}
-	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket",
+	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state"+incusapi.BrokerPrivateStateDir, "-socket-dir", "/ops-socket",
 		"-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
 	brokerArgs = append(brokerArgs, incusapi.PinnedBrokerArgs(brokercontrol.Scope{Deployment: d.state.Owner, Member: primary})...)
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)

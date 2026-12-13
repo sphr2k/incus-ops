@@ -36,7 +36,7 @@ test "$broker_map" != "$reconciler_map"
 deployment=45bb6db2-e9c2-48f2-a4ef-06ccf1de0a11
 member=8456db1f-6a5e-4457-a229-5f128b1a0280
 epoch=52679d4c-686d-4c36-abb8-4276c45f9c5e
-incus exec broker -- install -d -o 65532 -g 65532 -m 0700 /ops-state /ops-state/control /ops-socket /ops-broker-tls/broker
+incus exec broker -- install -d -o 65532 -g 65532 -m 0700 /ops-state /ops-state/private /ops-socket /ops-broker-tls/broker
 incus exec broker -- install -d -m 0755 /ops-broker-tls/reconciler
 incus exec reconciler -- install -d -o 65532 -g 65532 -m 0700 /ops-reconciler-control
 incus file push "$RUNNER_TEMP/apply-policy" reconciler/usr/local/bin/apply-policy --mode=0755
@@ -61,7 +61,7 @@ origin="https://$address:7443"
 start_broker() {
   incus exec broker --user 65532 --group 65532 -- sh -c '
     incus-ops broker run -control-listen "$1:7443" -control-deployment "$2" -control-member "$3" \
-      -control-self-signed-key /ops-state/control/key.pem -control-self-signed-cert /ops-broker-tls/broker/cert.pem \
+      -control-self-signed-key /ops-state/private/broker-control.pem -control-self-signed-cert /ops-broker-tls/broker/cert.pem \
       -control-reconciler-pins /ops-broker-tls/reconciler/pins -state-dir /ops-state -socket-dir /ops-socket \
       -initialize-state -epoch "$4" </dev/null >/tmp/broker.log 2>&1 &
     echo $! >/tmp/broker.pid
