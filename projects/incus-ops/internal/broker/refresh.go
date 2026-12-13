@@ -239,7 +239,8 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	if f == nil {
 		return policy.RefreshResult{}, false
 	}
-	if f.result.State == policy.RefreshChanged && !f.result.Fresh(round) {
+	expired := f.result.State == policy.RefreshChanged && !f.result.Fresh(round)
+	if expired {
 		f.candidate = policy.Resolution{}
 	}
 	intent := f.intent
@@ -249,7 +250,11 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
 		return f.reported(), true
 	}
-	if f.interval > 0 && !round.Before(f.next) && !f.fetching && acquire(b.resolver.slots) {
+	// A member can miss a Live change's claim window while reconciling.
+	// Recheck the material promptly to open a fresh event without reusing
+	// stale authorization or replaying a Restart change.
+	recheckLive := expired && f.result.Live && !f.result.Restart
+	if f.interval > 0 && (recheckLive || !round.Before(f.next)) && !f.fetching && acquire(b.resolver.slots) {
 		if b.resolver.limiter.Allow() {
 			f.fetching = true
 			f.next = round.Add(f.interval)

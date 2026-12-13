@@ -202,3 +202,81 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		expect(round(), policy.RefreshChanged, true, false)
 	})
 }
+
+func TestExpiredLiveChangeGetsFreshEvidenceBeforeNextInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		value := "live-1"
+		resolver := NewResolver(providerFunc(func(_ context.Context, _ []string) (map[string]string, error) {
+			return map[string]string{"LIVE": value}, nil
+		}))
+		projection := policy.Projection{Key: "LIVE"}
+		b, err := resolver.bindOutputs(bindingA, 42, nil,
+			map[string]string{scopeLiveFile: projection.Selector()},
+			map[string]policy.Projection{projection.Selector(): projection})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Revoke)
+		b.fileActivations = map[string]string{scopeLiveFile: policy.ActivationLive}
+		const interval = 15 * time.Minute
+		b.configureRefresh(interval, uuid.New(), false)
+
+		startup := uuid.New()
+		if !b.armStartup(uuid.Nil, startup, time.Now()) {
+			t.Fatal("startup could not be armed")
+		}
+		request := func(path, receipt string) *httptest.ResponseRecorder {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+			req.Header.Set(policy.StartupHeader, receipt)
+			response := httptest.NewRecorder()
+			b.ServeHTTP(response, req)
+			return response
+		}
+		receipt := request(policy.ResolvePath, "").Header().Get(policy.StartupHeader)
+		if request(policy.ConfirmPath, receipt).Code != http.StatusNoContent {
+			t.Fatal("startup could not be confirmed")
+		}
+
+		observe := func() policy.RefreshResult {
+			t.Helper()
+			_, _ = b.refreshRound(time.Now())
+			synctest.Wait()
+			result, _ := b.refreshRound(time.Now())
+			return result
+		}
+		value = "live-2"
+		time.Sleep(interval)
+		published := observe()
+		if !published.Live || published.Restart || !published.Fresh(time.Now()) {
+			t.Fatalf("first publication: %+v", published)
+		}
+		// The reconciler missed the initial window, as it can on a remote
+		// member. Fresh evidence must not depend on the next 15-minute round.
+		time.Sleep(policy.StartupWindow)
+		claim := uuid.New()
+		if b.claimRefresh(startup, published.Event, claim, false, time.Now()) {
+			t.Fatal("expired publication admitted a claim")
+		}
+		rechecked := observe()
+		if rechecked.Event == published.Event || !rechecked.Fresh(time.Now()) || !rechecked.Live || rechecked.Restart ||
+			rechecked.Generations != published.Generations {
+			t.Fatalf("recheck = %+v after %+v", rechecked, published)
+		}
+		if b.claimRefresh(startup, published.Event, claim, false, time.Now()) ||
+			!b.claimRefresh(startup, rechecked.Event, claim, false, time.Now()) {
+			t.Fatal("only the fresh Live event may be claimed")
+		}
+		delivery := request(policy.MaterializePath, "")
+		if delivery.Code != http.StatusOK || !strings.Contains(delivery.Body.String(), value) {
+			t.Fatalf("Live materialization failed: %d", delivery.Code)
+		}
+		if !b.claimRefresh(startup, rechecked.Event, claim, true, time.Now()) {
+			t.Fatal("fresh Live event could not be confirmed")
+		}
+		confirmed := observe()
+		if confirmed.Generations.LiveApplied != 2 || confirmed.Generations.LivePublished != 2 || confirmed.Startup != startup {
+			t.Fatalf("confirmation = %+v", confirmed)
+		}
+	})
+}
