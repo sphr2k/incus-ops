@@ -9,6 +9,12 @@ import (
 func TestInheritedCertificateRunsAreCapturedOnce(t *testing.T) {
 	ctx := t.Context()
 	store, path, revision := newJournal(t)
+	if err := store.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		doc.Header.InheritedCertificates = &InheritedCertificateRuns{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	initial := InheritedCertificateRuns{Runs: map[string]CertificateRunEvidence{
 		"existing": {Generations: policy.CertificateGenerations{Restart: map[string]string{"edge": "original"}}},
 	}}
@@ -27,7 +33,7 @@ func TestInheritedCertificateRunsAreCapturedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := store.Readback(ctx)
-	if err != nil || first.InheritedCertificates == nil {
+	if err != nil || !first.InheritedCertificates.Captured() {
 		t.Fatalf("read inherited certificate runs: %+v, %v", first.InheritedCertificates, err)
 	}
 	first.InheritedCertificates.Runs["existing"].Generations.Restart["edge"] = "modified"
