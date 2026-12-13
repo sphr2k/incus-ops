@@ -20,6 +20,7 @@ import (
 
 const SocketName = "control.sock"
 const maxMessageBytes = policy.MaxBundleSize + 4096
+const maxAuthenticatedObservationLead = 100 * time.Millisecond
 
 type Client struct {
 	http  *http.Client
@@ -60,9 +61,22 @@ func (c *Client) GetStatus(ctx context.Context) (*pb.BrokerStatus, error) {
 		return nil, err
 	}
 	if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
-		return nil, ErrInvalidStatus
+		return nil, AckRejection{Reason: "scope_mismatch"}
+	}
+	if c.trust != nil && c.scope.Valid() {
+		capAuthenticatedObservationLead(status, time.Now())
 	}
 	return status, nil
+}
+
+// The broker samples a unary response after receiving the TLS request. Small
+// wall-clock differences can still put its timestamp ahead of the receiver.
+// Cap that lead when bounding age in the receiver's clock domain.
+func capAuthenticatedObservationLead(status *pb.BrokerStatus, receivedAt time.Time) {
+	lead := time.Unix(0, status.GetObservedAtUnixNano()).Sub(receivedAt)
+	if lead > 0 && lead <= maxAuthenticatedObservationLead {
+		status.ObservedAtUnixNano = receivedAt.UnixNano()
+	}
 }
 
 // Watch delivers an initial full snapshot on every connection. It returns on

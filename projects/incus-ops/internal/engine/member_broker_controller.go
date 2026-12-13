@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -57,6 +58,8 @@ type memberBrokerStatus struct {
 	Material       journal.Digest
 	MaterialReason string
 	ReleaseHeld    bool
+	AckFailure     string
+	ClockAheadMS   int64
 	// ObservedAt is when the round that produced this status ended.
 	ObservedAt time.Time
 }
@@ -232,15 +235,27 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		return status, err
 	}
 	snapshot, decodeErr := policy.DecodeBundle(prepared.Data)
-	if err != nil || decodeErr != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) ||
+	if err != nil {
+		status.Reason = "policy_waiting_for_ack"
+		status.AckFailure = "policy_exchange_failed"
+		var rejection brokercontrol.AckRejection
+		if errors.As(err, &rejection) {
+			status.AckFailure = rejection.Reason
+			status.ClockAheadMS = rejection.ClockAhead.Milliseconds()
+		}
+		return status, err
+	}
+	if decodeErr != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) ||
 		len(ack.Ready) != len(snapshot.Bundle.Bindings) {
 		status.Reason = "policy_waiting_for_ack"
-		return status, err
+		status.AckFailure = "broker_ack_incomplete"
+		return status, nil
 	}
 	for _, binding := range snapshot.Bundle.Bindings {
 		if !slices.Contains(ack.Ready, binding.ID) {
 			status.Reason = "policy_waiting_for_ack"
-			return status, err
+			status.AckFailure = "binding_inventory_incomplete"
+			return status, nil
 		}
 	}
 	if live, err := b.rpc.GetStatus(ctx); err == nil {
