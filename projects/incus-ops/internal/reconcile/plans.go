@@ -25,7 +25,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if !a.placedHere(instance.Spec.Placement) {
 		return ErrGuard
 	}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if !a.placedHere(instance.Spec.Placement) {
 		return ErrGuard
 	}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
 	if err != nil {
 		return err
 	}
@@ -491,6 +491,8 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	if err != nil {
 		return err
 	}
+	// The scoped read verifies the marker and recorded creation time. A
+	// no-op needs no pool scan. execute checks inventory before dispatch.
 	spec := volume.Spec.Incus
 	desired, err := digest(volume.Spec)
 	if err != nil {
@@ -518,6 +520,9 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	if !planned.Changed && live.marker.Desired == req.DesiredHash &&
 		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
 		return nil
+	}
+	if entry.Applied.VolumeCreatedAt == "" {
+		return journal.ErrOwnership
 	}
 	payload := planned.Update
 	req.Action, req.OwnedFields = journal.Update, planned.Fields

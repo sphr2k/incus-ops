@@ -35,6 +35,9 @@ func PlanClusterVolume(ctx context.Context, native *incusapi.Client, store *jour
 	if entry.Pending != nil {
 		return VolumePlan{}, ErrRecovery
 	}
+	if err := native.CheckVolumeProject(ctx); err != nil {
+		return VolumePlan{}, errors.Join(ErrRead, err)
+	}
 	if _, err := native.VerifyMemberEnrollment(ctx, member.Name, member.ID); err != nil {
 		return VolumePlan{}, errors.Join(ErrRead, err)
 	}
@@ -61,8 +64,16 @@ func PlanClusterVolume(ctx context.Context, native *incusapi.Client, store *jour
 		return VolumePlan{}, errors.Join(ErrRead, err)
 	}
 	marker, err := journal.ReadMarker(live.Config)
-	if err != nil || entry.Applied == nil || entry.Applied.Retained || marker != entry.Applied.Marker {
+	if err != nil || entry.Applied == nil || entry.Applied.Retained || marker != entry.Applied.Marker ||
+		!matchesVolumeTime(entry.Applied, resourceState{volume: live}) {
 		return VolumePlan{}, journal.ErrOwnership
+	}
+	inventory, err := native.ListEnrolledMemberCustomVolumes(ctx, member.Name, member.ID, key.Pool)
+	if err != nil {
+		return VolumePlan{}, errors.Join(ErrRead, err)
+	}
+	if err := checkVolumeClaims(inventory, key, live, marker); err != nil {
+		return VolumePlan{}, err
 	}
 	return PlanVolume(live, key.Name, spec, appliedFields(entry))
 }
@@ -170,7 +181,14 @@ func RecoverClusterVolumeCreate(ctx context.Context, native *incusapi.Client, st
 	if err != nil {
 		return ErrRecovery
 	}
-	if err := store.VerifyNativeOnMember(ctx, key, pending.ID, marker, journal.Hash(observed), "", id.String()); err != nil {
+	inventory, err := native.ListEnrolledMemberCustomVolumes(ctx, member.Name, id, key.Pool)
+	if err != nil {
+		return errors.Join(ErrRecovery, err)
+	}
+	if err := checkVolumeClaims(inventory, key, live, marker); err != nil {
+		return err
+	}
+	if err := store.VerifyVolume(ctx, key, pending.ID, marker, journal.Hash(observed), volumeCreatedAt(live), id.String()); err != nil {
 		return err
 	}
 	return store.Commit(ctx, key, pending.ID)

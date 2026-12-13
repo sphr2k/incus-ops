@@ -633,6 +633,8 @@ func statusReason(err error) string {
 		return "secret_binding_not_ready"
 	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):
 		return "authority_unavailable"
+	case errors.Is(err, reconcile.ErrNameConflict):
+		return "name_conflict"
 	case errors.Is(err, journal.ErrOwnership):
 		return "ownership_conflict"
 	case errors.Is(err, incusapi.ErrRebuildSnapshots):

@@ -708,6 +708,9 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 		c.mu.Lock()
 		volumes := []api.StorageVolume{}
 		for _, m := range c.members {
+			if r.URL.Query().Get("target") != "" && m != at {
+				continue
+			}
 			for key, v := range m.volumes {
 				if name, found := strings.CutPrefix(key, pool+"/"); found {
 					volumes = append(volumes, c.volumeRecord(m, name, v))

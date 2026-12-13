@@ -48,7 +48,8 @@ func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revisi
 		return "", err
 	}
 	if entry.Applied != nil {
-		if live.present() && live.marker == entry.Applied.Marker {
+		if live.present() && live.marker == entry.Applied.Marker && matchesVolumeTime(entry.Applied, live) &&
+			(entry.Applied.NativeUUID == "" || entry.Applied.NativeUUID == live.nativeUUID()) {
 			return "", nil
 		}
 		return "", journal.ErrOwnership

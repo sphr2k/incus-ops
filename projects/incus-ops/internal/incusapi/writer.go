@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
 )
 
 var (
@@ -36,7 +37,7 @@ func NewWriter(client *Client) (*Writer, error) {
 
 // CheckVolumeProject ensures the effective storage project is the requested
 // one. Incus can otherwise route custom volumes to the default project.
-func (w *Writer) CheckVolumeProject(ctx context.Context) error {
+func (w *Client) CheckVolumeProject(ctx context.Context) error {
 	if w.Project() == api.ProjectDefaultName {
 		return nil
 	}
@@ -237,4 +238,45 @@ func (w *Writer) EnsureGuestDirectory(ctx context.Context, instance, target stri
 	return client.CreateInstanceFile(instance, target, incus.InstanceFileArgs{
 		Type: "directory", Mode: 0755, Content: strings.NewReader(""),
 	})
+}
+
+// CheckRenameIdentityProject verifies that the pinned Incus server strips
+// caller-supplied volatile.uuid during backup import for this instance type.
+func (w *Writer) CheckRenameIdentityProject(ctx context.Context, instanceType string) error {
+	var restriction string
+	switch api.InstanceType(instanceType) {
+	case api.InstanceTypeContainer:
+		restriction = "restricted.containers.lowlevel"
+	case api.InstanceTypeVM:
+		restriction = "restricted.virtual-machines.lowlevel"
+	default:
+		return ErrUnsafeMutation
+	}
+	project, err := w.GetProject(ctx)
+	if err != nil {
+		return err
+	}
+	if project == nil || project.Name != w.Project() || !util.IsTrue(project.Config["restricted"]) ||
+		project.Config[restriction] == "allow" {
+		return ErrUnsafeMutation
+	}
+	return nil
+}
+
+// RenameStoppedInstance requires the caller's single-writer guarantee. Incus
+// does not take a conditional ETag on the rename endpoint. The last reads
+// narrow the check-to-dispatch window and cannot fence external replacement.
+func (w *Writer) RenameStoppedInstance(ctx context.Context, from, to, etag, incarnation string) (uuid.UUID, error) {
+	if from == "" || from == to || to == "" || incarnation == "" || !ExactETag(etag) {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	if _, _, err := w.GetInstance(ctx, to); !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation, err)
+	}
+	live, tag, err := w.GetInstance(ctx, from)
+	if err != nil || live == nil || live.Name != from || tag != etag ||
+		live.Config["volatile.uuid"] != incarnation || live.StatusCode != api.Stopped || live.Ephemeral || live.Stateful {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrUnsafeMutation, err)
+	}
+	return operationID(w.server.WithContext(ctx).RenameInstance(from, api.InstancePost{Name: to}))
 }

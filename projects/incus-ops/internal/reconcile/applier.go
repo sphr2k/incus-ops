@@ -134,7 +134,8 @@ func (s resourceState) live() journal.Live {
 		// in the local precondition and keep the original ETag for If-Match.
 		observed += "\x00" + s.volume.Description
 	}
-	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed)), NativeUUID: s.nativeUUID()}
+	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed)),
+		NativeUUID: s.nativeUUID(), VolumeCreatedAt: volumeCreatedAt(s.volume)}
 }
 
 func (s resourceState) nativeUUID() string {
@@ -238,7 +239,7 @@ func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev j
 		if live.present() {
 			return journal.Entry{}, resourceState{}, journal.ErrOwnership
 		}
-	} else if !live.present() || entry.Applied.Marker != live.marker ||
+	} else if !live.present() || entry.Applied.Marker != live.marker || !matchesVolumeTime(entry.Applied, live) ||
 		(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
 		return journal.Entry{}, resourceState{}, journal.ErrOwnership
 	}
@@ -275,6 +276,15 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		if live.live() != r.Live || (r.Action == journal.Power &&
 			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
 			rejection = journal.ErrStale
+			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		switch {
+		case r.Action == journal.Create:
+			rejection = a.checkCreateInventory(ctx, r.Key)
+		case live.volume != nil:
+			rejection = a.checkVolumeInventory(ctx, r.Key, live)
+		}
+		if rejection != nil {
 			return uuid.Nil, journal.ErrNotSubmitted
 		}
 		if err := a.guard(ctx, r.Key, r.Revision); err != nil {
@@ -362,7 +372,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if !live.present() {
 		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
 	}
-	if (pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
+	if !matchesVolumeTime(entry.Applied, live) ||
+		(pending.VolumeCreatedAt != "" && pending.VolumeCreatedAt != volumeCreatedAt(live.volume)) ||
+		(pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
 		(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
 		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 	}
@@ -384,7 +396,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 			if !recheck.present() {
 				return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
 			}
-			if (pending.NativeUUID != "" && pending.NativeUUID != recheck.nativeUUID()) ||
+			if !matchesVolumeTime(entry.Applied, recheck) ||
+				(pending.VolumeCreatedAt != "" && pending.VolumeCreatedAt != volumeCreatedAt(recheck.volume)) ||
+				(pending.NativeUUID != "" && pending.NativeUUID != recheck.nativeUUID()) ||
 				(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != recheck.nativeUUID()) {
 				return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
 			}
@@ -419,6 +433,11 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 	if err != nil || actual != pending.Postcondition {
 		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
 	}
+	if live.volume != nil {
+		if err := a.checkVolumeInventory(ctx, entry.Key, live); err != nil {
+			return pendingRecovery(pending, "native_identity_mismatch", err)
+		}
+	}
 	if err := a.verifyNative(ctx, entry.Key, pending.ID, live, actual); err != nil {
 		return err
 	}
@@ -435,6 +454,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 // readback came from this applier's member, which the journal requires to be
 // the operation's originating member.
 func (a *Applier) verifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, live resourceState, actual journal.Digest) error {
+	if live.volume != nil {
+		return a.journal.VerifyVolume(ctx, key, id, live.marker, actual, volumeCreatedAt(live.volume), a.memberID())
+	}
 	if member := a.memberID(); member != "" {
 		return a.journal.VerifyNativeOnMember(ctx, key, id, live.marker, actual, live.nativeUUID(), member)
 	}
