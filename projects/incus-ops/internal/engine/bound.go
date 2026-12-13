@@ -137,8 +137,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if err := q.stageGuard(ctx, key, active); err != nil {
 			return err
 		}
-		current, _, err := q.readyGrant(ctx, launch, n, active)
-		if err != nil || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
+		current, currentPublication, err := q.readyGrant(ctx, launch, n, active)
+		if err != nil || currentPublication != publication || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
 			return errBinding
 		}
 		return nil
@@ -163,7 +163,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			manager := secretRefreshControl{rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 			refresh.BeforeStart = manager.prepare
 			if grant.RefreshInterval > 0 {
-				refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
+				refresh.Changed, refresh.Consume = manager.changed, manager.consume
+				refresh.ValidateLive, refresh.LiveApplied = manager.liveCurrent, manager.liveApplied
 			}
 		}
 	}

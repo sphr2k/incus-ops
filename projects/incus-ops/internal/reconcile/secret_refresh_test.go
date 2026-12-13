@@ -113,18 +113,25 @@ func TestLiveConfigurationExecRequiresCurrentSourceAndInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); err != nil {
+	var claimErr error
+	validateClaim := func(context.Context) error { return claimErr }
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command, validateClaim); err != nil {
 		t.Fatalf("current instance failed to materialize: %v", err)
 	}
+	claimErr = errors.New("broker claim superseded")
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command, validateClaim); !errors.Is(err, claimErr) {
+		t.Fatalf("stale claim was not rejected: %v", err)
+	}
+	claimErr = nil
 	f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = uuid.NewString() })
-	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); !errors.Is(err, journal.ErrStale) {
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command, validateClaim); !errors.Is(err, journal.ErrStale) {
 		t.Fatalf("replacement instance was not rejected: %v", err)
 	}
 	f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = prior.nativeUUID() })
 	if _, err := store.Activate(ctx, rev, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); !errors.Is(err, journal.ErrStale) {
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command, validateClaim); !errors.Is(err, journal.ErrStale) {
 		t.Fatalf("superseded source was not rejected: %v", err)
 	}
 	f.change(func(*fixture) {
