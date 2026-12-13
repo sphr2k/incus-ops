@@ -58,7 +58,6 @@ type actionStatus struct {
 	// Configuration is the delivery evidence of a running bound instance.
 	// It is replaced as a whole and never mutated.
 	Configuration *deploymentstatus.ConfigurationDelivery
-	Certificates  *certificateObservation
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }
@@ -271,7 +270,6 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 			if keepAppliedStatus(*current, result, err) {
 				// The pass still collected fresh delivery evidence.
 				current.Configuration = result.Configuration
-				current.Certificates = result.Certificates
 				return nil
 			}
 			*current = result

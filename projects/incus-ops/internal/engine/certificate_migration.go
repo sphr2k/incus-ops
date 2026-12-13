@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -60,6 +61,8 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 				generation, storedAt, err := reader.StoredGeneration(ctx, use.name)
 				if err == nil {
 					stored = issuance{generation: generation, storedAt: storedAt}
+				} else if !errors.Is(err, certs.ErrNotExported) {
+					return err
 				}
 				generations[use.name] = stored
 			}

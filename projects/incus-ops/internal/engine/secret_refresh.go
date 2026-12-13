@@ -117,49 +117,45 @@ func (m secretRefreshControl) liveApplied(ctx context.Context) error {
 // its configuration delivery. A changed Restart scope whose restart is not
 // authorized is named explicitly: the instance keeps running with the
 // configuration of its last start.
-func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Revision) (string, *deploymentstatus.ConfigurationDelivery, *certificateObservation) {
+func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Revision) (string, *deploymentstatus.ConfigurationDelivery) {
 	launch, err := q.launcherFor(n.memberID())
 	if err != nil || launch == nil || n.instance.Spec.PowerState != "Running" {
-		return "", nil, nil
+		return "", nil
 	}
 	grant, publication, err := q.readyGrant(ctx, launch, n, rev)
 	if err != nil {
-		return "", nil, nil
+		return "", nil
 	}
 	manager := secretRefreshControl{rpc: launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 	status, err := launch.rpc.GetStatus(ctx)
 	if err != nil {
-		return "", nil, nil
+		return "", nil
 	}
 	report, err := brokercontrol.RefreshReport(status, publication, time.Now(), brokerAckMaxAge)
 	if err != nil {
-		return "", nil, nil
+		return "", nil
 	}
 	// The evidence describes the last known change even after its claim
 	// window has passed: a pending restart stays pending.
 	result := manager.named(report.Results[grant.ID])
-	var certificates *certificateObservation
 	if len(n.certificates) > 0 && launch.material != nil {
 		if issued, known := launch.material.issuedFor(publication, grant); known {
-			if readiness, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil &&
-				q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result) == nil {
-				certificates = &certificateObservation{
-					resource: grant.ResourceID, session: report.Session, revision: report.Revision,
-					observedAt: report.RefreshedAt, freshUntil: readiness.FreshUntil,
-					delivered: readiness.Certificates,
+			if _, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil {
+				if err := q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result); err != nil {
+					return "certificate_application_record_pending", nil
 				}
 			}
 		}
 	}
 	if grant.RefreshInterval <= 0 {
-		return "", nil, certificates
+		return "", nil
 	}
 	authorized := reconcile.RestartAuthorized(n.instance.Spec, launch.options.AllowPower)
 	delivery := configurationDelivery(result, scopesOf(grant), authorized)
 	if result.State == policy.RefreshChanged {
-		return changedReason(result, authorized), &delivery, certificates
+		return changedReason(result, authorized), &delivery
 	}
-	return result.State, &delivery, certificates
+	return result.State, &delivery
 }
 
 // changedReason names a fresh change on a running instance. A pending restart

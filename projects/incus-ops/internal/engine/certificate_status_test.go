@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -192,10 +193,11 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	if err := st.Create(ctx, typed.NewResource[CertificateStatus, certStatusExtension](metadata(certStatusType, "edge"), issuance)); err != nil {
 		t.Fatal(err)
 	}
-	action := actionStatus{Revision: rev, Ready: true, Certificates: &certificateObservation{
+	observation := &certificateObservation{
 		resource: marker.Resource, session: session, revision: policyRev, observedAt: now,
 		freshUntil: now.Add(time.Minute), delivered: generations,
-	}}
+	}
+	action := actionStatus{Revision: rev, Ready: true}
 	if err := st.Create(ctx, typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), action)); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +212,9 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	var inherited *journal.InheritedCertificateRuns
 	check := func(fences map[string]certificateFence, want string) deploymentstatus.Resource {
 		t.Helper()
-		resources, _ := publisher.resources(ctx, sourceSpec{Revision: rev, Fresh: true, graph: g}, set, entries, fences, inherited)
+		resources, _ := publisher.resources(ctx, sourceSpec{Revision: rev, Fresh: true, graph: g}, set, entries, fences, inherited, func(context.Context, string, journal.Entry, certificateFence) *certificateObservation {
+			return observation
+		})
 		for _, resource := range resources {
 			if resource.Kind == string(manifest.CertificateKind) {
 				consumers := resource.Certificate.Consumers
