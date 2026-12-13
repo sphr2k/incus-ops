@@ -32,10 +32,9 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 	// The accepted snapshot predates the management handoff. Its old
 	// management identity is expected here and confers no write authority.
 	historical, err := source.compileGraph(set)
-	if err != nil {
-		return err
-	}
-	if len(historical.certificates) == 0 {
+	// Like source restore, the migration can continue with an incompatible
+	// retained graph. Only this historical snapshot can grant inherited evidence.
+	if err != nil || len(historical.certificates) == 0 {
 		return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

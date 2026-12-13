@@ -79,6 +79,16 @@ func TestRestoredSnapshotRemainsUnverified(t *testing.T) {
 	if err != nil || outOfScope.Fresh || outOfScope.graph != nil || outOfScope.Reason != "stored_snapshot_out_of_scope" {
 		t.Fatalf("stored snapshot bypassed current pool scope: %+v, %v", outOfScope, err)
 	}
+	if err := seedInheritedCertificateRuns(ctx, controller, nil, nil); err != nil {
+		t.Fatalf("historical scope blocked startup migration: %v", err)
+	}
+	readback, err := reopened.Readback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !readback.InheritedCertificates.Captured() || len(readback.InheritedCertificates.Runs) != 0 {
+		t.Fatalf("unexpected migration evidence for an out-of-scope snapshot: %+v", readback.InheritedCertificates)
+	}
 }
 
 func TestClusterRestoreDoesNotPublishUnscopedGraph(t *testing.T) {
