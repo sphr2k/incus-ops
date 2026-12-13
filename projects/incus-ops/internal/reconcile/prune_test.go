@@ -62,13 +62,13 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 			incarnation := uuid.NewString()
 			replacement := uuid.NewString()
 			deletes := 0
-			restricted := false
+			restricted := "false"
 			daemon.change(func(f *fixture) {
 				previous := f.intercept
 				f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
 					switch r.URL.Path {
 					case "/1.0/projects/" + project:
-						reply(w, http.StatusOK, api.Project{Name: project, ProjectPut: api.ProjectPut{Config: api.ConfigMap{"restricted": map[bool]string{true: "true", false: "false"}[restricted]}}})
+						reply(w, http.StatusOK, api.Project{Name: project, ProjectPut: api.ProjectPut{Config: api.ConfigMap{"restricted": restricted}}})
 						return true
 					case "/1.0/instances/" + name + "/snapshots", "/1.0/instances/" + name + "/backups":
 						reply(w, http.StatusOK, []string{})
@@ -155,7 +155,7 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); !errors.Is(err, journal.ErrOwnership) {
 				t.Fatalf("unrestricted import was eligible: %v", err)
 			}
-			daemon.change(func(f *fixture) { restricted = true })
+			daemon.change(func(f *fixture) { restricted = "true" })
 			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); err == nil {
 				t.Fatal("expected disconnect before admission")
 			}

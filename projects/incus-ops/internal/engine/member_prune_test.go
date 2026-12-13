@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -123,7 +124,10 @@ func TestClusterPruneUsesPlacedIncarnationAndRetainsLocalVolumes(t *testing.T) {
 				if readErr != nil || entry.Pending == nil || entry.Applied == nil {
 					t.Fatal("lost original association")
 				}
-				c.publish(t)
+				coverage := observer.CoverageSpec{Scope: scope, Connected: true, Complete: true, LastSuccess: time.Now()}
+				if err := c.st.Create(ctx, observer.NewCoverage(coverage)); err != nil {
+					t.Fatal(err)
+				}
 				handled, err = c.queue.prune(ctx, entry, rev)
 			} else if scenario != "delete" {
 				if len(writes) != 0 {

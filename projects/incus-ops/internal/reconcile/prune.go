@@ -248,13 +248,11 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 
 func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error {
 	pending := entry.Pending
-
 	failed := false
 	if pending.Operation != uuid.Nil {
 		op, err := a.native.Operation(ctx, pending.Operation)
 		switch {
 		case op == nil && api.StatusErrorCheck(err, http.StatusNotFound):
-
 			if !a.native.NoActiveProjectOperations(ctx) {
 				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
 			}

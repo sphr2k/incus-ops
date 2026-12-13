@@ -46,7 +46,7 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 		}
 		return string(data)
 	}
-	run("project", "create", project, "-c", "features.images=true", "-c", "features.storage.volumes=true")
+	run("project", "create", project, "-c", "features.images=true", "-c", "features.storage.volumes=true", "-c", "restricted=true", "-c", "restricted.devices.disk=allow")
 	run("storage", "create", pool, "dir")
 	run("storage", "volume", "create", pool, "prune-data", "--project", project)
 
