@@ -46,12 +46,19 @@ func (c *workerControl) GetStatus(ctx context.Context) (*pb.BrokerStatus, error)
 		}
 		c.client = client
 	}
-	return c.client.GetStatus(ctx)
+	status, err := c.client.GetStatus(ctx)
+	if err != nil {
+		// A management settings handoff can move the broker to another
+		// network. The next attempt discovers its endpoint again.
+		c.Close()
+	}
+	return status, err
 }
 
 func (c *workerControl) Close() {
 	if c.client != nil {
 		c.client.Close()
+		c.client = nil
 	}
 }
 

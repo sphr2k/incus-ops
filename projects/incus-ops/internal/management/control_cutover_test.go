@@ -12,6 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/brokertest"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -177,4 +178,49 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 		t.Fatalf("the successor proved ownership but handoff did not complete: %s, %v", phase, err)
 	}
 
+}
+
+func TestWorkerRediscoversPinnedBrokerAfterItsEndpointMoves(t *testing.T) {
+	scope := brokercontrol.Scope{Deployment: uuid.New(), Member: uuid.New()}
+	serverTrust, clientTrust := brokertest.PinnedTrust(t, scope)
+	start := func(session uuid.UUID) *httptest.Server {
+		t.Helper()
+		hub := brokercontrol.NewScopedStatusHub(session, scope)
+		server := httptest.NewUnstartedServer(brokercontrol.TCPHandlerWithTrust(cutoverStatusHandler{hub: hub}, serverTrust))
+		var err error
+		server.TLS, err = brokercontrol.TCPTLSConfigWithTrust(serverTrust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		return server
+	}
+	before, after := uuid.New(), uuid.New()
+	original := start(before)
+	address, discoveries := original.URL, 0
+	worker := workerControl{open: func(context.Context) (*brokercontrol.Client, error) {
+		discoveries++
+		return brokercontrol.NewTCPClientWithTrust(address, clientTrust)
+	}}
+	t.Cleanup(worker.Close)
+	assertSession := func(session uuid.UUID) {
+		t.Helper()
+		status, err := worker.GetStatus(t.Context())
+		if err != nil || status.GetSession() != session.String() {
+			t.Fatalf("worker did not observe broker session %s: %v", session, err)
+		}
+	}
+	assertSession(before)
+	assertSession(before)
+	replacement := start(after)
+	original.Close()
+	address = replacement.URL
+	if _, err := worker.GetStatus(t.Context()); err == nil {
+		t.Fatal("the old listener still returned broker status")
+	}
+	assertSession(after)
+	if discoveries != 2 {
+		t.Fatalf("broker endpoint discoveries = %d, want 2", discoveries)
+	}
 }
