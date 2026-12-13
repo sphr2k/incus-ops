@@ -2,8 +2,15 @@ package reconcile
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -65,4 +72,64 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 			t.Fatalf("plan without refresh control = %+v", got)
 		}
 	}
+}
+
+func TestLiveConfigurationExecRequiresCurrentSourceAndInstance(t *testing.T) {
+	a, f, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	if err := a.Instance(ctx, desiredInstance(), rev); err != nil {
+		t.Fatal(err)
+	}
+	const command = "/ops-init/incus-ops-init"
+	var calls int
+	opID := uuid.NewString()
+	f.change(func(s *fixture) {
+		s.beforeMutation = nil // The materializer uses its durable refresh claim.
+		s.workload.Config["volatile.uuid"] = uuid.NewString()
+		s.workload.Config["image.type"] = "oci"
+		s.workload.ExpandedConfig = api.ConfigMap{
+			"oci.entrypoint": command, "boot.autostart": "false", "oci.uid": "1000", "oci.gid": "1001",
+		}
+		s.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case "/1.0/instances/" + name + "/exec":
+				calls++
+				req := decode[api.InstanceExecPost](t, r)
+				if r.Method != http.MethodPost || req.User != 1000 || req.Group != 1001 ||
+					!slices.Equal(req.Command, []string{command, "materialize", "-contract", contractTarget + "/" + contractFile}) {
+					t.Errorf("unexpected materializer request: %+v", req)
+				}
+				reply(w, http.StatusAccepted, api.Operation{ID: opID, StatusCode: api.Running})
+				return true
+			case "/1.0/operations/" + opID:
+				reply(w, http.StatusOK, api.Operation{ID: opID, StatusCode: api.Success, Metadata: map[string]any{"return": 0}})
+				return true
+			default:
+				return false
+			}
+		}
+	})
+	prior, err := a.read(ctx, instanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); err != nil {
+		t.Fatalf("current instance failed to materialize: %v", err)
+	}
+	f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = uuid.NewString() })
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("replacement instance was not rejected: %v", err)
+	}
+	f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = prior.nativeUUID() })
+	if _, err := store.Activate(ctx, rev, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.applyLiveConfiguration(ctx, instanceKey, rev, prior, nil, command); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("superseded source was not rejected: %v", err)
+	}
+	f.change(func(*fixture) {
+		if calls != 1 {
+			t.Errorf("dispatched %d exec requests, want one from the current revision and instance", calls)
+		}
+	})
 }

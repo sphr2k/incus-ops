@@ -157,30 +157,51 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 		}
 	}
 
-	// Bounded parallel reconciliation so independent certificates make parallel progress.
-	sem := make(chan struct{}, certMaxParallelism)
-	results := make(map[string]CertificateStatus, len(names))
-	var resMu sync.Mutex
-	var wg sync.WaitGroup
-
+	round, cancel := context.WithCancel(ctx)
+	jobs := make(chan string, len(names))
 	for _, name := range names {
-		cert := active.graph.certificates[name]
-		wg.Add(1)
-		go func(name string, cert manifest.Certificate) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			status := c.reconcileOne(ctx, active, cert, policyRev, policyReady)
-			resMu.Lock()
-			results[name] = status
-			resMu.Unlock()
-		}(name, cert)
+		jobs <- name
 	}
-	wg.Wait()
+	close(jobs)
+	results := make(chan CertificateStatus)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	for range min(len(names), certMaxParallelism) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for name := range jobs {
+				if round.Err() != nil {
+					return
+				}
+				status := c.reconcileOne(round, active, active.graph.certificates[name], policyRev, policyReady)
+				select {
+				case results <- status:
+				case <-round.Done():
+					return
+				}
+			}
+		}()
+	}
 
-	for _, name := range names {
-		status := results[name]
-		res := typed.NewResource[CertificateStatus, certStatusExtension](metadata(certStatusType, name), CertificateStatus{})
+	for range names {
+		var status CertificateStatus
+		select {
+		case <-ctx.Done():
+			return nil
+		case status = <-results:
+		}
+		current, err := readSource(ctx, c.st)
+		if err != nil {
+			return err
+		}
+		if current.Revision != active.Revision || current.Fresh != active.Fresh {
+			return nil
+		}
+		res := typed.NewResource[CertificateStatus, certStatusExtension](metadata(certStatusType, status.Name), CertificateStatus{})
 		if err := r.Modify(ctx, res, func(val resource.Resource) error {
 			*val.(*certStatusResource).TypedSpec() = status
 			return nil
