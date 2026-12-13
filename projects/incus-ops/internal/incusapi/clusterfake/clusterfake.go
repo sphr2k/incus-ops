@@ -742,6 +742,7 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 		case v == nil:
 			replyError(w, http.StatusNotFound)
 		case len(rest) == 1 && r.Method == http.MethodGet:
+			w.Header().Set("ETag", `"volume"`)
 			reply(w, record)
 		case len(rest) == 2 && rest[1] == "files":
 			c.serveVolumeFile(v, w, r)
