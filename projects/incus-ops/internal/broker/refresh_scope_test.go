@@ -44,7 +44,7 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		t.Cleanup(b.Revoke)
 		b.fileActivations = map[string]string{scopeRestartFile: policy.ActivationRestart, scopeLiveFile: policy.ActivationLive}
 		const interval = time.Minute
-		b.configureRefresh(interval, uuid.New())
+		b.configureRefresh(interval, uuid.New(), false)
 
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			t.Helper()

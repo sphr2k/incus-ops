@@ -224,7 +224,19 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Handoff = condition(deploymentstatus.Verified, "handoff_settled")
 	}
 	d.Release = p.release(ctx, set)
-	resources, absent := p.resources(ctx, active, set, byKey)
+	p.broker(ctx, active, d)
+	fences := p.memberBrokers(ctx, d)
+	if d.Broker.State == deploymentstatus.Verified {
+		primary := ""
+		if r.broker != nil && active.graph.clustered() {
+			primary = r.broker.Scope().Member.String()
+		}
+		fences[primary] = certificateFence{
+			session:  d.Broker.Session,
+			revision: policy.Revision{Epoch: d.Broker.PolicyEpoch, Generation: d.Broker.PolicyGeneration, Hash: d.Broker.PolicyHash},
+		}
+	}
+	resources, absent := p.resources(ctx, active, set, byKey, fences)
 	d.Resources = resources
 	pending := journalView.Pending
 	for _, entry := range absent {
@@ -255,8 +267,6 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 	if pending != 0 {
 		d.Journal.Reason = "journal_operations_pending"
 	}
-	p.broker(ctx, active, d)
-	p.memberBrokers(ctx, d)
 	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending ||
 		!absentEntriesUnchanged(current.Entries, absent) {
 		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
@@ -430,19 +440,25 @@ func (p *statusPublisher) broker(ctx context.Context, active sourceSpec, d *depl
 
 // memberBrokers reports the broker of every enrolled member other than the
 // original one. A member without a status of its own round is unreported.
-func (p *statusPublisher) memberBrokers(ctx context.Context, d *deploymentstatus.Deployment) {
+func (p *statusPublisher) memberBrokers(ctx context.Context, d *deploymentstatus.Deployment) map[string]certificateFence {
+	fences := make(map[string]certificateFence)
 	brokers := p.runtime.brokers
 	if brokers == nil {
-		return
+		return fences
 	}
 	for _, id := range brokers.ids() {
 		member := deploymentstatus.MemberBroker{Member: brokers.byID[id].member.Name,
 			Condition: condition(deploymentstatus.Pending, "member_broker_unreported")}
 		if item, err := p.runtime.st.Get(ctx, metadata(memberBrokerType, id)); err == nil {
-			member = memberBrokerCondition(member.Member, *item.(*memberBrokerResource).TypedSpec(), time.Now())
+			status := item.(*memberBrokerResource).TypedSpec()
+			member = memberBrokerCondition(member.Member, *status, time.Now())
+			if session, err := uuid.Parse(status.Session); err == nil && member.State == deploymentstatus.Verified {
+				fences[id] = certificateFence{session: session, revision: status.Revision}
+			}
 		}
 		d.MemberBrokers = append(d.MemberBrokers, member)
 	}
+	return fences
 }
 
 // memberBrokerCondition is Verified only for a recent round that found the

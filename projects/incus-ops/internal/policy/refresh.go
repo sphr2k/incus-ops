@@ -35,7 +35,7 @@ type RefreshResult struct {
 	// confirmed as applied.
 	Generations RefreshGenerations `json:"generations,omitzero"`
 	// AppliedCertificates identifies the certificate material in the confirmed outputs.
-	AppliedCertificates CertificateGenerations `json:"-"`
+	AppliedCertificates CertificateGenerations `json:"appliedCertificates,omitzero"`
 	CheckedAt           time.Time              `json:"checkedAt,omitempty"`
 }
 

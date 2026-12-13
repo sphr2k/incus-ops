@@ -160,6 +160,12 @@ Der Broker prüft fällige Instanzen im bestehenden Policy-Takt. Checks derselbe
 
 Ein Neustart setzt `restartOnChange: true`, einen erfolgreichen Online-Abruf, eine Änderung gegenüber der bestätigten Baseline und die bestehende Lifecycle-Freigabe voraus. Der Reconciler prüft den aktuellen Grant, die Ownership und den laufenden Zielzustand erneut, bündelt parallele Änderungen und führt den Stop/Start über das Operationsjournal aus. Rootdisk und Volumes bleiben erhalten. Die Rotation gilt erst nach bestätigter Übergabe beim neuen Start als übernommen. Fehler beim Abruf oder Rendern erhalten den laufenden Prozess und seine letzte bestätigte Baseline. Neue Starts schlagen bei fehlenden erforderlichen Daten fehl. Der Reconciler markiert einen Änderungsbefund im privaten Steuerpfad vor dem journalisierten Stop als verbraucht. Der dadurch autorisierte Start kann für ein kurzes Fenster die bereits online geprüften Ausgaben derselben Bindung erhalten. [Issue #89](https://github.com/sphr2k/incus-ops/issues/89)
 
+### Zertifikatsnachweis pro Verbraucher
+
+`incus-ops describe certificate <name>` zeigt die akzeptierte Deklaration und den Ausstellungsstatus. Für jeden deklarierten Verbraucher nennt es außerdem Member und Aktivierungs-Scope sowie die ausgelieferte und die bestätigte Generation. Die Bestätigung gilt für die Ausgabe, die OCI-Init beim Start oder der Live-Materializer tatsächlich übernommen hat. Ein neues Zertifikat oder ein Broker-ACK allein bestätigt keine Anwendung.
+
+Status, Diff und strikte Prüfung verwenden denselben aktuellen Nachweis. Sie verlangen für eine deklarierte Nutzung die ausgestellte Generation sowohl bei der Auslieferung als auch in der Bestätigung. Nach einem Sitzungs- oder Inkarnationswechsel braucht der Verbraucher einen neuen Nachweis. Der Startnachweis funktioniert auch ohne periodischen Refresh. Die Ausgabe enthält nur opake Ausstellungs-IDs und Statusmetadaten.
+
 ### Registry-Auth für Image-Import (Entwurf)
 
 Der Broker löst [`Secret` mit `RegistryAuth`](MANIFESTS.md#registryauth-secret-entwurf) über dieselben `spec.keys` und `spec.extract` wie ein `Workload`-Secret auf. Er liest nur die für diese Ressource freigegebenen Schlüssel des deklarierten Providers. Die Registry-Projektion validiert genau zwei nicht leere Strings, `username` und `password`. Ungültiges JSON, fehlende Felder und überschrittene Größenlimits blockieren den Import.

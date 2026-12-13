@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -278,19 +279,32 @@ func (d *materialDelivery) forget(binding string) {
 // session and the acknowledged policy, exactly the generation issued for this
 // incarnation, and it must still be fresh.
 func (d *materialDelivery) confirm(ctx context.Context, rpc *brokercontrol.Client, revision policy.Revision, binding policy.Binding) error {
-	d.mu.Lock()
-	issued, known := d.issued[binding.ID]
-	d.mu.Unlock()
-	if !known || issued.revision != revision || issued.incarnation != binding.ResourceID {
+	issued, known := d.issuedFor(revision, binding)
+	if !known {
 		return errBinding
 	}
 	status, err := rpc.GetStatus(ctx)
 	if err != nil {
 		return errBinding
 	}
-	if _, err := brokercontrol.ConfirmMaterial(status, brokercontrol.Scope{}, revision, issued.session, binding.ID,
-		binding.ResourceID, issued.generation, d.now(), brokerAckMaxAge); err != nil {
-		return errBinding
+	_, err = issued.observe(status, rpc.Scope(), binding, d.now())
+	return err
+}
+
+func (d *materialDelivery) issuedFor(revision policy.Revision, binding policy.Binding) (issuedMaterial, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	issued, known := d.issued[binding.ID]
+	return issued, known && issued.revision == revision && issued.incarnation == binding.ResourceID
+}
+
+func (m issuedMaterial) observe(status *pb.BrokerStatus, scope brokercontrol.Scope,
+	binding policy.Binding, now time.Time,
+) (brokercontrol.MaterialReadiness, error) {
+	readiness, err := brokercontrol.ConfirmMaterial(status, scope, m.revision, m.session, binding.ID,
+		m.incarnation, m.generation, now, brokerAckMaxAge)
+	if err != nil {
+		return brokercontrol.MaterialReadiness{}, errBinding
 	}
-	return nil
+	return readiness, nil
 }

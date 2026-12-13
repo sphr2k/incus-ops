@@ -20,17 +20,18 @@ import (
 )
 
 type node struct {
-	diskImage *manifest.ImageSpec
-	key       manifest.Identity
-	instance  *manifest.Instance
-	volume    *manifest.StorageVolume
-	config    *manifest.CompiledInstanceConfig
-	binding   *manifest.InstanceBinding
-	requires  []observer.Key
-	bound     bool
-	files     []desiredFile
-	filePool  string
-	pools     []string
+	diskImage    *manifest.ImageSpec
+	key          manifest.Identity
+	instance     *manifest.Instance
+	volume       *manifest.StorageVolume
+	config       *manifest.CompiledInstanceConfig
+	binding      *manifest.InstanceBinding
+	certificates []certificateUse
+	requires     []observer.Key
+	bound        bool
+	files        []desiredFile
+	filePool     string
+	pools        []string
 	// member is the enrollment the node is placed on in cluster mode.
 	member manifest.MemberEnrollment
 }
@@ -320,6 +321,7 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 			}
 			if cfgCopy.Binding != nil {
 				n.binding, n.bound = cfgCopy.Binding, true
+				n.certificates = certificateUses(cfgCopy.Binding)
 			}
 		}
 		if err := n.selectFiles(pools); err != nil {

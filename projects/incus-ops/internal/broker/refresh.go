@@ -41,10 +41,10 @@ type startupReceipt struct {
 	certificates     policy.CertificateGenerations
 }
 
-func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID) {
+func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID, confirmCertificates bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if interval <= 0 {
+	if interval <= 0 && !confirmCertificates {
 		b.refresh = nil
 		return
 	}
@@ -246,7 +246,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
 		return f.reported(), true
 	}
-	if !round.Before(f.next) && !f.fetching && acquire(b.resolver.slots) {
+	if f.interval > 0 && !round.Before(f.next) && !f.fetching && acquire(b.resolver.slots) {
 		if b.resolver.limiter.Allow() {
 			f.fetching = true
 			f.next = round.Add(f.interval)

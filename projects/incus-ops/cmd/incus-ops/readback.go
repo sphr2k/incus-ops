@@ -225,6 +225,7 @@ func (f *readbackFlags) readReport(ctx context.Context, client *incusapi.Client)
 func summarizeEvidence(report deploymentstatus.Deployment) deploymentstatus.Deployment {
 	now := time.Now()
 	overall := report.Summarize(now)
+	report = report.WithCurrentCertificateEvidence(now)
 	report.Overall = &overall
 	if report.Stale(now) {
 		report.Conditions = append(report.Conditions, deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_stale"})
@@ -1130,6 +1131,31 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	}
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)
+	}
+
+	if certificate := res.Certificate; certificate != nil && certificate.Issuance.State != "" {
+		rows := []render.Detail{
+			{Key: "Issuance", Value: strings.TrimSpace(string(certificate.Issuance.State) + " " + certificate.Issuance.Reason)},
+			{Key: "Issued generation", Value: dashIfEmpty(certificate.IssuedGeneration)},
+		}
+		for _, consumer := range certificate.Consumers {
+			consumerName := consumer.Project + "/" + consumer.Instance
+			if consumer.Member != "" {
+				consumerName += " on " + consumer.Member
+			}
+			rows = append(rows,
+				render.Detail{Key: consumerName + " " + consumer.Scope, Value: strings.TrimSpace(string(consumer.State) + " " + consumer.Reason)},
+				render.Detail{Key: "Delivered generation", Value: dashIfEmpty(consumer.DeliveredGeneration)},
+				render.Detail{Key: "Applied generation", Value: dashIfEmpty(consumer.AppliedGeneration)},
+			)
+		}
+		_, _ = fmt.Fprintln(w)
+		for _, line := range r.SectionLines("CERTIFICATE DELIVERY", width) {
+			_, _ = fmt.Fprintln(w, line)
+		}
+		for _, line := range r.DetailGridForWidth(rows, width) {
+			_, _ = fmt.Fprintln(w, line)
+		}
 	}
 
 	if delivery := res.Configuration; delivery != nil {

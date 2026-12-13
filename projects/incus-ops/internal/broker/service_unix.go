@@ -353,7 +353,7 @@ func (s *service) applySnapshot(snapshot policy.Snapshot, data []byte) error {
 			}
 			s.listeners[binding.ID] = live
 		}
-		live.binding.configureRefresh(binding.RefreshInterval, s.session)
+		live.binding.configureRefresh(binding.RefreshInterval, s.session, binding.HasCertificateOutputs())
 		if live.generation != next.Generation {
 			live.binding.setGeneration(next.Generation)
 			live.generation = next.Generation

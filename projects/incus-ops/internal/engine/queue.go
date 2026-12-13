@@ -58,6 +58,7 @@ type actionStatus struct {
 	// Configuration is the delivery evidence of a running bound instance.
 	// It is replaced as a whole and never mutated.
 	Configuration *deploymentstatus.ConfigurationDelivery
+	Certificates  *certificateObservation
 }
 
 func (s actionStatus) DeepCopy() actionStatus { return s }

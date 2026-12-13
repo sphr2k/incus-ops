@@ -30,7 +30,7 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
 		session := uuid.New()
 		const interval = time.Minute
-		b.configureRefresh(interval, session)
+		b.configureRefresh(interval, session, false)
 
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -117,7 +117,7 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 			return map[string]string{"SELECTED": value}, failure
 		}))
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
-		b.configureRefresh(time.Minute, uuid.New())
+		b.configureRefresh(time.Minute, uuid.New(), false)
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 			req.Header.Set(policy.StartupHeader, receipt)
@@ -167,7 +167,7 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 func TestCertificateEvidenceFollowsAcknowledgedOutputs(t *testing.T) {
 	b := bind(t, NewResolver(nil), bindingA, map[string]string{"VALUE": "SELECTED"})
 	session := uuid.New()
-	b.configureRefresh(time.Minute, session)
+	b.configureRefresh(0, session, true)
 	f := b.refresh
 	startup := uuid.New()
 	if !b.armStartup(uuid.Nil, startup, time.Now()) {
