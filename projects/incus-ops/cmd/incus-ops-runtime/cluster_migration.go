@@ -70,9 +70,7 @@ func writeMigrationReport(w io.Writer, r journal.ClusterMigrationReport) {
 		{"active generation", r.Generation},
 		{"instance records", r.Instances},
 		{"volume records", r.Volumes},
-		{"pending intents", r.PendingIntents},
 		{"applied records", r.AppliedRecords},
-		{"retired intents", r.RetiredIntents},
 		{"launch records", r.Launches},
 		{"snapshot instances", r.SnapshotInstances},
 		{"snapshot volumes", r.SnapshotVolumes},
@@ -82,7 +80,6 @@ func writeMigrationReport(w io.Writer, r journal.ClusterMigrationReport) {
 		{"refresh claims", r.RefreshClaims},
 		{"bound instances", r.Bound},
 		{"staged images", r.Images},
-		{"disk imports", r.DiskImports},
 	}
 	for _, line := range lines {
 		_, _ = fmt.Fprintf(w, "%s: %v\n", line.name, line.value)
