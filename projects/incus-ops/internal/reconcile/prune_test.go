@@ -61,6 +61,7 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 			incarnation := uuid.NewString()
 			replacement := uuid.NewString()
 			deletes := 0
+			rejectFirst := true
 			daemon.change(func(f *fixture) {
 				previous := f.intercept
 				f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -70,6 +71,12 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 						return true
 					case "/1.0/instances/" + name:
 						if r.Method == http.MethodDelete {
+							if rejectFirst {
+								rejectFirst = false
+								f.loseResponse = true
+								f.accept(w)
+								return true
+							}
 							deletes++
 							f.workload = &api.Instance{InstancePut: api.InstancePut{Config: api.ConfigMap{"volatile.uuid": replacement}},
 								Name: name, Project: project, StatusCode: api.Stopped, Type: "container"}
@@ -148,6 +155,17 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 				}
 				return
 			}
+			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); err == nil {
+				t.Fatal("expected disconnect before admission")
+			}
+			activate("1", "", false)
+			if _, err := a.Recover(ctx, instanceKey, rev); !errors.Is(err, ErrOperation) {
+				t.Fatalf("unchanged original was not released for replanning: %v", err)
+			}
+			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); !errors.Is(err, ErrGuard) {
+				t.Fatalf("paused deletion was retried: %v", err)
+			}
+			activate("2", "", true)
 			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); err == nil {
 				t.Fatal("expected lost response")
 			}

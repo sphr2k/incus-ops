@@ -205,11 +205,13 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 
 func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error {
 	pending := entry.Pending
+	unknown := pending.Operation == uuid.Nil
 	failed := false
 	if pending.Operation != uuid.Nil {
 		op, err := a.native.Operation(ctx, pending.Operation)
 		switch {
 		case op == nil && api.StatusErrorCheck(err, http.StatusNotFound):
+			unknown = true
 			if !a.native.NoActiveProjectOperations(ctx) {
 				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
 			}
@@ -225,6 +227,27 @@ func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error 
 	if failed && err == nil && live.present() && live.marker == pending.Marker && live.nativeUUID() == pending.NativeUUID &&
 		live.live().Fingerprint == pending.Before {
 		if err := a.journal.ConfirmRejected(ctx, entry.Key, pending.ID, pending.Operation, pending.Before); err == nil {
+			return ErrOperation
+		}
+	}
+	// The response may have been lost before Incus admitted the request.
+	// An idle project and the same stopped original allow a fresh decision
+	// under current Git, never a replay of the old name-based request.
+	if unknown && err == nil && live.instance != nil && live.instance.StatusCode == api.Stopped &&
+		live.marker == pending.Marker && live.nativeUUID() == pending.NativeUUID &&
+		live.live().Fingerprint == pending.Before && pending.Member == a.memberID() {
+		target := journal.PruneTarget{Key: entry.Key, NativeUUID: pending.NativeUUID, Resource: pending.Marker.Resource}
+		if err := a.checkPruneIdentity(ctx, live, entry, target); err != nil {
+			return err
+		}
+		if !WorkloadQuiescent(ctx, a.native, pending) {
+			return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
+		}
+		last, err := a.read(ctx, entry.Key)
+		if err == nil && last.instance != nil && last.instance.StatusCode == api.Stopped && last.live() == live.live() {
+			if err := a.journal.ReleaseUnappliedDelete(ctx, entry.Key, pending.ID, last.live()); err != nil {
+				return err
+			}
 			return ErrOperation
 		}
 	}

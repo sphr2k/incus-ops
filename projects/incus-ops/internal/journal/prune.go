@@ -126,6 +126,29 @@ func (j *Journal) ApplyDeletionPolicy(ctx context.Context, key manifest.Identity
 	})
 }
 
+// ReleaseUnappliedDelete keeps ownership when the caller has verified
+// operation quiescence and the continued presence of the exact original.
+func (j *Journal) ReleaseUnappliedDelete(ctx context.Context, key manifest.Identity, id uuid.UUID, live Live) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight[id] {
+		return ErrPending
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain)
+		if err != nil {
+			return err
+		}
+		if pending.Action != Delete || entry.Applied == nil || !live.Present || live.NativeUUID == "" ||
+			live.NativeUUID != pending.NativeUUID || live.Marker != pending.Marker || live.Fingerprint != pending.Before ||
+			entry.Applied.NativeUUID != live.NativeUUID || entry.Applied.Marker != live.Marker {
+			return ErrOwnership
+		}
+		entry.Pending = nil
+		return nil
+	})
+}
+
 // CommitPruned removes applied ownership only after the reconciler proves native
 // absence and the operation is terminal. A later create gets a fresh marker.
 func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
