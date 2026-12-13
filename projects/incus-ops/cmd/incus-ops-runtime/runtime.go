@@ -250,38 +250,29 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			cfg.Launch.Init = map[string]*reconcile.InitPayload{reconcile.LocalArchitecture(): {Owner: cfg.ControllerID, Binary: binary}}
 		}
 		if *upgradeWorker {
-			// The management roles live on the standalone member. A worker
-			// started from a cluster-mode reconciler writes only there.
-			if cfg.Cluster != nil {
-				cfg.Incus.ClusterMember = cfg.Cluster.StandaloneMember
-			}
-			cli, err := incusapi.Connect(ctx, cfg.Incus)
+			w, closeWriter, err := connectUpgradeWriter(ctx, cfg.Incus, cfg.Cluster)
 			if err == nil {
-				defer cli.Close()
-				var w *incusapi.Writer
-				w, err = incusapi.NewWriter(cli)
-				if err == nil {
-					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
-						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
-						CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
-					scope := managedScope
-					if cfg.BrokerPolicy.TCPClient != nil {
-						scope = cfg.BrokerPolicy.TCPClient.Scope()
-					}
-					openControl := func(ctx context.Context) (*brokercontrol.Client, error) {
-						if *controlBroker != "" {
-							return control.managedClient(ctx, cfg, *controlBroker, scope, false)
-						}
-						if cfg.BrokerPolicy.TCPClient != nil {
-							return cfg.BrokerPolicy.TCPClient, nil
-						}
-						if *legacyControlDir == "" {
-							return nil, errors.New("management handoff requires broker control")
-						}
-						return brokercontrol.NewClient(filepath.Join(*legacyControlDir, brokercontrol.SocketName))
-					}
-					err = upgrade.RunWorker(ctx, scope, cfg.BrokerPolicy.Epoch, openControl, stdout)
+				defer closeWriter()
+				upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
+					Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
+					CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
+				scope := managedScope
+				if cfg.BrokerPolicy.TCPClient != nil {
+					scope = cfg.BrokerPolicy.TCPClient.Scope()
 				}
+				openControl := func(ctx context.Context) (*brokercontrol.Client, error) {
+					if *controlBroker != "" {
+						return control.managedClient(ctx, cfg, *controlBroker, scope, false)
+					}
+					if cfg.BrokerPolicy.TCPClient != nil {
+						return cfg.BrokerPolicy.TCPClient, nil
+					}
+					if *legacyControlDir == "" {
+						return nil, errors.New("management handoff requires broker control")
+					}
+					return brokercontrol.NewClient(filepath.Join(*legacyControlDir, brokercontrol.SocketName))
+				}
+				err = upgrade.RunWorker(ctx, scope, cfg.BrokerPolicy.Epoch, openControl, stdout)
 			}
 			if err != nil {
 				_, _ = fmt.Fprintln(stderr, "management upgrade worker could not resume")
@@ -345,6 +336,35 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 
 // readClusterConfig loads the member enrollment. Every broker's deployment
 // is the controller ID.
+// connectUpgradeWriter keeps the worker on the verified management member.
+// An enrolled deployment needs cluster inventory semantics, even though its
+// handoff worker only writes to one member.
+func connectUpgradeWriter(ctx context.Context, cfg incusapi.Config, cluster *engine.ClusterConfig) (*incusapi.Writer, func(), error) {
+	if cluster != nil {
+		cfg.ClusterMember = ""
+		native, err := incusapi.ConnectCluster(ctx, cfg, cluster.Enrollments())
+		if err != nil {
+			return nil, nil, err
+		}
+		writer, err := native.ForMember(ctx, cluster.StandaloneMember)
+		if err != nil {
+			native.Close()
+			return nil, nil, err
+		}
+		return writer, native.Close, nil
+	}
+	client, err := incusapi.Connect(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	writer, err := incusapi.NewWriter(client)
+	if err != nil {
+		client.Close()
+		return nil, nil, err
+	}
+	return writer, client.Close, nil
+}
+
 func readClusterConfig(path string, controller uuid.UUID) (*engine.ClusterConfig, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("cluster config requires an absolute path")
