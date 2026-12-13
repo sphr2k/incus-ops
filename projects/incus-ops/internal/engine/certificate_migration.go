@@ -42,7 +42,8 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 	for _, entry := range view.Entries {
 		n := active.graph.nodes[nativeID(entry.Key)]
 		instance := byName[entry.Key.Name]
-		if len(n.certificates) == 0 || !currentBoundRun(n, entry, instance) || instance.LastUsedAt.IsZero() {
+		if len(n.certificates) == 0 || n.instance.Spec.PowerState != "Running" ||
+			!currentBoundRun(n, entry, instance) || instance.LastUsedAt.IsZero() {
 			continue
 		}
 		run := journal.InheritedCertificateRun{
