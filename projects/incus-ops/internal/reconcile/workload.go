@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/lxc/incus/v7/shared/api"
+
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -95,4 +97,90 @@ func (a *Applier) workloadIdentityAbsent(ctx context.Context, key manifest.Ident
 	default:
 		return false
 	}
+}
+
+// A create can become visible before its response reaches the controller.
+// Reconstruct the expected projection without issuing another native write.
+func (a *Applier) observeCreated(ctx context.Context, target Adoption, rev journal.Revision, live resourceState) error {
+	key := target.Key
+	binding := a.journal.Binding()
+	if live.marker.Controller != binding.Controller || live.marker.Source != binding.Source {
+		return journal.ErrOwnership
+	}
+	if !WorkloadQuiescent(ctx, a.native) {
+		return ErrRecovery
+	}
+	req := journal.Request{Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent}
+	var expected resourceState
+	var err error
+	switch {
+	case target.Instance != nil && live.instance != nil:
+		spec := target.Instance.Spec
+		if target.Bound {
+			if !HeldOCIInstance(live.instance) || live.instance.ExpandedDevices["ops-launch"] != nil || live.instance.ExpandedDevices["ops-socket"] != nil {
+				return ErrLaunch
+			}
+			spec.Incus = heldFields(spec.Incus)
+		}
+		req.Member = a.memberID()
+		req.RootSource, err = InstanceRootSource(*target.Instance, target.disk)
+		if err != nil {
+			return err
+		}
+		req.DesiredHash, err = digest(spec)
+		if err != nil {
+			return err
+		}
+		if spec.RootLifecycle == "Disposable" {
+			req.Lifecycle = journal.Disposable
+		}
+		fields := spec.Incus
+		if target.disk != nil {
+			fingerprint, err := a.journal.StagedImage(ctx, req.RootSource)
+			if err != nil || fingerprint == "" {
+				return ErrRecovery
+			}
+			fields.Source = &manifest.ImageSource{Type: "image", Fingerprint: string(fingerprint)}
+		}
+		payload, ok := fields.CreatePayload(key.Name)
+		if !ok || live.instance.Ephemeral || live.instance.Stateful || string(payload.Type) != live.instance.Type ||
+			(payload.Source.Fingerprint != "" && payload.Source.Fingerprint != live.instance.Config["volatile.base_image"]) {
+			return journal.ErrOwnership
+		}
+		if err := a.checkInstanceAdoption(ctx, key, live.nativeUUID(), live.marker); err != nil {
+			return err
+		}
+		req.OwnedFields = createFields(payload.Config, payload.Devices, fields.Description != nil, fields.Profiles != nil)
+		expected.instance = &api.Instance{InstancePut: payload.InstancePut}
+	case target.Volume != nil && live.volume != nil:
+		spec := target.Volume.Spec
+		req.DesiredHash, err = digest(spec)
+		if err != nil {
+			return err
+		}
+		if spec.Incus.ContentType != live.volume.ContentType || volumeCreatedAt(live.volume) == "" {
+			return journal.ErrOwnership
+		}
+		if err := a.checkVolumeInventory(ctx, key, live); err != nil {
+			return err
+		}
+		payload := spec.Incus.CreatePayload(key.Name)
+		req.OwnedFields = createFields(payload.Config, nil, spec.Incus.Description != nil, false)
+		expected.volume = &api.StorageVolume{StorageVolumePut: payload.StorageVolumePut}
+	default:
+		return journal.ErrOwnership
+	}
+	req.Postcondition, err = expected.project(req.OwnedFields, journal.Create)
+	if err != nil {
+		return err
+	}
+	current, err := a.read(ctx, key)
+	if err != nil || current.live() != live.live() {
+		return ErrRead
+	}
+	actual, err := current.project(req.OwnedFields, journal.Create)
+	if err != nil {
+		return err
+	}
+	return a.recordObserved(ctx, req, current, actual)
 }

@@ -404,6 +404,10 @@ func (c *Cluster) serve(server *member, w http.ResponseWriter, r *http.Request) 
 		c.serveImage(at, w, parts[1])
 	case len(parts) == 3 && parts[0] == "images" && parts[2] == "export":
 		c.exportImage(at, w, parts[1])
+	case r.URL.Path == "/1.0/certificates/"+strings.Repeat("a", 64):
+		reply(w, map[string]any{"type": "client", "fingerprint": strings.Repeat("a", 64), "restricted": false})
+	case r.URL.Path == "/1.0/operations":
+		reply(w, map[string][]api.Operation{})
 	case len(parts) == 2 && parts[0] == "operations":
 		c.mu.Lock()
 		op, ok := c.operations[parts[1]]
@@ -422,7 +426,8 @@ func (c *Cluster) serve(server *member, w http.ResponseWriter, r *http.Request) 
 
 func (c *Cluster) serveServer(server *member, w http.ResponseWriter) {
 	extensions := []string{"storage", "projects", "clustering", "instances", "file_storage_volume", "custom_volume_sftp", "disk_volume_subpath"}
-	reply(w, map[string]any{"auth": "trusted", "public": false, "api_extensions": extensions,
+	w.Header().Set("ETag", "\"cluster-config\"")
+	reply(w, map[string]any{"auth": "trusted", "auth_user_method": "tls", "auth_user_name": strings.Repeat("a", 64), "config": map[string]string{}, "public": false, "api_extensions": extensions,
 		"environment": map[string]any{"server_clustered": true, "server_name": server.spec.Name, "architectures": []string{server.spec.Architecture}}})
 }
 

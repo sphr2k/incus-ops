@@ -72,13 +72,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if spec.Source == nil {
 		return ErrUnsupported
 	}
-	config := make(map[string]string)
-	if spec.Config != nil {
-		maps.Copy(config, *spec.Config)
-	}
-	config["boot.autostart"] = "false"
-	config["boot.autorestart"] = "false"
-	instance.Spec.Incus.Config = &config
+	instance.Spec.Incus = heldFields(spec)
 	request.DesiredHash, err = digest(instance.Spec)
 	if err != nil {
 		return err
@@ -88,6 +82,17 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		return err
 	}
 	return a.execute(ctx, created)
+}
+
+func heldFields(spec manifest.InstanceFields) manifest.InstanceFields {
+	config := make(map[string]string)
+	if spec.Config != nil {
+		maps.Copy(config, *spec.Config)
+	}
+	config["boot.autostart"] = "false"
+	config["boot.autorestart"] = "false"
+	spec.Config = &config
+	return spec
 }
 
 // HeldOCIInstance identifies the safe pre-launch state for a policy grant.

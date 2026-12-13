@@ -220,8 +220,14 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 	if err != nil {
 		return entry, live, err
 	}
-	if !live.present() || live.marker != (journal.Marker{}) {
+	if !live.present() {
 		return entry, live, journal.ErrOwnership
+	}
+	if live.marker != (journal.Marker{}) {
+		if err := a.observeCreated(ctx, target, rev, live); err != nil {
+			return entry, live, err
+		}
+		return a.entryAndRead(ctx, key, rev)
 	}
 	p, err := a.adoptionPlan(ctx, target, rev, live, true)
 	if err != nil {
@@ -232,7 +238,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 			return journal.ErrOwnership
 		}
 		if live.instance != nil {
-			return a.checkInstanceAdoption(ctx, key, live.nativeUUID())
+			return a.checkInstanceAdoption(ctx, key, live.nativeUUID(), live.marker)
 		}
 		if volumeCreatedAt(live.volume) == "" {
 			return journal.ErrOwnership
@@ -246,7 +252,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 	return a.entryAndRead(ctx, key, rev)
 }
 
-func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string) error {
+func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string, expected journal.Marker) error {
 	if incarnation == "" {
 		return journal.ErrOwnership
 	}
@@ -260,7 +266,7 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 		if entry.Key == key || entry.Key.Kind != manifest.InstanceKind {
 			continue
 		}
-		if entry.Applied != nil && entry.Applied.NativeUUID == incarnation {
+		if entry.Applied != nil && (entry.Applied.NativeUUID == incarnation || entry.Applied.Marker.Resource == expected.Resource) {
 			return journal.ErrOwnership
 		}
 	}
@@ -272,10 +278,13 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 	for i := range items {
 		item := &items[i]
 		if (resourceState{instance: item}).nativeUUID() != incarnation {
+			if expected.Resource != uuid.Nil && item.Config["user.incus-ops.resource-id"] == expected.Resource.String() {
+				return journal.ErrOwnership
+			}
 			continue
 		}
 		marker, err := journal.ReadMarker(item.Config)
-		if found || item.Name != key.Name || err != nil || marker != (journal.Marker{}) {
+		if found || item.Name != key.Name || err != nil || marker != expected {
 			return journal.ErrOwnership
 		}
 		found = true
