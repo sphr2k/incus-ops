@@ -141,36 +141,28 @@ Journal, Controller-ID, Broker-Epoch, High-Water-Mark, Credentials und Laufzeit-
 
 ### Broker-Control-RPC-Migration
 
-Ein neues Bootstrap verwendet das Broker-Control-RPC über den Unix-Socket.
-Der Bootstrap-Checkpoint bindet den Transport. Ein vorhandener
-Dateimodus-Checkpoint kann nicht mit einem neuen Bootstrap fortgesetzt
-werden. Migriere den laufenden Bestand mit dem folgenden Verfahren.
-Der Bootstrap prüft Live-Readiness per Incus-Exec des gepinnten
-`broker ready`-Kommandos im Reconciler unter dessen UID/GID, ohne
-Ausgabeaufzeichnung. Ein Management-Release-Wechsel im RPC-Modus speichert
-nach dem Stopp des alten Reconcilers die akzeptierte Revision und
-Broker-Session im vorhandenen Übergabe-Checkpoint. Erst ein neuer Broker
-mit passender Revision und frischer Session gibt den Nachfolger frei.
+Ein neues Bootstrap richtet für den Haupt-Broker denselben privaten
+ConnectRPC-mTLS-Transport ein wie für zusätzliche Member-Broker. Beide
+Rollen halten ihre privaten Schlüssel in ihrem eigenen State und tauschen
+öffentliche Pins über die authentifizierte Incus-API aus.
+[ADR-042](../adr/042-pinned-self-signed-broker-control.md)
 
-Bestehende Dateimodus-Installationen benötigen für die Konvertierung
-einen Zwischenrelease mit `-import-policy-dir`, der die vollständige alte
-Policy und den privaten High-Water-State übernimmt. Der aktuelle Broker
-lehnt den Dateimodus-State ab. Initialisierung darf keinen bestehenden
-State ersetzen. Journal, Broker-State, Credentials, Wrapper und
-Workload-Volumes bleiben erhalten. Die Managementrollen verwenden
-`-control-dir /ops-broker-control` mit derselben Epoch. Das Control-Volume
-gehört den Rollen mit gleicher effektiver UID/GID, Broker RW und
-Reconciler RO. Legacy-Policy- und ACK-Volumes erst nach der Prüfung aus
-den Rollen entfernen und als Recovery-Artefakt aufbewahren. Eine neue
-Broker-Session erfordert neue Startup- und Refresh-Nachweise.
+Der reguläre Management-Handoff übernimmt eine Installation mit altem
+Broker-Control-Unix-Socket. Nach dem Fencing des alten Writers liest der
+Worker die letzte akzeptierte Broker-Policy und Sitzung. Er richtet den
+gepinten Transport ein und verlangt dieselbe Policy aus einer frischen
+mTLS-Sitzung, bevor er den Nachfolger freigibt. Die Übergabe behält privates
+State-Volume, Journal, Workload-Volumes und lokale Workload-Sockets bei und
+hängt den alten Management-Socket sowie den Zertifikatexport aus. Ein
+fehlender oder unpassender ACK hält den Nachfolger gesperrt.
 
-Kein Rückwechsel auf den Dateitransport mit bereits konvertiertem Broker-State.
-Der alte Decoder weist das neue State-Format zurück, der neue Broker
-verweigert den Dateimodus ebenfalls. Eine Recovery erfordert den
-unabhängigen Nachweis der aktuellen Generation und aller Widerrufe;
-keine Rücksicherung eines älteren High-Water-Mark als Shortcut.
-Automatische Live-Konvertierung und der reale Incus-Kompatibilitätsnachweis
-sind nicht Bestandteil einer gewöhnlichen Release-Aktualisierung.
+Der davor verwendete Dateitransport erfordert zuerst ein Zwischenrelease
+mit `-import-policy-dir`, das die vollständige alte Policy und den privaten
+High-Water-State übernimmt. Der aktuelle Broker verweigert den Dateimodus.
+Ein alter Dateimodus-Bootstrap-Checkpoint kann nicht mit dem aktuellen
+Bootstrap fortgesetzt werden. Recovery muss die aktuelle Generation und
+alle Widerrufe erhalten. Initialisierung oder Rücksicherung eines älteren
+High-Water-State sind dafür ungeeignet.
 
 ## 4. Backup und Recovery
 
@@ -351,7 +343,7 @@ schema. `describe` without a command lists the full command surface.
 
 ## Read-only deployment status
 
-`incus-ops status -o json` reads the versioned projection of the reconciler's accepted Git snapshot. `get <kind> [name]`, `describe <kind> <name>` and `diff <kind> <name>` use the same snapshot. The output shows redacted effective desired fields, observed configuration digests and power, applied or retained state, conditions and recovery. Diff uses the native ownership planners for Instances and StorageVolumes. Unavailable, missing and stale observations are distinct. A SecretProvider is reported from the reconciler's last read of its source: `provider_read`, pending for `provider_unavailable` or `provider_read_stale`, unhealthy for `provider_denied`. A provider nothing has read yet stays accepted as `provider_unread`. `broker.material` reports whether the reconciler delivered workload material for every binding of the acknowledged policy: `material_delivered`, pending while a provider is unavailable or a push is refused (`material_unavailable`, `material_push_blocked`), and unhealthy for a denied or missing source (`material_denied`). It counts towards the overall condition. A Certificate is reported from its issuance, not from the acceptance of its declaration: it is converged only for a successful issuance observed recently for the active revision (`certificate_ready`, with `certificate.notAfter`). Otherwise it is pending (`certificate_unobserved`, `certificate_status_stale`, or the controller's waiting reason) or unhealthy (`certificate_issuance_failed`, `certificate_expired`, `certificate_revocation_failed`). Key material and anything derived from it never appear. A running Instance whose configuration comes through the broker also carries `configuration`, also while it is blocked for another reason. It holds, per activation scope (`restart`, `live`), a state with reason and two generation counters: `appliedGeneration` is what the workload has, `publishedGeneration` exceeds it while an activation is outstanding. Counters belong to the current broker session, advance whenever a scope's outputs change and carry nothing of the content.
+`incus-ops status -o json` reads the versioned projection of the reconciler's accepted Git snapshot. `get <kind> [name]`, `describe <kind> <name>` and `diff <kind> <name>` use the same snapshot. The output shows redacted effective desired fields, observed configuration digests and power, applied or retained state, conditions and recovery. Diff uses the native ownership planners for Instances and StorageVolumes. Unavailable, missing and stale observations are distinct. A SecretProvider is reported from the reconciler's last read of its source: `provider_read`, pending for `provider_unavailable` or `provider_read_stale`, unhealthy for `provider_denied`. A provider nothing has read yet stays accepted as `provider_unread`. `broker.material` reports whether the reconciler delivered workload material for every binding of the acknowledged policy: `material_delivered`, pending while a provider is unavailable or a push is refused (`material_unavailable`, `material_push_blocked`), and unhealthy for a denied or missing source (`material_denied`). It counts towards the overall condition. Certificate readback separates declaration, issuance, delivery and confirmed application. For each consumer it shows the member, activation scope and opaque issuance generations. A running consumer satisfies strict verification only with fresh confirmation of the current generation. A declared stopped consumer still requires the native power postcondition. See [certificate evidence](SECRETS.md#zertifikatsnachweis-pro-verbraucher). A running Instance whose configuration comes through the broker also carries `configuration`, also while it is blocked for another reason. It holds, per activation scope (`restart`, `live`), a state with reason and two generation counters: `appliedGeneration` is what the workload has, `publishedGeneration` exceeds it while an activation is outstanding. Counters belong to the current broker session, advance whenever a scope's outputs change and carry nothing of the content.
 
 | Scope state | Reason | Meaning |
 | --- | --- | --- |
