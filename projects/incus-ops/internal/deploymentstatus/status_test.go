@@ -122,6 +122,21 @@ func TestStrictRolloutEvidence(t *testing.T) {
 			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerUnmanaged}
 			d.Resources = append(d.Resources, resource)
 		}},
+		{"inherited certificate with current delivery", "rollout_converged", func(d *Deployment) {
+			resource := certificate("cert-current", "", now, now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"inherited certificate with stale delivery", "certificate_application_unverified", func(d *Deployment) {
+			resource := certificate("cert-current", "", now.Add(-MaxAckAge-time.Second), now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"inherited certificate with replaced issuance", "certificate_application_unverified", func(d *Deployment) {
+			resource := certificate("cert-old", "", now, now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
 		{"expired certificate delivery", "certificate_application_unverified", func(d *Deployment) {
 			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now, now))
 		}},

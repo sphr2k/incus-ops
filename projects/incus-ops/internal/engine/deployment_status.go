@@ -236,7 +236,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 			revision: policy.Revision{Epoch: d.Broker.PolicyEpoch, Generation: d.Broker.PolicyGeneration, Hash: d.Broker.PolicyHash},
 		}
 	}
-	resources, absent := p.resources(ctx, active, set, byKey, fences)
+	resources, absent := p.resources(ctx, active, set, byKey, fences, journalView.InheritedCertificates)
 	d.Resources = resources
 	pending := journalView.Pending
 	for _, entry := range absent {

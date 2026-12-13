@@ -157,7 +157,8 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	config := marker.Values()
 	config["volatile.uuid"] = nativeUUID
 	instance := api.Instance{InstancePut: api.InstancePut{Config: config}, Name: key.Name, Project: key.Project,
-		Type: string(api.InstanceTypeContainer), StatusCode: api.Running, Location: members[1].Name}
+		LastUsedAt: time.Now().Add(-time.Hour),
+		Type:       string(api.InstanceTypeContainer), StatusCode: api.Running, Location: members[1].Name}
 	target := n.observation()
 	observedInstanceAt(t, st, target)
 	publishInventory := func(instance api.Instance) {
@@ -204,23 +205,50 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	}}
 	publisher := &statusPublisher{runtime: &Runtime{client: client, st: st}, project: key.Project}
 	fences := map[string]certificateFence{n.memberID(): {session: session, revision: policyRev}}
-	check := func(fences map[string]certificateFence, want string) {
+	var inherited *journal.InheritedCertificateRuns
+	check := func(fences map[string]certificateFence, want string) deploymentstatus.Resource {
 		t.Helper()
-		resources, _ := publisher.resources(ctx, sourceSpec{Revision: rev, Fresh: true, graph: g}, set, entries, fences)
+		resources, _ := publisher.resources(ctx, sourceSpec{Revision: rev, Fresh: true, graph: g}, set, entries, fences, inherited)
 		for _, resource := range resources {
 			if resource.Kind == string(manifest.CertificateKind) {
 				consumers := resource.Certificate.Consumers
 				if len(consumers) != 1 || consumers[0].Member != members[1].Name || consumers[0].State != want {
 					t.Fatalf("consumer readback = %+v, want %s on %s", consumers, want, members[1].Name)
 				}
-				return
+				return resource
 			}
 		}
 		t.Fatal("declared certificate is missing from readback")
+		return deploymentstatus.Resource{}
 	}
 	check(fences, deploymentstatus.Verified)
 	check(nil, deploymentstatus.Unknown)
 	check(fences, deploymentstatus.Verified)
+
+	item, err := st.Get(ctx, metadata(statusType, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := *action.Certificates
+	sample.applied = policy.CertificateGenerations{}
+	item.(*statusResource).TypedSpec().Certificates = &sample
+	if err := st.Update(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	launch := *entries[key].Launch
+	inherited = &journal.InheritedCertificateRuns{Runs: map[string]journal.InheritedCertificateRun{launch.BindingID: {
+		Launch: launch, NativeUUID: nativeUUID, StartedAt: instance.LastUsedAt, Generations: generations,
+	}}}
+	resource := check(fences, deploymentstatus.Unknown)
+	if resource.Certificate.Consumers[0].Reason != deploymentstatus.CertificateConsumerInherited ||
+		resource.Certificate.Consumers[0].AppliedGeneration != "" || resource.AppliedRevision != rev.Commit {
+		t.Fatalf("inherited start did not converge without claiming application: %+v", resource.Certificate)
+	}
+	instance.LastUsedAt = time.Now()
+	publishInventory(instance)
+	if resource := check(fences, deploymentstatus.Pending); resource.AppliedRevision != "" {
+		t.Fatal("a restart of the same native instance inherited the previous start's exemption")
+	}
 	instance.Config = marker.Values()
 	instance.Config["volatile.uuid"] = uuid.NewString()
 	publishInventory(instance)

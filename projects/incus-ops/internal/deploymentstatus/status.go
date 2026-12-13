@@ -243,6 +243,7 @@ type CertificateConsumer struct {
 const (
 	CertificateConsumerStopped   = "certificate_consumer_intentionally_stopped"
 	CertificateConsumerUnmanaged = "certificate_consumer_power_unmanaged"
+	CertificateConsumerInherited = "certificate_application_inherited_unobserved"
 )
 
 func (c CertificateConsumer) ApplicationRequired() bool {
@@ -254,10 +255,12 @@ func (c CertificateConsumer) current(now, published time.Time) bool {
 	return recent(c.ObservedAt, now, MaxAckAge) && !c.ObservedAt.After(published) && now.Before(c.FreshUntil)
 }
 
-func (c CertificateConsumer) confirms(generation string, now, published time.Time) bool {
-	return c.State == Verified && c.Project != "" && c.Instance != "" &&
+func (c CertificateConsumer) converged(generation string, now, published time.Time) bool {
+	applied := c.State == Verified && c.AppliedGeneration == generation
+	inherited := c.State == Unknown && c.Reason == CertificateConsumerInherited && c.AppliedGeneration == ""
+	return (applied || inherited) && c.Project != "" && c.Instance != "" &&
 		(c.Scope == "Restart" || c.Scope == "Live") &&
-		generation != "" && c.DeliveredGeneration == generation && c.AppliedGeneration == generation &&
+		generation != "" && c.DeliveredGeneration == generation &&
 		c.current(now, published)
 }
 
@@ -510,7 +513,7 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 				if !consumer.ApplicationRequired() {
 					continue
 				}
-				if !consumer.confirms(certificate.IssuedGeneration, now, d.PublishedAt) {
+				if !consumer.converged(certificate.IssuedGeneration, now, d.PublishedAt) {
 					return Condition{Pending, "certificate_application_unverified"}
 				}
 			}
