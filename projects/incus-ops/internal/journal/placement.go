@@ -129,7 +129,7 @@ func (j *Journal) validOperationMember(key manifest.Identity, member string) boo
 
 // checkOperationPlacement runs under the journal lock after the revision
 // fence. Enrollment alone does not authorize operations on a member.
-func (j *Journal) checkOperationPlacement(h *header, req Request) error {
+func (j *Journal) checkOperationPlacement(h *header, req Request, entry *Entry) error {
 	set, err := j.DecodeSnapshot(h.Snapshot)
 	if err != nil {
 		return errors.Join(ErrWrongJournal, err)
@@ -137,9 +137,18 @@ func (j *Journal) checkOperationPlacement(h *header, req Request) error {
 	switch req.Key.Kind {
 	case manifest.InstanceKind:
 		for _, instance := range set.Instances {
-			if instance.Metadata.Project == req.Key.Project && instance.Metadata.Name == req.Key.Name && j.enrollment[instance.Spec.Placement.Member].String() == req.Member {
+			if instance.Metadata.Project != req.Key.Project || instance.Metadata.Name != req.Key.Name {
+				continue
+			}
+			if j.enrollment[instance.Spec.Placement.Member].String() == req.Member {
 				return nil
 			}
+			return ErrUnsafe
+		}
+		if req.RevokeBinding && entry.Launch != nil && entry.Applied != nil &&
+			!entry.Applied.Retained && entry.Applied.Member == req.Member &&
+			entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID == req.Live.NativeUUID {
+			return nil
 		}
 	case manifest.StorageVolumeKind:
 		for _, volume := range set.StorageVolumes {

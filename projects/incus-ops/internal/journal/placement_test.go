@@ -43,6 +43,45 @@ func TestCheckClusterPlacementFromDurableSnapshot(t *testing.T) {
 	}
 }
 
+func TestRemovedBindingRevocationRequiresRecordedMemberAndIncarnation(t *testing.T) {
+	names := []string{"node-a", "node-b"}
+	placement := map[string]uuid.UUID{names[0]: uuid.New(), names[1]: uuid.New()}
+	j := &Journal{enrollment: placement}
+	set, err := manifest.DecodeCluster("lab", names, strings.NewReader(
+		`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: remaining}, spec: {incus: {type: container}, placement: {member: node-a}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := manifest.EncodeClusterSnapshot(set, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &header{Snapshot: snapshot}
+	incarnation := uuid.NewString()
+	entry := &Entry{Applied: &Applied{Member: placement["node-b"].String(), NativeUUID: incarnation}, Launch: &Launch{}}
+	req := Request{
+		Key:    manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "removed"},
+		Member: entry.Applied.Member, Live: Live{NativeUUID: incarnation}, RevokeBinding: true,
+	}
+	if err := j.checkOperationPlacement(h, req, entry); err != nil {
+		t.Fatalf("recorded member and incarnation: %v", err)
+	}
+	for name, modify := range map[string]func(*Request){
+		"ordinary update":            func(r *Request) { r.RevokeBinding = false },
+		"unrelated enrolled member":  func(r *Request) { r.Member = placement["node-a"].String() },
+		"replacement incarnation":    func(r *Request) { r.Live.NativeUUID = uuid.NewString() },
+		"declared on another member": func(r *Request) { r.Key.Name = "remaining" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := req
+			modify(&request)
+			if err := j.checkOperationPlacement(h, request, entry); !errors.Is(err, ErrUnsafe) {
+				t.Fatalf("placement check: %v", err)
+			}
+		})
+	}
+}
+
 func TestClusterActivationRejectsVolumeRelocationOnEveryPath(t *testing.T) {
 	ctx := t.Context()
 	names := []string{"node-a", "node-b"}
