@@ -14,7 +14,7 @@ import (
 
 var ErrNameConflict = errors.New("declared Incus name is occupied by a different object")
 
-// matchInstance identifies the original by its journaled UUID and full marker.
+// matchInstance identifies the original by its native UUID and full marker.
 // A matching UUID with another marker, or the same UUID twice, is ambiguous.
 // A different UUID carrying copied markers never becomes a rename candidate.
 func matchInstance(inventory []api.Instance, applied journal.Applied) (string, error) {
@@ -38,7 +38,7 @@ func matchInstance(inventory []api.Instance, applied journal.Applied) (string, e
 }
 
 // readDeclaredInstance is used only by the desired-state instance writers.
-// Retain, prune and recovery of pending operations never dispatch a rename.
+// Retain and prune never dispatch a rename.
 // RestoreInstanceName repairs a declared instance's known identity without
 // touching its workload configuration, power state, or broker policy.
 func (a *Applier) RestoreInstanceName(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
@@ -58,7 +58,7 @@ func (a *Applier) readDeclaredInstance(ctx context.Context, key manifest.Identit
 	if err != nil {
 		return entry, resourceState{}, err
 	}
-	if entry.Applied == nil || entry.Pending != nil || entry.Applied.Member != a.memberID() {
+	if entry.Applied == nil || entry.Applied.Member != a.memberID() {
 		return entry, resourceState{}, journal.ErrOwnership
 	}
 	inventory, err := a.native.ListIdentityInstances(ctx)

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net/http"
+
 	"slices"
 	"strings"
 
@@ -18,7 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
-// Prune deletes an absent Git declaration only after recording the intent and
+// Prune deletes an absent Git declaration only after
 // confirming its previously accepted native incarnation. Retained identifies
 // separately managed custom volumes; none are deleted by this path.
 func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev journal.Revision,
@@ -82,7 +82,7 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 		check: func(current resourceState) bool {
 			return current.instance != nil && current.instance.StatusCode == api.Stopped
 		},
-		submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+		submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
 			current, err := a.read(ctx, key)
 			if err != nil || current.instance == nil || current.live() != live.live() || current.instance.StatusCode != api.Stopped {
 				return uuid.Nil, incusapi.ErrNotDispatched
@@ -157,35 +157,4 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 		return ErrUnsupported
 	}
 	return nil
-}
-
-func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error {
-	pending := entry.Pending
-	failed := false
-	if pending.Operation != uuid.Nil {
-		op, err := a.native.Operation(ctx, pending.Operation)
-		switch {
-		case op == nil && api.StatusErrorCheck(err, http.StatusNotFound):
-			if !a.native.NoActiveProjectOperations(ctx) {
-				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
-			}
-		case err == nil && op != nil && op.ID == pending.Operation.String() && incusapi.TerminalOperationStatus(op.StatusCode):
-			failed = op.StatusCode != api.Success
-		default:
-			return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
-		}
-	} else if !a.native.NoActiveProjectOperations(ctx) {
-		return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
-	}
-	live, err := a.read(ctx, entry.Key)
-	if failed && err == nil && live.present() && live.marker == pending.Marker && live.nativeUUID() == pending.NativeUUID &&
-		live.live().Fingerprint == pending.Before {
-		if err := a.journal.ConfirmRejected(ctx, entry.Key, pending.ID, pending.Operation, pending.Before); err == nil {
-			return ErrOperation
-		}
-	}
-	if err != nil || live.present() {
-		return pendingRecovery(pending, "native_prune_not_confirmed", ErrRecovery)
-	}
-	return a.journal.CommitPruned(ctx, entry.Key, pending.ID)
 }

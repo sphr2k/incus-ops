@@ -35,15 +35,6 @@ func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revisi
 	if err != nil {
 		return "", err
 	}
-	if entry.Pending != nil {
-		if len(approvals) == 0 || entry.Pending.Action != journal.Adopt {
-			return "", journal.ErrPending
-		}
-		entry, err = a.Recover(ctx, key, rev)
-		if err != nil {
-			return "", err
-		}
-	}
 	live, err := a.read(ctx, key)
 	if err != nil {
 		return "", err
@@ -125,8 +116,8 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		}
 		req.OwnedFields = append(req.OwnedFields, createFields(nil, devices, fields.Description != nil, fields.Profiles != nil)...)
 		req.DesiredHash, err = digest(spec)
-		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker)
 			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 		}
 	case target.Volume != nil && live.volume != nil:
@@ -141,8 +132,8 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		req.OwnedFields = createFields(config, nil, spec.Incus.Description != nil, false)
 		req.DesiredHash, err = digest(spec)
 		payload := live.volume.Writable()
-		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker)
 			return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 		}
 	default:
@@ -222,7 +213,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 	if err != nil {
 		return entry, resourceState{}, err
 	}
-	if entry.Applied != nil || entry.Pending != nil || entry.Launch != nil {
+	if entry.Applied != nil || entry.Launch != nil {
 		return entry, resourceState{}, journal.ErrOwnership
 	}
 	live, err := a.read(ctx, key)
@@ -269,8 +260,7 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 		if entry.Key == key || entry.Key.Kind != manifest.InstanceKind {
 			continue
 		}
-		if (entry.Applied != nil && entry.Applied.NativeUUID == incarnation) ||
-			(entry.Pending != nil && entry.Pending.NativeUUID == incarnation) {
+		if entry.Applied != nil && entry.Applied.NativeUUID == incarnation {
 			return journal.ErrOwnership
 		}
 	}

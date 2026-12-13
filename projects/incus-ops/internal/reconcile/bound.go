@@ -86,8 +86,8 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 		Lifecycle: entry.Applied.Lifecycle, RootSource: entry.Applied.RootSource, DesiredHash: live.marker.Desired,
 		OwnedFields: fields, Postcondition: journal.Hash(postcondition),
 	}
-	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker)
 		return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 	}})
 }
@@ -199,12 +199,8 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err != nil {
 		return err
 	}
-	entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, source)
-	if err != nil {
-		return err
-	}
 	if desired.Spec.Incus.Source != nil {
-		if source != entry.Applied.RootSource {
+		if source != entry.Applied.RootSource || changedRoot(entry, live) {
 			entry, live, err = a.rebuild(ctx, desired, key, rev, entry, live, source, true)
 			if err != nil {
 				return err

@@ -78,21 +78,8 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 			return string(confirmed), err
 		}
 	}
-	pending, err := a.journal.PendingDiskImport(ctx, source)
-	if err != nil {
-		return "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
-	if pending.Fingerprint != "" {
-		found, err := a.recoverArtifact(ctx, key, rev, source, artifact.verify, pending)
-		if err != nil || found {
-			if err == nil && artifact.cleanup != nil {
-				artifact.cleanup(ctx)
-			}
-			return string(pending.Fingerprint), err
-		}
-	}
 	if artifact.prepare == nil {
 		return "", incusapi.ErrDiskImage
 	}
@@ -122,61 +109,37 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 	if err := a.authorize(ctx, key, rev); err != nil {
 		return "", err
 	}
-	if err := a.journal.ReserveDiskImport(ctx, rev, source, fingerprint); err != nil {
-		return "", err
-	}
-	pending = journal.DiskImport{Fingerprint: fingerprint}
-	found, err := a.recoverArtifact(ctx, key, rev, source, artifact.verify, pending)
-	if err != nil || found {
-		return string(fingerprint), err
-	}
-	id, err := a.journal.SubmitDiskImport(ctx, rev, source, fingerprint, func(ctx context.Context) (uuid.UUID, error) {
-		if err := a.authorize(ctx, key, rev); err != nil {
-			return uuid.Nil, errors.Join(journal.ErrNotSubmitted, err)
-		}
-		if err := artifact.check(ctx); err != nil {
-			return uuid.Nil, errors.Join(journal.ErrNotSubmitted, err)
-		}
-		return artifact.submit(ctx, meta, root)
-	})
-	if err != nil {
-		return "", err
-	}
-	pending.Operation = id
-	found, err = a.recoverArtifact(ctx, key, rev, source, artifact.verify, pending)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", incusapi.ErrDiskImage
-	}
-	return string(fingerprint), nil
-}
-
-func (a *Applier) recoverArtifact(ctx context.Context, key manifest.Identity, rev journal.Revision, source journal.Digest,
-	verify func(context.Context, string) error, pending journal.DiskImport,
-) (bool, error) {
-	fingerprint := string(pending.Fingerprint)
-	err := verify(ctx, fingerprint)
-	if api.StatusErrorCheck(err, http.StatusNotFound) && pending.Operation != uuid.Nil {
-		_, waitErr := a.native.WaitOperation(ctx, pending.Operation)
-		if waitErr != nil && !api.StatusErrorCheck(waitErr, http.StatusNotFound) {
-			return false, ErrRecovery
-		}
-		err = verify(ctx, fingerprint)
-	}
+	// Incus deduplicates imports by fingerprint, including after a lost response.
+	err = artifact.verify(ctx, string(fingerprint))
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		// Incus enforces uniqueness of the content fingerprint. A retry of
-		// these exact bytes can race an unrecorded upload without replacing it.
-		return false, nil
-	}
-	if err != nil {
-		return false, incusapi.ErrDiskImage
+		var op uuid.UUID
+		err = a.journal.WithActiveRevision(ctx, rev, func() error {
+			if err := a.guard(ctx, key, rev); err != nil {
+				return err
+			}
+			if err := artifact.check(ctx); err != nil {
+				return err
+			}
+			var err error
+			op, err = artifact.submit(ctx, meta, root)
+			return err
+		})
+		if op != uuid.Nil {
+			_, err = a.native.WaitOperation(ctx, op)
+		}
+		if verifyErr := artifact.verify(ctx, string(fingerprint)); verifyErr != nil {
+			return "", errors.Join(ErrRecovery, err, verifyErr)
+		}
+	} else if err != nil {
+		return "", err
 	}
 	if err := a.authorize(ctx, key, rev); err != nil {
-		return false, err
+		return "", err
 	}
-	return true, a.journal.ConfirmDiskImport(ctx, rev, source, pending.Fingerprint)
+	if err := a.journal.RecordStagedImage(ctx, rev, source, fingerprint); err != nil {
+		return "", err
+	}
+	return string(fingerprint), nil
 }
 
 func artifactFingerprint(meta, root io.ReadSeeker) (journal.Digest, error) {
