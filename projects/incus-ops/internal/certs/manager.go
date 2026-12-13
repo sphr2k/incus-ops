@@ -157,16 +157,34 @@ func (m *Manager) StoredGeneration(ctx context.Context, name string) (string, ti
 	unlock := m.lockFor(name)
 	defer unlock()
 	raw, err := m.storage.Load(ctx, storageGenKey(name))
-	if err != nil || len(raw) == 0 {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", time.Time{}, ErrNotExported
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if len(raw) == 0 {
 		return "", time.Time{}, ErrNotExported
 	}
 	generation, err := m.storage.Stat(ctx, storageGenKey(name))
-	if err != nil || generation.Modified.IsZero() {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", time.Time{}, ErrNotExported
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if generation.Modified.IsZero() {
 		return "", time.Time{}, ErrNotExported
 	}
 	for _, key := range []string{storageCertKey(name), storagePrivKey(name)} {
 		material, err := m.storage.Stat(ctx, key)
-		if err != nil || material.Modified.After(generation.Modified) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", time.Time{}, ErrNotExported
+		}
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if material.Modified.After(generation.Modified) {
 			return "", time.Time{}, ErrNotExported
 		}
 	}

@@ -27,7 +27,7 @@ import (
 )
 
 func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry,
-	fences map[string]certificateFence, inherited *journal.InheritedCertificateRuns,
+	fences map[string]certificateFence, inherited *journal.InheritedCertificateRuns, readCertificate certificateReader,
 ) ([]deploymentstatus.Resource, map[manifest.Identity]journal.Entry) {
 	if set.Count()+len(entries) > maxStatusResources {
 		return nil, nil
@@ -43,18 +43,20 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		}
 	}
 	certificateConsumers := make(map[string][]deploymentstatus.CertificateConsumer)
-	now := time.Now()
 	for id, n := range g.nodes {
 		entry := entries[n.key]
 		action := p.action(ctx, id, active.Revision)
 		instance := live[n.key.Name]
 		item := p.nativeResource(ctx, active, id, n, entry, action, instance, err == nil)
 		if len(n.certificates) > 0 {
-			observation := action.Certificates
-			if item.Observed.State != "Present" || item.Observed.Power != "Running" ||
-				!currentBoundRun(n, entry, instance) ||
-				!observation.current(entry, fences[n.memberID()], now) {
-				observation = nil
+			var observation *certificateObservation
+			if readCertificate != nil && item.Observed.State == "Present" && item.Observed.Power == "Running" &&
+				currentBoundRun(n, entry, instance) {
+				fence := fences[n.memberID()]
+				observation = readCertificate(ctx, n.memberID(), entry, fence)
+				if !observation.current(entry, fence, time.Now()) {
+					observation = nil
+				}
 			}
 			var applied policy.CertificateGenerations
 			if previous := entry.CertificateApplication; observation != nil && previous != nil && matchesCertificateRun(*previous, entry, instance) {
@@ -101,7 +103,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	}
 	for _, declaration := range set.Certificates {
 		item := configurationStatus(manifest.CertificateKind, declaration.Metadata)
-		p.certificate(ctx, &item, active.Revision, certificateConsumers[item.Name], now)
+		p.certificate(ctx, &item, active.Revision, certificateConsumers[item.Name], time.Time{})
 		result = append(result, item)
 	}
 	for _, declaration := range set.Providers {
@@ -224,6 +226,9 @@ func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatu
 	}
 	if observed, err := p.runtime.st.Get(ctx, metadata(certStatusType, item.Name)); err == nil {
 		status := observed.(*certStatusResource).TypedSpec()
+		if now.IsZero() {
+			now = time.Now()
+		}
 		switch {
 		case status.Revision != rev || status.ObservedAt.IsZero() || status.ObservedAt.After(now) ||
 			now.Sub(status.ObservedAt) > 2*certSyncInterval:

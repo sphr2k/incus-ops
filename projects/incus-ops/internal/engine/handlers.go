@@ -240,8 +240,8 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	if n.instance != nil && n.binding != nil && (n.binding.RefreshInterval > 0 || len(n.certificates) > 0) && q.stager != nil && q.memberHold(n) == nil {
 		// Delivery evidence is independent of this pass: an instance blocked
 		// for another reason still reports what its workload has applied.
-		reason, delivery, certificates := q.refreshEvidence(ctx, n, active.Revision)
-		result.Configuration, result.Certificates = delivery, certificates
+		reason, delivery := q.refreshEvidence(ctx, n, active.Revision)
+		result.Configuration = delivery
 		if err == nil {
 			result.Reason = reason
 		}

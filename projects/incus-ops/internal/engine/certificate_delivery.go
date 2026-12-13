@@ -2,11 +2,13 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -26,6 +28,47 @@ type certificateObservation struct {
 type certificateFence struct {
 	session  uuid.UUID
 	revision policy.Revision
+}
+
+// certificateReader observes each relevant broker once per deployment sample.
+type certificateReader func(context.Context, string, journal.Entry, certificateFence) *certificateObservation
+
+func (p *statusPublisher) certificateReader() certificateReader {
+	type brokerSample struct {
+		launch *boundLauncher
+		status *pb.BrokerStatus
+	}
+	samples := make(map[string]brokerSample)
+	return func(ctx context.Context, member string, entry journal.Entry, fence certificateFence) *certificateObservation {
+		if p.queue == nil || entry.Launch == nil || fence.session == uuid.Nil {
+			return nil
+		}
+		sample, sampled := samples[member]
+		if !sampled {
+			if launch, err := p.queue.launcherFor(member); err == nil && launch != nil && launch.material != nil {
+				if status, err := launch.rpc.GetStatus(ctx); err == nil {
+					sample = brokerSample{launch: launch, status: status}
+				}
+			}
+			samples[member] = sample
+		}
+		if sample.status == nil || sample.status.GetSession() != fence.session.String() {
+			return nil
+		}
+		binding := policy.Binding{ID: entry.Launch.BindingID, ResourceID: entry.Launch.ResourceID}
+		issued, known := sample.launch.material.issuedFor(fence.revision, binding)
+		if !known {
+			return nil
+		}
+		now := time.Now()
+		readiness, err := issued.observe(sample.status, sample.launch.rpc.Scope(), binding, now)
+		if err != nil {
+			return nil
+		}
+
+		return &certificateObservation{resource: binding.ResourceID, session: fence.session, revision: fence.revision,
+			observedAt: time.Unix(0, sample.status.GetObservedAtUnixNano()), freshUntil: readiness.FreshUntil, delivered: readiness.Certificates}
+	}
 }
 
 func (observation *certificateObservation) current(entry journal.Entry, fence certificateFence, now time.Time) bool {
