@@ -131,8 +131,8 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		return ErrGuard
 	}
 	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
-	if disk == nil && errors.Is(err, journal.ErrOwnership) {
-		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: wrapped}, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: wrapped, disk: disk}, rev)
 	}
 	if err != nil {
 		return err

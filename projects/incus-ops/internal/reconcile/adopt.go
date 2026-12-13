@@ -23,6 +23,7 @@ type Adoption struct {
 	Instance *manifest.Instance
 	Volume   *manifest.StorageVolume
 	Bound    bool
+	disk     *manifest.ImageSpec
 }
 
 func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revision, approvals []journal.Digest) (journal.Digest, error) {
@@ -101,36 +102,14 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 			instance.ExpandedDevices["ops-launch"] != nil || instance.ExpandedDevices["ops-socket"] != nil) {
 			return plan{}, ErrAdoptionUnavailable
 		}
-		if source := fields.Source; source != nil {
-			req.RootSource, err = digest(source)
+		req.RootSource, err = InstanceRootSource(*target.Instance, target.disk)
+		if err != nil {
+			return plan{}, err
+		}
+		if req.RootSource != "" {
+			fingerprint, err := a.adoptionImage(ctx, target, req, instance, declared)
 			if err != nil {
 				return plan{}, err
-			}
-			fingerprint := source.Fingerprint
-			switch {
-			case source.Protocol == "":
-			case declared && source.Protocol == "oci":
-				// An OCI manifest digest and an Incus fingerprint identify
-				// different artifacts. Resolve the pinned source before claiming
-				// an existing root, without replacing it or changing its power.
-				payload, ok := fields.CreatePayload(key.Name)
-				if !ok || !immutableImage(payload.Source) || instance.Type != string(api.InstanceTypeContainer) ||
-					instance.Architecture == "" || !hexDigest(instance.Config["volatile.base_image"]) {
-					return plan{}, ErrAdoptionUnavailable
-				}
-				if !a.native.AuthoritativeInventory(ctx) {
-					return plan{}, journal.ErrOwnership
-				}
-				if private := spec.RegistryTarget; private != nil {
-					fingerprint, err = a.stagePrivateOCI(ctx, key, rev, payload.Source, req.RootSource, instance.Architecture, *private)
-				} else {
-					fingerprint, err = a.stageOCIImage(ctx, key, rev, payload.Source, req.RootSource, instance.Architecture, false)
-				}
-				if err != nil {
-					return plan{}, err
-				}
-			default:
-				return plan{}, ErrAdoptionUnavailable
 			}
 			if !hexDigest(fingerprint) || fingerprint != instance.Config["volatile.base_image"] {
 				return plan{}, ErrAdoptionUnavailable
@@ -179,9 +158,37 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 	req.Postcondition, err = live.project(req.OwnedFields, journal.Adopt)
 	p.request = req
 	p.check = func(current resourceState) bool {
-		return adoptionSubject(current) == req.AdoptionSubject
+		return adoptionSubject(current) == req.AdoptionSubject && (req.RootSource == "" ||
+			current.instance != nil && current.instance.Config["volatile.base_image"] == live.instance.Config["volatile.base_image"])
 	}
 	return p, err
+}
+
+// A registry or disk digest is not the native image fingerprint. Resolve
+// the declared artifact without changing the existing instance or its power.
+func (a *Applier) adoptionImage(ctx context.Context, target Adoption, req journal.Request, instance *api.Instance, declared bool) (string, error) {
+	spec := target.Instance.Spec
+	fields := spec.Incus
+	if fields.Source != nil && fields.Source.Protocol == "" {
+		return fields.Source.Fingerprint, nil
+	}
+	if !declared || instance.Architecture == "" || !hexDigest(instance.Config["volatile.base_image"]) {
+		return "", ErrAdoptionUnavailable
+	}
+	if !a.native.AuthoritativeInventory(ctx) {
+		return "", journal.ErrOwnership
+	}
+	if target.disk != nil {
+		return a.stageDisk(ctx, req.Key, req.Revision, req.RootSource, *target.disk, a.options.PrepareDisk)
+	}
+	payload, ok := fields.CreatePayload(req.Key.Name)
+	if !ok || payload.Source.Protocol != "oci" || !immutableImage(payload.Source) || instance.Type != string(api.InstanceTypeContainer) {
+		return "", ErrAdoptionUnavailable
+	}
+	if private := spec.RegistryTarget; private != nil {
+		return a.stagePrivateOCI(ctx, req.Key, req.Revision, payload.Source, req.RootSource, instance.Architecture, *private)
+	}
+	return a.stageOCIImage(ctx, req.Key, req.Revision, payload.Source, req.RootSource, instance.Architecture, false)
 }
 
 func adoptionSubject(live resourceState) journal.Digest {

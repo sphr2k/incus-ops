@@ -11,6 +11,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 func TestDeclaredOCIAdoptionRequiresMatchingNativeImage(t *testing.T) {
@@ -87,4 +88,59 @@ func TestDeclaredOCIAdoptionRequiresMatchingNativeImage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiskInstanceAdoptsOnlyMatchingImportedRoot(t *testing.T) {
+	ctx := t.Context()
+	a, daemon, store, rev, _ := testApplier(t)
+	desired := desiredInstance()
+	arch := "x86_64"
+	desired.Spec.Incus.Type, desired.Spec.Incus.Architecture, desired.Spec.Incus.Source = api.InstanceTypeVM, &arch, nil
+	image := manifest.ImageSpec{Architecture: arch, Source: manifest.ImageSourceSpec{Disk: &manifest.DiskImageSource{
+		URL: "https://images.example.test/disk", Format: "qcow2", Compression: "none", SHA256: strings.Repeat("a", 64),
+	}}}
+	source, err := InstanceRootSource(desired, &image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := strings.Repeat("e", 64)
+	if err := store.RecordStagedImage(ctx, rev, source, journal.Digest(fingerprint)); err != nil {
+		t.Fatal(err)
+	}
+	incarnation := uuid.NewString()
+	serveAuthoritativeOperations(daemon, "{}")
+	daemon.change(func(f *fixture) {
+		f.projectImages = "true"
+		f.workload = &api.Instance{InstancePut: api.InstancePut{
+			Architecture: arch, Config: api.ConfigMap{"volatile.uuid": incarnation, "volatile.base_image": strings.Repeat("d", 64), "limits.cpu": "1"},
+		}, Name: name, Project: project, CreatedAt: time.Now(), Type: string(api.InstanceTypeVM), StatusCode: api.Running}
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/1.0/images/"+fingerprint || r.Method != http.MethodGet {
+				return false
+			}
+			reply(w, http.StatusOK, api.Image{Fingerprint: fingerprint, Architecture: arch, Type: string(api.InstanceTypeVM)})
+			return true
+		}
+	})
+	if err := a.DiskInstance(ctx, desired, rev, image); !errors.Is(err, ErrAdoptionUnavailable) {
+		t.Fatalf("mismatched VM root: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 0 {
+			t.Fatal("mismatched VM modified")
+		}
+		f.workload.Config["volatile.base_image"] = fingerprint
+	})
+	if err := a.DiskInstance(ctx, desired, rev, image); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := store.Get(ctx, instanceKey)
+	if err != nil || entry.Applied == nil || entry.Applied.RootSource != source || entry.Applied.NativeUUID != incarnation {
+		t.Fatalf("VM root assignment: %+v, %v", entry.Applied, err)
+	}
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 1 || f.workload.StatusCode != api.Running {
+			t.Fatal("expected only a marker write")
+		}
+	})
 }

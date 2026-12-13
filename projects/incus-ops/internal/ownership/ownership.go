@@ -5,11 +5,9 @@ package ownership
 import (
 	"cmp"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 
-	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
