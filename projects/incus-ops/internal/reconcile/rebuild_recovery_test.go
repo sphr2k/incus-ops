@@ -221,6 +221,19 @@ func testWorkloadRebuildRecovery(t *testing.T, newerRoot bool) {
 	})
 	assertBlocked()
 	serveAuthoritativeOperations(f, "{}")
+	if newerRoot {
+		manual := declared
+		manual.APIVersion = manifest.InstanceVersion
+		var required *RebuildApprovalRequired
+		if err := a.Instance(ctx, manual, revC); !errors.As(err, &required) {
+			t.Fatalf("superseding root requires current authorization: %v", err)
+		}
+		f.change(func(s *fixture) {
+			if s.changeCount != blockedAt || s.workload.Config["oci.entrypoint"] != "/bin/a" {
+				t.Fatal("unapproved replacement changed the existing root configuration")
+			}
+		})
+	}
 	f.change(func(s *fixture) {
 		s.afterPower = func(_ *http.Request) {
 			starts++
