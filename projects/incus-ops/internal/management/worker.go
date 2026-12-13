@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,11 @@ type upgradeWorker struct {
 	legacyControl bool
 	controlMember uuid.UUID
 }
+
+// waitReason carries a safe, fixed diagnostic for live upgrade logs.
+type waitReason string
+
+func (r waitReason) Error() string { return string(r) }
 
 // workerControl opens the pre-fence connection only when needed. A worker
 // resumed after cutover must be able to start with the old role's arguments.
@@ -104,7 +110,12 @@ func (c Coordinator) RunWorker(ctx context.Context, scope brokercontrol.Scope, e
 		cancel()
 		message := string(p.Phase)
 		if err != nil {
-			message += " (waiting for native operation or readiness)"
+			var reason waitReason
+			if errors.As(err, &reason) {
+				message += " (" + reason.Error() + ")"
+			} else {
+				message += " (waiting for native operation or readiness)"
+			}
 		}
 		if message != last {
 			_, _ = fmt.Fprintln(output, "management upgrade", message)
@@ -193,7 +204,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 	case staged:
 		if !validBootstrapMarker(w.root, p, p.From) || w.Writer.LocalOCIImage(ctx, p.ToImage, p.Architecture, true) != nil ||
 			w.Writer.CheckVolumeProject(ctx) != nil {
-			return p.Phase, errUpgrade
+			return p.Phase, waitReason("initial handoff checks failed")
 		}
 		volumes, err := credentialVolumes(p)
 		if err != nil {
@@ -203,7 +214,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			live, _, err := readRole(ctx, w.Writer, p, r)
 			if err != nil || live.Config["volatile.base_image"] != p.FromImage ||
 				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
-				return p.Phase, errUpgrade
+				return p.Phase, waitReason("original management role failed verification")
 			}
 			// Prove before fencing that the credential move is possible and
 			// yields a layout this worker accepts. Failing here leaves the
@@ -224,7 +235,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			return p.Phase, err
 		}
 		if err := w.checkCluster(ctx, p); err != nil {
-			return p.Phase, err
+			return p.Phase, waitReason("cluster configuration failed verification")
 		}
 		// Mark the members with their enrollment while the old reconciler
 		// still runs: a marker does not change it, and a failure leaves the
@@ -235,7 +246,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 		// Check policy before fencing. Pending policy writes are quiesced by
 		// stopping the old process and its last policy is read again below.
 		if _, _, err := w.current(ctx); err != nil {
-			return p.Phase, errUpgrade
+			return p.Phase, waitReason("original broker policy acknowledgement unavailable")
 		}
 		// The old reconciler supersedes staged plans under the same lease.
 		// Fence only the exact plan that is still staged.

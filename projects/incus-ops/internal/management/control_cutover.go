@@ -49,7 +49,7 @@ var _ controlCutoverNative = (*incusapi.Writer)(nil)
 func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*ControlCutover, error) {
 	native, ok := w.Writer.(controlCutoverNative)
 	if !ok {
-		return nil, errUpgrade
+		return nil, waitReason("native broker cutover operations unavailable")
 	}
 	broker, _, err := readRole(ctx, w.Writer, p, p.roles()[1])
 	if err != nil {
@@ -68,7 +68,7 @@ func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*Cont
 		}
 	}
 	if pool == "" || !managementNIC {
-		return nil, errUpgrade
+		return nil, waitReason("primary broker has no verified control pool or management interface")
 	}
 	cutover := &ControlCutover{Pool: pool, Member: p.Owner, Previous: w.controlMember}
 	cluster, err := desiredCluster(p)
@@ -112,7 +112,7 @@ func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*Cont
 			return nil, errUpgrade
 		}
 		if _, _, err := switchBrokerControl(argv, live.Devices, p, r.mode, false); err != nil {
-			return nil, err
+			return nil, waitReason("legacy management flags or volumes did not match the cutover")
 		}
 	}
 	uid, uidErr := strconv.ParseUint(broker.Config["oci.uid"], 10, 32)
@@ -126,19 +126,19 @@ func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*Cont
 		return nil, err
 	}
 	if err := state.Directory(ctx, incusapi.BrokerControlKeyDir, uint32(uid), uint32(gid), 0o700); err != nil {
-		return nil, err
+		return nil, waitReason("broker control key directory could not be prepared")
 	}
 	if err := native.EnsureLaunchVolumes(ctx, pool, p.Owner, p.From, []incusapi.LaunchVolume{{
 		Name: incusapi.BrokerExchangeVolume, UID: uint32(uid), GID: uint32(gid), Mode: 0o700,
 	}}); err != nil {
-		return nil, err
+		return nil, waitReason("broker exchange volume could not be prepared")
 	}
 	exchange, err := native.RetainedBootstrapVolume(ctx, pool, incusapi.BrokerExchangeVolume, p.Owner)
 	if err != nil {
 		return nil, err
 	}
 	if err := exchange.PrepareBrokerExchange(ctx, uint32(uid), uint32(gid)); err != nil {
-		return nil, err
+		return nil, waitReason("broker exchange directories could not be prepared")
 	}
 	if _, err := w.cutoverIdentity(p.Owner); err != nil {
 		return nil, err
