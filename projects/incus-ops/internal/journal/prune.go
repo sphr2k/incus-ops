@@ -33,28 +33,28 @@ func (j *Journal) PruneTarget(ctx context.Context, revision Revision, key manife
 	if h.Active != revision {
 		return PruneTarget{}, false, ErrStale
 	}
-	if j.enrollment != nil {
-		return PruneTarget{}, false, nil
-	}
 	entry, err := j.readEntry(ctx, key)
 	if err != nil {
 		return PruneTarget{}, false, err
 	}
-	target, allowed := h.pruneTarget(entry)
+	target, allowed := j.pruneTarget(h, entry)
 	return target, allowed, nil
 }
 
 // An earlier snapshot or retired name never supplies deletion authority.
-func (h *header) pruneTarget(entry Entry) (PruneTarget, bool) {
+func (j *Journal) pruneTarget(h *header, entry Entry) (PruneTarget, bool) {
 	applied := entry.Applied
 	key := entry.Key
 	if applied == nil || applied.DeletionPolicy != "Delete" ||
-		key.Kind != manifest.InstanceKind || applied.Lifecycle != Disposable ||
-		applied.Member != "" || applied.NativeUUID == "" || applied.Marker.Resource == uuid.Nil {
+		key.Kind != manifest.InstanceKind || manifest.ManagementName(key.Name) || applied.Lifecycle != Disposable ||
+		!j.validOperationMember(key, applied.Member) || applied.NativeUUID == "" || applied.Marker.Resource == uuid.Nil {
 		return PruneTarget{}, false
 	}
-	set, err := manifest.DecodeSnapshot(h.Snapshot)
+	set, err := j.DecodeSnapshot(h.Snapshot)
 	if err != nil || !set.PruneEnabled() || set.ProjectName() != key.Project || set.Inclusion.Unknown || set.Inclusion.Protects(key) {
+		return PruneTarget{}, false
+	}
+	if j.enrollment != nil && set.IncusOps.Spec.Prune == nil {
 		return PruneTarget{}, false
 	}
 	for _, instance := range set.Instances {
@@ -185,7 +185,7 @@ func (j *Journal) AdoptLifecycle(ctx context.Context, key manifest.Identity, rev
 	if h.Active != rev {
 		return ErrStale
 	}
-	set, err := manifest.DecodeSnapshot(h.Snapshot)
+	set, err := j.DecodeSnapshot(h.Snapshot)
 	if err != nil {
 		return err
 	}

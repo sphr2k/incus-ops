@@ -202,7 +202,7 @@ func (j *Journal) CheckClusterMigration(ctx context.Context, migration ClusterMi
 	}
 	members := slices.Sorted(maps.Keys(enrollment))
 	if next.PruneEnabled() {
-		return report, fmt.Errorf("%w: cluster mode does not prune", ErrUnsafe)
+		return report, fmt.Errorf("%w: cluster handoff requires pruning to be paused", ErrUnsafe)
 	}
 	if _, err := manifest.EncodeClusterSnapshot(next, members); err != nil {
 		return report, errors.Join(ErrUnsafe, err)

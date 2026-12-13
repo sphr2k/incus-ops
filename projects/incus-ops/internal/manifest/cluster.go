@@ -317,17 +317,14 @@ func (set Set) placementMembers(members []string) ([]string, error) {
 	return declared, nil
 }
 
-// validateCluster checks a cluster manifest beyond placement: cluster mode
-// does not prune, the management roles stay on the standalone member, a
+// validateCluster checks a cluster manifest beyond placement: the
+// management roles stay on the standalone member, a
 // local volume uses a pool approved on its member, and member brokers sit on
 // a broker role network that spans members.
 func (set Set) validateCluster() error {
 	cluster := set.Cluster()
 	if cluster == nil {
 		return nil
-	}
-	if set.PruneEnabled() {
-		return errors.New("a cluster manifest requires IncusOps.spec.prune: false")
 	}
 	spec := set.IncusOps.Spec
 	var broker *Instance

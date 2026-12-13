@@ -21,8 +21,26 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 	if _, allowed, err := q.store.PruneTarget(ctx, rev, key); err != nil || !allowed {
 		return reconcile.ErrGuard
 	}
-	for _, pool := range q.filePools {
-		if !q.covered(ctx, observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}) {
+	pools, memberID := q.filePools, ""
+	if q.clustered() {
+		entry, err := q.store.Get(ctx, key)
+		if err != nil || entry.Applied == nil {
+			return reconcile.ErrGuard
+		}
+		memberID = entry.Applied.Member
+		member, enrolled := q.members.members[memberID]
+		if !enrolled {
+			return reconcile.ErrGuard
+		}
+		pools = q.members.pools[member.Name]
+		for id := range q.members.members {
+			if !q.covered(ctx, observer.Scope{Kind: observer.InstanceType, Project: q.project, Member: id}) {
+				return reconcile.ErrGuard
+			}
+		}
+	}
+	for _, pool := range pools {
+		if !q.covered(ctx, observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool, Member: memberID}) {
 			return reconcile.ErrGuard
 		}
 	}
@@ -74,21 +92,24 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 			retained[owned.Key] = true
 		}
 	}
-	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
+	memberID := entryMember(entry)
+	pruner, err := q.on(ctx, q.pruner, memberID)
 	if err != nil {
 		return true, err
 	}
+	var pools []string
+	if q.clustered() {
+		pools = q.members.pools[q.members.members[memberID].Name]
+	}
 	return true, pruner.Prune(ctx, target, rev, retained, func() error {
-		if entry.Launch != nil {
-			launch, err := q.launcherFor(entryMember(entry))
-			if err != nil {
-				return err
-			}
-			if launch == nil {
-				return errBinding
-			}
+		current, err := q.store.Get(ctx, entry.Key)
+		if err != nil {
+			return err
 		}
-		_, err := q.revokeBound(ctx, entry.Key, rev, false)
+		handled, err := q.revokeBound(ctx, entry.Key, rev, false)
+		if err == nil && current.Launch != nil && !handled {
+			return errBinding
+		}
 		return err
-	})
+	}, pools...)
 }

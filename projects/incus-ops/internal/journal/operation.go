@@ -21,6 +21,8 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
 		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
+		(req.Pruning && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
+			(req.Action != Power || req.PowerTarget != "Stopped")))) ||
 		(req.RevokeBinding && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
 			(req.Action != Power || req.PowerTarget != "Stopped")))) ||
 		!validImageEvidence(req.Key, req.Action, req.BaseImage, req.RebuildFrom) {
@@ -44,25 +46,19 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		return Intent{}, err
 	}
 	var h *header
-	if j.enrollment != nil || req.Action == Delete || req.Action == Create {
+	if j.enrollment != nil || req.Action == Delete || req.Pruning || req.Action == Create {
 		h, err = j.readHeader(ctx)
 		if err != nil {
 			return Intent{}, err
 		}
 	}
 	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
-		if j.enrollment != nil {
-			if err := j.checkOperationPlacement(h, req, entry); err != nil {
-				return err
-			}
-		}
 		if entry.Pending != nil {
 			return ErrPending
 		}
-		if req.Action == Delete {
-			target, authorized := h.pruneTarget(*entry)
-			if j.enrollment != nil || !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
-				return ErrUnsafe
+		if j.enrollment != nil || req.Action == Delete || req.Pruning {
+			if err := j.checkOperationPlacement(h, req, entry); err != nil {
+				return err
 			}
 		}
 		if req.OCIConfigRepair && (req.Action != Update || entry.RebuildCleanup == (RebuildCleanup{}) || req.RevokeBinding) {
@@ -85,8 +81,8 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 			deletionPolicy = j.declaredDeletionPolicy(h, req.Key, true, "")
 		}
 		intent = Intent{
-			DeletionPolicy: deletionPolicy,
-			Member:         req.Member, RevokeBinding: req.RevokeBinding,
+			Pruning: req.Pruning, DeletionPolicy: deletionPolicy,
+			Member: req.Member, RevokeBinding: req.RevokeBinding,
 			NativeUUID: req.Live.NativeUUID, VolumeCreatedAt: req.Live.VolumeCreatedAt, PowerTarget: req.PowerTarget,
 			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
@@ -280,12 +276,14 @@ func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id
 		if err := j.checkActive(ctx, pending.Revision); err != nil {
 			return err
 		}
-		if j.enrollment != nil {
+		if j.enrollment != nil || pending.Action == Delete || pending.Pruning {
 			h, err := j.readHeader(ctx)
 			if err != nil {
 				return err
 			}
-			req := Request{Key: key, Member: pending.Member, RevokeBinding: pending.RevokeBinding, Live: Live{NativeUUID: pending.NativeUUID}}
+			req := Request{Key: key, Member: pending.Member, Action: pending.Action,
+				Pruning: pending.Pruning, RevokeBinding: pending.RevokeBinding,
+				Live: Live{NativeUUID: pending.NativeUUID, Marker: pending.Marker}}
 			if err := j.checkOperationPlacement(h, req, entry); err != nil {
 				return err
 			}

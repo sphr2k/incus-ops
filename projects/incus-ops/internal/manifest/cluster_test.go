@@ -194,18 +194,22 @@ func TestClusterBlockValidation(t *testing.T) {
 	}
 }
 
-func TestClusterModeRequiresPruneDisabled(t *testing.T) {
+func TestClusterModeRequiresExplicitPruneOptIn(t *testing.T) {
 	set := decodeCluster(t, clusterYAML(clusterBlock, "xps", "overlay"))
 	incusOps := *set.IncusOps
 	incusOps.APIVersion = LifecycleVersion
 	set.IncusOps = &incusOps
-	if err := set.validateCluster(); err == nil || !strings.Contains(err.Error(), "prune: false") {
-		t.Fatalf("pruning cluster manifest accepted: %v", err)
-	}
-	disabled := false
-	set.IncusOps.Spec.Prune = &disabled
-	if err := set.validateCluster(); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		setting *bool
+		enabled bool
+	}{{nil, false}, {new(false), false}, {new(true), true}} {
+		set.IncusOps.Spec.Prune = tc.setting
+		if err := set.validateCluster(); err != nil {
+			t.Fatal(err)
+		}
+		if set.PruneEnabled() != tc.enabled {
+			t.Fatalf("expected cluster pruning enabled=%t for setting %v", tc.enabled, tc.setting)
+		}
 	}
 }
 

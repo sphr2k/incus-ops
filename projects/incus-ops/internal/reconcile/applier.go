@@ -57,6 +57,8 @@ type Applier struct {
 	// member is the enrollment native is scoped to in cluster mode. It is
 	// zero for a standalone applier.
 	member manifest.MemberEnrollment
+	// pruneCheck is scoped to the boot override and stop during prune.
+	pruneCheck func(context.Context, resourceState, journal.Entry) error
 }
 
 func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
@@ -256,6 +258,7 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		// Instance keys are project-wide; the operation pins its member.
 		r.Member = a.memberID()
 	}
+	r.Pruning = a.pruneCheck != nil && r.Action != journal.Delete
 	intent, err := a.journal.Prepare(ctx, r)
 	if err != nil {
 		return err
@@ -286,6 +289,19 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		}
 		if rejection != nil {
 			return uuid.Nil, journal.ErrNotSubmitted
+		}
+		if r.Pruning && a.member.ID != uuid.Nil {
+			entry, err := a.journal.Get(ctx, r.Key)
+			if err == nil {
+				err = a.pruneCheck(ctx, live, entry)
+			}
+			if err == nil && r.Action == journal.Power && !nativeBootDisabled(live.instance) {
+				err = ErrUnsupported
+			}
+			if err != nil {
+				rejection = err
+				return uuid.Nil, journal.ErrNotSubmitted
+			}
 		}
 		if err := a.guard(ctx, r.Key, r.Revision); err != nil {
 			rejection = err
@@ -343,6 +359,9 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 		return a.journal.Commit(ctx, entry.Key, pending.ID)
 	}
 	if pending.Action == journal.Delete {
+		if pending.Member != a.memberID() || a.native.CheckPruneMember(ctx, a.member.ID) != nil {
+			return pendingRecovery(pending, "native_member_unverified", ErrRecovery)
+		}
 		return a.recoverPruned(ctx, entry)
 	}
 	confirmed := false

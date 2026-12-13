@@ -87,7 +87,7 @@ func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit s
 		return nil
 	}
 	next, err := j.DecodeSnapshot(data)
-	if err != nil || next.PruneEnabled() {
+	if err != nil {
 		return ErrUnsafe
 	}
 	return checkClusterPlacement(h.Active, previous, h.Snapshot, next, j.memberNames())
@@ -130,6 +130,14 @@ func (j *Journal) validOperationMember(key manifest.Identity, member string) boo
 // checkOperationPlacement runs under the journal lock after the revision
 // fence. Enrollment alone does not authorize operations on a member.
 func (j *Journal) checkOperationPlacement(h *header, req Request, entry *Entry) error {
+	if req.Pruning || req.Action == Delete {
+		target, authorized := j.pruneTarget(h, *entry)
+		if authorized && entry.Applied.Member == req.Member &&
+			target.NativeUUID == req.Live.NativeUUID && target.Resource == req.Live.Marker.Resource {
+			return nil
+		}
+		return ErrUnsafe
+	}
 	set, err := j.DecodeSnapshot(h.Snapshot)
 	if err != nil {
 		return errors.Join(ErrWrongJournal, err)

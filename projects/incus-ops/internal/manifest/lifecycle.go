@@ -148,6 +148,11 @@ func (spec InstanceSpec) ExplicitlyDeletes() bool { return spec.explicitDelete }
 func (spec StorageVolumeSpec) ExplicitlyDeletes() bool { return spec.explicitDelete }
 
 func (set Set) PruneEnabled() bool {
-	return set.IncusOps != nil && set.IncusOps.APIVersion == LifecycleVersion &&
-		(set.IncusOps.Spec.Prune == nil || *set.IncusOps.Spec.Prune)
+	if set.IncusOps == nil || set.IncusOps.APIVersion != LifecycleVersion {
+		return false
+	}
+	if setting := set.IncusOps.Spec.Prune; setting != nil {
+		return *setting
+	}
+	return set.Cluster() == nil
 }

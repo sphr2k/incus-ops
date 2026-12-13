@@ -525,9 +525,6 @@ func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error
 	var data json.RawMessage
 	var err error
 	if j.enrollment != nil {
-		if set.PruneEnabled() {
-			return nil, 0, ErrUnsafe
-		}
 		data, err = manifest.EncodeClusterSnapshot(set, j.memberNames())
 	} else {
 		data, err = manifest.EncodeSnapshot(set)

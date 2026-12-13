@@ -36,13 +36,20 @@ func (a *Applier) applyDeletionPolicy(ctx context.Context, key manifest.Identity
 
 // Prune deletes an absent Git declaration only after recording the intent and
 // confirming its previously accepted native incarnation. Retained identifies
-// separately managed custom volumes; none are deleted by this path.
+// separately managed custom volumes. Cluster writes require the separately
+// scoped writer and its approved member pools.
 func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev journal.Revision,
-	retained map[manifest.Identity]bool, revoke func() error,
+	retained map[manifest.Identity]bool, revoke func() error, memberPools ...string,
 ) error {
 	if !a.options.AllowPower {
 		return ErrGuard
 	}
+	check := func(ctx context.Context, live resourceState, entry journal.Entry) error {
+		return a.checkPrune(ctx, live, entry, target, retained, memberPools)
+	}
+	scoped := *a
+	scoped.pruneCheck = check
+	a = &scoped
 	key := target.Key
 	accepted, allowed, err := a.journal.PruneTarget(ctx, rev, key)
 	if err != nil {
@@ -58,24 +65,26 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if !WorkloadQuiescent(ctx, a.native, nil) {
 		return ErrRecovery
 	}
-	if err := a.checkPruneIdentity(ctx, live, entry, target); err != nil {
+	if err := check(ctx, live, entry); err != nil {
 		return err
 	}
 	// Running workloads carry the derived boot.autostart=true. Disable native
 	// boot first so a daemon start cannot revive the instance being removed.
-	if OwnedOCIInstance(live.instance) && !nativeBootDisabled(live.instance) {
-		if live.instance.Stateful || util.IsTrue(live.instance.ExpandedConfig["security.protection.delete"]) ||
-			a.native.CheckPruneInventory(ctx, live.instance.Name) != nil {
-			return ErrUnsupported
-		}
+	if !nativeBootDisabled(live.instance) {
 		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
 			return err
 		}
 		if entry, live, err = a.entryAndRead(ctx, key, rev); err != nil {
 			return err
 		}
+		if err := check(ctx, live, entry); err != nil {
+			return err
+		}
+		if !nativeBootDisabled(live.instance) {
+			return ErrUnsupported
+		}
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := a.guard(ctx, key, rev); err != nil {
 		return err
 	}
 	if err := revoke(); err != nil {
@@ -85,8 +94,11 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if err != nil {
 		return err
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := check(ctx, live, entry); err != nil {
 		return err
+	}
+	if !nativeBootDisabled(live.instance) {
+		return ErrUnsupported
 	}
 	if live.instance.StatusCode == api.Running {
 		if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
@@ -112,8 +124,11 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			if err != nil || current.instance == nil || current.live() != live.live() || current.instance.StatusCode != api.Stopped {
 				return uuid.Nil, incusapi.ErrNotDispatched
 			}
-			if err := a.checkPrune(ctx, current, entry, target, retained); err != nil {
+			if err := check(ctx, current, entry); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
+			}
+			if !nativeBootDisabled(current.instance) {
+				return uuid.Nil, incusapi.ErrNotDispatched
 			}
 			if !WorkloadQuiescent(ctx, a.native, nil) {
 				return uuid.Nil, incusapi.ErrNotDispatched
@@ -127,15 +142,19 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 				!maps.EqualFunc(final.instance.ExpandedDevices, current.instance.ExpandedDevices, maps.Equal) {
 				return uuid.Nil, incusapi.ErrNotDispatched
 			}
-			return a.native.DeleteWorkload(ctx, key.Name)
+			return a.native.DeleteWorkload(ctx, key.Name, target.NativeUUID, final.etag, a.member.ID)
 		},
 	})
 }
 
 func (a *Applier) checkPruneIdentity(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget) error {
 	if live.instance == nil || entry.Applied == nil || live.nativeUUID() != target.NativeUUID ||
-		live.marker.Resource != target.Resource {
+		live.marker.Resource != target.Resource || entry.Applied.Member != a.memberID() || live.marker != entry.Applied.Marker ||
+		(a.member.ID != uuid.Nil && live.instance.Location != a.member.Name) {
 		return journal.ErrOwnership
+	}
+	if err := a.native.CheckPruneMember(ctx, a.member.ID); err != nil {
+		return errors.Join(ErrRead, err)
 	}
 	items, err := a.native.ListIdentityInstances(ctx)
 	if err != nil {
@@ -145,17 +164,26 @@ func (a *Applier) checkPruneIdentity(ctx context.Context, live resourceState, en
 	if err != nil || name != live.instance.Name {
 		return journal.ErrOwnership
 	}
+	if a.member.ID != uuid.Nil && !slices.ContainsFunc(items, func(item api.Instance) bool {
+		return item.Name == name && item.Location == a.member.Name
+	}) {
+		return journal.ErrOwnership
+	}
 	return nil
 }
 
 func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget,
-	retained map[manifest.Identity]bool,
+	retained map[manifest.Identity]bool, memberPools []string,
 ) error {
 	instance := live.instance
-	if !OwnedOCIInstance(instance) || instance.Stateful || entry.Applied == nil ||
-		live.nativeUUID() != target.NativeUUID || live.marker.Resource != target.Resource ||
-		util.IsTrue(instance.ExpandedConfig["security.protection.delete"]) ||
-		util.IsTrue(instance.ExpandedConfig["boot.autostart"]) {
+	if !OwnedOCIInstance(instance) || instance.Stateful ||
+		util.IsTrue(instance.ExpandedConfig["security.protection.delete"]) {
+		return ErrUnsupported
+	}
+	if err := a.checkPruneIdentity(ctx, live, entry, target); err != nil {
+		return err
+	}
+	if a.member.ID != uuid.Nil && a.native.CheckVolumeProject(ctx) != nil {
 		return ErrUnsupported
 	}
 	if err := a.native.CheckPruneInventory(ctx, instance.Name); err != nil {
@@ -170,7 +198,18 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 		default:
 			return ErrUnsupported
 		}
+		poolAllowed := a.member.ID == uuid.Nil || slices.Contains(memberPools, device["pool"])
 		if device["path"] == "/" && device["pool"] != "" && device["source"] == "" && !root {
+			if !poolAllowed {
+				return ErrUnsupported
+			}
+			if a.member.ID != uuid.Nil {
+				pool, _, err := a.native.GetPool(ctx, device["pool"])
+				if err != nil || !incusapi.PoolManaged(pool, device["pool"]) || pool.Driver != "dir" ||
+					!slices.Contains(pool.Locations, a.member.Name) {
+					return ErrUnsupported
+				}
+			}
 			root = true
 			continue
 		}
@@ -178,7 +217,7 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 			!maps.Equal(instance.Devices[name], device) {
 			return ErrUnsupported
 		}
-		if strings.HasPrefix(name, "ops-file-") && device["readonly"] == "true" &&
+		if poolAllowed && strings.HasPrefix(name, "ops-file-") && device["readonly"] == "true" &&
 			a.native.CheckFileProjection(ctx, device["pool"], device["source"], live.marker.Controller) {
 			continue
 		}
@@ -187,8 +226,8 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 			continue
 		}
 		volume := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: entry.Key.Project,
-			Pool: device["pool"], Name: device["source"]}
-		if !retained[volume] {
+			Pool: device["pool"], Name: device["source"], Member: a.memberID()}
+		if !poolAllowed || !retained[volume] {
 			return ErrUnsupported
 		}
 		actual, _, err := a.native.GetCustomVolume(ctx, volume.Pool, volume.Name)

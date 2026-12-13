@@ -58,6 +58,8 @@ type fakeMembers struct {
 	config   incusapi.Config
 	// operations is the project's operation index.
 	operations string
+	// pruneInventory can override a specific instance snapshot or backup list.
+	pruneInventory map[string]any
 	// poolDriver overrides a member's pool driver; poolErrors fails that
 	// many of its pool reads with 503.
 	poolDriver map[string]string
@@ -171,7 +173,7 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 		switch {
 		case path == "/1.0":
 			f.reply(w, map[string]any{"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fakeIdentity, "config": map[string]string{},
-				"api_extensions": []string{"storage", "projects", "clustering", "instances", "network"},
+				"api_extensions": []string{"storage", "projects", "clustering", "instances", "network", "container_backup"},
 				"environment":    map[string]any{"server_clustered": f.clustered, "server_name": server, "architectures": []string{"x86_64"}}})
 		case path == "/1.0/certificates/"+fakeIdentity:
 			f.reply(w, map[string]any{"type": "client", "fingerprint": fakeIdentity, "restricted": false})
@@ -251,11 +253,45 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				location = "none"
 			}
 			f.instances[payload.Name] = &api.Instance{InstancePut: put, Name: payload.Name, Project: "lab", Type: string(payload.Type),
-				StatusCode: api.Stopped, Status: "Stopped", Location: location, ExpandedConfig: maps.Clone(config)}
+				StatusCode: api.Stopped, Status: "Stopped", Location: location, ExpandedConfig: maps.Clone(config), ExpandedDevices: maps.Clone(put.Devices)}
 			if f.lose[payload.Name] {
 				f.drop(w, payload.Name)
 				return
 			}
+			f.accept(w)
+		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodGet &&
+			(strings.HasSuffix(path, "/snapshots") || strings.HasSuffix(path, "/backups")):
+			if inventory, overridden := f.pruneInventory[path]; overridden {
+				f.reply(w, inventory)
+			} else {
+				f.reply(w, []string{})
+			}
+		case strings.HasPrefix(path, "/1.0/instances/") && strings.HasSuffix(path, "/state") && r.Method == http.MethodPut:
+			name := strings.TrimSuffix(strings.TrimPrefix(path, "/1.0/instances/"), "/state")
+			instance := f.instances[name]
+			var put api.InstanceStatePut
+			if instance == nil || json.NewDecoder(r.Body).Decode(&put) != nil {
+				f.fail(w, http.StatusBadRequest)
+				return
+			}
+			switch put.Action {
+			case "start":
+				instance.StatusCode, instance.Status = api.Running, "Running"
+			case "stop":
+				instance.StatusCode, instance.Status = api.Stopped, "Stopped"
+			default:
+				f.fail(w, http.StatusBadRequest)
+				return
+			}
+			f.accept(w)
+		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodDelete:
+			name := strings.TrimPrefix(path, "/1.0/instances/")
+			instance := f.instances[name]
+			if instance == nil || instance.StatusCode != api.Stopped {
+				f.fail(w, http.StatusBadRequest)
+				return
+			}
+			delete(f.instances, name)
 			f.accept(w)
 		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodGet:
 			instance, known := f.instances[strings.TrimPrefix(path, "/1.0/instances/")]
@@ -284,7 +320,7 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				}
 			}
 			put.Config = config
-			instance.InstancePut, instance.ExpandedConfig = put, maps.Clone(config)
+			instance.InstancePut, instance.ExpandedConfig, instance.ExpandedDevices = put, maps.Clone(config), maps.Clone(put.Devices)
 			f.accept(w)
 		case strings.HasPrefix(path, "/1.0/operations/"):
 			f.reply(w, api.Operation{ID: strings.TrimPrefix(path, "/1.0/operations/"), StatusCode: api.Success, Status: "Success"})

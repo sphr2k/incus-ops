@@ -415,6 +415,9 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 			request.RestartOnCrash, request.StartAt = restart, time.Now()
 		}
 	}
+	if a.pruneCheck != nil {
+		request.PowerTarget = desired
+	}
 	if before != nil {
 		if err := a.authorize(ctx, key, rev); err != nil {
 			return err
