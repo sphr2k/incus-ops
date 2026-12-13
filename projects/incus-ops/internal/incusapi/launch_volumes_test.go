@@ -67,6 +67,42 @@ func onlyMemberWrites(t *testing.T, requests []clusterfake.Request) {
 	}
 }
 
+func TestMemberWriterStagesFileProjectionAtItsOwnAddress(t *testing.T) {
+	fake, writer := newLaunchCluster(t)
+	content := []byte("example static projection")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	name := fileProjectionName(launchOwner, digest)
+	filePath := "/1.0/storage-pools/local/volumes/custom/" + name + "/files"
+
+	projected, err := writer.StageFileProjection(t.Context(), "local", launchOwner, digest, content)
+	if err != nil || projected != FileProjectionPath(launchOwner, digest) {
+		t.Fatalf("stage member projection = %q, %v", projected, err)
+	}
+	requests := fake.Requests()
+	onlyMemberWrites(t, requests)
+	var writes int
+	for _, request := range requests {
+		if request.Method == http.MethodPost && request.Path == filePath && request.File == fileProjectionContent {
+			writes++
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("projection file writes = %d, want one", writes)
+	}
+	if _, found := fake.Volume("node-a", "local", name); found {
+		t.Fatal("projection volume was created on the endpoint member")
+	}
+	if _, err := writer.StageFileProjection(t.Context(), "local", launchOwner, digest, content); err != nil {
+		t.Fatalf("restaging same projection: %v", err)
+	}
+	for _, request := range fake.Requests() {
+		if request.Method == http.MethodPost {
+			t.Fatalf("restaging sent a duplicate write: %+v", request)
+		}
+	}
+}
+
 func TestEnsureLaunchVolumesCreatesOwnedShiftedVolumesOnlyOnTheMember(t *testing.T) {
 	fake, writer := newLaunchCluster(t)
 	if err := writer.EnsureLaunchVolumes(t.Context(), "local", launchOwner, launchIdentity, memberLaunchVolumes); err != nil {

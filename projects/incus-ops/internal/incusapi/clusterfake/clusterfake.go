@@ -421,7 +421,7 @@ func (c *Cluster) serve(server *member, w http.ResponseWriter, r *http.Request) 
 }
 
 func (c *Cluster) serveServer(server *member, w http.ResponseWriter) {
-	extensions := []string{"storage", "projects", "clustering", "instances", "file_storage_volume", "custom_volume_sftp"}
+	extensions := []string{"storage", "projects", "clustering", "instances", "file_storage_volume", "custom_volume_sftp", "disk_volume_subpath"}
 	reply(w, map[string]any{"auth": "trusted", "public": false, "api_extensions": extensions,
 		"environment": map[string]any{"server_clustered": true, "server_name": server.spec.Name, "architectures": []string{server.spec.Architecture}}})
 }
