@@ -271,6 +271,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 			if keepAppliedStatus(*current, result, err) {
 				// The pass still collected fresh delivery evidence.
 				current.Configuration = result.Configuration
+				current.Certificates = result.Certificates
 				return nil
 			}
 			*current = result
