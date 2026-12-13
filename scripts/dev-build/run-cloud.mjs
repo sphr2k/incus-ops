@@ -39,6 +39,26 @@ export function needsSnapshotRefresh(buildSeconds) {
   return buildSeconds > COLD_BUILD_SECONDS;
 }
 
+// A server error or a failed connection is worth another attempt; a request the
+// API rejected is not.
+export function transient(error) {
+  if (error?.retryable === true) return true;
+  if (typeof error?.status === "number") return error.status >= 500;
+  return error instanceof TypeError;
+}
+
+export async function retried(operation, { delays, sleep, report }) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= delays.length || !transient(error)) throw error;
+      report(`${error.message}; retrying in ${delays[attempt]}s`);
+      await sleep(delays[attempt] * 1000);
+    }
+  }
+}
+
 function log(message) {
   process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${message}\n`);
 }
@@ -84,15 +104,21 @@ async function main() {
 
   log(`building ${version} (${revision}) as queue build ${id}`);
   log(`restoring snapshot ${snapshotConfig.snapshotId}`);
-  const sandbox = await cloud.snapshots.restore(snapshotConfig.snapshotId, {
-    cpu: 4,
-    cpuLimit: 4,
-    memory: 8192,
-    memoryLimit: 8192,
-    name: `incus-ops-dev-${id}`,
-    idlePauseSeconds: 240,
-    timeoutSeconds: 1800,
-  });
+  // The idempotency key keeps a retried request from creating a second sandbox.
+  const sandbox = await retried(
+    () =>
+      cloud.snapshots.restore(snapshotConfig.snapshotId, {
+        cpu: 4,
+        cpuLimit: 4,
+        memory: 8192,
+        memoryLimit: 8192,
+        name: `incus-ops-dev-${id}`,
+        idlePauseSeconds: 240,
+        timeoutSeconds: 1800,
+        idempotencyKey: `incus-ops-dev-${id}`,
+      }),
+    { delays: [15, 30, 60], sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), report: log },
+  );
   log(`sandbox ${sandbox.id} is running`);
 
   let destroyed = false;
