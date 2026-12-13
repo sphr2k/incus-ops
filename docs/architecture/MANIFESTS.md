@@ -130,9 +130,9 @@ spec:
 
 ## Lifecycle-Version
 
-`incus-ops.io/v1alpha3` ist für Instance und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
+`incus-ops.io/v1alpha3` ist für Instance, StorageVolume und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
 
-IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Für eine entfernte Deklaration zählt die zuletzt wirksam angewendete Richtlinie der beobachteten Inkarnation. Incus 7.7 bietet keinen bedingten Delete-Endpunkt. Instanzlöschung setzt einen Single-Writer-Bereich voraus. Die Löschung von Custom Volumes bleibt gesperrt, weil deren Erstellungszeitpunkt keine eigenständige Inkarnationskennung liefert. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
+IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Für eine entfernte Deklaration zählt die zuletzt wirksam angewendete Richtlinie der beobachteten Inkarnation. Incus 7.7 bietet keinen bedingten Delete-Endpunkt. Instanzlöschung setzt einen Single-Writer-Bereich voraus. Die Löschung von Custom Volumes bleibt gesperrt, weil deren Erstellungszeitpunkt keine eigenständige Inkarnationskennung liefert. Bei aktivem Pruning bleibt ein solches Volume mit wirksamem Delete unter `volume_delete_identity_unverified` ausstehend. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
 
 ## 3. Instance API
 

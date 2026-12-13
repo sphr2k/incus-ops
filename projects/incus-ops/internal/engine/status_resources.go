@@ -82,7 +82,9 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		target, known := g.observationOf(key, func() string { return recordedMember(entry) })
 		item.Observed, _ = p.observed(ctx, target, known)
 		p.journalResource(&item, entry, actionStatus{})
-		if item.Retained && entry.Pending == nil {
+		// Retention during a pause cannot satisfy a newly eligible Delete.
+		deleting := active.mayRetire(key) && set.PruneEnabled() && entry.Applied != nil && entry.Applied.DeletionPolicy == "Delete"
+		if item.Retained && entry.Pending == nil && !deleting {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
 		} else if orphanObservedMissing(key, err, live, item.Observed.State) && p.orphanAbsent(ctx, &evidence, entry) {
@@ -95,6 +97,19 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			absent[key] = entry
 		} else if entry.Pending != nil {
 			item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
+		} else if deleting {
+			reason := "prune_pending"
+			if evidence.referenced(key) {
+				reason = "prune_dependency_pending"
+			} else if key.Kind == manifest.StorageVolumeKind {
+				// Incus 7.7 has no independent custom volume incarnation ID.
+				reason = "volume_delete_identity_unverified"
+			}
+			item.Reconciliation = condition(deploymentstatus.Pending, reason)
+			item.Diff = deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: reason}
+			if item.Observed.State == "Present" {
+				item.Diff.State = "Drifted"
+			}
 		}
 		result = append(result, item)
 	}

@@ -7,9 +7,13 @@ import (
 	"testing"
 
 	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/cosi-project/runtime/pkg/state"
+	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
@@ -170,4 +174,39 @@ func TestOrphanVolumeAbsenceRequiresNativeEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResumingPruneDoesNotReportBlockedVolumeDeleteAsRetention(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeMembers(t, true)
+	client, err := incusapi.Connect(ctx, fake.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: "lab", Pool: "local", Name: "data"}
+	applied := &journal.Applied{Retained: true, DeletionPolicy: "Delete"}
+	entries := map[manifest.Identity]journal.Entry{key: {Key: key, Applied: applied}}
+	publisher := &statusPublisher{runtime: &Runtime{client: client, st: state.WrapCore(inmem.NewState())}, project: key.Project}
+	enabled := false
+	set := manifest.Set{IncusOps: &manifest.IncusOps{APIVersion: manifest.LifecycleVersion, Spec: manifest.IncusOpsSpec{Prune: &enabled}}}
+	active := sourceSpec{Fresh: true, graph: &graph{incusOps: set.IncusOps}}
+	check := func(wantState, wantReason string) {
+		t.Helper()
+		items, _ := publisher.resources(ctx, active, set, entries, nil, nil, nil)
+		for _, item := range items {
+			if item.Kind == string(key.Kind) && item.Name == key.Name {
+				if item.Reconciliation.State != wantState || item.Reconciliation.Reason != wantReason {
+					t.Fatalf("volume status %+v, want %s %s", item.Reconciliation, wantState, wantReason)
+				}
+				return
+			}
+		}
+		t.Fatal("missing retired volume")
+	}
+	check(deploymentstatus.Verified, "resource_retained")
+	enabled = true
+	check(deploymentstatus.Pending, "volume_delete_identity_unverified")
+	applied.DeletionPolicy = "Retain"
+	check(deploymentstatus.Verified, "resource_retained")
 }
