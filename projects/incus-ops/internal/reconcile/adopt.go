@@ -60,7 +60,7 @@ func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revisi
 	if live.marker != (journal.Marker{}) {
 		return "", journal.ErrOwnership
 	}
-	p, err := a.adoptionPlan(target, rev, live)
+	p, err := a.adoptionPlan(ctx, target, rev, live, false)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +72,7 @@ func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revisi
 	return "", a.execute(ctx, p)
 }
 
-func (a *Applier) adoptionPlan(target Adoption, rev journal.Revision, live resourceState) (plan, error) {
+func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal.Revision, live resourceState, declared bool) (plan, error) {
 	key := target.Key
 	req := journal.Request{Key: key, Revision: rev, Live: live.live(), Action: journal.Adopt, Lifecycle: journal.Persistent}
 	p := plan{}
@@ -83,8 +83,18 @@ func (a *Applier) adoptionPlan(target Adoption, rev journal.Revision, live resou
 		spec := target.Instance.Spec
 		fields := spec.Incus
 		if instance.Ephemeral || instance.Stateful || (instance.StatusCode != api.Running && instance.StatusCode != api.Stopped) ||
-			spec.RootLifecycle != "Persistent" || instance.Type != string(fields.Type) ||
+			instance.Type != string(fields.Type) ||
 			(fields.Architecture != nil && *fields.Architecture != instance.Architecture) {
+			return plan{}, ErrAdoptionUnavailable
+		}
+		switch spec.RootLifecycle {
+		case "Persistent":
+		case "Disposable":
+			if !declared || fields.Source == nil || fields.Source.Protocol != "oci" {
+				return plan{}, ErrAdoptionUnavailable
+			}
+			req.Lifecycle = journal.Disposable
+		default:
 			return plan{}, ErrAdoptionUnavailable
 		}
 		if target.Bound && (!HeldOCIInstance(instance) ||
@@ -92,12 +102,38 @@ func (a *Applier) adoptionPlan(target Adoption, rev journal.Revision, live resou
 			return plan{}, ErrAdoptionUnavailable
 		}
 		if source := fields.Source; source != nil {
-			if source.Protocol != "" || !hexDigest(source.Fingerprint) || source.Fingerprint != instance.Config["volatile.base_image"] {
-				return plan{}, ErrAdoptionUnavailable
-			}
 			req.RootSource, err = digest(source)
 			if err != nil {
 				return plan{}, err
+			}
+			fingerprint := source.Fingerprint
+			switch {
+			case source.Protocol == "":
+			case declared && source.Protocol == "oci":
+				// An OCI manifest digest and an Incus fingerprint identify
+				// different artifacts. Resolve the pinned source before claiming
+				// an existing root, without replacing it or changing its power.
+				payload, ok := fields.CreatePayload(key.Name)
+				if !ok || !immutableImage(payload.Source) || instance.Type != string(api.InstanceTypeContainer) ||
+					instance.Architecture == "" || !hexDigest(instance.Config["volatile.base_image"]) {
+					return plan{}, ErrAdoptionUnavailable
+				}
+				if !a.native.AuthoritativeInventory(ctx) {
+					return plan{}, journal.ErrOwnership
+				}
+				if private := spec.RegistryTarget; private != nil {
+					fingerprint, err = a.stagePrivateOCI(ctx, key, rev, payload.Source, req.RootSource, instance.Architecture, *private)
+				} else {
+					fingerprint, err = a.stageOCIImage(ctx, key, rev, payload.Source, req.RootSource, instance.Architecture, false)
+				}
+				if err != nil {
+					return plan{}, err
+				}
+			default:
+				return plan{}, ErrAdoptionUnavailable
+			}
+			if !hexDigest(fingerprint) || fingerprint != instance.Config["volatile.base_image"] {
+				return plan{}, ErrAdoptionUnavailable
 			}
 		}
 		payload := instance.Writable()
@@ -189,7 +225,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 	if !live.present() || live.marker != (journal.Marker{}) {
 		return entry, live, journal.ErrOwnership
 	}
-	p, err := a.adoptionPlan(target, rev, live)
+	p, err := a.adoptionPlan(ctx, target, rev, live, true)
 	if err != nil {
 		return entry, live, err
 	}
@@ -215,6 +251,21 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string) error {
 	if incarnation == "" {
 		return journal.ErrOwnership
+	}
+	// A rename followed by local marker removal must not transfer an
+	// already assigned incarnation to another declaration.
+	entries, err := a.journal.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Key == key || entry.Key.Kind != manifest.InstanceKind {
+			continue
+		}
+		if (entry.Applied != nil && entry.Applied.NativeUUID == incarnation) ||
+			(entry.Pending != nil && entry.Pending.NativeUUID == incarnation) {
+			return journal.ErrOwnership
+		}
 	}
 	items, err := a.native.ListIdentityInstances(ctx)
 	if err != nil {
