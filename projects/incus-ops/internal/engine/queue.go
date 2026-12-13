@@ -43,18 +43,16 @@ var (
 )
 
 type actionStatus struct {
-	Revision                journal.Revision
-	Ready                   bool
-	Retained                bool
-	Reason                  string
-	Observed                uint64
-	AdoptionApproval        journal.Digest
-	RebuildApproval         journal.Digest
-	RebuildFrom, RebuildTo  string
-	JournalRecoveryApproval journal.Digest
-	JournalRecoverable      int
-	Recovery                reconcile.RecoveryStatus
-	Collection              fileCollectionStatus
+	Revision               journal.Revision
+	Ready                  bool
+	Retained               bool
+	Reason                 string
+	Observed               uint64
+	AdoptionApproval       journal.Digest
+	RebuildApproval        journal.Digest
+	RebuildFrom, RebuildTo string
+	Recovery               reconcile.RecoveryStatus
+	Collection             fileCollectionStatus
 	// Configuration is the delivery evidence of a running bound instance.
 	// It is replaced as a whole and never mutated.
 	Configuration *deploymentstatus.ConfigurationDelivery
@@ -97,17 +95,14 @@ type workQueue struct {
 	stager             bindingStager
 	launch             *boundLauncher
 	// brokers are the member brokers of a cluster with the internal issuer.
-	brokers                  *memberBrokers
-	retainer                 *reconcile.Applier
-	pruner                   *reconcile.Applier
-	adopter                  *reconcile.Applier
-	adoptionApprovals        []journal.Digest
-	recoverer                *reconcile.Applier
-	journalRecoveryApprovals []journal.Digest
-	recoveryMu               sync.Mutex
-	apply                    bool
-	project                  string
-	metrics                  *telemetry.Reconcile
+	brokers           *memberBrokers
+	retainer          *reconcile.Applier
+	pruner            *reconcile.Applier
+	adopter           *reconcile.Applier
+	adoptionApprovals []journal.Digest
+	apply             bool
+	project           string
+	metrics           *telemetry.Reconcile
 }
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
@@ -287,8 +282,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		return nil
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil || q.brokers != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
-		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -370,10 +364,6 @@ func (q *workQueue) adoptGuard(ctx context.Context, key manifest.Identity, rev j
 	return q.authorize(ctx, key, rev, adoptResource)
 }
 
-func (q *workQueue) recoverGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	return q.authorize(ctx, key, rev, recoverResource)
-}
-
 type admission uint8
 
 const (
@@ -381,12 +371,11 @@ const (
 	stageInstance
 	retainResource
 	adoptResource
-	recoverResource
 	updateManagementLimits
 )
 
 func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
-	if !q.apply && intended != adoptResource && intended != recoverResource {
+	if !q.apply && intended != adoptResource {
 		return errPaused
 	}
 	if manifest.ManagementName(key.Name) && intended != updateManagementLimits {
@@ -456,7 +445,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return incusapi.ErrManagedNetwork
 		}
 	}
-	if intended == adoptResource || intended == recoverResource {
+	if intended == adoptResource {
 		return nil
 	}
 	if n.config != nil && len(n.config.IngressNetworks) > 0 {
@@ -598,10 +587,6 @@ func statusReason(err error) string {
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
 		return "adoption_unavailable"
-	case errors.Is(err, reconcile.ErrJournalRecoveryApproval):
-		return "journal_recovery_approval_required"
-	case errors.Is(err, reconcile.ErrJournalRecoveryUnavailable):
-		return "journal_recovery_unavailable"
 	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
 		return "secret_binding_restart_disabled"
 	case errors.Is(err, journal.ErrRestartDisabled):

@@ -15,40 +15,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
-// RecoverPendingClusterCreates attempts recorded cluster creates independently.
-// Callers serialize the sweep with dispatch and provide a bounded context.
-// Prepared intents have not reached Incus and are left to admission.
-func RecoverPendingClusterCreates(ctx context.Context, native *incusapi.Client, store *journal.Journal) error {
-	if native == nil || store == nil || !native.Clustered() {
-		return ErrGuard
-	}
-	entries, err := store.List(ctx)
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			failures = append(failures, err)
-			break
-		}
-		if entry.Key.Project != native.Project() || entry.Pending == nil || entry.Pending.Action != journal.Create || entry.Pending.Phase == journal.Prepared {
-			continue
-		}
-		var err error
-		switch entry.Key.Kind {
-		case manifest.InstanceKind:
-			err = RecoverRecordedClusterCreate(ctx, native, store, entry.Key)
-		case manifest.StorageVolumeKind:
-			err = RecoverClusterVolumeCreate(ctx, native, store, entry.Key)
-		}
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
-}
-
 // RecoverRecordedClusterCreate derives the target exclusively from the
 // operation journal, not from current desired placement or a caller's target.
 func RecoverRecordedClusterCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, key manifest.Identity) error {
@@ -66,20 +32,6 @@ func RecoverRecordedClusterCreate(ctx context.Context, native *incusapi.Client, 
 	member, ok := store.EnrolledMember(id)
 	if !ok {
 		return ErrRecovery
-	}
-	return recoverClusterCreate(ctx, native, store, member, entry)
-}
-
-// RecoverClusterCreate settles an instance create by observing the original
-// member. It cannot dispatch a replacement create. Other operation types
-// intentionally remain unsupported by this recovery path.
-func RecoverClusterCreate(ctx context.Context, native *incusapi.Client, store *journal.Journal, member manifest.MemberEnrollment, key manifest.Identity) error {
-	if native == nil || store == nil || member.ID == uuid.Nil || key.Kind != manifest.InstanceKind || key.Project != native.Project() {
-		return ErrGuard
-	}
-	entry, err := store.Get(ctx, key)
-	if err != nil {
-		return err
 	}
 	return recoverClusterCreate(ctx, native, store, member, entry)
 }

@@ -61,7 +61,11 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 	}
 	live := marked("instance")
 	live.NativeUUID = uuid.NewString()
-	if err := j.RecoverApplied(ctx, testKey, active, live, nil, Hash([]byte("post")), "", Persistent); err != nil {
+	if err := j.editEntry(ctx, testKey, func(entry *Entry) error {
+		entry.Applied = &Applied{ID: uuid.New(), Revision: active, Marker: live.Marker,
+			NativeUUID: live.NativeUUID, Postcondition: Hash([]byte("post")), Lifecycle: Persistent}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	grant := policy.Binding{Project: testKey.Project, Instance: testKey.Name, ResourceID: live.Marker.Resource,
@@ -106,7 +110,11 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 		t.Fatal(err)
 	}
 	for _, key := range append([]manifest.Identity{migrationVolume}, extraVolumes...) {
-		if err := j.RecoverApplied(ctx, key, active, marked(key.Name), nil, Hash([]byte("post")), "", Persistent); err != nil {
+		if err := j.editEntry(ctx, key, func(entry *Entry) error {
+			entry.Applied = &Applied{ID: uuid.New(), Revision: active, Marker: marked(key.Name).Marker,
+				Postcondition: Hash([]byte("post")), Lifecycle: Persistent}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

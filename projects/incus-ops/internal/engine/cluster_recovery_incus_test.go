@@ -14,7 +14,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +37,8 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.EnsureClusterID(t.Context(), uuid.New()); err != nil {
+	clusterID, err := c.EnsureClusterID(t.Context(), uuid.New())
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
@@ -55,10 +55,11 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "journal")
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig, JournalPath: path}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := clusterJournalBinding(ctx, c, cfg)
+		binding, err := journalBinding(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
+		binding.Server = clusterID
 		store, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
@@ -136,15 +137,14 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				if err != nil || outstanding.Pending == nil || outstanding.Pending.ID != intent.ID || outstanding.Pending.Phase != journal.Uncertain || outstanding.Applied != nil {
 					t.Fatalf("canceled recovery changed the pending intent: %v", err)
 				}
-
 				if err := store.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := RecoverClusterJournal(ctx, cfg, members); err != nil {
 					t.Fatal(err)
 				}
 				store, err = journal.OpenCluster(ctx, path, binding, members)
 				if err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile.RecoverClusterVolumeCreate(ctx, c, store, key); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -176,17 +176,17 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		ctx := t.Context()
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := clusterJournalBinding(ctx, c, cfg)
+		binding, err := journalBinding(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
+		binding.Server = clusterID
 		id, err := uuid.Parse(strings.TrimSpace(read("node-b.enrollment")))
 		if err != nil {
 			t.Fatal(err)
 		}
 		members := []manifest.MemberEnrollment{{Name: "node-b", ID: id}}
 		path := filepath.Join(t.TempDir(), "journal")
-		cfg.JournalPath = path
 		j, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
@@ -269,39 +269,15 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			}
 		}
 		setDescription("out-of-band drift")
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := RecoverClusterJournal(ctx, cfg, members); !errors.Is(err, reconcile.ErrRecovery) {
+		if err := reconcile.RecoverRecordedClusterCreate(ctx, c, j, key); !errors.Is(err, reconcile.ErrRecovery) {
 			t.Fatalf("drift recovery: %v", err)
-		}
-		j, err = journal.OpenCluster(ctx, path, binding, members)
-		if err != nil {
-			t.Fatal(err)
 		}
 		entry, err = j.Get(ctx, key)
 		if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain || entry.Applied != nil {
 			t.Fatalf("drift changed durable recovery state: %v", err)
 		}
 		setDescription(description)
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
-		runtime := os.Getenv("INCUS_CLUSTER_FIXTURE_RUNTIME")
-		if runtime == "" {
-			t.Fatal("fixture runtime binary is required")
-		}
-		cmd := exec.CommandContext(ctx, runtime, "reconcile", "recover-cluster",
-			"-endpoint", cfg.Incus.Endpoint, "-project", cfg.Incus.Project,
-			"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
-			"-journal", path, "-controller-id", cfg.ControllerID.String(),
-			"-server-cert", filepath.Join(dir, "server.crt"), "-client-cert", filepath.Join(dir, "client.crt"),
-			"-client-key", filepath.Join(dir, "client.key"), "-enrollment", "node-b="+id.String())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("runtime recovery: %v: %s", err, out)
-		}
-		j, err = journal.OpenCluster(ctx, path, binding, members)
-		if err != nil {
+		if err := reconcile.RecoverRecordedClusterCreate(ctx, c, j, key); err != nil {
 			t.Fatal(err)
 		}
 		entry, err = j.Get(ctx, key)

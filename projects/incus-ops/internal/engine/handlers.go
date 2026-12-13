@@ -183,13 +183,6 @@ func (q *workQueue) handleRetired(ctx context.Context, target reconcileTarget, a
 		result.Reason = "source_unverified"
 		return handlerResult{status: result}
 	}
-	if q.recoverer != nil {
-		// Journal recovery keeps prune disabled and does not create prune intents
-		// for resources absent from Git.
-		result.Ready = true
-		result.Reason = "journal_recovery_prune_disabled"
-		return handlerResult{status: result, attempted: true}
-	}
 	retained, err := q.retain(ctx, target.id, active.Revision)
 	result.Retained = retained
 	return handlerResult{status: result, attempted: true, err: err}
@@ -216,8 +209,6 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 	case q.adopter != nil:
 		targetAdoption := reconcile.Adoption{Key: n.key, Instance: n.instance, Volume: n.volume, Bound: n.bound || n.binding != nil}
 		result.AdoptionApproval, err = q.adopter.Adopt(ctx, targetAdoption, active.Revision, q.adoptionApprovals)
-	case q.recoverer != nil:
-		result.JournalRecoveryApproval, result.JournalRecoverable, result.Reason, err = q.recoverJournal(ctx, n, active)
 	case q.memberHold(n) != nil:
 		// Never fall back to the original member's launch artifacts,
 		// broker or image workers for a node placed elsewhere.
@@ -353,57 +344,4 @@ func withLogLevel(config api.ConfigMap, level string) api.ConfigMap {
 // managementRole is the reconciler's own role under the active identity.
 func (q *workQueue) managementRole(key manifest.Identity) managementplan.Role {
 	return managementplan.Role{Name: key.Name, Project: key.Project, Owner: q.controller, Identity: q.managementIdentity}
-}
-
-func (q *workQueue) recoverJournal(ctx context.Context, n node, active sourceSpec) (journal.Digest, int, string, error) {
-	q.recoveryMu.Lock()
-	defer q.recoveryMu.Unlock()
-	plan, err := q.recoverer.ApplyJournalRecovery(ctx, recoveryTargets(active.graph), active.Revision, q.journalRecoveryApprovals)
-	itemReason := recoveryItemReason(plan, n.key)
-	if err != nil {
-		return plan.Approval, plan.Recoverable, itemReason, err
-	}
-	if itemReason != "" {
-		return plan.Approval, plan.Recoverable, itemReason, reconcile.ErrJournalRecoveryUnavailable
-	}
-	entry, err := q.store.Get(ctx, n.key)
-	if err != nil {
-		return plan.Approval, plan.Recoverable, "", err
-	}
-	if entry.Applied == nil {
-		return plan.Approval, plan.Recoverable, "journal_recovery_pending", reconcile.ErrJournalRecoveryUnavailable
-	}
-	return plan.Approval, plan.Recoverable, "", nil
-}
-
-func recoveryTargets(g *graph) []reconcile.RecoveryTarget {
-	if g == nil {
-		return nil
-	}
-	targets := make([]reconcile.RecoveryTarget, 0, len(g.nodes))
-	for _, n := range g.nodes {
-		if n.instance == nil && n.volume == nil {
-			continue
-		}
-		// Management roles use the dedicated limits path; including them here
-		// makes recoverResource authorize fail and aborts the whole plan.
-		if g.managementRole(n.key) {
-			continue
-		}
-		targets = append(targets, reconcile.RecoveryTarget{Key: n.key, Instance: n.instance, Volume: n.volume})
-	}
-	return targets
-}
-
-func recoveryItemReason(plan reconcile.JournalRecoveryPlan, key manifest.Identity) string {
-	for _, item := range plan.Items {
-		if item.Key != key || item.Class == reconcile.RecoveryRecoverable {
-			continue
-		}
-		if item.Reason != "" {
-			return item.Reason
-		}
-		return string(item.Class)
-	}
-	return ""
 }
