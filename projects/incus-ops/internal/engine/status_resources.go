@@ -244,6 +244,9 @@ func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatu
 	item.Reconciliation = lifecycle.Issuance
 	for i := range consumers {
 		evaluateCertificateConsumer(&consumers[i], lifecycle.IssuedGeneration)
+		if item.Reconciliation.State == deploymentstatus.Verified && consumers[i].Reason == deploymentstatus.CertificateConsumerInherited {
+			item.Reconciliation.Reason = "certificate_inherited_consumers_unobserved"
+		}
 		if lifecycle.Issuance.State == deploymentstatus.Verified && consumers[i].ApplicationRequired() &&
 			consumers[i].State != deploymentstatus.Verified && consumers[i].Reason != deploymentstatus.CertificateConsumerInherited {
 			item.Reconciliation = condition(deploymentstatus.Pending, "certificate_consumers_pending")
