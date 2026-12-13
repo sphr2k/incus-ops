@@ -33,6 +33,7 @@ type bindingRefresh struct {
 	observed            scopeDigest
 	published, applied  scopeGeneration
 	appliedCertificates policy.CertificateGenerations
+	startupConfirmedAt  time.Time
 }
 
 type startupReceipt struct {
@@ -112,6 +113,7 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	f.observe(f.pending.digest)
 	f.applied = f.published
 	f.appliedCertificates = f.pending.certificates
+	f.startupConfirmedAt = now
 	f.pending = nil
 	f.candidate = policy.Resolution{}
 	f.next = now.Add(f.interval)
@@ -216,6 +218,7 @@ func (f *bindingRefresh) reported() policy.RefreshResult {
 		return result
 	}
 	result.AppliedCertificates = f.appliedCertificates.Clone()
+	result.StartupConfirmedAt = f.startupConfirmedAt
 	result.Generations = policy.RefreshGenerations{
 		RestartApplied: f.applied.restart, RestartPublished: f.applied.restart,
 		LiveApplied: f.applied.live, LivePublished: f.applied.live,

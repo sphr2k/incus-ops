@@ -21,7 +21,6 @@ type certificateObservation struct {
 	observedAt time.Time
 	freshUntil time.Time
 	delivered  policy.CertificateGenerations
-	applied    policy.CertificateGenerations
 }
 
 type certificateFence struct {
@@ -38,7 +37,7 @@ func (observation *certificateObservation) current(entry journal.Entry, fence ce
 }
 
 func certificateConsumer(n node, use certificateUse, observation *certificateObservation,
-	inherited policy.CertificateGenerations,
+	applied, inherited policy.CertificateGenerations,
 ) deploymentstatus.CertificateConsumer {
 	consumer := deploymentstatus.CertificateConsumer{
 		Project: n.key.Project, Instance: n.key.Name, Member: n.member.Name, Scope: use.scope,
@@ -56,7 +55,7 @@ func certificateConsumer(n node, use certificateUse, observation *certificateObs
 		return consumer
 	}
 	consumer.DeliveredGeneration = certificateGeneration(observation.delivered, use)
-	consumer.AppliedGeneration = certificateGeneration(observation.applied, use)
+	consumer.AppliedGeneration = certificateGeneration(applied, use)
 	consumer.ObservedAt, consumer.FreshUntil = observation.observedAt, observation.freshUntil
 	if consumer.AppliedGeneration == "" && consumer.DeliveredGeneration != "" &&
 		consumer.DeliveredGeneration == certificateGeneration(inherited, use) {

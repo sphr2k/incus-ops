@@ -125,6 +125,11 @@ func (d document) DeepCopy() document {
 			launch := *c.Launch
 			c.Launch = &launch
 		}
+		if c.CertificateApplication != nil {
+			application := *c.CertificateApplication
+			application.Generations = application.Generations.Clone()
+			c.CertificateApplication = &application
+		}
 		copy.Entry = &c
 	}
 	return copy

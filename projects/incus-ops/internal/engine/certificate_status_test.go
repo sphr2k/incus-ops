@@ -194,15 +194,17 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	}
 	action := actionStatus{Revision: rev, Ready: true, Certificates: &certificateObservation{
 		resource: marker.Resource, session: session, revision: policyRev, observedAt: now,
-		freshUntil: now.Add(time.Minute), delivered: generations, applied: generations,
+		freshUntil: now.Add(time.Minute), delivered: generations,
 	}}
 	if err := st.Create(ctx, typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), action)); err != nil {
 		t.Fatal(err)
 	}
-	entries := map[manifest.Identity]journal.Entry{key: {
-		Applied: &journal.Applied{Marker: marker, NativeUUID: nativeUUID},
-		Launch:  &journal.Launch{ResourceID: marker.Resource},
-	}}
+	launch := journal.Launch{ResourceID: marker.Resource}
+	entry := journal.Entry{Applied: &journal.Applied{Marker: marker, NativeUUID: nativeUUID}, Launch: &launch,
+		CertificateApplication: &journal.CertificateRunEvidence{
+			Launch: launch, NativeUUID: nativeUUID, StartedAt: instance.LastUsedAt, Generations: generations,
+		}}
+	entries := map[manifest.Identity]journal.Entry{key: entry}
 	publisher := &statusPublisher{runtime: &Runtime{client: client, st: st}, project: key.Project}
 	fences := map[string]certificateFence{n.memberID(): {session: session, revision: policyRev}}
 	var inherited *journal.InheritedCertificateRuns
@@ -224,19 +226,16 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	check(fences, deploymentstatus.Verified)
 	check(nil, deploymentstatus.Unknown)
 	check(fences, deploymentstatus.Verified)
+	startedAt := instance.LastUsedAt
+	instance.LastUsedAt = time.Now()
+	publishInventory(instance)
+	check(fences, deploymentstatus.Pending)
+	instance.LastUsedAt = startedAt
+	publishInventory(instance)
 
-	item, err := st.Get(ctx, metadata(statusType, id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sample := *action.Certificates
-	sample.applied = policy.CertificateGenerations{}
-	item.(*statusResource).TypedSpec().Certificates = &sample
-	if err := st.Update(ctx, item); err != nil {
-		t.Fatal(err)
-	}
-	launch := *entries[key].Launch
-	inherited = &journal.InheritedCertificateRuns{Runs: map[string]journal.InheritedCertificateRun{launch.BindingID: {
+	entry.CertificateApplication = nil
+	entries[key] = entry
+	inherited = &journal.InheritedCertificateRuns{Runs: map[string]journal.CertificateRunEvidence{launch.BindingID: {
 		Launch: launch, NativeUUID: nativeUUID, StartedAt: instance.LastUsedAt, Generations: generations,
 	}}}
 	resource := check(fences, deploymentstatus.Unknown)

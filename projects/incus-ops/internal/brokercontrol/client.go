@@ -234,6 +234,12 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 		if r.CheckedAtUnixNano != 0 {
 			result.CheckedAt = time.Unix(0, r.CheckedAtUnixNano)
 		}
+		if r.StartupConfirmedAtUnixNano != 0 {
+			if result.Startup == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+			result.StartupConfirmedAt = time.Unix(0, r.StartupConfirmedAtUnixNano)
+		}
 		switch r.State {
 		case pb.RefreshState_REFRESH_STATE_UNCONFIRMED:
 			result.State = policy.RefreshUnconfirmed

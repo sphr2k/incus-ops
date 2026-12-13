@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -11,10 +12,49 @@ import (
 // starts reconciling. It identifies existing starts whose application was not
 // observed. It does not record an application receipt.
 type InheritedCertificateRuns struct {
-	Runs map[string]InheritedCertificateRun
+	Runs map[string]CertificateRunEvidence
 }
 
-type InheritedCertificateRun struct {
+// RecordCertificateApplication retains the opaque application evidence for
+// the current launch. This never updates operation history or broker ACKs.
+func (j *Journal) RecordCertificateApplication(ctx context.Context, key manifest.Identity, source Revision,
+	publication policy.Revision, application CertificateRunEvidence,
+) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	entry, err := j.readEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	prepared := h.policyOf(recordMember(&entry))
+	if h.Active != source || prepared == nil || prepared.Source != source || prepared.Revision != publication {
+		return ErrStale
+	}
+	if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained || entry.Launch == nil ||
+		*entry.Launch != application.Launch || entry.Applied.NativeUUID == "" ||
+		entry.Applied.NativeUUID != application.NativeUUID || application.StartedAt.IsZero() {
+		return ErrOwnership
+	}
+	if prior := entry.CertificateApplication; prior != nil && prior.Launch == application.Launch &&
+		prior.NativeUUID == application.NativeUUID && prior.StartedAt.Equal(application.StartedAt) &&
+		prior.Generations.Equal(application.Generations) {
+		return nil
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		application.Generations = application.Generations.Clone()
+		entry.CertificateApplication = &application
+		return nil
+	})
+}
+
+type CertificateRunEvidence struct {
 	Launch      Launch
 	NativeUUID  string
 	StartedAt   time.Time
@@ -25,7 +65,7 @@ func (r *InheritedCertificateRuns) clone() *InheritedCertificateRuns {
 	if r == nil {
 		return nil
 	}
-	copy := &InheritedCertificateRuns{Runs: make(map[string]InheritedCertificateRun, len(r.Runs))}
+	copy := &InheritedCertificateRuns{Runs: make(map[string]CertificateRunEvidence, len(r.Runs))}
 	for binding, run := range r.Runs {
 		run.Generations = run.Generations.Clone()
 		copy.Runs[binding] = run

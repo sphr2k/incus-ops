@@ -9,7 +9,7 @@ import (
 func TestInheritedCertificateRunsAreCapturedOnce(t *testing.T) {
 	ctx := t.Context()
 	store, path, revision := newJournal(t)
-	initial := InheritedCertificateRuns{Runs: map[string]InheritedCertificateRun{
+	initial := InheritedCertificateRuns{Runs: map[string]CertificateRunEvidence{
 		"existing": {Generations: policy.CertificateGenerations{Restart: map[string]string{"edge": "original"}}},
 	}}
 	if err := store.RecordInheritedCertificateRuns(ctx, revision, initial); err != nil {

@@ -56,9 +56,13 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 				!observation.current(entry, fences[n.memberID()], now) {
 				observation = nil
 			}
+			var applied policy.CertificateGenerations
+			if previous := entry.CertificateApplication; observation != nil && previous != nil && matchesCertificateRun(*previous, entry, instance) {
+				applied = previous.Generations
+			}
 			legacy := inheritedGenerations(inherited, n, entry, instance)
 			for _, use := range n.certificates {
-				certificateConsumers[use.name] = append(certificateConsumers[use.name], certificateConsumer(n, use, observation, legacy))
+				certificateConsumers[use.name] = append(certificateConsumers[use.name], certificateConsumer(n, use, observation, applied, legacy))
 			}
 		}
 		byIdentity[n.key] = item.Reconciliation

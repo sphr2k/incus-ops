@@ -63,6 +63,8 @@ message RefreshResult {
   uint64 live_applied_generation = 10;
   uint64 live_published_generation = 11;
   CertificateGenerations applied_certificates = 12;
+  // When OCI Init confirmed startup for the applied outputs.
+  int64 startup_confirmed_at_unix_nano = 13;
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
