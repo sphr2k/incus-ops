@@ -108,11 +108,11 @@ func TestManagedInstanceRestoresOCIImageDefaultsAndKeepsGeneratedFields(t *testi
 	}
 }
 
-func TestVolumePlanResetsLocalSettingsAndKeepsStorageFacts(t *testing.T) {
+func TestVolumePlanResetsDescriptionAndKeepsStorageFacts(t *testing.T) {
 	live := api.StorageVolume{Type: "custom", ContentType: "filesystem", StorageVolumePut: api.StorageVolumePut{
 		Description: "local",
 		Config: api.ConfigMap{
-			"size": "5GiB", "user.other": "remove", "volatile.uuid": "native",
+			"size": "5GiB", "user.other": "keep", "volatile.uuid": "native",
 			"initial.uid": "1000", "block.filesystem": "ext4", "user.incus-ops.owner": "managed",
 		},
 		Restore: "never",
@@ -120,7 +120,7 @@ func TestVolumePlanResetsLocalSettingsAndKeepsStorageFacts(t *testing.T) {
 	desired := manifest.StorageVolumeFields{ContentType: "filesystem"}
 	payload, fields, changed, err := PlanVolume(live, desired, nil)
 	want := api.ConfigMap{
-		"size": "5GiB", "volatile.uuid": "native", "initial.uid": "1000",
+		"size": "5GiB", "user.other": "keep", "volatile.uuid": "native", "initial.uid": "1000",
 		"block.filesystem": "ext4", "user.incus-ops.owner": "managed",
 	}
 	if err != nil || !changed || !maps.Equal(payload.Config, want) || payload.Restore != "" || payload.Description != "" {
@@ -134,5 +134,15 @@ func TestVolumePlanResetsLocalSettingsAndKeepsStorageFacts(t *testing.T) {
 	_, _, _, err = PlanVolume(live, manifest.StorageVolumeFields{ContentType: "block"}, fields)
 	if !errors.Is(err, ErrImmutableChange) {
 		t.Fatalf("content type change returned %v", err)
+	}
+}
+
+func TestVolumeNativeConfigDoesNotRequireOwnershipOrUpdate(t *testing.T) {
+	live := api.StorageVolume{Type: "custom", ContentType: "filesystem", StorageVolumePut: api.StorageVolumePut{
+		Config: api.ConfigMap{"security.shifted": "true", "volatile.idmap.last": "[]", "volatile.idmap.next": "[]"},
+	}}
+	payload, fields, changed, err := PlanVolume(live, manifest.StorageVolumeFields{ContentType: "filesystem"}, nil)
+	if err != nil || changed || len(fields) != 0 || !maps.Equal(payload.Config, live.Config) {
+		t.Fatalf("native volume config produced drift: %+v, %v, %v", payload, fields, err)
 	}
 }

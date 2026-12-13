@@ -669,8 +669,12 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 	}
 	f.change(func(s *fixture) {
 		s.volume.Config["user.external"] = "unchanged"
+		s.volume.Config["security.shifted"] = "true"
 		s.volumeETag++
 	})
+	if err := a.Volume(ctx, volume, rev); err != nil {
+		t.Fatal(err)
+	}
 	config["size"] = "1MiB"
 	if err := a.Volume(ctx, volume, rev); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("volume shrink returned %v", err)
@@ -687,7 +691,7 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 		t.Fatalf("retention state: %+v, %v", entry, err)
 	}
 	f.change(func(s *fixture) {
-		if s.changeCount != 2 || s.volume.Config["user.external"] != "" || s.volume.Config["size"] != "25MiB" {
+		if s.changeCount != 2 || s.volume.Config["user.external"] != "unchanged" || s.volume.Config["security.shifted"] != "true" || s.volume.Config["size"] != "25MiB" {
 			t.Fatal("retained volume lost state or caused an extra write")
 		}
 	})

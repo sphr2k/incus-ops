@@ -110,8 +110,9 @@ func InstanceProfiles(live api.Instance, desired manifest.InstanceFields) []stri
 	return slices.Clone(live.Profiles)
 }
 
-// PlanVolume manages local custom volume settings. Creation-only storage
-// properties and the allocated size survive omission from an update.
+// PlanVolume owns the description and explicit storage settings. The manifest
+// only supports growth and creation-time IDs. Omission never clears a config
+// key, including native settings such as security.shifted.
 func PlanVolume(live api.StorageVolume, desired manifest.StorageVolumeFields, last []Field) (api.StorageVolumePut, []Field, bool, error) {
 	if live.Type != "custom" || (desired.ContentType != "" && desired.ContentType != live.ContentType) {
 		return api.StorageVolumePut{}, nil, false, ErrImmutableChange
@@ -126,9 +127,8 @@ func PlanVolume(live api.StorageVolume, desired manifest.StorageVolumeFields, la
 	if desired.Config != nil {
 		wanted = *desired.Config
 	}
-	payload.Config, last = planLocalConfig(live.Config, wanted, last, func(key string) bool {
-		return !VolumePersistentConfig(key) && key != "size"
-	}, func(string, string) bool { return false })
+	payload.Config, last = planLocalConfig(live.Config, wanted, last,
+		func(string) bool { return false }, func(string, string) bool { return false })
 	if desired.Description != nil || live.Description != payload.Description {
 		last = retainField(last, Field{Kind: Description})
 	}

@@ -112,7 +112,7 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if growPlan.Action != PlanUpdate || !growPlan.Changed || growPlan.Update.Config["size"] != larger || growPlan.Update.Config["user.foreign"] != "" {
+	if growPlan.Action != PlanUpdate || !growPlan.Changed || growPlan.Update.Config["size"] != larger || growPlan.Update.Config["user.foreign"] != "keep-me" {
 		t.Fatalf("unexpected volume grow plan: %+v", growPlan)
 	}
 
