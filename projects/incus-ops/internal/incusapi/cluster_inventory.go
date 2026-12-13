@@ -84,6 +84,11 @@ func (c *Client) VerifyMemberEnrollment(ctx context.Context, name string, enroll
 // ErrMemberUnenrolled reports a cluster member without an enrollment marker.
 var ErrMemberUnenrolled = fmt.Errorf("%w: no %s", ErrClusterMember, enrollmentKey)
 
+// GetMemberEnrollment reads a member's currently recorded enrollment.
+func (c *Client) GetMemberEnrollment(ctx context.Context, name string) (uuid.UUID, error) {
+	return c.EnsureMemberEnrollment(ctx, name, uuid.Nil, false)
+}
+
 // EnsureMemberEnrollment returns the enrollment marker of a cluster member,
 // read through this client whether or not it is scoped to a member. A marked
 // member keeps its marker; a want other than it fails closed. With create,

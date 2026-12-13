@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/brokertest"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
@@ -96,7 +98,7 @@ const unixOriginalJSON = `{
   ]
 }`
 
-func TestClusterConfigLetsOnlyTheStandaloneMemberKeepItsUnixSocketBroker(t *testing.T) {
+func TestClusterConfigLetsOnlyThePrimaryUseManagedBrokerDiscovery(t *testing.T) {
 	cfg, err := ParseClusterConfig(strings.NewReader(unixOriginalJSON), clusterDeployment)
 	if err != nil {
 		t.Fatalf("standalone member without a TCP broker refused: %v", err)
@@ -108,18 +110,29 @@ func TestClusterConfigLetsOnlyTheStandaloneMemberKeepItsUnixSocketBroker(t *test
 	if _, err := ParseClusterConfig(strings.NewReader(other), clusterDeployment); err == nil {
 		t.Fatal("a member other than the standalone one accepted without a broker")
 	}
-	// The original broker stays on the Unix control socket: no TCP client,
-	// control member or pin is required in cluster mode.
-	unix := Config{Cluster: cfg, ControllerID: clusterDeployment, JournalPath: "unused", Apply: true,
-		BrokerPolicy: BrokerPolicyConfig{ControlDir: "/ops-broker-control", Epoch: uuid.New()}}
-	if _, err := New(t.Context(), unix); err == nil || strings.Contains(err.Error(), "broker") {
-		t.Fatalf("cluster mode with the Unix-socket broker refused for its broker: %v", err)
+	// The primary broker uses the pin discovered by its management runtime.
+	managed := Config{Cluster: cfg, ControllerID: clusterDeployment, JournalPath: "unused", Apply: true,
+		BrokerPolicy: primaryBrokerTestConfig(t, cfg)}
+	if _, err := New(t.Context(), managed); err == nil || strings.Contains(err.Error(), "broker") {
+		t.Fatalf("cluster mode with managed broker discovery refused for its broker: %v", err)
 	}
 	declared := parsedClusterConfig(t)
-	unix.Cluster = declared
-	if _, err := New(t.Context(), unix); err == nil || !strings.Contains(err.Error(), "epoch") {
+	managed.Cluster = declared
+	if _, err := New(t.Context(), managed); err == nil || !strings.Contains(err.Error(), "epoch") {
 		t.Fatalf("standalone member's declared broker epoch not checked against the policy epoch: %v", err)
 	}
+}
+
+func primaryBrokerTestConfig(t *testing.T, cluster *ClusterConfig) BrokerPolicyConfig {
+	t.Helper()
+	scope := brokercontrol.Scope{Deployment: clusterDeployment, Member: cluster.PrimaryEnrollment()}
+	_, trust := brokertest.PinnedTrust(t, scope)
+	client, err := brokercontrol.NewTCPClientWithTrust("https://127.0.0.1:7443", trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return BrokerPolicyConfig{TCPClient: client, Epoch: uuid.New()}
 }
 
 func TestParseClusterConfigRejectsMalformedFiles(t *testing.T) {

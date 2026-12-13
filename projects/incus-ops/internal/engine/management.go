@@ -47,7 +47,6 @@ type successorActivator interface {
 // persisted plan. GitSnapshotController remains the sole snapshot admission
 // and journal activation authority.
 type managementLifecycle struct {
-	manualOnly  bool
 	coordinator managementCoordinator
 	store       *journal.Journal
 	dir         string
@@ -71,9 +70,6 @@ func (m *managementLifecycle) Supersede(ctx context.Context, commit string) erro
 }
 
 func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCandidate) error {
-	if m.manualOnly {
-		return fmt.Errorf("%w: TCP broker control supports manual management handoffs only", errManagementUnavailable)
-	}
 	if !candidate.ActiveValid {
 		return fmt.Errorf("%w: the active snapshot does not match the running management identity", errManagementUnavailable)
 	}

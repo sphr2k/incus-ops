@@ -74,7 +74,7 @@ func TestPushMaterialDeliveryRetryCoherentReplacementAndLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := brokercontrol.NewScopedStatusHub(s.session, scope)
-	stop := s.serveControl(t.Context(), brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, serverTrust), tls.NewListener(listener, serverTLS), func() {})
+	stop := s.serveControl(t.Context(), brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, serverTrust), tls.NewListener(listener, serverTLS))
 	t.Cleanup(stop)
 
 	client, err := brokercontrol.NewTCPClient("https://"+listener.Addr().String(), scope, clientIdentity, roots, []brokercontrol.PeerPin{sha256.Sum256(serverCert.Raw)})
@@ -285,7 +285,7 @@ func TestPushMaterialExpiryRestartResyncAndControlPlaneOutage(t *testing.T) {
 			t.Fatal(err)
 		}
 		hub := brokercontrol.NewScopedStatusHub(s.session, scope)
-		stopControl := s.serveControl(t.Context(), brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, serverTrust), tls.NewListener(l, serverTLS), func() {})
+		stopControl := s.serveControl(t.Context(), brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, serverTrust), tls.NewListener(l, serverTLS))
 		return s, stopControl, l.Addr().String()
 	}
 

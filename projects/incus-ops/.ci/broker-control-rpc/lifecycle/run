@@ -431,7 +431,22 @@ jq -e --arg broker "$broker" '
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
-  incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
+  local live
+  live=$(incus_project query "/1.0/instances/$reconciler")
+  if jq -e '.devices["ops-broker-control"] | .type=="disk" and .path=="/ops-broker-control" and .readonly=="true"' <<<"$live" >/dev/null; then
+    incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
+    return
+  fi
+  local address owner pin
+  address=$(incus_project query "/1.0/instances/$broker/state" | jq -er '
+    [.network.eth0.addresses[]? | select(.family=="inet" and .scope=="global") | .address] |
+    select(length==1) | .[0]
+  ')
+  owner=$(jq -er .Owner "$fixture/checkpoint/bootstrap.json")
+  incus_project file pull "$broker/ops-broker-tls/broker/cert.pem" "$fixture/broker-public.pem"
+  pin=$("$RUNNER_TEMP/apply-policy" pin "$fixture/broker-public.pem" "$owner" "$owner")
+  incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status tcp \
+    "https://$address:7443" "$owner" "$owner" /ops-certs/incus-ops-control/reconciler.key "$pin" "$epoch" status
 }
 read -r old_session old_generation old_hash <<<"$(status)"
 old_image=$(incus_project config get "$reconciler" volatile.base_image)

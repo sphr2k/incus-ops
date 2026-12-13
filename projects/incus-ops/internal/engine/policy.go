@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -35,9 +34,8 @@ const (
 )
 
 type BrokerPolicyConfig struct {
-	TCPClient  *brokercontrol.Client
-	ControlDir string
-	Epoch      uuid.UUID
+	TCPClient *brokercontrol.Client
+	Epoch     uuid.UUID
 }
 
 func (cfg BrokerPolicyConfig) enabled() bool {
@@ -321,5 +319,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.ControlDir)
+	return cfg.Epoch != uuid.Nil && cfg.TCPClient != nil && cfg.TCPClient.Scope().Valid()
 }

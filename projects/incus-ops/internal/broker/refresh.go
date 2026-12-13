@@ -243,7 +243,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 		if b.resolver.limiter.Allow() {
 			f.fetching = true
 			f.next = round.Add(f.interval)
-			go b.refreshOutputs(f, f.startup, round)
+			go b.refreshOutputs(f, f.startup)
 		} else {
 			<-b.resolver.slots
 		}
@@ -251,13 +251,13 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	return f.reported(), true
 }
 
-func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, round time.Time) {
+func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID) {
 	defer func() { <-b.resolver.slots }()
 	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
 	values, handled, err := b.resolvePushed(false)
 	if !handled {
-		values, err = b.resolve(ctx, round)
+		values, err = b.resolve(ctx)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

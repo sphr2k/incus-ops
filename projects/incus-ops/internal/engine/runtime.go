@@ -113,7 +113,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, errors.New("cluster enrollment excludes a single-member scope and other member lists")
 		}
 		// The original broker keeps its enrollment identity.
-		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.standaloneEnrollment() {
+		if client := cfg.BrokerPolicy.TCPClient; client != nil && client.Scope().Member != cfg.Cluster.PrimaryEnrollment() {
 			return nil, errors.New("broker control member must be the enrollment of the standalone member")
 		}
 		// The original broker keeps the policy epoch it has; an epoch in its
@@ -377,7 +377,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			store:       r.store,
 			dir:         cfg.ManagementDir,
 			identity:    cfg.ManagementIdentity,
-			manualOnly:  cfg.BrokerPolicy.TCPClient != nil,
 		}
 		s.handoff = r.management
 	}
@@ -398,12 +397,6 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 			return err
 		}
 		r.broker = cfg.BrokerPolicy.TCPClient
-		if r.broker == nil {
-			r.broker, err = brokercontrol.NewClient(filepath.Join(cfg.BrokerPolicy.ControlDir, brokercontrol.SocketName))
-		}
-		if err != nil {
-			return err
-		}
 		stager, err := q.newApplier(q.stageGuard, options)
 		if err != nil {
 			return err
@@ -467,7 +460,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQueue, members *memberDispatch,
 	options reconcile.Options, retention *bindingRetention,
 ) error {
-	identity, err := reconcilerControlIdentity(cfg.Certificates.StorageDir, cfg.ControllerID)
+	identity, err := ReconcilerControlIdentity(cfg.Certificates.StorageDir, cfg.ControllerID)
 	if err != nil {
 		return err
 	}
@@ -492,22 +485,18 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 	return nil
 }
 
-// reconcilerControlDir holds the reconciler's broker control key beside
-// CertMagic's trees in the retained certificate storage.
-const reconcilerControlDir = "incus-ops-control"
-
-// reconcilerControlIdentity returns the reconciler's self-signed broker
+// ReconcilerControlIdentity returns the reconciler's self-signed broker
 // control identity (ADR-042). Its key is created once, mode 0600, and never
 // leaves the reconciler; the certificate derives from it and never expires.
-func reconcilerControlIdentity(storageDir string, deployment uuid.UUID) (tls.Certificate, error) {
-	dir := filepath.Join(storageDir, reconcilerControlDir)
+func ReconcilerControlIdentity(storageDir string, deployment uuid.UUID) (tls.Certificate, error) {
+	dir := filepath.Join(storageDir, brokercontrol.ReconcilerKeyDirectory)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return tls.Certificate{}, fmt.Errorf("broker control key directory: %w", err)
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return tls.Certificate{}, errors.New("broker control key directory is not private")
 	}
-	key, err := brokercontrol.LoadOrCreateControlKey(filepath.Join(dir, "reconciler.key"))
+	key, err := brokercontrol.LoadOrCreateControlKey(brokercontrol.ReconcilerKeyPath(storageDir))
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("broker control key: %w", err)
 	}

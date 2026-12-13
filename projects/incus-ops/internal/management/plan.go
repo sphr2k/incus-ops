@@ -81,6 +81,8 @@ type Plan struct {
 	// desired snapshot, such as the switch of a standalone reconciler to
 	// cluster mode. Plans without it omit the field.
 	Cluster bool `json:",omitempty"`
+	// ControlCutover is recorded only when the legacy writer is fenced.
+	ControlCutover *ControlCutover `json:",omitempty"`
 }
 
 // scheme returns the identity scheme of To.
@@ -105,6 +107,9 @@ func (p Plan) valid() bool {
 		!policy.ValidDigest(p.ToImage) || !policy.ValidDigest(p.ReconcilerSpec) || !policy.ValidDigest(p.BrokerSpec) ||
 		p.Architecture == "" || p.Reconciler == "" || p.Broker == "" || p.Reconciler == p.Broker ||
 		p.Reconciler == workerName || p.Broker == workerName || len(p.Snapshot) == 0 {
+		return false
+	}
+	if c := p.ControlCutover; c != nil && (c.Member == uuid.Nil || c.Member == c.Previous || c.Pool == "" || p.Phase == staged || p.Phase == aborted) {
 		return false
 	}
 	for name, change := range p.Settings {

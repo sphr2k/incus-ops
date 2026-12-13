@@ -115,10 +115,7 @@ func PinnedCertificate(id PeerIdentity, data []byte) (PeerPin, error) {
 // written is never replaced. A key that is malformed or readable by group or
 // others fails closed.
 func LoadOrCreateControlKey(path string) (ed25519.PrivateKey, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errControlKey
-	}
-	key, err := readControlKey(path)
+	key, err := LoadControlKey(path)
 	if !errors.Is(err, os.ErrNotExist) {
 		return key, err
 	}
@@ -145,10 +142,22 @@ func LoadOrCreateControlKey(path string) (ed25519.PrivateKey, error) {
 	if err := syncDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	return readControlKey(path)
+	return LoadControlKey(path)
 }
 
-func readControlKey(path string) (ed25519.PrivateKey, error) {
+// ReconcilerKeyDirectory isolates the control identity from other certificate state.
+const ReconcilerKeyDirectory = "incus-ops-control"
+
+// ReconcilerKeyPath locates the private control key in retained storage.
+func ReconcilerKeyPath(storage string) string {
+	return filepath.Join(storage, ReconcilerKeyDirectory, "reconciler.key")
+}
+
+// LoadControlKey reads an existing private control key without creating it.
+func LoadControlKey(path string) (ed25519.PrivateKey, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errControlKey
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err

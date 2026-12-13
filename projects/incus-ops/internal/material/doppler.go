@@ -1,5 +1,7 @@
 package material
 
+//go:generate go run ./dopplergen ../../third_party/eso-doppler/client/client.go
+
 import (
 	"context"
 	"errors"
@@ -25,6 +27,9 @@ const (
 
 var dopplerServiceToken = regexp.MustCompile(`^dp\.st\.(?:[a-z0-9_-]{2,35}\.)?[a-zA-Z0-9]{40,44}$`)
 
+// ValidDopplerServiceToken reports whether token has the expected scoped service-token format.
+func ValidDopplerServiceToken(token string) bool { return dopplerServiceToken.MatchString(token) }
+
 // dopplerAPI reads selected keys of one Doppler config with a scoped service
 // token. It holds no token: the authority reads it from its private
 // credentials root for every request.
@@ -45,7 +50,7 @@ func NewDopplerReader() DopplerReader {
 }
 
 func (d *dopplerAPI) Resolve(ctx context.Context, project, config, token string, keys []string) (map[string]string, error) {
-	if !dopplerServiceToken.MatchString(token) {
+	if !ValidDopplerServiceToken(token) {
 		return nil, ErrSourceDenied
 	}
 	selection := slices.Clone(keys)

@@ -21,7 +21,7 @@ func TestControlListenWaitsForItsAddress(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		_ = held.Close()
 	}()
-	listener, err := listenControl(t.Context(), address, 20*time.Millisecond)
+	listener, err := listenControl(t.Context(), address, "", 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestControlListenWaitsForItsAddress(t *testing.T) {
 	defer func() { _ = blocked.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := listenControl(ctx, blocked.Addr().String(), 20*time.Millisecond); err == nil {
+	if _, err := listenControl(ctx, blocked.Addr().String(), "", 20*time.Millisecond); err == nil {
 		t.Fatal("listened on an address held by another listener")
 	}
 }

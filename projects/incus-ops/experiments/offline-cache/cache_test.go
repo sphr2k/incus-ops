@@ -26,12 +26,19 @@ import (
 	"go.etcd.io/bbolt"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/material"
 )
 
 const namespace = "offline-proof"
 const resourceType = "OfflineCacheProofs.incus-ops.io"
 const pendingFetchBucket = "offline-proof-fetch-in-progress"
+
+// The experiment models these hypothetical provider classifications with
+// synthetic errors. The material authority exposes only source availability.
+var (
+	errTransientOutage = errors.New("synthetic transient provider outage")
+	errThrottled       = errors.New("synthetic provider throttling")
+)
 
 var (
 	errUnavailable  = errors.New("offline resolution refused")
@@ -250,7 +257,7 @@ func (attempt *fetch) fallback(ctx context.Context, id string, desired authority
 			result = errors.Join(result, err)
 		}
 	}()
-	if errors.Is(providerErr, broker.ErrProviderDenied) || errors.Is(providerErr, broker.ErrSecretMissing) {
+	if errors.Is(providerErr, material.ErrSourceDenied) || errors.Is(providerErr, material.ErrSourceMissing) {
 		db.generation++
 		db.durabilityFailed = db.db.Update(retireScope) != nil
 		if db.durabilityFailed {
@@ -259,7 +266,7 @@ func (attempt *fetch) fallback(ctx context.Context, id string, desired authority
 		return nil, errUnavailable
 	}
 	if attempt.generation != db.generation || db.durabilityFailed ||
-		!optedIn || !policyCurrent || !errors.Is(providerErr, broker.ErrProviderTransient) ||
+		!optedIn || !policyCurrent || !errors.Is(providerErr, errTransientOutage) ||
 		ttl <= 0 || clockFloor.IsZero() || now.Before(clockFloor) || ctx.Err() != nil {
 		return nil, errUnavailable
 	}
@@ -399,7 +406,7 @@ func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
 	now := value.FetchedAt.Add(15 * time.Second)
 	ttl := time.Minute
 	clockFloor := value.FetchedAt.Add(5 * time.Second)
-	if got, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, clockFloor, ttl, true, true, broker.ErrProviderTransient); err != nil || !maps.Equal(got, value.Values) {
+	if got, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, clockFloor, ttl, true, true, errTransientOutage); err != nil || !maps.Equal(got, value.Values) {
 		t.Fatal("well-scoped transient outage failed to resolve")
 	}
 	changedPolicy := value.Authority
@@ -418,16 +425,16 @@ func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
 		current   bool
 		provider  error
 	}{
-		{"expired", value.Authority, value.ExpiresAt, ttl, true, true, broker.ErrProviderTransient},
-		{"shortened TTL", value.Authority, now, time.Second, true, true, broker.ErrProviderTransient},
-		{"clock rollback", value.Authority, clockFloor.Add(-time.Second), ttl, true, true, broker.ErrProviderTransient},
-		{"restored database with old policy", changedPolicy, now, ttl, true, true, broker.ErrProviderTransient},
-		{"old policy epoch", changedEpoch, now, ttl, true, true, broker.ErrProviderTransient},
-		{"stale instance incarnation", changedIncarnation, now, ttl, true, true, broker.ErrProviderTransient},
-		{"revocation", value.Authority, now, ttl, true, false, broker.ErrProviderTransient},
-		{"online default", value.Authority, now, ttl, false, true, broker.ErrProviderTransient},
-		{"provider throttled", value.Authority, now, ttl, true, true, broker.ErrProviderRateLimited},
-		{"unclassified provider error", value.Authority, now, ttl, true, true, broker.ErrProviderUnavailable},
+		{"expired", value.Authority, value.ExpiresAt, ttl, true, true, errTransientOutage},
+		{"shortened TTL", value.Authority, now, time.Second, true, true, errTransientOutage},
+		{"clock rollback", value.Authority, clockFloor.Add(-time.Second), ttl, true, true, errTransientOutage},
+		{"restored database with old policy", changedPolicy, now, ttl, true, true, errTransientOutage},
+		{"old policy epoch", changedEpoch, now, ttl, true, true, errTransientOutage},
+		{"stale instance incarnation", changedIncarnation, now, ttl, true, true, errTransientOutage},
+		{"revocation", value.Authority, now, ttl, true, false, errTransientOutage},
+		{"online default", value.Authority, now, ttl, false, true, errTransientOutage},
+		{"provider throttled", value.Authority, now, ttl, true, true, errThrottled},
+		{"unclassified provider error", value.Authority, now, ttl, true, true, material.ErrSourceUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			values, err := beginFixtureFetch(t, db).fallback(ctx, id, test.authority, test.now, clockFloor, test.ttl, test.optedIn, test.current, test.provider)
@@ -436,13 +443,13 @@ func TestOfflineGateRejectsExpiredRevokedAndRolledBackRecords(t *testing.T) {
 			}
 		})
 	}
-	if values, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, time.Time{}, ttl, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+	if values, err := beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now, time.Time{}, ttl, true, true, errTransientOutage); !errors.Is(err, errUnavailable) || values != nil {
 		t.Fatal("a missing clock witness exposed a cached response")
 	}
 }
 
 func TestObservedProviderDenialRetiresCacheBeforeLaterOutage(t *testing.T) {
-	for _, denial := range []error{broker.ErrProviderDenied, broker.ErrSecretMissing} {
+	for _, denial := range []error{material.ErrSourceDenied, material.ErrSourceMissing} {
 		t.Run(denial.Error(), func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "cache.db")
@@ -466,10 +473,10 @@ func TestObservedProviderDenialRetiresCacheBeforeLaterOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 			reopened := openFixture(t, path, key)
-			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, id, value.Authority, now.Add(time.Second), value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, id, value.Authority, now.Add(time.Second), value.FetchedAt, time.Minute, true, true, errTransientOutage); !errors.Is(err, errUnavailable) || values != nil {
 				t.Fatal("a later outage revived a previously denied cache record")
 			}
-			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, otherID, other.Authority, now.Add(time.Second), other.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+			if values, err := beginFixtureFetch(t, reopened).fallback(ctx, otherID, other.Authority, now.Add(time.Second), other.FetchedAt, time.Minute, true, true, errTransientOutage); !errors.Is(err, errUnavailable) || values != nil {
 				t.Fatal("a provider denial or missing key left a binding with shared keys usable")
 			}
 		})
@@ -483,7 +490,7 @@ func TestCacheInvalidationFailureIsReportedWithoutValues(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	values, err := attempt.fallback(t.Context(), id, value.Authority, value.FetchedAt, value.FetchedAt, time.Minute, true, true, broker.ErrProviderDenied)
+	values, err := attempt.fallback(t.Context(), id, value.Authority, value.FetchedAt, value.FetchedAt, time.Minute, true, true, material.ErrSourceDenied)
 	if !errors.Is(err, errUnavailable) || !errors.Is(err, errInvalidation) || values != nil {
 		t.Fatal("an invalidation failure was not reported as a cache refusal")
 	}
@@ -524,12 +531,12 @@ func TestRestoredCacheCannotOverrideIndependentPolicy(t *testing.T) {
 	now := value.FetchedAt.Add(15 * time.Second)
 	replacement := value.Authority
 	replacement.Generation++
-	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, replacement, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); !errors.Is(err, errUnavailable) || values != nil {
+	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, replacement, now, value.FetchedAt, time.Minute, true, true, errTransientOutage); !errors.Is(err, errUnavailable) || values != nil {
 		t.Fatal("restoring the encrypted database revived retired authority")
 	}
 	// The same ciphertext is still acceptable if the policy witness is also
 	// rolled back within the TTL. Encryption alone provides no rollback proof.
-	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient); err != nil || !maps.Equal(values, value.Values) {
+	if values, err := beginFixtureFetch(t, restored).fallback(ctx, id, value.Authority, now, value.FetchedAt, time.Minute, true, true, errTransientOutage); err != nil || !maps.Equal(values, value.Values) {
 		t.Fatal("fixture did not demonstrate the joint-rollback limitation")
 	}
 }

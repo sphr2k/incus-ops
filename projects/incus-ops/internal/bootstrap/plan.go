@@ -56,6 +56,7 @@ func (p LivePlan) Blocked() bool {
 type planReader interface {
 	Project() string
 	GetInstance(context.Context, string) (*api.Instance, string, error)
+	GetMemberEnrollment(context.Context, string) (uuid.UUID, error)
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
 	ObserveBootstrapProject(context.Context, string) incusapi.BootstrapObservation
 	ObserveBootstrapPool(context.Context, string) incusapi.BootstrapObservation
@@ -112,6 +113,21 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 	slices.Sort(names)
 	for _, name := range names {
 		add("StorageVolume", name, scope, r.ObserveBootstrapVolume(ctx, d.layout.pool, name, d.state.Owner, d.identity, d.state.Authorized))
+	}
+	if cluster := set.Cluster(); cluster != nil {
+		member := cluster.Member(cluster.StandaloneMember)
+		id, err := r.GetMemberEnrollment(ctx, member.Name)
+		switch {
+		case err == nil && (member.Enrollment == "" || member.Enrollment == id.String()):
+			d.primary = id
+			observations = append(observations, id)
+		case errors.Is(err, incusapi.ErrMemberUnenrolled):
+			observations = append(observations, uuid.Nil)
+		default:
+			add("ClusterMember", member.Name, scope, incusapi.BootstrapObservation{
+				Action: "blocked", Blocker: "cannot verify the primary broker enrollment",
+			})
+		}
 	}
 	for index, role := range d.layout.roles {
 		add("Instance", role.Name, scope, d.observeRole(ctx, r, cfg, set, index))

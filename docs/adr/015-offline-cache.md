@@ -12,7 +12,7 @@ References: https://pkg.go.dev/github.com/cosi-project/runtime/pkg/state/impl/st
 
 ## PoC result
 
-From `projects/incus-ops`, run `go test -race -count=1 ./experiments/offline-cache ./internal/broker`. The experiment uses synthetic data and runs separately from the broker. The broker tests check the HTTP response classification used by the experiment.
+From `projects/incus-ops`, run `go test -race -count=1 ./experiments/offline-cache ./internal/broker`. The experiment uses synthetic data and runs separately from the broker. The experiment supplies synthetic provider errors to exercise cache classification.
 
 The COSI marshaler encrypted the resource payload and its serialized metadata. A raw bbolt backup exposed the namespace, resource type and opaque database key. The provider scope, binding data, key names, values and encryption key were absent from the raw backup. Use random record IDs and generic namespace and type names. [Pinned COSI bolt implementation](https://github.com/cosi-project/runtime/blob/v1.17.1/pkg/state/impl/store/bolt/bbolt.go)
 

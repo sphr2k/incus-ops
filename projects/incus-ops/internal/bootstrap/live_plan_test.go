@@ -40,6 +40,11 @@ func (f *planFake) GetInstance(_ context.Context, name string) (*api.Instance, s
 	return &clone, "etag-" + name, nil
 }
 
+func (f *planFake) GetMemberEnrollment(_ context.Context, name string) (uuid.UUID, error) {
+	f.calls = append(f.calls, "GetMemberEnrollment "+name)
+	return uuid.Nil, incusapi.ErrMemberUnenrolled
+}
+
 func (f *planFake) OCIImageProcess(_ context.Context, fingerprint string) (incusapi.OCIProcess, error) {
 	f.calls = append(f.calls, "OCIImageProcess "+fingerprint)
 	var process incusapi.OCIProcess

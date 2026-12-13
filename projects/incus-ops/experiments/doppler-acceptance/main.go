@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -18,10 +19,10 @@ import (
 	"github.com/google/uuid"
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
-	"github.com/sphr2k/incus-ops/internal/broker"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initwrap"
+	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -75,16 +76,42 @@ func check(err error) {
 	}
 }
 
+func readFixtureToken(path string) ([]byte, error) {
+	invalid := errors.New("fixture credential must be a private regular service-token file")
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0o077 != 0 {
+		return nil, invalid
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, invalid
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(before, info) || info.Mode().Perm()&0o077 != 0 {
+		return nil, invalid
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1025))
+	defer clear(data)
+	token := bytes.TrimSpace(data)
+	if err != nil || len(data) > 1024 || !material.ValidDopplerServiceToken(string(token)) {
+		return nil, invalid
+	}
+	return bytes.Clone(token), nil
+}
+
 func probeProvider(mode string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	provider, err := broker.OpenDoppler("/ops-provider/token")
+	token, err := readFixtureToken("/ops-provider/token")
 	if err != nil {
 		return err
 	}
-	values, err := provider.Resolve(ctx, []string{fixtureKey})
+	defer clear(token)
+	provider := material.NewDopplerReader()
+	values, err := provider.Resolve(ctx, "", "", string(token), []string{fixtureKey})
 	if mode == "deny" {
-		if !errors.Is(err, broker.ErrProviderDenied) || len(values) != 0 {
+		if !errors.Is(err, material.ErrSourceDenied) || len(values) != 0 {
 			return errors.New("expected authorization denial from provider")
 		}
 		return nil
@@ -92,8 +119,8 @@ func probeProvider(mode string) error {
 	if err != nil || len(values) != 1 || values[fixtureKey] != fixtureValue {
 		return errors.New("selected fixture mapping was not returned")
 	}
-	values, err = provider.Resolve(ctx, []string{missingKey})
-	if !errors.Is(err, broker.ErrSecretMissing) || len(values) != 0 {
+	values, err = provider.Resolve(ctx, "", "", string(token), []string{missingKey})
+	if !errors.Is(err, material.ErrSourceMissing) || len(values) != 0 {
 		return errors.New("expected configured fixture key to be absent")
 	}
 	return nil
@@ -105,14 +132,11 @@ func run(endpoint, runtimePath, initPath, tokenFile string, localFile bool, reco
 	positive := tokenFile != ""
 	credential := []byte("dp.st." + strings.ReplaceAll(uuid.NewString(), "-", "") + "deadbeef")
 	if positive {
-		if _, err := broker.OpenDoppler(tokenFile); err != nil {
+		token, err := readFixtureToken(tokenFile)
+		if err != nil {
 			return err
 		}
-		contents, err := os.ReadFile(tokenFile)
-		if err != nil {
-			return errors.New("cannot reopen private fixture credential")
-		}
-		credential = bytes.TrimSpace(contents)
+		credential = token
 	}
 	defer clear(credential)
 	admin, err := incus.ConnectIncusUnix("", nil)

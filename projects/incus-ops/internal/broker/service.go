@@ -14,9 +14,10 @@ import (
 )
 
 // TCPControlConfig opts into a dedicated mutually authenticated control listener.
-// The control directory is still needed for the separate local DNS socket.
+// Set Address for a fixed IP or Interface for a dedicated management NIC.
 type TCPControlConfig struct {
 	Address         string
+	Interface       string
 	Scope           brokercontrol.Scope
 	Identity        tls.Certificate
 	ClientRoots     *x509.CertPool
@@ -65,9 +66,6 @@ func (c *TCPControlConfig) tlsConfig() (*tls.Config, *brokercontrol.PeerTrust, b
 
 type ServiceConfig struct {
 	TCPControl        *TCPControlConfig
-	ControlDir        string
-	CredentialsDir    string
-	CertExportDir     string
 	StateDir          string
 	SocketDir         string
 	Epoch             uuid.UUID
@@ -80,9 +78,9 @@ const policyPoll = 2 * time.Second
 
 // Run serves the accepted policy until shutdown. Status receives only generic
 // readiness transitions and can be nil.
-func Run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
-	if cfg.ControlDir == "" {
-		return errors.New("broker runtime requires the control socket")
+func Run(ctx context.Context, cfg ServiceConfig, status func(string)) error {
+	if cfg.TCPControl == nil {
+		return errors.New("broker runtime requires pinned TCP control")
 	}
-	return run(ctx, cfg, provider, status)
+	return run(ctx, cfg, status)
 }

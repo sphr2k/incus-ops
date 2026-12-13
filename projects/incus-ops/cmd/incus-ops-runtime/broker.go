@@ -27,7 +27,6 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	control.register(flags)
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
-	flags.StringVar(&config.ControlDir, "control-dir", "", "dedicated broker management socket volume")
 	flags.StringVar(&config.StateDir, "state-dir", "", "private high-water state volume")
 	flags.StringVar(&config.SocketDir, "socket-dir", "", "writable socket volume with one read-only subpath per workload")
 	flags.StringVar(&epoch, "epoch", "", "UUID assigned at bootstrap")
@@ -50,9 +49,9 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	for _, path := range []string{config.StateDir, config.SocketDir, config.ControlDir} {
+	for _, path := range []string{config.StateDir, config.SocketDir} {
 		if !filepath.IsAbs(path) {
-			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its control, state and socket volumes")
+			_, _ = fmt.Fprintln(stderr, "broker requires absolute paths for its state and socket volumes")
 			return 2
 		}
 	}
@@ -67,13 +66,17 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if config.TCPControl == nil {
+		_, _ = fmt.Fprintln(stderr, "broker runtime requires pinned TCP control")
+		return 2
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if *metricsAddress != "" {
 		config.Metrics = telemetry.NewBroker()
 		defer telemetry.Start(ctx, *metricsAddress, config.Metrics.Handler(), stderr)()
 	}
-	err = broker.Run(ctx, config, nil, func(status string) {
+	err = broker.Run(ctx, config, func(status string) {
 		_, _ = fmt.Fprintln(stdout, status)
 	})
 	if err != nil {
@@ -90,7 +93,6 @@ func runBrokerReady(args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	var control tcpControlFlags
 	control.registerClient(flags)
-	dir := flags.String("control-dir", "", "absolute broker control directory")
 	rawEpoch := flags.String("epoch", "", "expected policy epoch")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -99,26 +101,10 @@ func runBrokerReady(args []string, stderr io.Writer) int {
 	if err != nil || epoch == uuid.Nil || flags.NArg() != 0 {
 		return 2
 	}
-	useTCP := control.anySet()
-	if useTCP && *dir != "" {
-		_, _ = fmt.Fprintln(stderr, "broker ready cannot mix TCP mTLS and Unix control directory flags")
+	client, err := control.client()
+	if err != nil || client == nil {
+		_, _ = fmt.Fprintln(stderr, "broker readiness requires valid TCP control settings")
 		return 2
-	}
-	var client *brokercontrol.Client
-	if useTCP {
-		client, err = control.client()
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, err)
-			return 2
-		}
-	} else {
-		if !filepath.IsAbs(*dir) {
-			return 2
-		}
-		client, err = brokercontrol.NewClient(filepath.Join(*dir, brokercontrol.SocketName))
-		if err != nil {
-			return 1
-		}
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -127,13 +113,7 @@ func runBrokerReady(args []string, stderr io.Writer) int {
 	if err != nil {
 		return 1
 	}
-	if useTCP {
-		if _, _, err := brokercontrol.ScopedCurrent(status, client.Scope(), epoch, time.Now(), 20*time.Second); err != nil {
-			return 1
-		}
-		return 0
-	}
-	if _, _, err := brokercontrol.Current(status, epoch, time.Now(), 20*time.Second); err != nil {
+	if _, _, err := brokercontrol.ScopedCurrent(status, client.Scope(), epoch, time.Now(), 20*time.Second); err != nil {
 		return 1
 	}
 	return 0

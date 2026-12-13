@@ -21,6 +21,7 @@ import (
 	"github.com/kballard/go-shellquote"
 
 	"github.com/sphr2k/incus-ops/internal/gitsource"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 )
 
 type memoryCheckpoints struct {
@@ -83,11 +84,11 @@ func TestScopeIgnoresEncodingDifferences(t *testing.T) {
 	base := mustScope(t, scopeOptions(), "ops", pin)
 
 	variants := map[string]func(*Options, *[]byte){
-		"trailing slash":      func(o *Options, _ *[]byte) { o.Endpoint += "/" },
-		"upper-case origin":   func(o *Options, _ *[]byte) { o.Endpoint = "HTTPS://INCUS.example.test:8443" },
-		"stripped PEM":        func(_ *Options, p *[]byte) { *p = []byte(strings.TrimSpace(string(*p))) },
-		"CRLF PEM":            func(_ *Options, p *[]byte) { *p = []byte(strings.ReplaceAll(string(*p), "\n", "\r\n")) },
-		"reissued same key":   func(_ *Options, p *[]byte) { *p = serverPin(t, key, 2) },
+		"trailing slash":    func(o *Options, _ *[]byte) { o.Endpoint += "/" },
+		"upper-case origin": func(o *Options, _ *[]byte) { o.Endpoint = "HTTPS://INCUS.example.test:8443" },
+		"stripped PEM":      func(_ *Options, p *[]byte) { *p = []byte(strings.TrimSpace(string(*p))) },
+		"CRLF PEM":          func(_ *Options, p *[]byte) { *p = []byte(strings.ReplaceAll(string(*p), "\n", "\r\n")) },
+		"reissued same key": func(_ *Options, p *[]byte) { *p = serverPin(t, key, 2) },
 	}
 	for name, change := range variants {
 		cfg, changed := scopeOptions(), append([]byte(nil), pin...)
@@ -270,5 +271,35 @@ func TestPlanReservationSupersededAfterScopeChange(t *testing.T) {
 	var mismatch *ScopeMismatchError
 	if _, err := loadStoredCheckpoint(t.Context(), &memoryCheckpoints{raw: raw}, want); !errors.As(err, &mismatch) {
 		t.Fatalf("an authorized checkpoint was superseded: %v", err)
+	}
+}
+
+func TestHandoffProbeFollowsOwnedReconcilerTransport(t *testing.T) {
+	owner, member := uuid.New(), uuid.New()
+	command := incusapi.BootstrapBinary + " reconcile run"
+	if probe, err := liveBrokerControlProbe(command+" -control-dir /ops-broker-control", owner); probe != nil || err != nil {
+		t.Fatalf("legacy role should use Unix readiness: %v, %v", probe, err)
+	}
+
+	pinned := command + " -control-url=https://broker.example.test:7443 -control-deployment " + owner.String() +
+		" -control-member " + member.String() + " -control-self-signed-key /ops-certs/incus-ops-control/reconciler.key" +
+		" -control-broker-pin " + strings.Repeat("a", 64)
+	probe, err := liveBrokerControlProbe(pinned, owner)
+	if err != nil || probe == nil || !probe.SelfSigned || probe.Member != member ||
+		probe.KeyPath != "/ops-certs/incus-ops-control/reconciler.key" {
+		t.Fatalf("upgraded role should use its pinned readiness probe: %v, %v", probe, err)
+	}
+
+	for _, bad := range []string{
+		command,
+		pinned + " -control-dir /ops-broker-control",
+		pinned + " -control-tls-key /ops-inputs/old.key",
+		pinned + " -control-broker-pin",
+		pinned + " -control-url https://another.example.test:7443",
+		strings.Replace(pinned, owner.String(), uuid.NewString(), 1),
+	} {
+		if probe, err := liveBrokerControlProbe(bad, owner); err == nil || probe != nil {
+			t.Fatalf("ambiguous or foreign transport was accepted: %v, %v", probe, err)
+		}
 	}
 }

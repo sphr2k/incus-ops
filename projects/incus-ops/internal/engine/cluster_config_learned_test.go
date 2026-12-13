@@ -3,8 +3,6 @@ package engine
 import (
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 )
 
 // learnedClusterConfigJSON is the operator's format when the reconciler runs
@@ -87,7 +85,7 @@ func TestNewValidatesPinsStrictlyUnlessItRunsMemberBrokers(t *testing.T) {
 	}
 	cfg.ManagementIdentity = strings.Repeat("c", 64)
 	cfg.Certificates.StorageDir = "/unused"
-	cfg.BrokerPolicy = BrokerPolicyConfig{ControlDir: "/unused", Epoch: uuid.New()}
+	cfg.BrokerPolicy = primaryBrokerTestConfig(t, cfg.Cluster)
 	cfg.Launch.Pool, cfg.Launch.Wrapper, cfg.Launch.Contracts, cfg.Launch.Sockets, cfg.Launch.ContractDir = "local", "w", "c", "s", "/unused"
 	if !cfg.memberBrokers() {
 		t.Fatal("configuration does not run member brokers")

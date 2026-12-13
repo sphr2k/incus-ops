@@ -53,11 +53,10 @@ type service struct {
 	fenced              bool
 	fatal               error
 	lastReloadErr       error
-	controlRoot         *os.Root
 }
 
-func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
-	service, err := openService(cfg, provider)
+func run(ctx context.Context, cfg ServiceConfig, status func(string)) error {
+	service, err := openService(cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -108,18 +107,6 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}
 	s.resolver.metrics = cfg.Metrics
-	if cfg.CredentialsDir != "" {
-		if !filepath.IsAbs(cfg.CredentialsDir) {
-			return nil, errVolumes
-		}
-		s.resolver.credentialsDir = cfg.CredentialsDir
-	}
-	if cfg.CertExportDir != "" {
-		if !filepath.IsAbs(cfg.CertExportDir) {
-			return nil, errVolumes
-		}
-		s.resolver.certExportDir = cfg.CertExportDir
-	}
 	defer func() {
 		if openErr != nil {
 			s.closeFiles()
@@ -168,11 +155,6 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.locks = append(s.locks, lock)
 	}
-	var err error
-	s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
-	if err != nil {
-		return nil, err
-	}
 	if err := s.openState(cfg); err != nil {
 		return nil, errHighWater
 	}
@@ -209,7 +191,7 @@ func (s *service) closeFiles() {
 	for _, file := range s.locks {
 		_ = file.Close()
 	}
-	for _, root := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
+	for _, root := range []*os.Root{s.stateDir, s.socketDir} {
 		if root != nil {
 			_ = root.Close()
 		}
@@ -358,7 +340,6 @@ func (s *service) applySnapshot(snapshot policy.Snapshot, data []byte) error {
 			return errHighWater
 		}
 		s.current = next
-		s.resolver.snapshots.retain(snapshot.Bundle.Bindings)
 	}
 	if stopErr != nil {
 		return errListeners
@@ -392,6 +373,5 @@ func (s *service) stopAll() error {
 		err = errors.Join(err, live.stop())
 		delete(s.listeners, id)
 	}
-	s.resolver.snapshots.retain(nil)
 	return err
 }

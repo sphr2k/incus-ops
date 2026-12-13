@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/engine"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
@@ -30,6 +31,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("incus-ops reconcile run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	control.registerClient(flags)
+	controlBroker := flags.String("control-broker", "", "Resolve pinned control from the owned broker through Incus")
 	incusMetrics := flags.Bool("incus-metrics", false, "Serve project metrics on the dedicated consumer socket")
 	metricsAddress := flags.String("metrics-listen", "", "Private IP and port for optional Prometheus metrics")
 	logLevel := flags.String("log-level", "", logging.FlagUsage)
@@ -77,7 +79,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
-	flags.StringVar(&cfg.BrokerPolicy.ControlDir, "control-dir", "", "Read-only broker management socket volume")
+	legacyControlDir := flags.String("control-dir", "", "Legacy broker control during a fenced transport handoff")
 	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for every provider credential; required with a broker")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")
 	flags.StringVar(&cfg.Certificates.ACMECA, "acme-ca", "", "Optional ACME directory URL override (defaults to Let's Encrypt)")
@@ -166,22 +168,33 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" {
-		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
-		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil || !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
-			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an absolute control directory and an epoch UUID")
+	if *controlBroker == "" {
+		cfg.BrokerPolicy.TCPClient, err = control.client()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
 			return 2
 		}
 	}
-	cfg.BrokerPolicy.TCPClient, err = control.client()
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 2
-	}
 	if cfg.BrokerPolicy.TCPClient != nil {
 		defer cfg.BrokerPolicy.TCPClient.Close()
-		if !cfg.Apply || *upgradeWorker || cfg.BrokerPolicy.Epoch == uuid.Nil || cfg.BrokerPolicy.TCPClient.Scope().Deployment != cfg.ControllerID {
-			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode, matching deployment/controller ID, a control directory and epoch, and no upgrade worker")
+		if !cfg.Apply || cfg.BrokerPolicy.TCPClient.Scope().Deployment != cfg.ControllerID {
+			_, _ = fmt.Fprintln(stderr, "TCP broker control requires apply mode and a matching deployment/controller ID")
+			return 2
+		}
+	}
+	if *policyEpoch != "" || *legacyControlDir != "" || cfg.BrokerPolicy.TCPClient != nil || *controlBroker != "" {
+		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
+		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an epoch UUID")
+			return 2
+		}
+		if *legacyControlDir != "" {
+			if !*upgradeWorker || *controlBroker != "" || cfg.BrokerPolicy.TCPClient != nil || !filepath.IsAbs(*legacyControlDir) {
+				_, _ = fmt.Fprintln(stderr, "legacy Unix broker control is confined to the management handoff worker")
+				return 2
+			}
+		} else if *controlBroker == "" && cfg.BrokerPolicy.TCPClient == nil {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires TCP control")
 			return 2
 		}
 	}
@@ -202,6 +215,26 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	var managedScope brokercontrol.Scope
+	if *controlBroker != "" {
+		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
+			_, _ = fmt.Fprintln(stderr, "managed broker control requires bootstrap runtime configuration")
+			return 2
+		}
+		managedScope, err = control.managedScope(cfg)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+		if !*upgradeWorker {
+			cfg.BrokerPolicy.TCPClient, err = control.managedClient(ctx, cfg, *controlBroker, managedScope, true)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
+			defer cfg.BrokerPolicy.TCPClient.Close()
+		}
+	}
 	if *bootstrapDir != "" || *bootstrapRevision != "" || cfg.ManagementIdentity != "" {
 		if !cfg.Apply || bootstrap.ValidateHandoff(*bootstrapDir, *bootstrapRevision, cfg.ManagementIdentity) != nil {
 			_, _ = fmt.Fprintln(stderr, "management handoff requires apply mode and a valid state directory, revision and identity")
@@ -217,22 +250,29 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			cfg.Launch.Init = map[string]*reconcile.InitPayload{reconcile.LocalArchitecture(): {Owner: cfg.ControllerID, Binary: binary}}
 		}
 		if *upgradeWorker {
-			// The management roles live on the standalone member. A worker
-			// started from a cluster-mode reconciler writes only there.
-			if cfg.Cluster != nil {
-				cfg.Incus.ClusterMember = cfg.Cluster.StandaloneMember
-			}
-			cli, err := incusapi.Connect(ctx, cfg.Incus)
+			w, closeWriter, err := connectUpgradeWriter(ctx, cfg.Incus, cfg.Cluster)
 			if err == nil {
-				defer cli.Close()
-				var w *incusapi.Writer
-				w, err = incusapi.NewWriter(cli)
-				if err == nil {
-					upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
-						Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
-						CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
-					err = upgrade.RunWorker(ctx, cfg.BrokerPolicy.ControlDir, cfg.BrokerPolicy.Epoch, stdout)
+				defer closeWriter()
+				upgrade := management.Coordinator{Writer: w, Dir: *bootstrapDir, Owner: cfg.ControllerID,
+					Bootstrap: *bootstrapRevision, Identity: cfg.ManagementIdentity,
+					CheckClusterConfig: engine.ClusterConfigCheck(cfg.ControllerID)}
+				scope := managedScope
+				if cfg.BrokerPolicy.TCPClient != nil {
+					scope = cfg.BrokerPolicy.TCPClient.Scope()
 				}
+				openControl := func(ctx context.Context) (*brokercontrol.Client, error) {
+					if *controlBroker != "" {
+						return control.managedClient(ctx, cfg, *controlBroker, scope, false)
+					}
+					if cfg.BrokerPolicy.TCPClient != nil {
+						return cfg.BrokerPolicy.TCPClient, nil
+					}
+					if *legacyControlDir == "" {
+						return nil, errors.New("management handoff requires broker control")
+					}
+					return brokercontrol.NewClient(filepath.Join(*legacyControlDir, brokercontrol.SocketName))
+				}
+				err = upgrade.RunWorker(ctx, scope, cfg.BrokerPolicy.Epoch, openControl, stdout)
 			}
 			if err != nil {
 				_, _ = fmt.Fprintln(stderr, "management upgrade worker could not resume")
@@ -296,6 +336,35 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 
 // readClusterConfig loads the member enrollment. Every broker's deployment
 // is the controller ID.
+// connectUpgradeWriter keeps the worker on the verified management member.
+// An enrolled deployment needs cluster inventory semantics, even though its
+// handoff worker only writes to one member.
+func connectUpgradeWriter(ctx context.Context, cfg incusapi.Config, cluster *engine.ClusterConfig) (*incusapi.Writer, func(), error) {
+	if cluster != nil {
+		cfg.ClusterMember = ""
+		native, err := incusapi.ConnectCluster(ctx, cfg, cluster.Enrollments())
+		if err != nil {
+			return nil, nil, err
+		}
+		writer, err := native.ForMember(ctx, cluster.StandaloneMember)
+		if err != nil {
+			native.Close()
+			return nil, nil, err
+		}
+		return writer, native.Close, nil
+	}
+	client, err := incusapi.Connect(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	writer, err := incusapi.NewWriter(client)
+	if err != nil {
+		client.Close()
+		return nil, nil, err
+	}
+	return writer, client.Close, nil
+}
+
 func readClusterConfig(path string, controller uuid.UUID) (*engine.ClusterConfig, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("cluster config requires an absolute path")
