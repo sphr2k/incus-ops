@@ -296,6 +296,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			if err := a.applyLiveConfiguration(ctx, key, rev, live, devices, command, refresh.ValidateLive); err != nil {
 				return err
 			}
+			if err := a.authorize(ctx, key, rev); err != nil {
+				return err
+			}
 			if err := refresh.LiveApplied(ctx); err != nil {
 				return err
 			}

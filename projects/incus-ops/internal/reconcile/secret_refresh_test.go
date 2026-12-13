@@ -31,6 +31,10 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 		want       activation
 	}{
 		{"uncertain startup with authorized recovery", ChangedScopes{Recover: true}, running(&allowed), true, true, activation{recover: true}},
+		{"uncertain startup with Live recovery and restart forbidden", ChangedScopes{Recover: true, Live: true}, running(&forbidden), true, true, activation{live: true}},
+		{"uncertain startup with Live recovery and no power delegation", ChangedScopes{Recover: true, Live: true}, running(&allowed), true, false, activation{live: true}},
+		{"uncertain startup with Live recovery and authorized restart", ChangedScopes{Recover: true, Live: true}, running(&allowed), true, true, activation{recover: true}},
+		{"uncertain startup with Live recovery on stopped instance", ChangedScopes{Recover: true, Live: true}, running(&allowed), false, true, activation{}},
 		{"uncertain startup without restart permission", ChangedScopes{Recover: true}, running(&forbidden), true, true, activation{}},
 		{"uncertain startup on stopped instance", ChangedScopes{Recover: true}, running(&allowed), false, true, activation{}},
 		{"nothing changed", ChangedScopes{}, running(&allowed), true, true, activation{}},

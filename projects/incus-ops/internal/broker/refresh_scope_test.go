@@ -277,3 +277,123 @@ func TestExpiredLiveChangeGetsFreshEvidenceBeforeNextInterval(t *testing.T) {
 		}
 	})
 }
+
+func TestLiveRecoveryAfterBrokerRestart(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		mixed bool
+	}{{"live only", false}, {"mixed binding", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				liveValue := "fixture-live-before"
+				const restartValue = "fixture-restart"
+				const interval = time.Minute
+				newBinding := func() *Binding {
+					t.Helper()
+					env := map[string]string{}
+					if test.mixed {
+						env["VALUE"] = "RESTART"
+					}
+					b, err := NewResolver(nil).bind(bindingA, 42, env, map[string]string{scopeLiveFile: "LIVE"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(b.Revoke)
+					b.fileActivations = map[string]string{scopeLiveFile: policy.ActivationLive}
+					b.configureRefresh(interval, uuid.New(), false)
+					return b
+				}
+				install := func(b *Binding) {
+					t.Helper()
+					values := policy.Resolution{Env: map[string]string{}, Files: map[string]string{scopeLiveFile: liveValue}}
+					if test.mixed {
+						values.Env["VALUE"] = restartValue
+					}
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					b.material = &residentMaterial{env: values.Env, files: values.Files, digest: b.scopeDigest(values),
+						freshUntil: time.Now().Add(time.Hour)}
+				}
+				request := func(b *Binding, path, receipt string) *httptest.ResponseRecorder {
+					t.Helper()
+					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+					req.Header.Set(policy.StartupHeader, receipt)
+					response := httptest.NewRecorder()
+					b.ServeHTTP(response, req)
+					return response
+				}
+				before := newBinding()
+				install(before)
+				startup := uuid.New()
+				if !before.armStartup(uuid.Nil, startup, time.Now()) {
+					t.Fatal("failed to arm initial startup")
+				}
+				receipt := request(before, policy.ResolvePath, "").Header().Get(policy.StartupHeader)
+				if request(before, policy.ConfirmPath, receipt).Code != http.StatusNoContent {
+					t.Fatal("failed to confirm initial startup")
+				}
+				before.Revoke()
+
+				after := newBinding()
+				observe := func() policy.RefreshResult {
+					t.Helper()
+					_, _ = after.refreshRound(time.Now())
+					synctest.Wait()
+					result, _ := after.refreshRound(time.Now())
+					return result
+				}
+				liveValue = "fixture-live-after"
+				install(after)
+				time.Sleep(interval)
+				first := observe()
+				if !first.LiveRecovery() || first.Restart || first.Startup == startup || first.Generations.LiveApplied != 0 {
+					t.Fatalf("first recovery publication = %+v", first)
+				}
+				claim := uuid.New()
+				if !after.claimRefresh(first.Startup, first.Event, claim, false, time.Now()) {
+					t.Fatal("recovery could not be claimed")
+				}
+				if after.claimRefresh(first.Startup, first.Event, claim, true, time.Now()) {
+					t.Fatal("claim without delivery established a baseline")
+				}
+				write := func() {
+					t.Helper()
+					w := request(after, policy.MaterializePath, "")
+					if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), liveValue) || strings.Contains(w.Body.String(), restartValue) {
+						t.Fatalf("unexpected materializer output: HTTP %d", w.Code)
+					}
+				}
+				write()
+				liveValue = "fixture-live-latest"
+				install(after)
+				if after.claimRefresh(first.Startup, first.Event, claim, true, time.Now()) {
+					t.Fatal("superseded resident material settled the old publication")
+				}
+				current := observe()
+				if !current.LiveRecovery() || current.Event == first.Event ||
+					!after.claimRefresh(current.Startup, current.Event, claim, false, time.Now()) {
+					t.Fatalf("latest recovery publication = %+v", current)
+				}
+				write()
+				if got := observe(); got.Generations.LiveApplied != 0 {
+					t.Fatal("delivery alone advanced the applied generation")
+				}
+				if !after.claimRefresh(current.Startup, current.Event, claim, true, time.Now()) {
+					t.Fatal("could not settle current Live application")
+				}
+				applied := observe()
+				time.Sleep(interval)
+				next := observe()
+				if next.State != policy.RefreshUnchanged || !next.LiveRecovery() ||
+					next.Startup != applied.Startup || !next.CheckedAt.Equal(applied.CheckedAt) ||
+					next.Generations != applied.Generations || next.Generations.LiveApplied == 0 ||
+					next.Generations.RestartApplied != 0 || next.Event != uuid.Nil {
+					t.Fatalf("second pass after application = %+v, previous = %+v", next, applied)
+				}
+				if request(after, policy.ConfirmPath, receipt).Code != http.StatusForbidden {
+					t.Fatal("recovered Live evidence admitted a previous session startup receipt")
+				}
+			})
+		})
+	}
+}

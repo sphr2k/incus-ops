@@ -35,6 +35,7 @@ type bindingRefresh struct {
 	startupConfirmedAt   time.Time
 	confirmedReceipt     uuid.UUID
 	unconfirmedCheckedAt time.Time
+	liveRecoveredAt      time.Time
 }
 
 type startupReceipt struct {
@@ -99,7 +100,7 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	f.appliedCertificates = f.pending.certificates
 	f.startupConfirmedAt = now
 	f.confirmedReceipt = receipt
-	f.pending = nil
+	f.pending, f.delivered = nil, nil
 	f.next = now.Add(f.interval)
 	f.result = policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged}
 	w.WriteHeader(http.StatusNoContent)
@@ -131,6 +132,7 @@ func (b *Binding) failStartup(w http.ResponseWriter, r *http.Request) {
 	f.pending, f.delivered = nil, nil
 	f.confirmedReceipt = uuid.Nil
 	f.startupConfirmedAt = time.Time{}
+	f.liveRecoveredAt = time.Time{}
 	f.baseline, f.applied = scopeDigest{}, scopeGeneration{}
 	f.appliedCertificates = policy.CertificateGenerations{}
 	f.result = policy.RefreshResult{State: policy.RefreshUnconfirmed}
@@ -167,6 +169,7 @@ type liveDelivery struct {
 	event        uuid.UUID
 	digest       [sha256.Size]byte
 	certificates map[string]string
+	at           time.Time
 }
 
 // liveDelivered notes what the materializer received for a claimed Live
@@ -176,10 +179,10 @@ type liveDelivery struct {
 func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
 	f := b.refresh
 	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Live || !f.result.Fresh(now) ||
-		f.intent.Session != f.session || f.intent.Consumed != f.result.Event {
+		f.intent.Consumed != f.result.Event {
 		return
 	}
-	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live, certificates: maps.Clone(delivered.Certificates.Live)}
+	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live, certificates: maps.Clone(delivered.Certificates.Live), at: now.UTC()}
 }
 
 // liveApplied settles the Live scope of the claimed change. A Restart scope
@@ -193,8 +196,13 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	f.observe(scopeDigest{restart: f.observed.restart, live: f.delivered.digest})
 	f.applied.live = f.published.live
 	f.appliedCertificates.Live = f.delivered.certificates
+	settled := policy.RefreshResult{Startup: f.result.Startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
+	if f.liveRecovery() {
+		// Tie settled recovery evidence to the native run that read these files.
+		f.liveRecoveredAt = f.delivered.at
+		settled.CheckedAt = f.liveRecoveredAt
+	}
 	f.delivered = nil
-	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
 		settled.State, settled.Restart, settled.Event = policy.RefreshChanged, true, uuid.New()
 		settled.CheckedAt = time.Time{}
@@ -232,6 +240,10 @@ func (f *bindingRefresh) reported() policy.RefreshResult {
 	}
 	result.AppliedCertificates = f.appliedCertificates.Clone()
 	result.StartupConfirmedAt = f.startupConfirmedAt
+	if f.liveRecovery() {
+		result.AppliedCertificates = policy.CertificateGenerations{Live: maps.Clone(f.appliedCertificates.Live)}
+		result.StartupConfirmedAt = time.Time{}
+	}
 	result.Generations = policy.RefreshGenerations{
 		RestartApplied: f.applied.restart, RestartPublished: f.applied.restart,
 		LiveApplied: f.applied.live, LivePublished: f.applied.live,
@@ -245,6 +257,15 @@ func (f *bindingRefresh) reported() policy.RefreshResult {
 	return result
 }
 
+func (f *bindingRefresh) liveRecovery() bool {
+	return f.result.Startup != uuid.Nil && f.result.Startup != f.startup
+}
+
+func (f *bindingRefresh) confirmed() bool {
+	return f.startup != uuid.Nil && f.intent.Session == f.session && f.intent.ID == f.startup &&
+		!f.startupConfirmedAt.IsZero()
+}
+
 func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -254,9 +275,8 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 	}
 	expired := f.result.State == policy.RefreshChanged && !f.result.Fresh(round)
 	intent := f.intent
-	confirmed := f.startup != uuid.Nil && intent.Session == f.session && intent.ID == f.startup &&
-		!f.startupConfirmedAt.IsZero()
-	if confirmed && f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
+	confirmed := f.confirmed()
+	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
 		return f.reported(), true
 	}
 	// An expired event cannot authorize a dispatch. Recheck the current
@@ -270,7 +290,7 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 			<-b.resolver.slots
 		}
 	}
-	if !confirmed {
+	if !confirmed && !f.liveRecovery() {
 		return policy.RefreshResult{State: policy.RefreshUnconfirmed, CheckedAt: f.unconfirmedCheckedAt}, true
 	}
 	return f.reported(), true
@@ -280,31 +300,33 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, confirmed
 	defer func() { <-b.resolver.slots }()
 	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
-	values, handled, err := b.resolvePushed(false)
+	recoverLive := !confirmed && b.hasLiveOutputs()
+	values, handled, err := b.resolvePushed(recoverLive)
 	if !handled {
-		values, err = b.resolve(ctx)
+		if recoverLive {
+			values, err = b.resolveLive(ctx)
+		} else {
+			values, err = b.resolve(ctx)
+		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f.fetching = false
-	if b.refresh != f || startup != f.intent.ID || b.lifetime.Err() != nil {
+	if b.refresh != f || startup != f.intent.ID || confirmed != f.confirmed() || b.lifetime.Err() != nil {
 		return
 	}
 	now := time.Now()
+	if f.result.State == policy.RefreshChanged && f.result.Fresh(now) && f.intent.Consumed == f.result.Event {
+		// A concurrent round may already be fetching when the reconciler
+		// claims a change. Keep that claim stable until its window ends.
+		return
+	}
 	if !confirmed {
 		f.unconfirmedCheckedAt = now.UTC()
-		return
-	}
-	if f.startupConfirmedAt.IsZero() {
-		return
-	}
-	if f.result.State == policy.RefreshChanged && f.result.Fresh(now) {
-		intent := f.intent
-		if intent.Session == f.session && intent.Consumed == f.result.Event {
-			// A concurrent round may already be fetching when the
-			// reconciler claims a change. Keep that claim stable until its window ends.
-			return
+		if recoverLive && (startup == f.startup || !f.intent.Active(f.session, now)) {
+			b.observeLiveRecovery(f, values, err == nil && ctx.Err() == nil, now)
 		}
+		return
 	}
 	result := policy.RefreshResult{Startup: startup, State: policy.RefreshUnchanged, CheckedAt: now.UTC()}
 	switch {
@@ -320,6 +342,40 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, confirmed
 	}
 	f.delivered = nil
 	f.result = result
+}
+
+func (b *Binding) hasLiveOutputs() bool {
+	for target := range b.files {
+		if b.fileActivations[target] == policy.ActivationLive {
+			return true
+		}
+	}
+	return false
+}
+
+// A recovery event uses the existing Live claim path with a session-local
+// identity and no startup confirmation. Only materialization can settle it.
+func (b *Binding) observeLiveRecovery(f *bindingRefresh, values policy.Resolution, available bool, now time.Time) {
+	if !available {
+		f.delivered = nil
+		if f.liveRecoveredAt.IsZero() {
+			f.result = policy.RefreshResult{State: policy.RefreshUnconfirmed}
+		} else {
+			f.result = policy.RefreshResult{Startup: f.result.Startup, State: policy.RefreshUnavailable, CheckedAt: f.liveRecoveredAt}
+		}
+		return
+	}
+	live := b.scopeDigest(values).live
+	f.observe(scopeDigest{restart: f.observed.restart, live: live})
+	if f.applied.live != 0 && live == f.baseline.live && maps.Equal(f.appliedCertificates.Live, values.Certificates.Live) {
+		// Keep the timestamp of the last successful materialization.
+		f.result = policy.RefreshResult{Startup: f.result.Startup, State: policy.RefreshUnchanged, CheckedAt: f.liveRecoveredAt}
+		return
+	}
+	f.delivered = nil
+	f.result = policy.RefreshResult{
+		Startup: uuid.New(), Event: uuid.New(), State: policy.RefreshChanged, Live: true, CheckedAt: now.UTC(),
+	}
 }
 
 func (b *Binding) canStartWith(values policy.Resolution) bool {
@@ -345,21 +401,43 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, no
 	defer b.mu.Unlock()
 	f := b.refresh
 	if f == nil || b.lifetime.Err() != nil || startup == uuid.Nil || event == uuid.Nil || claim == uuid.Nil ||
-		f.intent.Session != f.session || f.intent.ID != startup || f.startup != startup ||
 		f.result.Startup != startup || f.result.State != policy.RefreshChanged || f.result.Event != event || !f.result.Fresh(now) {
 		return false
 	}
+	recovery := f.liveRecovery()
+	if !recovery && (!f.confirmed() || f.startup != startup) {
+		return false
+	}
 	if applied {
-		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event, now)
+		if f.intent.Consumed != event || f.claim != claim {
+			return false
+		}
+		if !recovery || f.delivered == nil {
+			return f.liveApplied(event, now)
+		}
+		if f.delivered.digest != f.observed.live {
+			f.result.CheckedAt, f.next = time.Time{}, now
+			return false
+		}
 	}
 	// The production broker receives provider snapshots asynchronously.
 	// An event may describe B even though the broker already holds C.
 	if material := b.material; material != nil {
-		if !now.Before(material.freshUntil) || material.digest != f.observed {
+		matches := material.digest == f.observed
+		if recovery {
+			matches = material.digest.live == f.observed.live
+			if applied {
+				matches = matches && maps.Equal(material.certificates.Live, f.delivered.certificates)
+			}
+		}
+		if !now.Before(material.freshUntil) || !matches {
 			f.result.CheckedAt = time.Time{}
 			f.next = now
 			return false
 		}
+	}
+	if applied {
+		return f.liveApplied(event, now)
 	}
 	if f.intent.Consumed == event {
 		return f.claim == claim
@@ -383,7 +461,12 @@ func (b *Binding) armStartup(previous, startup uuid.UUID, now time.Time) bool {
 		return false
 	}
 	f.intent = policy.StartupIntent{Session: f.session, ID: startup, IssuedAt: now.UTC()}
-	f.pending = nil
+	f.pending, f.delivered = nil, nil
+	f.result = policy.RefreshResult{State: policy.RefreshUnconfirmed}
+	f.liveRecoveredAt = time.Time{}
+	f.startupConfirmedAt = time.Time{}
+	f.baseline, f.applied = scopeDigest{}, scopeGeneration{}
+	f.appliedCertificates = policy.CertificateGenerations{}
 	f.unconfirmedCheckedAt = time.Time{}
 	return true
 }

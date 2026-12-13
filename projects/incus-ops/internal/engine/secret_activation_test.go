@@ -35,6 +35,26 @@ func TestStartupPreparationNeedsCurrentNativeRun(t *testing.T) {
 	}
 }
 
+func TestLiveRecoveryEvidenceIsCurrentForTheNativeRun(t *testing.T) {
+	now := time.Now()
+	result := policy.RefreshResult{Startup: uuid.New(), Event: uuid.New(),
+		State: policy.RefreshChanged, Live: true, CheckedAt: now.Add(-time.Second),
+		Generations: policy.RefreshGenerations{LivePublished: 1}}
+	run := journal.SecretRecovery{StartedAt: now.Add(-time.Minute)}
+	if !liveRecoveryCurrent(result, run, now) {
+		t.Fatal("current Live recovery was rejected")
+	}
+	run.StartedAt = now
+	if liveRecoveryCurrent(result, run, now) {
+		t.Fatal("Live evidence predating the running incarnation was accepted")
+	}
+	run.StartedAt = now.Add(-time.Minute)
+	result.Restart = true
+	if liveRecoveryCurrent(result, run, now) {
+		t.Fatal("a mixed change without startup evidence was accepted as Live recovery")
+	}
+}
+
 func TestUncertainStartupDoesNotRetryAfterOneRecovery(t *testing.T) {
 	now := time.Now()
 	run := journal.SecretRecovery{BindingID: "b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NativeUUID: uuid.NewString(),
@@ -52,6 +72,14 @@ func TestUncertainStartupDoesNotRetryAfterOneRecovery(t *testing.T) {
 	replacementRun.StartedAt = now
 	if recoveryDue(now.Add(2*policy.StartupWindow), entry, replacementRun, unconfirmed) {
 		t.Fatal("losing the recovery receipt or broker session permitted another restart")
+	}
+	liveSettled := policy.RefreshResult{State: policy.RefreshUnchanged, Startup: uuid.New(),
+		CheckedAt: now, Generations: policy.RefreshGenerations{LiveApplied: 1, LivePublished: 1}}
+	if !recoveryDue(now, journal.Entry{}, run, liveSettled) {
+		t.Fatal("a Live write hid the loss of Restart evidence")
+	}
+	if recoveryDue(now.Add(2*policy.StartupWindow), entry, replacementRun, liveSettled) {
+		t.Fatal("a Live write renewed the startup recovery allowance")
 	}
 }
 

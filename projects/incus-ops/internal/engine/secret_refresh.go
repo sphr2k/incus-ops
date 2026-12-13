@@ -24,6 +24,7 @@ type secretRefreshControl struct {
 	store     *journal.Journal
 	source    journal.Revision
 	liveClaim journal.RefreshClaim
+	liveRun   journal.SecretRecovery
 	// liveOnly: the binding has no Restart-scoped output at all.
 	liveOnly bool
 }
@@ -67,7 +68,7 @@ func (m secretRefreshControl) running(ctx context.Context) (journal.Entry, *api.
 }
 
 func recoveryDue(now time.Time, entry journal.Entry, run journal.SecretRecovery, result policy.RefreshResult) bool {
-	unknown := result.State == policy.RefreshUnconfirmed ||
+	unknown := result.State == policy.RefreshUnconfirmed || result.LiveRecovery() ||
 		(!result.StartupConfirmedAt.IsZero() && result.StartupConfirmedAt.Before(run.StartedAt))
 	return unknown && !entry.SecretRecovery.Covers(run) && now.Sub(run.StartedAt) >= policy.StartupWindow
 }
@@ -90,20 +91,27 @@ func (m secretRefreshControl) recoverStartup(ctx context.Context) (bool, error) 
 	return m.store.ReconcileSecretRecovery(ctx, m.node.key, m.source, m.revision, run, false)
 }
 
+func liveRecoveryCurrent(result policy.RefreshResult, run journal.SecretRecovery, now time.Time) bool {
+	return result.LiveRecovery() && result.CheckedAt.After(run.StartedAt) && !result.CheckedAt.After(now)
+}
+
 // changeOf returns the fresh changed result of this binding, if any.
-func (m secretRefreshControl) changeOf(ctx context.Context) (policy.RefreshReport, policy.RefreshResult, bool) {
+func (m secretRefreshControl) changeOf(ctx context.Context) (policy.RefreshReport, policy.RefreshResult, journal.SecretRecovery, bool) {
 	report, current := m.report(ctx)
 	result := report.Results[m.binding]
 	if !current || result.State != policy.RefreshChanged || !result.Fresh(time.Now()) {
-		return report, policy.RefreshResult{}, false
+		return report, policy.RefreshResult{}, journal.SecretRecovery{}, false
 	}
+	var run journal.SecretRecovery
 	if m.native != nil {
-		_, instance, _, running := m.running(ctx)
-		if !running || !startupCorroborated(instance, result, time.Now()) {
-			return report, policy.RefreshResult{}, false
+		_, instance, currentRun, running := m.running(ctx)
+		now := time.Now()
+		if !running || !(startupCorroborated(instance, result, now) || liveRecoveryCurrent(result, currentRun, now)) {
+			return report, policy.RefreshResult{}, journal.SecretRecovery{}, false
 		}
+		run = currentRun
 	}
-	return report, m.named(result), true
+	return report, m.named(result), run, true
 }
 
 // named fills in the scopes of a change from a broker that does not name
@@ -118,9 +126,9 @@ func (m secretRefreshControl) named(result policy.RefreshResult) policy.RefreshR
 
 // changed reports the scopes of a fresh change without claiming it.
 func (m secretRefreshControl) changed(ctx context.Context) reconcile.ChangedScopes {
-	report, result, changed := m.changeOf(ctx)
+	report, result, _, changed := m.changeOf(ctx)
 	scopes := reconcile.ChangedScopes{Restart: result.Restart, Live: result.Live}
-	if m.native != nil && !m.liveOnly && !changed && report.Current(m.revision, time.Now(), brokerAckMaxAge) {
+	if m.native != nil && !m.liveOnly && (!changed || result.LiveRecovery()) && report.Current(m.revision, time.Now(), brokerAckMaxAge) {
 		entry, _, run, running := m.running(ctx)
 		scopes.Recover = running && recoveryDue(time.Now(), entry, run, report.Results[m.binding])
 	}
@@ -134,9 +142,9 @@ func (m secretRefreshControl) changed(ctx context.Context) reconcile.ChangedScop
 // and delivers Live scopes only.
 func (m *secretRefreshControl) consume(ctx context.Context, activation string) (bool, error) {
 	if activation == policy.ActivationLive {
-		m.liveClaim = journal.RefreshClaim{}
+		m.liveClaim, m.liveRun = journal.RefreshClaim{}, journal.SecretRecovery{}
 	}
-	report, result, changed := m.changeOf(ctx)
+	report, result, run, changed := m.changeOf(ctx)
 	if !changed || (activation == policy.ActivationLive && !result.Live) || (activation == policy.ActivationRestart && !result.Restart) {
 		return false, nil
 	}
@@ -153,7 +161,7 @@ func (m *secretRefreshControl) consume(ctx context.Context, activation string) (
 		if activation != policy.ActivationLive || claim.Activation != activation || claim.Revision != m.revision {
 			return false, nil
 		}
-		m.liveClaim = claim
+		m.liveClaim, m.liveRun = claim, run
 		return true, nil
 	}
 	if claim.Activation != activation {
@@ -166,16 +174,18 @@ func (m *secretRefreshControl) consume(ctx context.Context, activation string) (
 	consumed, err := m.store.ConsumeRefreshClaim(ctx, m.source, m.binding, claim)
 	if consumed && err == nil && activation == policy.ActivationLive {
 		claim.Consumed = true
-		m.liveClaim = claim
+		m.liveClaim, m.liveRun = claim, run
 	}
 	return consumed, err
 }
 
 func (m *secretRefreshControl) liveCurrent(ctx context.Context) error {
 	claim := m.liveClaim
-	report, result, changed := m.changeOf(ctx)
+	report, result, run, changed := m.changeOf(ctx)
 	if !claim.Consumed || !changed || !result.Live || report.Revision != claim.Revision ||
-		report.Session != claim.Session || result.Startup != claim.Startup || result.Event != claim.Event {
+		report.Session != claim.Session || result.Startup != claim.Startup || result.Event != claim.Event ||
+		run.BindingID != m.liveRun.BindingID || run.NativeUUID != m.liveRun.NativeUUID ||
+		!run.StartedAt.Equal(m.liveRun.StartedAt) {
 		return errBinding
 	}
 	return nil
@@ -227,8 +237,11 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 	result := manager.named(report.Results[grant.ID])
 	manager.native, manager.store, manager.node = launch.native, q.store, n
 	entry, instance, run, running := manager.running(ctx)
-	if !running || !startupCorroborated(instance, result, time.Now()) {
-		result = policy.RefreshResult{State: policy.RefreshUnconfirmed, CheckedAt: result.CheckedAt}
+	now := time.Now()
+	if !running || !startupCorroborated(instance, result, now) {
+		if !running || !liveRecoveryCurrent(result, run, now) {
+			result = policy.RefreshResult{State: policy.RefreshUnconfirmed, CheckedAt: result.CheckedAt}
+		}
 	} else {
 		if entry.SecretRecovery.Covers(run) && grant.RefreshInterval > 0 {
 			if _, err := q.store.ReconcileSecretRecovery(ctx, n.key, rev, publication, run, true); err != nil {
@@ -252,6 +265,9 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 	delivery := configurationDelivery(result, scopesOf(grant), authorized)
 	if result.State == policy.RefreshChanged {
 		return changedReason(result, authorized), &delivery
+	}
+	if result.State == policy.RefreshUnchanged && result.LiveRecovery() && !manager.liveOnly {
+		return policy.RefreshUnconfirmed, &delivery
 	}
 	return result.State, &delivery
 }
