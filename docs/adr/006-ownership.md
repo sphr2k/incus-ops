@@ -1,5 +1,7 @@
 # ADR-006 — Field Ownership, explizite Adoption und Retain-by-default
 
+> Für Feldverantwortung, Adoption und Löschvorgaben gilt im Zielmodell [ADR-043](043-resource-lifecycle.md). Die folgende Entscheidung dokumentiert den bisherigen Stand.
+
 **Status:** Proposed.
 
 **Entscheidung:** Managed Config-Keys einzeln, Device-Name atomar, Profiles-Liste atomar. Merge Desired/LastApplied/Live, Preserve unowned fields, fresh GET/ETag, keine SSA-Emulation. Markierte Ressourcen nur mit passendem Journal/Identity; explizite Adoption. MVP Retain-only, Delete opt-in als separater Milestone. Persistente Daten niemals automatisch löschen. Kein Prune bei invalid/offline Git oder fehlender Inventarabdeckung.

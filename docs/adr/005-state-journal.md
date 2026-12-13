@@ -1,5 +1,7 @@
 # ADR-005 — Rekonstruierbarer COSI-State, persistentes Side-Effect-Journal
 
+> Für die Begründung der Feldhistorie gilt im Zielmodell [ADR-043](043-resource-lifecycle.md). Auch nach einem Neustart ohne Git muss der [zuletzt bekannte Sollzustand](043-resource-lifecycle.md#git-vorübergehend-nicht-erreichbar) verfügbar sein. Für eine [bereits konvergierte Ressource](043-resource-lifecycle.md#konvergenz-nach-einer-unterbrochenen-operation) entfällt der gesonderte Abschlussnachweis. Das lässt offen, ob ein Operationsjournal benötigt wird. Die folgende Entscheidung dokumentiert den bisherigen Stand.
+
 **Status:** Proposed; präzisiert ursprüngliche Minimal-Spec.
 
 **Entscheidung:** COSI in-memory; kleines lokales transaktionales Journal für last-applied Field-Ownership, Resource-IDs, accepted Snapshot, Operation-Intents und Policy-Generation. bbolt als vorgeschlagene Implementierung. Journal enthält keine Secret-Werte. Native Marker helfen Recovery, nicht alleinige Löschgrundlage.

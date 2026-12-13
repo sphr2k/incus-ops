@@ -2,6 +2,8 @@
 
 **Status:** Accepted; amended during implementation in [#417](https://github.com/sphr2k/incus-ops/issues/417) to keep workload crash recovery in `restartOnCrash`. Refines the power policy in [Manifests](../architecture/MANIFESTS.md) and the bound start order in [Secrets](../architecture/SECRETS.md#7-startupdaterevoke-reihenfolge); supersedes the explicit `boot.autostart` override introduced with [#413](https://github.com/sphr2k/incus-ops/issues/413). Tracked in [#417](https://github.com/sphr2k/incus-ops/issues/417).
 
+> [ADR-043](043-resource-lifecycle.md#betriebszustand) removes the separate restartOnCrash option from the target model. The reconciler still owns automatic starts and restarts for secret-bound workloads. The implementation described below still supports `restartOnCrash`.
+
 ## Context
 
 `powerState: Running` declares that an instance should run. Whether it runs again after a host start is currently controlled separately by the raw Incus keys `boot.autostart` and `boot.autorestart` in `incus.config`. Since #413, `boot.autostart` defaults to `"true"` for `Running` unbound instances, while the bound path forces `"false"`. An explicit manifest value still wins.
