@@ -71,7 +71,6 @@ type VolumeMaintenance struct {
 	Snapshots       int `json:"snapshots"`
 	Changed         int `json:"changed"`
 	Collected       int `json:"collected"`
-	RetiredIntents  int `json:"retiredIntents"`
 	PendingRecovery int `json:"pendingRecovery"`
 }
 
@@ -87,7 +86,6 @@ type Deployment struct {
 	Source            Source             `json:"source"`
 	Observation       Condition          `json:"observation"`
 	Journal           Condition          `json:"journal"`
-	PendingOps        *int               `json:"pendingOperations"`
 	Handoff           Condition          `json:"handoff"`
 	Release           Release            `json:"release"`
 	Broker            Broker             `json:"broker"`
@@ -439,10 +437,8 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		return Condition{Unknown, "source_unverified"}
 	case d.Observation.State != Verified:
 		return Condition{Unknown, "observation_incomplete"}
-	case d.Journal.State != Verified || d.PendingOps == nil:
+	case d.Journal.State != Verified:
 		return Condition{Unknown, "journal_unavailable"}
-	case *d.PendingOps != 0:
-		return Condition{Pending, "pending_operations"}
 	case d.Handoff.State != Verified:
 		return Condition{Pending, "handoff_unverified"}
 	case d.Release.State != Verified || !ValidVersion(d.Release.Version) ||

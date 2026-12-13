@@ -20,7 +20,6 @@ func convergedStatus(now time.Time) deploymentstatus.Deployment {
 	revision, digest := strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64)
 	verified := deploymentstatus.Condition{State: deploymentstatus.Verified, Reason: "test_verified"}
 	fingerprint := strings.Repeat("d", 64)
-	pending := 0
 	role := func(kind, name string) deploymentstatus.Role {
 		return deploymentstatus.Role{Role: kind, Name: name, State: "Running", Architecture: "x86_64", Fingerprint: fingerprint,
 			PlatformDigest: "sha256:" + strings.Repeat("c", 64), ObservedAt: now, StartedAt: now.Add(-time.Hour)}
@@ -33,7 +32,7 @@ func convergedStatus(now time.Time) deploymentstatus.Deployment {
 		SchemaVersion: deploymentstatus.SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(), Project: "example",
 		PublishedAt: now, ActiveRevision: revision, AppliedRevision: revision,
 		Source:      deploymentstatus.Source{Condition: verified, CandidateRevision: revision, VerifiedAt: now, ValidUntil: now.Add(time.Minute)},
-		Observation: verified, Journal: verified, PendingOps: &pending, Handoff: verified,
+		Observation: verified, Journal: verified, Handoff: verified,
 		Release: deploymentstatus.Release{Condition: verified, ManagementIdentity: strings.Repeat("e", 64), PinnedDigest: digest,
 			Version: "v0.1.0", SourceRevision: strings.Repeat("f", 40),
 			Roles: []deploymentstatus.Role{role("reconciler", "reconcile"), role("broker", "broker")}},

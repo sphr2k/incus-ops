@@ -929,9 +929,6 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			details = append(details, render.Detail{Key: "Source detail", Value: report.Source.Detail})
 		}
 	}
-	if report.PendingOps != nil {
-		details = append(details, render.Detail{Key: "Pending ops", Value: fmt.Sprintf("%d", *report.PendingOps)})
-	}
 	if report.Broker.State != "" {
 		brokerVal := string(report.Broker.State)
 		if report.Broker.PolicyGeneration > 0 {

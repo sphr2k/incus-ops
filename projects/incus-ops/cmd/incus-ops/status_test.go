@@ -128,18 +128,16 @@ func TestStatusVolumePoolDisambiguation(t *testing.T) {
 }
 
 func TestUXPolishDiffFilteringGetSummaryAndUnknownKind(t *testing.T) {
-	pending := 0
 	status := deploymentstatus.Deployment{
-		SchemaVersion:   1,
-		ServerID:        uuid.New(),
-		ControllerID:    uuid.New(),
-		Project:         "homelab",
-		ActiveRevision:  strings.Repeat("a", 40),
-		PublishedAt:     time.Now().Add(-time.Second),
-		PendingOps:      &pending,
-		Source:          deploymentstatus.Source{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked", CandidateRevision: strings.Repeat("c", 40)},
-		Broker:          deploymentstatus.Broker{State: deploymentstatus.Verified, PolicyGeneration: 42},
-		Conditions:      []deploymentstatus.Condition{{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked"}},
+		SchemaVersion:  1,
+		ServerID:       uuid.New(),
+		ControllerID:   uuid.New(),
+		Project:        "homelab",
+		ActiveRevision: strings.Repeat("a", 40),
+		PublishedAt:    time.Now().Add(-time.Second),
+		Source:         deploymentstatus.Source{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked", CandidateRevision: strings.Repeat("c", 40)},
+		Broker:         deploymentstatus.Broker{State: deploymentstatus.Verified, PolicyGeneration: 42},
+		Conditions:     []deploymentstatus.Condition{{State: deploymentstatus.Unknown, Reason: "management_upgrade_blocked"}},
 		Resources: []deploymentstatus.Resource{
 			{
 				Kind: "Configuration", Name: "cfg-a", Project: "homelab", Accepted: true,
