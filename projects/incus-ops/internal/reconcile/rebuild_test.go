@@ -186,8 +186,8 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		clear(exports)
 		stoppedExports = 0
 	})
-	if err := a.Instance(ctx, desired, next); !errors.Is(err, journal.ErrUncertain) {
-		t.Fatalf("lost rebuild response was not journaled as uncertain: %v", err)
+	if err := a.Instance(ctx, desired, next); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("lost rebuild response did not interrupt reconciliation: %v", err)
 	}
 	daemon.change(func(_ *fixture) {
 		if exports[oldImage] != 1 || exports[newImage] != 1 || stoppedExports != 0 {
@@ -195,6 +195,7 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		}
 	})
 	serveAuthoritativeOperations(daemon, "{}")
+	a.options.RebuildApprovals = nil
 	if err := a.Instance(ctx, desired, next); err != nil {
 		t.Fatalf("rebuild did not recover from native evidence: %v", err)
 	}

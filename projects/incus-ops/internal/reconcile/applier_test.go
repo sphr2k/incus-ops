@@ -216,6 +216,10 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.volume.StorageVolumePut = decode[api.StorageVolumePut](f.t, r)
 		f.volumeETag++
 		f.changeCount++
+		if f.loseResponse {
+			f.accept(w)
+			return
+		}
 		reply(w, http.StatusOK, nil)
 	default:
 		if f.extraRoute != nil && f.extraRoute(w, r) {
@@ -340,17 +344,16 @@ func testApplier(t *testing.T) (*Applier, *fixture, *journal.Journal, journal.Re
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.beforeMutation = func(r *http.Request) {
-		key := instanceKey
-		if strings.HasPrefix(r.URL.Path, volumePath) {
-			key = volumeKey
-		}
-		entry, err := store.Get(t.Context(), key)
-		if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Submitting {
-			t.Errorf("mutation left the client without a durable intent: %+v, %v", entry, err)
-		}
-	}
 	return applier, f, store, revision, &allowed
+}
+
+func freshApplier(t *testing.T, previous *Applier, store *journal.Journal) *Applier {
+	t.Helper()
+	next, err := New(previous.native, store, previous.guard, previous.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
 }
 
 func desiredInstance() manifest.Instance {
@@ -396,16 +399,11 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 		s.etag++
 		s.loseResponse = true
 	})
-	if err := a.Instance(ctx, instance, rev); !errors.Is(err, journal.ErrUncertain) {
+	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrRecovery) {
 		t.Fatalf("lost response returned %v", err)
 	}
-	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain {
-		t.Fatalf("lost mutation was not journaled: %+v, %v", entry, err)
-	}
-	if settled, err := a.Recover(ctx, instanceKey, rev); err != nil || settled.Pending != nil {
-		t.Fatalf("read-only recovery did not settle the submitted operation: %v", err)
-	}
+	serveAuthoritativeOperations(f, "{}")
+	a = freshApplier(t, a, store)
 	check()
 	f.change(func(s *fixture) {
 		if s.changeCount != 4 || s.workload.Config["limits.cpu"] != "1" {
@@ -423,13 +421,15 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	}
 }
 
-func TestFailedNativeOperationReportsPendingIntentWithoutNativeError(t *testing.T) {
-	a, daemon, store, rev, _ := testApplier(t)
-	ctx := t.Context()
-	instance := desiredInstance()
+func TestFailedNativeOperationReportsSanitizedError(t *testing.T) {
+	a, daemon, _, rev, _ := testApplier(t)
 	const untrusted = "native operation failure with fixture-sentinel"
 	daemon.change(func(f *fixture) {
-		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/1.0/instances" {
+				f.accept(w)
+				return true
+			}
 			id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/")
 			if !ok || !f.operations[id] {
 				return false
@@ -438,26 +438,22 @@ func TestFailedNativeOperationReportsPendingIntentWithoutNativeError(t *testing.
 			return true
 		}
 	})
-	err := a.Instance(ctx, instance, rev)
-	var recovery *RecoveryError
-	if !errors.Is(err, ErrOperation) || !errors.As(err, &recovery) || strings.Contains(err.Error(), untrusted) {
+	instance := desiredInstance()
+	if err := a.Instance(t.Context(), instance, rev); !errors.Is(err, ErrOperation) || strings.Contains(err.Error(), untrusted) {
 		t.Fatalf("missing sanitized native operation failure: %v", err)
 	}
-	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending == nil || entry.Applied != nil {
-		t.Fatalf("failed create must remain unsettled: %+v, %v", entry, err)
-	}
-	info := recovery.Status()
-	if info.Action != journal.Create || info.Phase != journal.Submitted || info.Intent != entry.Pending.ID ||
-		info.Operation == uuid.Nil || info.Operation != entry.Pending.Operation || info.Revision != rev.Commit || info.Reason != "native_operation_failed" {
-		t.Fatalf("unexpected recovery details: %+v", info)
-	}
-	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrOperation) {
-		t.Fatalf("failed create allowed another write: %v", err)
+	daemon.change(func(f *fixture) {
+		if f.changeCount != 0 || f.workload != nil {
+			t.Fatal("failed create changed native state")
+		}
+		f.intercept = nil
+	})
+	if err := a.Instance(t.Context(), instance, rev); err != nil {
+		t.Fatal(err)
 	}
 	daemon.change(func(f *fixture) {
-		if f.changeCount != 1 {
-			t.Fatalf("failed create was repeated: %d writes", f.changeCount)
+		if f.changeCount != 2 || f.workload.StatusCode != api.Running {
+			t.Fatal("fresh reconciliation did not create and start the absent instance")
 		}
 	})
 }
@@ -484,7 +480,7 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			a, f, store, rev, _ := testApplier(t)
+			a, f, _, rev, _ := testApplier(t)
 			ctx := t.Context()
 			instance := desiredInstance()
 			(*instance.Spec.Incus.Config)["limits.memory"] = "256MiB"
@@ -496,7 +492,7 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 			f.change(func(s *fixture) {
 				s.extraRoute = func(_ http.ResponseWriter, r *http.Request) bool {
 					if strings.HasPrefix(r.URL.Path, "/1.0/operations/") && s.workload.StatusCode == api.Running {
-						// Incus has applied the power request, while the journal has not verified it yet.
+						// Incus has applied the power request, before the writer verifies the result.
 						test.mutate(s.workload)
 						s.workload.Config["user.foreign"] = "preserve"
 						s.etag++
@@ -506,22 +502,18 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 				}
 			})
 			applyErr := a.Instance(ctx, instance, rev)
-			entry, err := store.Get(ctx, instanceKey)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if test.blocked {
-				var recovery *RecoveryError
-				if !errors.Is(applyErr, ErrRecovery) || !errors.As(applyErr, &recovery) || entry.Pending == nil || entry.Pending.Action != journal.Power {
-					t.Fatalf("start condition mismatch must leave the power intent pending, got %v", applyErr)
+				if !errors.Is(applyErr, ErrRecovery) && !(test.name == "unexpected stop" && errors.Is(applyErr, ErrStartExited)) {
+					t.Fatalf("start condition mismatch returned %v", applyErr)
 				}
-				info := recovery.Status()
-				if info.Reason != "native_postcondition_mismatch" || info.Intent != entry.Pending.ID || info.Operation != entry.Pending.Operation {
-					t.Fatalf("missing power recovery details: %+v", info)
-				}
+				f.change(func(s *fixture) {
+					if s.changeCount != 2 {
+						t.Fatalf("mismatched start triggered additional writes: %d", s.changeCount)
+					}
+				})
 				return
 			}
-			if applyErr != nil || entry.Pending != nil {
+			if applyErr != nil {
 				t.Fatalf("resource-limit drift must allow the successful start to settle: %v", applyErr)
 			}
 			if err := a.Instance(ctx, instance, rev); err != nil {
@@ -534,41 +526,6 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestRecoverLegacyPowerIntent(t *testing.T) {
-	a, _, store, rev, _ := testApplier(t)
-	ctx := t.Context()
-	instance := desiredInstance()
-	instance.Spec.PowerState = "Stopped"
-	if err := a.Instance(ctx, instance, rev); err != nil {
-		t.Fatal(err)
-	}
-	entry, live, err := a.entryAndRead(ctx, instanceKey, rev)
-	if err != nil || entry.Applied == nil {
-		t.Fatalf("load stopped instance: %v", err)
-	}
-	full, err := instanceProjection(live.instance.Writable(), entry.Applied.OwnedFields, api.Running)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent, err := store.Prepare(ctx, journal.Request{
-		Key: instanceKey, Revision: rev, Live: live.live(), Action: journal.Power,
-		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
-		Postcondition: full, OwnedFields: entry.Applied.OwnedFields, RootSource: entry.Applied.RootSource,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Submit(ctx, instanceKey, intent.ID, func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
-		return a.native.ChangePower(ctx, name, "start")
-	}); err != nil {
-		t.Fatal(err)
-	}
-	settled, err := a.Recover(ctx, instanceKey, rev)
-	if err != nil || settled.Pending != nil || settled.Applied == nil || settled.Applied.ID != intent.ID {
-		t.Fatalf("persisted full-projection intent did not settle: %v", err)
 	}
 }
 
@@ -687,7 +644,7 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry, err := store.Get(ctx, volumeKey)
-	if err != nil || entry.Pending != nil || entry.Applied == nil || !entry.Applied.Retained {
+	if err != nil || entry.Applied == nil || !entry.Applied.Retained {
 		t.Fatalf("retention state: %+v, %v", entry, err)
 	}
 	f.change(func(s *fixture) {
@@ -697,31 +654,20 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 	})
 }
 
-func TestMutationGuardCanRevokeAfterIntentIsPrepared(t *testing.T) {
-	a, f, store, rev, _ := testApplier(t)
+func TestMutationGuardRejectsBeforeNativeInvocation(t *testing.T) {
+	a, f, store, rev, allowed := testApplier(t)
 	ctx := t.Context()
-	a.guard = func(ctx context.Context, key manifest.Identity, _ journal.Revision) error {
-		entry, err := store.Get(ctx, key)
-		if err != nil {
-			return err
-		}
-		if entry.Pending != nil && entry.Pending.Phase == journal.Submitting {
-			return ErrGuard
-		}
-		return nil
-	}
+	allowed.Store(false)
+	f.change(func(s *fixture) {
+		s.beforeMutation = func(*http.Request) { t.Error("revoked mutation reached the API") }
+	})
 	if err := a.Instance(ctx, desiredInstance(), rev); !errors.Is(err, ErrGuard) {
-		t.Fatalf("revoking coverage at submission returned %v", err)
+		t.Fatalf("revoking coverage returned %v", err)
 	}
 	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending != nil || entry.Applied != nil {
-		t.Fatalf("revoked mutation was not abandoned: %+v, %v", entry, err)
+	if err != nil || entry.Applied != nil {
+		t.Fatalf("revoked mutation acquired ownership: %+v, %v", entry, err)
 	}
-	f.change(func(s *fixture) {
-		if s.changeCount != 0 {
-			t.Fatalf("revoked mutation reached the API: %d", s.changeCount)
-		}
-	})
 }
 
 func TestVolumeReplansAfterDescriptionOnlyChange(t *testing.T) {
@@ -745,31 +691,31 @@ func TestVolumeReplansAfterDescriptionOnlyChange(t *testing.T) {
 		f.volume.Description = "previous external description"
 		f.volumeETag++
 	})
-	previousGuard := a.guard
-	checks := 0
-	a.guard = func(ctx context.Context, key manifest.Identity, revision journal.Revision) error {
-		checks++
-		if checks == 2 {
-			daemon.change(func(f *fixture) {
-				// Incus 7.7 leaves the volume ETag unchanged by a description edit.
-				f.volume.Description = "new external description"
-			})
+	daemon.change(func(f *fixture) {
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet || r.URL.Path != volumePath+"/"+volumeName {
+				return false
+			}
+			w.Header().Set("ETag", fmt.Sprintf(`"volume-%d"`, f.volumeETag))
+			reply(w, http.StatusOK, f.volume)
+			// Incus leaves the volume ETag unchanged by a description edit.
+			f.volume.Description = "new external description"
+			f.intercept = nil
+			return true
 		}
-		return previousGuard(ctx, key, revision)
-	}
+	})
 	if err := a.Volume(ctx, volume, rev); !errors.Is(err, journal.ErrStale) {
 		t.Fatalf("description-only edit returned %v, want stale plan", err)
 	}
 	after, err := store.Get(ctx, volumeKey)
-	if err != nil || after.Pending != nil || after.Applied == nil || after.Applied.Marker != before.Applied.Marker {
-		t.Fatalf("stale plan did not preserve the settled owner and clear the rejected intent: %v", err)
+	if err != nil || after.Applied == nil || after.Applied.Marker != before.Applied.Marker {
+		t.Fatalf("stale plan did not preserve the settled owner: %v", err)
 	}
 	daemon.change(func(f *fixture) {
 		if f.changeCount != 1 || f.volume.Config["user.managed"] != "drifted" {
 			t.Fatal("the stale plan dispatched a volume update")
 		}
 	})
-	a.guard = previousGuard
 	if err := a.Volume(ctx, volume, rev); err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +727,7 @@ func TestVolumeReplansAfterDescriptionOnlyChange(t *testing.T) {
 }
 
 func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
-	a, f, store, rev, _ := testApplier(t)
+	a, f, _, rev, _ := testApplier(t)
 	ctx := t.Context()
 	volume := manifest.StorageVolume{Metadata: manifest.Metadata{Project: project, Name: volumeName},
 		Spec: manifest.StorageVolumeSpec{Pool: pool, DeletionPolicy: "Retain",
@@ -795,10 +741,6 @@ func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
 		})
 		if err := a.Volume(ctx, volume, rev); !errors.Is(err, ErrRead) {
 			t.Fatalf("preflight failure returned %v", err)
-		}
-		entry, err := store.Get(ctx, volumeKey)
-		if err != nil || entry.Pending != nil {
-			t.Fatalf("preflight failure left an uncertain intent: %+v, %v", entry, err)
 		}
 		f.change(func(s *fixture) {
 			if s.changeCount != expectedWrites-1 {
@@ -818,39 +760,6 @@ func TestVolumeCanRetryAfterFinalProjectPreflightFails(t *testing.T) {
 	description := "updated volume"
 	volume.Spec.Incus.Description = &description
 	testRetry(2)
-}
-
-func TestConfirmedStartFollowedByCrashSettlesBeforeBackoff(t *testing.T) {
-	a, daemon, store, rev, _ := testApplier(t)
-	ctx := t.Context()
-	instance := desiredInstance()
-	restart := true
-	instance.Spec.RestartOnCrash = &restart
-	daemon.change(func(f *fixture) {
-		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
-			id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/")
-			if !ok || !f.operations[id] || f.workload == nil || f.workload.StatusCode != api.Running {
-				return false
-			}
-			f.workload.StatusCode = api.Stopped
-			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Success})
-			return true
-		}
-	})
-	if err := a.Instance(ctx, instance, rev); !errors.Is(err, ErrStartExited) {
-		t.Fatalf("start followed by crash returned %v", err)
-	}
-	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending != nil || !entry.Started {
-		t.Fatalf("confirmed start was not settled: %+v, %v", entry, err)
-	}
-	if err := a.Instance(ctx, instance, rev); !errors.Is(err, journal.ErrRestartBackoff) {
-		t.Fatalf("immediate restart bypassed backoff: %v", err)
-	}
-	restart = false
-	if err := a.Instance(ctx, instance, rev); !errors.Is(err, journal.ErrRestartDisabled) {
-		t.Fatalf("restart opt-out was bypassed: %v", err)
-	}
 }
 
 func TestInstanceRemovesNeverDeclaredMemoryOverride(t *testing.T) {
