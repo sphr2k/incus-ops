@@ -27,7 +27,7 @@ import (
 )
 
 func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry,
-	fences map[string]certificateFence,
+	fences map[string]certificateFence, inherited *journal.InheritedCertificateRuns,
 ) ([]deploymentstatus.Resource, map[manifest.Identity]journal.Entry) {
 	if set.Count()+len(entries) > maxStatusResources {
 		return nil, nil
@@ -52,13 +52,13 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 		if len(n.certificates) > 0 {
 			observation := action.Certificates
 			if item.Observed.State != "Present" || item.Observed.Power != "Running" ||
-				instance == nil || !markerMatches(instance.Config, entry) || entry.Applied.NativeUUID == "" ||
-				instance.Config["volatile.uuid"] != entry.Applied.NativeUUID ||
+				!currentBoundRun(n, entry, instance) ||
 				!observation.current(entry, fences[n.memberID()], now) {
 				observation = nil
 			}
+			legacy := inheritedGenerations(inherited, n, entry, instance)
 			for _, use := range n.certificates {
-				certificateConsumers[use.name] = append(certificateConsumers[use.name], certificateConsumer(n, use, observation))
+				certificateConsumers[use.name] = append(certificateConsumers[use.name], certificateConsumer(n, use, observation, legacy))
 			}
 		}
 		byIdentity[n.key] = item.Reconciliation
@@ -245,7 +245,7 @@ func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatu
 	for i := range consumers {
 		evaluateCertificateConsumer(&consumers[i], lifecycle.IssuedGeneration)
 		if lifecycle.Issuance.State == deploymentstatus.Verified && consumers[i].ApplicationRequired() &&
-			consumers[i].State != deploymentstatus.Verified {
+			consumers[i].State != deploymentstatus.Verified && consumers[i].Reason != deploymentstatus.CertificateConsumerInherited {
 			item.Reconciliation = condition(deploymentstatus.Pending, "certificate_consumers_pending")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "certificate_application_unverified"}
 		}

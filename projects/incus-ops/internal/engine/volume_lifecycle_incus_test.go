@@ -160,7 +160,7 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 			for _, entry := range view.Entries {
 				byKey[entry.Key] = entry
 			}
-			resources, _ := publisher.resources(ctx, active, set, byKey, nil)
+			resources, _ := publisher.resources(ctx, active, set, byKey, nil, nil)
 			var oldVisible, desiredVisible bool
 			for _, item := range resources {
 				oldVisible = oldVisible || item.Name == key.Name

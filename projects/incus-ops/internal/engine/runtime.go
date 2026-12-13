@@ -383,6 +383,11 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	r.trigger, r.events, r.controlStateDir = newSourceTrigger(), controlapi.NewHub(0), filepath.Dir(cfg.JournalPath)
 	s.trigger = r.trigger
 	r.source = s
+	if cfg.Launch.Enabled() && certMgr != nil {
+		if err := seedInheritedCertificateRuns(ctx, s, r.client, certMgr); err != nil {
+			return fmt.Errorf("record inherited certificate runs: %w", err)
+		}
+	}
 	if err := r.engine.RegisterController(o); err != nil {
 		return err
 	}

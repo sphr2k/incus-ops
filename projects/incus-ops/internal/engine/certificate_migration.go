@@ -1,0 +1,94 @@
+package engine
+
+import (
+	"context"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/material"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+// seedInheritedCertificateRuns snapshots already-running workloads before
+// the receipt-aware controllers can admit Git changes, start a workload or
+// rotate a certificate. Future restarts do not regenerate this snapshot.
+func seedInheritedCertificateRuns(ctx context.Context, source *sourceController, native *incusapi.Client, reader material.CertificateReader) error {
+	view, err := source.store.Readback(ctx)
+	if err != nil || view.InheritedCertificates != nil {
+		return err
+	}
+	active, err := source.restore(ctx)
+	if err != nil {
+		return err
+	}
+	legacy := journal.InheritedCertificateRuns{Runs: make(map[string]journal.InheritedCertificateRun)}
+	if active.graph == nil || len(active.graph.certificates) == 0 {
+		return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	instances, err := native.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]*api.Instance, len(instances))
+	for i := range instances {
+		byName[instances[i].Name] = &instances[i]
+	}
+	generations := make(map[string]string)
+	for _, entry := range view.Entries {
+		n := active.graph.nodes[nativeID(entry.Key)]
+		instance := byName[entry.Key.Name]
+		if len(n.certificates) == 0 || !currentBoundRun(n, entry, instance) || instance.LastUsedAt.IsZero() {
+			continue
+		}
+		run := journal.InheritedCertificateRun{
+			Launch: *entry.Launch, NativeUUID: entry.Applied.NativeUUID, StartedAt: instance.LastUsedAt,
+			Generations: policy.CertificateGenerations{Restart: map[string]string{}, Live: map[string]string{}},
+		}
+		for _, use := range n.certificates {
+			generation, checked := generations[use.name]
+			if !checked {
+				projection, err := reader.ReadProjection(ctx, use.name)
+				if err == nil {
+					generation = projection.Generation
+				}
+				clear(projection.KeyPEM)
+				generations[use.name] = generation
+			}
+			if generation == "" {
+				continue
+			}
+			if use.scope == policy.ActivationLive {
+				run.Generations.Live[use.name] = generation
+			} else {
+				run.Generations.Restart[use.name] = generation
+			}
+		}
+		if len(run.Generations.Restart)+len(run.Generations.Live) != 0 {
+			legacy.Runs[entry.Launch.BindingID] = run
+		}
+	}
+	return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
+}
+
+func currentBoundRun(n node, entry journal.Entry, instance *api.Instance) bool {
+	return instance != nil && instance.StatusCode == api.Running && (n.member.Name == "" || n.member.Name == instance.Location) &&
+		entry.Launch != nil && entry.Pending == nil && markerMatches(instance.Config, entry) &&
+		entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID == instance.Config["volatile.uuid"]
+}
+
+func inheritedGenerations(legacy *journal.InheritedCertificateRuns, n node, entry journal.Entry, instance *api.Instance) policy.CertificateGenerations {
+	if legacy == nil || !currentBoundRun(n, entry, instance) {
+		return policy.CertificateGenerations{}
+	}
+	run, found := legacy.Runs[entry.Launch.BindingID]
+	if !found || run.Launch != *entry.Launch || run.NativeUUID != entry.Applied.NativeUUID ||
+		run.StartedAt.IsZero() || !run.StartedAt.Equal(instance.LastUsedAt) {
+		return policy.CertificateGenerations{}
+	}
+	return run.Generations
+}

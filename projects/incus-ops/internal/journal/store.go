@@ -40,20 +40,21 @@ type header struct {
 	Enrollment map[string]uuid.UUID    `json:",omitempty"`
 	// OriginalMember is the enrollment that inherited a migrated standalone
 	// journal, including its broker policy and management grants.
-	OriginalMember uuid.UUID     `json:",omitzero"`
-	PruneEnabled   bool          `json:",omitempty"`
-	PruneTargets   []PruneTarget `json:",omitempty"`
-	Schema         int
-	Binding        Binding
-	Active         Revision
-	Retired        []string
-	SnapshotSize   int                     `json:",omitempty"`
-	Snapshot       json.RawMessage         `json:",omitempty"`
-	RefreshClaims  map[string]RefreshClaim `json:",omitempty"`
-	Policy         *PolicyPublication      `json:",omitempty"`
-	Bound          []manifest.Identity     `json:",omitempty"`
-	Images         map[Digest]Digest       `json:",omitempty"`
-	DiskImports    map[Digest]DiskImport   `json:",omitempty"`
+	OriginalMember        uuid.UUID     `json:",omitzero"`
+	PruneEnabled          bool          `json:",omitempty"`
+	PruneTargets          []PruneTarget `json:",omitempty"`
+	Schema                int
+	Binding               Binding
+	Active                Revision
+	Retired               []string
+	SnapshotSize          int                       `json:",omitempty"`
+	Snapshot              json.RawMessage           `json:",omitempty"`
+	RefreshClaims         map[string]RefreshClaim   `json:",omitempty"`
+	Policy                *PolicyPublication        `json:",omitempty"`
+	Bound                 []manifest.Identity       `json:",omitempty"`
+	Images                map[Digest]Digest         `json:",omitempty"`
+	DiskImports           map[Digest]DiskImport     `json:",omitempty"`
+	InheritedCertificates *InheritedCertificateRuns `json:",omitempty"`
 }
 
 type document struct {
@@ -99,6 +100,7 @@ func (d document) DeepCopy() document {
 		c.Images = maps.Clone(c.Images)
 		c.DiskImports = maps.Clone(c.DiskImports)
 		c.RefreshClaims = maps.Clone(c.RefreshClaims)
+		c.InheritedCertificates = c.InheritedCertificates.clone()
 		if c.Policy != nil {
 			p := *c.Policy
 			p.Data = slices.Clone(p.Data)

@@ -37,7 +37,9 @@ func (observation *certificateObservation) current(entry journal.Entry, fence ce
 		now.Sub(observation.observedAt) <= deploymentstatus.MaxAckAge && now.Before(observation.freshUntil)
 }
 
-func certificateConsumer(n node, use certificateUse, observation *certificateObservation) deploymentstatus.CertificateConsumer {
+func certificateConsumer(n node, use certificateUse, observation *certificateObservation,
+	inherited policy.CertificateGenerations,
+) deploymentstatus.CertificateConsumer {
 	consumer := deploymentstatus.CertificateConsumer{
 		Project: n.key.Project, Instance: n.key.Name, Member: n.member.Name, Scope: use.scope,
 		Condition: condition(deploymentstatus.Unknown, "certificate_application_unobserved"),
@@ -53,13 +55,21 @@ func certificateConsumer(n node, use certificateUse, observation *certificateObs
 	if observation == nil {
 		return consumer
 	}
-	delivered, applied := observation.delivered.Restart, observation.applied.Restart
-	if use.scope == policy.ActivationLive {
-		delivered, applied = observation.delivered.Live, observation.applied.Live
-	}
-	consumer.DeliveredGeneration, consumer.AppliedGeneration = delivered[use.name], applied[use.name]
+	consumer.DeliveredGeneration = certificateGeneration(observation.delivered, use)
+	consumer.AppliedGeneration = certificateGeneration(observation.applied, use)
 	consumer.ObservedAt, consumer.FreshUntil = observation.observedAt, observation.freshUntil
+	if consumer.AppliedGeneration == "" && consumer.DeliveredGeneration != "" &&
+		consumer.DeliveredGeneration == certificateGeneration(inherited, use) {
+		consumer.Condition = condition(deploymentstatus.Unknown, deploymentstatus.CertificateConsumerInherited)
+	}
 	return consumer
+}
+
+func certificateGeneration(generations policy.CertificateGenerations, use certificateUse) string {
+	if use.scope == policy.ActivationLive {
+		return generations.Live[use.name]
+	}
+	return generations.Restart[use.name]
 }
 
 func evaluateCertificateConsumer(consumer *deploymentstatus.CertificateConsumer, issued string) {
@@ -73,6 +83,8 @@ func evaluateCertificateConsumer(consumer *deploymentstatus.CertificateConsumer,
 		return
 	case consumer.DeliveredGeneration != issued:
 		consumer.Condition = condition(deploymentstatus.Pending, "certificate_delivery_pending")
+	case consumer.Reason == deploymentstatus.CertificateConsumerInherited:
+		return
 	case consumer.AppliedGeneration != issued:
 		consumer.Condition = condition(deploymentstatus.Pending, "certificate_application_pending")
 	default:
