@@ -6,16 +6,16 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/certs"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/material"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 // seedInheritedCertificateRuns snapshots already-running workloads before
 // the receipt-aware controllers can admit Git changes, start a workload or
 // rotate a certificate. Future restarts do not regenerate this snapshot.
-func seedInheritedCertificateRuns(ctx context.Context, source *sourceController, native *incusapi.Client, reader material.CertificateReader) error {
+func seedInheritedCertificateRuns(ctx context.Context, source *sourceController, native *incusapi.Client, reader *certs.Manager) error {
 	view, err := source.store.Readback(ctx)
 	if err != nil || view.InheritedCertificates != nil {
 		return err
@@ -38,7 +38,11 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 	for i := range instances {
 		byName[instances[i].Name] = &instances[i]
 	}
-	generations := make(map[string]string)
+	type issuance struct {
+		generation string
+		storedAt   time.Time
+	}
+	generations := make(map[string]issuance)
 	for _, entry := range view.Entries {
 		n := active.graph.nodes[nativeID(entry.Key)]
 		instance := byName[entry.Key.Name]
@@ -51,22 +55,21 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 			Generations: policy.CertificateGenerations{Restart: map[string]string{}, Live: map[string]string{}},
 		}
 		for _, use := range n.certificates {
-			generation, checked := generations[use.name]
+			stored, checked := generations[use.name]
 			if !checked {
-				projection, err := reader.ReadProjection(ctx, use.name)
+				generation, storedAt, err := reader.StoredGeneration(ctx, use.name)
 				if err == nil {
-					generation = projection.Generation
+					stored = issuance{generation: generation, storedAt: storedAt}
 				}
-				clear(projection.KeyPEM)
-				generations[use.name] = generation
+				generations[use.name] = stored
 			}
-			if generation == "" {
+			if stored.generation == "" || !stored.storedAt.Before(run.StartedAt) {
 				continue
 			}
 			if use.scope == policy.ActivationLive {
-				run.Generations.Live[use.name] = generation
+				run.Generations.Live[use.name] = stored.generation
 			} else {
-				run.Generations.Restart[use.name] = generation
+				run.Generations.Restart[use.name] = stored.generation
 			}
 		}
 		if len(run.Generations.Restart)+len(run.Generations.Live) != 0 {
