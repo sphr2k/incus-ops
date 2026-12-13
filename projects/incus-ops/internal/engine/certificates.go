@@ -133,7 +133,7 @@ func (c *certificateController) syncAll(ctx context.Context, r controller.Runtim
 		return err
 	}
 
-	if active.Fresh && !active.graph.managementPending() {
+	if active.Fresh && !active.graph.inclusion.Partial() && !active.graph.managementPending() {
 		if err := c.revokeRemoved(ctx, r, active); err != nil {
 			return err
 		}

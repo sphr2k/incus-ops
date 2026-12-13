@@ -451,6 +451,28 @@ func (set Set) configurationGitRefs() (map[string][]valueRef, error) {
 	return refs, nil
 }
 
+// BindIncludedAssets attributes unavailable or unsuitable assets to their
+// Configuration. The caller can exclude it and revalidate its consumers.
+func (set *Set) BindIncludedAssets(assetRoot string, assets map[string]AssetEntry) error {
+	for _, cfg := range set.Configurations {
+		err := cfg.Spec.eachValueFrom(func(site valueRef) error {
+			ref := site.from.GitPath
+			if ref == "" {
+				return nil
+			}
+			entry, ok := assets[ref]
+			if !ok {
+				return errors.New("referenced gitPath is unavailable")
+			}
+			return validateAssetSite(site, entry)
+		})
+		if err != nil {
+			return invalidDeclaration(ConfigurationKind, cfg.Metadata, err)
+		}
+	}
+	return set.BindAssets(assetRoot, assets)
+}
+
 // BindAssets validates and attaches non-secret gitPath assets to the Set,
 // enforcing assetRoot boundaries, file/directory shapes, and tree collision rules.
 func (set *Set) BindAssets(assetRoot string, assets map[string]AssetEntry) error {
@@ -770,31 +792,31 @@ func (set Set) compileInstanceConfigurations(allowUnboundAssets bool) (map[Ident
 	for _, inst := range set.Instances {
 		if len(inst.Spec.ConfigurationRefs) == 0 {
 			if len(inst.Spec.PreStart) > 0 {
-				return nil, errors.New("Instance preStart currently requires a broker-bound Configuration")
+				return nil, invalidDeclaration(InstanceKind, inst.Metadata, errors.New("Instance preStart currently requires a broker-bound Configuration"))
 			}
 			continue
 		}
 		if inst.Spec.Incus.Type != api.InstanceTypeContainer ||
 			(inst.Spec.Incus.Source != nil && inst.Spec.Incus.Source.Protocol != "oci") {
-			return nil, errors.New("configurationRefs require an OCI container")
+			return nil, invalidDeclaration(InstanceKind, inst.Metadata, errors.New("configurationRefs require an OCI container"))
 		}
 		seenRefs := make(map[string]bool, len(inst.Spec.ConfigurationRefs))
 		for _, ref := range inst.Spec.ConfigurationRefs {
 			if !validName(ref.Name) || seenRefs[ref.Name] {
-				return nil, errors.New("duplicate or invalid configurationRef")
+				return nil, invalidDeclaration(InstanceKind, inst.Metadata, errors.New("duplicate or invalid configurationRef"))
 			}
 			if _, ok := configs[MetadataKey{inst.Metadata.Project, ref.Name}]; !ok {
-				return nil, errors.New("configurationRef must select a declared same-project Configuration")
+				return nil, invalidDeclaration(InstanceKind, inst.Metadata, errors.New("configurationRef must select a declared same-project Configuration"))
 			}
 			seenRefs[ref.Name] = true
 		}
 
 		cfg, err := set.compileOneInstance(inst, configs, certs, providers, protected, brokerProviders, mapped)
 		if err != nil {
-			return nil, err
+			return nil, invalidDeclaration(InstanceKind, inst.Metadata, err)
 		}
 		if len(inst.Spec.PreStart) > 0 && cfg.Binding == nil {
-			return nil, errors.New("Instance preStart currently requires a broker-bound Configuration")
+			return nil, invalidDeclaration(InstanceKind, inst.Metadata, errors.New("Instance preStart currently requires a broker-bound Configuration"))
 		}
 		for _, ref := range inst.Spec.ConfigurationRefs {
 			cfg.IngressNetworks = append(cfg.IngressNetworks, networks[MetadataKey{inst.Metadata.Project, ref.Name}]...)

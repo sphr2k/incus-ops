@@ -82,7 +82,25 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
 		t.Fatalf("paused prune target: %t, %v", found, err)
 	}
-	active, err = j.ActivateDesiredSnapshot(ctx, paused, strings.Repeat("c", 40), pruneSnapshot(t, false, true), nil)
+	invalid := pruneSnapshot(t, false, true)
+	invalid.Inclusion.Invalid = []manifest.Identity{key}
+	paused, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("c", 40), invalid, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
+		t.Fatalf("invalid declaration exposed a prune target: %t, %v", found, err)
+	}
+	unknown := pruneSnapshot(t, false, true)
+	unknown.Inclusion.Unknown = true
+	paused, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("d", 40), unknown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
+		t.Fatalf("unknown identity exposed a prune target: %t, %v", found, err)
+	}
+	active, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("e", 40), pruneSnapshot(t, false, true), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

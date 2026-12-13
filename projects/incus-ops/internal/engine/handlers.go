@@ -197,7 +197,7 @@ func (q *workQueue) handleRetired(ctx context.Context, target reconcileTarget, a
 
 func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, active sourceSpec) handlerResult {
 	result := actionStatus{Revision: active.Revision}
-	if !active.Fresh {
+	if !active.usable() {
 		result.Reason = "source_unverified"
 		return handlerResult{status: result}
 	}
