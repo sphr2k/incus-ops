@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/broker"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/brokertest"
 	"github.com/sphr2k/incus-ops/internal/gitsource"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -87,11 +89,22 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	cfg := broker.ServiceConfig{
-		ControlDir: filepath.Join(dir, "control"), StateDir: filepath.Join(dir, "state"),
-		SocketDir: filepath.Join(dir, "workloads"), Epoch: epoch, InitializeState: true,
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range []string{cfg.ControlDir, cfg.StateDir, cfg.SocketDir} {
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	scope := brokercontrol.Scope{Deployment: uuid.New(), Member: uuid.New()}
+	serverTrust, clientTrust := brokertest.PinnedTrust(t, scope)
+	cfg := broker.ServiceConfig{
+		StateDir: filepath.Join(dir, "state"), SocketDir: filepath.Join(dir, "workloads"),
+		Epoch: epoch, InitializeState: true,
+		TCPControl: &broker.TCPControlConfig{Address: address, Scope: scope, Trust: serverTrust},
+	}
+	for _, path := range []string{cfg.StateDir, cfg.SocketDir} {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +127,7 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 		t.Fatalf("broker failed to start: %v", err)
 	case <-ctx.Done():
 		stopBroker()
-		t.Fatal("broker did not open its control socket")
+		t.Fatal("broker did not open its pinned management listener")
 	}
 	defer func() {
 		stopBroker()
@@ -122,7 +135,7 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 			t.Errorf("broker shutdown: %v", err)
 		}
 	}()
-	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
+	client, err := brokercontrol.NewTCPClientWithTrust("https://"+address, clientTrust)
 	if err != nil {
 		t.Fatal(err)
 	}

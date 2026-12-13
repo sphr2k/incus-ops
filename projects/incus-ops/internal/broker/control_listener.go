@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -21,48 +20,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
-
-// The management socket is a separate capability, never a sibling of a
-// workload listener. The directory is broker-owned and single-writer.
-func (s *service) openControl(path string, cfg ServiceConfig) (*os.Root, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errVolumes
-	}
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, errVolumes
-	}
-	for _, other := range []string{cfg.StateDir, cfg.SocketDir, cfg.CredentialsDir} {
-		if other == "" {
-			continue
-		}
-		other, err := filepath.EvalSymlinks(other)
-		if err != nil || pathsOverlap(path, other) {
-			return nil, errVolumes
-		}
-	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return nil, errVolumes
-	}
-	fail := func() (*os.Root, error) { _ = root.Close(); return nil, errVolumes }
-	info, err := root.Stat(".")
-	if err != nil || !ownedDirectory(info, 0o027) || !sameDirectory(root, info, path) {
-		return fail()
-	}
-	for _, other := range []*os.Root{s.stateDir, s.socketDir} {
-		otherInfo, err := other.Stat(".")
-		if err != nil || os.SameFile(info, otherInfo) {
-			return fail()
-		}
-	}
-	lock, err := policy.LockWriter(root)
-	if err != nil {
-		return fail()
-	}
-	s.locks = append(s.locks, lock)
-	return root, nil
-}
 
 func (s *service) checkTCPCredentialIsolation(paths []string) error {
 	if len(paths) == 0 {
@@ -143,71 +100,35 @@ func privateInterfaceAddress(name string) (string, error) {
 }
 
 func (s *service) startControl(ctx context.Context, hub *brokercontrol.StatusHub, tcp *TCPControlConfig) (func(), error) {
-	if tcp != nil {
-		if tcp.Interface == "" {
-			host, port, err := net.SplitHostPort(tcp.Address)
-			if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
-				return nil, errors.New("broker TCP control requires an explicit bind IP and port")
-			}
-		} else if tcp.Address != "" {
-			return nil, errors.New("broker TCP control requires either a bind address or a management interface")
-		}
-		if err := s.checkTCPCredentialIsolation(tcp.CredentialPaths); err != nil {
-			return nil, err
-		}
-		cfg, trust, scope, err := tcp.tlsConfig()
-		if err != nil {
-			return nil, err
-		}
-		if !scope.Valid() || hub.Scope() != scope {
-			return nil, errors.New("broker TCP control requires a matching deployment and member scope")
-		}
-		listener, err := listenControl(ctx, tcp.Address, tcp.Interface, controlListenRetry)
-		if err != nil {
-			return nil, errors.New("cannot listen on broker TCP control address")
-		}
-		return s.serveControl(ctx, brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, trust), tls.NewListener(listener, cfg), func() {}), nil
+	if tcp == nil {
+		return nil, errors.New("broker runtime requires pinned TCP control")
 	}
-
-	root := s.controlRoot
-	name := brokercontrol.SocketName
-	path := filepath.Join(root.Name(), name)
-	info, err := root.Stat(".")
+	if tcp.Interface == "" {
+		host, port, err := net.SplitHostPort(tcp.Address)
+		if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).IsUnspecified() || port == "" {
+			return nil, errors.New("broker TCP control requires an explicit bind IP and port")
+		}
+	} else if tcp.Address != "" {
+		return nil, errors.New("broker TCP control requires either a bind address or a management interface")
+	}
+	if err := s.checkTCPCredentialIsolation(tcp.CredentialPaths); err != nil {
+		return nil, err
+	}
+	cfg, trust, scope, err := tcp.tlsConfig()
 	if err != nil {
-		return nil, errVolumes
+		return nil, err
 	}
-	old, err := root.Lstat(name)
-	if err == nil {
-		if old.Mode()&os.ModeSocket == 0 || !owned(old) {
-			return nil, errVolumes
-		}
-		if err := root.Remove(name); err != nil {
-			return nil, errVolumes
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, errVolumes
+	if !scope.Valid() || hub.Scope() != scope {
+		return nil, errors.New("broker TCP control requires a matching deployment and member scope")
 	}
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	listener, err := listenControl(ctx, tcp.Address, tcp.Interface, controlListenRetry)
 	if err != nil {
-		return nil, errVolumes
+		return nil, errors.New("cannot listen on broker TCP control address")
 	}
-	l.SetUnlinkOnClose(false)
-	inode, err := root.Lstat(name)
-	remove := func() {
-		actual, err := root.Lstat(name)
-		if err == nil && inode != nil && os.SameFile(inode, actual) {
-			_ = root.Remove(name)
-		}
-	}
-	if err != nil || inode.Mode()&os.ModeSocket == 0 || !owned(inode) || !sameDirectory(root, info, root.Name()) || root.Chmod(name, 0o660) != nil {
-		_ = l.Close()
-		remove()
-		return nil, errVolumes
-	}
-	return s.serveControl(ctx, brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s}), l, remove), nil
+	return s.serveControl(ctx, brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, trust), tls.NewListener(listener, cfg)), nil
 }
 
-func (s *service) serveControl(ctx context.Context, handler http.Handler, l net.Listener, remove func()) func() {
+func (s *service) serveControl(ctx context.Context, handler http.Handler, l net.Listener) func() {
 	var connections atomic.Int32
 	server := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
@@ -231,7 +152,6 @@ func (s *service) serveControl(ctx context.Context, handler http.Handler, l net.
 	return func() {
 		_ = server.Close()
 		<-done
-		remove()
 	}
 }
 

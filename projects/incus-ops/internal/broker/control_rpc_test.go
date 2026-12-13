@@ -5,6 +5,7 @@ package broker
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net"
@@ -19,10 +20,37 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol/brokertest"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1/controlpbconnect"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+func startTestControl(t *testing.T, ctx context.Context, s *service, wrap func(http.Handler) http.Handler) (*brokercontrol.Client, func()) {
+	t.Helper()
+	scope := brokercontrol.Scope{Deployment: uuid.New(), Member: uuid.New()}
+	serverTrust, clientTrust := brokertest.PinnedTrust(t, scope)
+	serverTLS, err := brokercontrol.TCPTLSConfigWithTrust(serverTrust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := brokercontrol.NewScopedStatusHub(s.session, scope)
+	handler := brokercontrol.TCPHandlerWithTrust(&rpcControl{StatusHub: hub, s: s}, serverTrust)
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	stop := s.serveControl(ctx, handler, tls.NewListener(listener, serverTLS))
+	client, err := brokercontrol.NewTCPClientWithTrust("https://"+listener.Addr().String(), clientTrust)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	return client, stop
+}
 
 func TestControlStatusWatchAndRevocation(t *testing.T) {
 	cfg := rpcControlFixture(t)
@@ -39,24 +67,12 @@ func TestControlStatusWatchAndRevocation(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	hub := brokercontrol.NewStatusHub(s.session)
-	closeControl, err := s.startControl(ctx, hub, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, closeControl := startTestControl(t, ctx, s, nil)
 	defer func() {
 		if closeControl != nil {
 			closeControl()
 		}
 	}()
-	socket := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
-	if mode := fileInfo(t, socket).Mode().Perm(); mode != 0o660 {
-		t.Fatalf("socket mode: %o", mode)
-	}
-	client, err := brokercontrol.NewClient(socket)
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer client.Close()
 	status, err := client.GetStatus(ctx)
 	if err != nil || status.Ready {
@@ -153,31 +169,6 @@ func TestControlStatusWatchAndRevocation(t *testing.T) {
 	}
 }
 
-func TestControlRejectsOverlappingDirectoryAndUnexpectedFile(t *testing.T) {
-	cfg := rpcControlFixture(t)
-	provider := providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil })
-	overlap := cfg
-	overlap.ControlDir = cfg.SocketDir
-	if s, err := openService(overlap, provider); err == nil {
-		s.close()
-		t.Fatal("workload socket volume accepted")
-	}
-	s := openBroker(t, cfg, provider)
-	defer s.close()
-	hub := brokercontrol.NewStatusHub(s.session)
-	file := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
-	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if closeControl, err := s.startControl(t.Context(), hub, nil); err == nil {
-		closeControl()
-		t.Fatal("unexpected file accepted")
-	}
-	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
-		t.Fatal("unexpected file overwritten")
-	}
-}
-
 func rpcBundle(t *testing.T, cfg ServiceConfig, generation uint64, records ...policy.Binding) ([]byte, policy.Revision) {
 	t.Helper()
 	data, revision, err := (policy.Bundle{Version: policy.Version, Epoch: cfg.Epoch, Generation: generation, Bindings: append([]policy.Binding{}, records...)}).Encode()
@@ -217,15 +208,8 @@ func TestControlRetryAfterPartialListenerFailure(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, stop := startTestControl(t, ctx, s, nil)
 	defer stop()
-	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer client.Close()
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
@@ -324,42 +308,24 @@ func TestControlRetryAfterLostAcceptanceReceipt(t *testing.T) {
 	s := openBroker(t, cfg, provider)
 	defer s.close()
 
-	socket := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := brokercontrol.Handler(&rpcControl{StatusHub: brokercontrol.NewStatusHub(s.session), s: s})
 	var dropReceipt atomic.Bool
 	dropReceipt.Store(true)
 	discarded := make(chan int, 1)
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == controlpbconnect.BrokerControlApplyPolicyProcedure && dropReceipt.Swap(false) {
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, r)
-			discarded <- recorder.Code
-			// Abort the HTTP connection after dispatch but before sending the receipt.
-			panic(http.ErrAbortHandler)
-		}
-		handler.ServeHTTP(w, r)
-	})}
-	serverDone := make(chan error, 1)
-	go func() { serverDone <- server.Serve(listener) }()
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Error(err)
-		}
-		if err := <-serverDone; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("serve: %v", err)
-		}
-	}()
-
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client, err := brokercontrol.NewClient(socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, stop := startTestControl(t, ctx, s, func(handler http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == controlpbconnect.BrokerControlApplyPolicyProcedure && dropReceipt.Swap(false) {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, r)
+				discarded <- recorder.Code
+				// Abort after dispatch, before sending the receipt.
+				panic(http.ErrAbortHandler)
+			}
+			handler.ServeHTTP(w, r)
+		})
+	})
+	defer stop()
 	defer client.Close()
 	record := testRecord(bindingA, "alpha")
 	data, revision := rpcBundle(t, cfg, 1, record)
@@ -403,15 +369,8 @@ func TestControlFencesConflictingPolicyAndKeepsHighWater(t *testing.T) {
 	defer s.close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	stop, err := s.startControl(ctx, brokercontrol.NewStatusHub(s.session), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, stop := startTestControl(t, ctx, s, nil)
 	defer stop()
-	client, err := brokercontrol.NewClient(filepath.Join(cfg.ControlDir, brokercontrol.SocketName))
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer client.Close()
 	record := testRecord(bindingA, "alpha")
 	valid, accepted := rpcBundle(t, cfg, 2, record)
@@ -502,38 +461,22 @@ func TestControlStalledWatchWriteDoesNotBlockPolicy(t *testing.T) {
 	cfg := rpcControlFixture(t)
 	s := openBroker(t, cfg, providerFunc(func(context.Context, []string) (map[string]string, error) { return nil, nil }))
 	defer s.close()
-	socket := filepath.Join(cfg.ControlDir, brokercontrol.SocketName)
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := brokercontrol.NewStatusHub(s.session)
-	handler := brokercontrol.Handler(&rpcControl{StatusHub: hub, s: s})
 	blocked := make(chan struct{})
 	var stall atomic.Bool
 	stall.Store(true)
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == controlpbconnect.BrokerControlWatchStatusProcedure && stall.Swap(false) {
-			handler.ServeHTTP(&stalledWatchWriter{ResponseWriter: w, ctx: r.Context(), blocked: blocked}, r)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	})}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	defer func() {
-		_ = server.Close()
-		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("serve: %v", err)
-		}
-	}()
-	client, err := brokercontrol.NewClient(socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	client, stop := startTestControl(t, ctx, s, func(handler http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == controlpbconnect.BrokerControlWatchStatusProcedure && stall.Swap(false) {
+				handler.ServeHTTP(&stalledWatchWriter{ResponseWriter: w, ctx: r.Context(), blocked: blocked}, r)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
+	})
+	defer stop()
+	defer client.Close()
 	watchCtx, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	done := make(chan error, 1)

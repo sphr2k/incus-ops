@@ -53,7 +53,6 @@ type service struct {
 	fenced              bool
 	fatal               error
 	lastReloadErr       error
-	controlRoot         *os.Root
 }
 
 func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
@@ -168,13 +167,6 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.locks = append(s.locks, lock)
 	}
-	if cfg.TCPControl == nil {
-		var err error
-		s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := s.openState(cfg); err != nil {
 		return nil, errHighWater
 	}
@@ -211,7 +203,7 @@ func (s *service) closeFiles() {
 	for _, file := range s.locks {
 		_ = file.Close()
 	}
-	for _, root := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
+	for _, root := range []*os.Root{s.stateDir, s.socketDir} {
 		if root != nil {
 			_ = root.Close()
 		}

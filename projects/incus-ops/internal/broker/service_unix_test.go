@@ -187,11 +187,10 @@ func rpcControlFixture(t *testing.T) ServiceConfig {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	cfg := ServiceConfig{
-		ControlDir: filepath.Join(base, "c"),
-		StateDir:   filepath.Join(base, "s"), SocketDir: filepath.Join(base, "l"),
+		StateDir: filepath.Join(base, "s"), SocketDir: filepath.Join(base, "l"),
 		Epoch: uuid.New(), InitializeState: true,
 	}
-	for _, path := range []string{cfg.ControlDir, cfg.StateDir, cfg.SocketDir} {
+	for _, path := range []string{cfg.StateDir, cfg.SocketDir} {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}

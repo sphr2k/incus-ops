@@ -85,8 +85,6 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := rpcControlFixture(t)
-	legacyControlDir := cfg.ControlDir
-	cfg.ControlDir = ""
 	cfg.TCPControl = &TCPControlConfig{Scope: scope}
 	s := openBroker(t, cfg, providerFunc(func(context.Context, []string) (map[string]string, error) {
 		return map[string]string{"ALPHA": "synthetic-private"}, nil
@@ -97,16 +95,8 @@ func TestTCPControlPublishesLocalWorkloadSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := brokercontrol.NewScopedStatusHub(s.session, scope)
-	stop := s.serveControl(t.Context(), brokercontrol.TCPHandler(&rpcControl{StatusHub: hub, s: s}), tls.NewListener(listener, serverTLS), func() {})
+	stop := s.serveControl(t.Context(), brokercontrol.TCPHandler(&rpcControl{StatusHub: hub, s: s}), tls.NewListener(listener, serverTLS))
 	t.Cleanup(stop)
-
-	// No control.sock is created when serving TCP/mTLS.
-	if s.controlRoot != nil {
-		t.Fatal("TCP control opened a Unix control directory")
-	}
-	if _, err := os.Lstat(filepath.Join(legacyControlDir, brokercontrol.SocketName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected control.sock alongside TCP listener: %v", err)
-	}
 
 	client, err := brokercontrol.NewTCPClient("https://"+listener.Addr().String(), scope, clientIdentity, roots, []brokercontrol.PeerPin{sha256.Sum256(serverCert.Raw)})
 	if err != nil {
@@ -199,7 +189,7 @@ func TestTCPControlStaleSessionFencingAndBoundedReconnect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop := s.serveControl(t.Context(), brokercontrol.TCPHandler(&rpcControl{StatusHub: hub, s: s}), tls.NewListener(l, serverTLS), func() {})
+		stop := s.serveControl(t.Context(), brokercontrol.TCPHandler(&rpcControl{StatusHub: hub, s: s}), tls.NewListener(l, serverTLS))
 		return s, func() { stop(); s.close() }, l.Addr().String()
 	}
 

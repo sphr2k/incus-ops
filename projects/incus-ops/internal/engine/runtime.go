@@ -396,10 +396,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 		if _, err := r.store.PreparedPolicy(ctx, cfg.BrokerPolicy.Epoch); err != nil {
 			return err
 		}
-		r.broker, err = cfg.BrokerPolicy.OpenClient()
-		if err != nil {
-			return err
-		}
+		r.broker = cfg.BrokerPolicy.TCPClient
 		stager, err := q.newApplier(q.stageGuard, options)
 		if err != nil {
 			return err

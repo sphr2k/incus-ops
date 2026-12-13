@@ -66,7 +66,6 @@ func (c *TCPControlConfig) tlsConfig() (*tls.Config, *brokercontrol.PeerTrust, b
 
 type ServiceConfig struct {
 	TCPControl        *TCPControlConfig
-	ControlDir        string
 	CredentialsDir    string
 	CertExportDir     string
 	StateDir          string
@@ -82,8 +81,8 @@ const policyPoll = 2 * time.Second
 // Run serves the accepted policy until shutdown. Status receives only generic
 // readiness transitions and can be nil.
 func Run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
-	if cfg.ControlDir == "" && cfg.TCPControl == nil {
-		return errors.New("broker runtime requires a management listener")
+	if cfg.TCPControl == nil {
+		return errors.New("broker runtime requires pinned TCP control")
 	}
 	return run(ctx, cfg, provider, status)
 }

@@ -79,7 +79,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
 	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
-	flags.StringVar(&cfg.BrokerPolicy.ControlDir, "control-dir", "", "Read-only broker management socket volume")
+	legacyControlDir := flags.String("control-dir", "", "Legacy broker control during a fenced transport handoff")
 	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for every provider credential; required with a broker")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")
 	flags.StringVar(&cfg.Certificates.ACMECA, "acme-ca", "", "Optional ACME directory URL override (defaults to Let's Encrypt)")
@@ -182,14 +182,19 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if *policyEpoch != "" || cfg.BrokerPolicy.ControlDir != "" || cfg.BrokerPolicy.TCPClient != nil || *controlBroker != "" {
+	if *policyEpoch != "" || *legacyControlDir != "" || cfg.BrokerPolicy.TCPClient != nil || *controlBroker != "" {
 		cfg.BrokerPolicy.Epoch, err = uuid.Parse(*policyEpoch)
 		if err != nil || cfg.BrokerPolicy.Epoch == uuid.Nil {
 			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires an epoch UUID")
 			return 2
 		}
-		if *controlBroker == "" && cfg.BrokerPolicy.TCPClient == nil && !filepath.IsAbs(cfg.BrokerPolicy.ControlDir) {
-			_, _ = fmt.Fprintln(stderr, "Unix broker control requires an absolute control directory")
+		if *legacyControlDir != "" {
+			if !*upgradeWorker || *controlBroker != "" || cfg.BrokerPolicy.TCPClient != nil || !filepath.IsAbs(*legacyControlDir) {
+				_, _ = fmt.Fprintln(stderr, "legacy Unix broker control is confined to the management handoff worker")
+				return 2
+			}
+		} else if *controlBroker == "" && cfg.BrokerPolicy.TCPClient == nil {
+			_, _ = fmt.Fprintln(stderr, "broker policy configuration requires TCP control")
 			return 2
 		}
 	}
@@ -267,7 +272,13 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 						if *controlBroker != "" {
 							return control.managedClient(ctx, cfg, *controlBroker, scope, false)
 						}
-						return cfg.BrokerPolicy.OpenClient()
+						if cfg.BrokerPolicy.TCPClient != nil {
+							return cfg.BrokerPolicy.TCPClient, nil
+						}
+						if *legacyControlDir == "" {
+							return nil, errors.New("management handoff requires broker control")
+						}
+						return brokercontrol.NewClient(filepath.Join(*legacyControlDir, brokercontrol.SocketName))
 					}
 					err = upgrade.RunWorker(ctx, scope, cfg.BrokerPolicy.Epoch, openControl, stdout)
 				}

@@ -16,7 +16,7 @@ func (f tcpControlFlags) managedScope(cfg engine.Config) (brokercontrol.Scope, e
 	member, err := uuid.Parse(f.member)
 	if err != nil || member == uuid.Nil || f.selfKey != brokercontrol.ReconcilerKeyPath(cfg.Certificates.StorageDir) ||
 		f.address != "" || f.deployment != "" || f.ca != "" || f.cert != "" || f.key != "" ||
-		len(f.pins) != 0 || cfg.BrokerPolicy.ControlDir != "" || cfg.Launch.Pool == "" {
+		len(f.pins) != 0 || cfg.Launch.Pool == "" {
 		return brokercontrol.Scope{}, errors.New("invalid managed broker control settings")
 	}
 	expected := cfg.ControllerID
