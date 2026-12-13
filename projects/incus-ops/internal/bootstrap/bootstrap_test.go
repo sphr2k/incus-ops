@@ -285,7 +285,7 @@ func testInput(t *testing.T, data string) string {
 	return filename
 }
 
-func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
+func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 	set := monitoringSnapshot(t)
 	plan, err := set.PlanBootstrap(true)
 	if err != nil {
@@ -314,12 +314,8 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 	if certStorage["path"] != "/ops-certs" || certStorage["readonly"] != "false" {
 		t.Fatalf("reconciler must mount ops-certs read-write, got %v", certStorage)
 	}
-	recExport := reconciler.Devices[certExportVolume]
-	if recExport["path"] != "/ops-cert-export" || recExport["readonly"] != "false" {
-		t.Fatalf("reconciler must mount ops-cert-export read-write, got %v", recExport)
-	}
-	if !strings.Contains(reconciler.Config["oci.entrypoint"], "-cert-storage-dir /ops-certs -cert-export-dir /ops-cert-export") {
-		t.Fatalf("reconciler missing cert flags: %s", reconciler.Config["oci.entrypoint"])
+	if !strings.Contains(reconciler.Config["oci.entrypoint"], "-cert-storage-dir /ops-certs") {
+		t.Fatalf("reconciler missing certificate storage: %s", reconciler.Config["oci.entrypoint"])
 	}
 	if strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-ca") || strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-email") {
 		t.Fatalf("unexpected ACME override flags when unset: %s", reconciler.Config["oci.entrypoint"])
@@ -328,12 +324,10 @@ func TestBootstrapWiresCertStorageAndBrokerExport(t *testing.T) {
 	if _, leaked := broker.Devices[certStorageVolume]; leaked {
 		t.Fatal("broker must never mount reconciler-private ops-certs volume")
 	}
-	brokerExport := broker.Devices[certExportVolume]
-	if brokerExport["path"] != "/ops-cert-export" || brokerExport["readonly"] != "true" {
-		t.Fatalf("broker must mount ops-cert-export read-only, got %v", brokerExport)
-	}
-	if !strings.Contains(broker.Config["oci.entrypoint"], "-cert-export-dir /ops-cert-export") {
-		t.Fatalf("broker missing cert export flag: %s", broker.Config["oci.entrypoint"])
+	for _, role := range []api.InstancesPost{reconciler, broker} {
+		if role.Devices[certExportVolume] != nil || strings.Contains(role.Config["oci.entrypoint"], "-cert-export-dir") {
+			t.Fatalf("role %s still carries certificate export settings", role.Name)
+		}
 	}
 
 	if strings.Contains(reconciler.Config["oci.entrypoint"], "-cluster-member") {

@@ -66,8 +66,6 @@ func (c *TCPControlConfig) tlsConfig() (*tls.Config, *brokercontrol.PeerTrust, b
 
 type ServiceConfig struct {
 	TCPControl        *TCPControlConfig
-	CredentialsDir    string
-	CertExportDir     string
 	StateDir          string
 	SocketDir         string
 	Epoch             uuid.UUID
@@ -80,9 +78,9 @@ const policyPoll = 2 * time.Second
 
 // Run serves the accepted policy until shutdown. Status receives only generic
 // readiness transitions and can be nil.
-func Run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
+func Run(ctx context.Context, cfg ServiceConfig, status func(string)) error {
 	if cfg.TCPControl == nil {
 		return errors.New("broker runtime requires pinned TCP control")
 	}
-	return run(ctx, cfg, provider, status)
+	return run(ctx, cfg, status)
 }

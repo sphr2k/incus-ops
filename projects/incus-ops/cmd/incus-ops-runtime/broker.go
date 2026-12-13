@@ -76,7 +76,7 @@ func runBroker(args []string, stdout, stderr io.Writer) int {
 		config.Metrics = telemetry.NewBroker()
 		defer telemetry.Start(ctx, *metricsAddress, config.Metrics.Handler(), stderr)()
 	}
-	err = broker.Run(ctx, config, nil, func(status string) {
+	err = broker.Run(ctx, config, func(status string) {
 		_, _ = fmt.Fprintln(stdout, status)
 	})
 	if err != nil {

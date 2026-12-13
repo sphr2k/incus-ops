@@ -60,7 +60,7 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 	revision := policy.Revision{Epoch: uuid.New(), Generation: 7, Hash: strings.Repeat("e", 64)}
 	oldSession, newSession := uuid.New(), uuid.New()
 	p.ControlRevision, p.ControlSession = &revision, &oldSession
-	p.ControlCutover = &ControlCutover{Pool: "local", Member: p.Owner}
+	p.ControlCutover = &ControlCutover{Pool: "local", Member: p.Owner, ReconcilerExport: 5, BrokerExport: 5}
 	n := &fakeNative{owner: p.Owner, instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
 	for _, r := range p.roles() {
 		identity := "-bootstrap-identity"
@@ -70,9 +70,12 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Stopped, InstancePut: api.InstancePut{
 			Architecture: p.Architecture,
 			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": p.FromImage,
-				"oci.entrypoint":           incusapi.BootstrapBinary + " " + r.mode + " run -control-dir " + legacyControlMount + " " + identity + " " + p.From,
+				"oci.entrypoint":           incusapi.BootstrapBinary + " " + r.mode + " run -control-dir " + legacyControlMount + " " + legacyExportFlag + " " + legacyExportMount + " " + identity + " " + p.From,
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
-			Devices: api.DevicesMap{legacyControlVolume: controlDisk("local", legacyControlVolume, legacyControlMount, r.mode == "reconcile")},
+			Devices: api.DevicesMap{
+				legacyControlVolume: controlDisk("local", legacyControlVolume, legacyControlMount, r.mode == "reconcile"),
+				legacyExportVolume:  controlDisk("local", legacyExportVolume, legacyExportMount, r.mode == "broker"),
+			},
 		}}
 	}
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
@@ -142,6 +145,11 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 	publish(newSession, revision)
 	if phase, err := w.step(ctx, p); err != nil || phase != released {
 		t.Fatalf("the authenticated, exact policy did not release the successor: %s, %v", phase, err)
+	}
+	for _, role := range n.instances {
+		if role.Devices[legacyExportVolume] != nil || strings.Contains(role.Config["oci.entrypoint"], legacyExportFlag) {
+			t.Fatal("the cutover retained a certificate export mount or flag")
+		}
 	}
 	if n.rebuilds[p.Broker] != 1 || n.instances[p.Reconciler].Devices[legacyControlVolume] != nil ||
 		!strings.Contains(n.instances[p.Reconciler].Config["oci.entrypoint"], "-control-broker "+p.Broker) {

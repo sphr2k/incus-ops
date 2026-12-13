@@ -113,7 +113,7 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 	done := make(chan error, 1)
 	started := make(chan struct{}, 1)
 	go func() {
-		done <- broker.Run(brokerCtx, cfg, offlineRPCProvider{}, func(string) {
+		done <- broker.Run(brokerCtx, cfg, func(string) {
 			select {
 			case started <- struct{}{}:
 			default:
@@ -152,10 +152,4 @@ func TestOfflineGitPreservesRPCPolicyAndFencesPower(t *testing.T) {
 	if err := queue.stageGuard(ctx, key, rev); !errors.Is(err, reconcile.ErrGuard) {
 		t.Fatalf("offline source authorized a new workload mutation: %v", err)
 	}
-}
-
-type offlineRPCProvider struct{}
-
-func (offlineRPCProvider) Resolve(context.Context, []string) (map[string]string, error) {
-	return nil, errors.New("unexpected provider read")
 }

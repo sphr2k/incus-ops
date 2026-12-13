@@ -118,8 +118,6 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		switch name {
 		case wrapper:
 			uid, gid, mode = 0, 0, 0755
-		case certExportVolume:
-			mode = 0750
 		}
 		if _, err := openVolume(name, uid, gid, mode); err != nil {
 			return err
@@ -215,7 +213,6 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	}
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
 	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
-	d.mount(reconciler, certExportVolume, "/ops-cert-export", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, handoffMount, "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
@@ -228,7 +225,6 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
 		"-journal", "/ops-journal/journal.db",
 		"-cert-storage-dir", "/ops-certs",
-		"-cert-export-dir", "/ops-cert-export",
 	}
 	if cfg.ACMECA != "" {
 		args = append(args, "-acme-ca", cfg.ACMECA)
@@ -272,12 +268,9 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(broker, incusapi.BrokerExchangeVolume, incusapi.BrokerExchangeMount, "false")
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
-	d.mount(broker, certExportVolume, "/ops-cert-export", "true")
 	brokerArgs := []string{incusapi.BootstrapBinary, "broker", "run"}
-	// The broker holds no credential and ignores -credentials-dir and
-	// -cert-export-dir. They and the export mounts stay so that a new
-	// deployment has the same role layout as an upgraded one.
-	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-cert-export-dir", "/ops-cert-export", "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket",
+		"-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
 	brokerArgs = append(brokerArgs, incusapi.PinnedBrokerArgs(brokercontrol.Scope{Deployment: d.state.Owner, Member: primary})...)
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
 }

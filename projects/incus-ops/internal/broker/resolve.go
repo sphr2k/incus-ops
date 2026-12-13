@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,22 +34,17 @@ const (
 
 // Resolver shares a provider and concurrency budget across workload bindings.
 type Resolver struct {
-	provider         Provider
-	credentialsDir   string
-	certExportDir    string
-	dopplerTransport http.RoundTripper
-	snapshots        dopplerSnapshots
-	slots            chan struct{}
-	limiter          *rate.Limiter
-	metrics          *telemetry.Broker
+	provider Provider
+	slots    chan struct{}
+	limiter  *rate.Limiter
+	metrics  *telemetry.Broker
 }
 
 func NewResolver(provider Provider) *Resolver {
 	return &Resolver{
-		provider:         provider,
-		dopplerTransport: &http.Transport{ForceAttemptHTTP2: true},
-		slots:            make(chan struct{}, maxBrokerRequests),
-		limiter:          rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
+		provider: provider,
+		slots:    make(chan struct{}, maxBrokerRequests),
+		limiter:  rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
 	}
 }
 
@@ -118,7 +114,16 @@ func bindingKeys(env, files map[string]string) ([]string, error) {
 		}
 		keys = append(keys, key)
 	}
-	return secretSelection(keys)
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	size := 0
+	for _, key := range keys {
+		size += len(key) + 3
+		if size > maxSelectionBytes || !policy.ValidSecretKey(key) {
+			return nil, errors.New("invalid listener selection")
+		}
+	}
+	return keys, nil
 }
 
 func (b *Binding) setGeneration(generation uint64) {
@@ -210,7 +215,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var handled bool
 			result, handled, err = b.resolvePushed(false)
 			if !handled {
-				result, err = b.resolve(ctx, time.Time{})
+				result, err = b.resolve(ctx)
 			}
 		}
 	}
@@ -223,8 +228,6 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	case errors.Is(err, ErrSecretMissing):
 		fail(http.StatusServiceUnavailable, policy.SecretMissing, telemetry.BrokerSecretMissing)
-	case errors.Is(err, ErrProviderRateLimited):
-		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 	case err != nil:
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	default:
@@ -285,8 +288,8 @@ func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
-func (b *Binding) resolve(ctx context.Context, freshSince time.Time) (policy.Resolution, error) {
-	values, err := b.resolveValues(ctx, freshSince)
+func (b *Binding) resolve(ctx context.Context) (policy.Resolution, error) {
+	values, err := b.resolveValues(ctx)
 	if err != nil {
 		return policy.Resolution{}, err
 	}
@@ -343,7 +346,7 @@ func (b *Binding) resolveLive(ctx context.Context) (policy.Resolution, error) {
 	if len(liveTargets) == 0 {
 		return policy.Resolution{Env: map[string]string{}}, nil
 	}
-	values, err := b.resolveSelection(ctx, liveIDs, time.Time{})
+	values, err := b.resolveSelection(ctx, liveIDs)
 	if err != nil {
 		return policy.Resolution{}, err
 	}

@@ -1,5 +1,7 @@
 package material
 
+//go:generate go run ./dopplergen ../../third_party/eso-doppler/client/client.go
+
 import (
 	"context"
 	"errors"

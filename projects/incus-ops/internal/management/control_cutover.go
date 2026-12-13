@@ -19,15 +19,20 @@ import (
 const (
 	legacyControlVolume = "ops-broker-control"
 	legacyControlMount  = "/ops-broker-control"
+	legacyExportVolume  = "ops-cert-export"
+	legacyExportMount   = "/ops-cert-export"
+	legacyExportFlag    = "-cert-export-dir"
 	workerControlKey    = "management-cutover.key"
 )
 
 // ControlCutover binds the transport change to the fenced handoff. The
 // previous image and launch may still use the Unix control socket.
 type ControlCutover struct {
-	Member   uuid.UUID
-	Previous uuid.UUID `json:",omitzero"`
-	Pool     string
+	Member           uuid.UUID
+	Previous         uuid.UUID `json:",omitzero"`
+	Pool             string
+	ReconcilerExport int `json:",omitempty"`
+	BrokerExport     int `json:",omitempty"`
 }
 
 type pinnedBrokerObserver interface {
@@ -92,6 +97,19 @@ func (w upgradeWorker) prepareControlCutover(ctx context.Context, p Plan) (*Cont
 		argv, err := roleArgs(live, r.mode)
 		if err != nil {
 			return nil, err
+		}
+		if pos := slices.Index(argv, legacyExportFlag); pos >= 0 {
+			if pos < 3 || pos+1 >= len(argv) || argv[pos+1] != legacyExportMount ||
+				!maps.Equal(live.Devices[legacyExportVolume], controlDisk(pool, legacyExportVolume, legacyExportMount, r.mode == "broker")) {
+				return nil, errUpgrade
+			}
+			if r.mode == "broker" {
+				cutover.BrokerExport = pos
+			} else {
+				cutover.ReconcilerExport = pos
+			}
+		} else if live.Devices[legacyExportVolume] != nil {
+			return nil, errUpgrade
 		}
 		if _, _, err := switchBrokerControl(argv, live.Devices, p, r.mode, false); err != nil {
 			return nil, err
@@ -240,7 +258,29 @@ func switchBrokerControl(argv []string, devices api.DevicesMap, p Plan, mode str
 			next[legacyControlVolume] = old
 		}
 	}
-	return slices.Replace(slices.Clone(argv), idx, idx+len(from), to...), next, nil
+	argv = slices.Replace(slices.Clone(argv), idx, idx+len(from), to...)
+	export := c.ReconcilerExport
+	if mode == "broker" {
+		export = c.BrokerExport
+	}
+	if export != 0 {
+		if reverse {
+			if export < 3 || export > len(argv) || slices.Contains(argv, legacyExportFlag) || next[legacyExportVolume] != nil {
+				return nil, nil, errUpgrade
+			}
+			argv = slices.Insert(argv, export, legacyExportFlag, legacyExportMount)
+			next[legacyExportVolume] = controlDisk(c.Pool, legacyExportVolume, legacyExportMount, mode == "broker")
+		} else {
+			pos := slices.Index(argv, legacyExportFlag)
+			if pos < 3 || pos+1 >= len(argv) || argv[pos+1] != legacyExportMount ||
+				!maps.Equal(next[legacyExportVolume], controlDisk(c.Pool, legacyExportVolume, legacyExportMount, mode == "broker")) {
+				return nil, nil, errUpgrade
+			}
+			argv = slices.Delete(argv, pos, pos+2)
+			delete(next, legacyExportVolume)
+		}
+	}
+	return argv, next, nil
 }
 
 func controlDisk(pool, source, target string, readOnly bool) map[string]string {

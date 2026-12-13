@@ -35,7 +35,7 @@ const (
 	handoffMount        = "/ops-handoff"
 )
 
-var controlVolumes = []string{incusapi.BrokerExchangeVolume, brokerState, sockets, journalVolume, certStorageVolume, certExportVolume, contracts, wrapper, handoff, inputs}
+var controlVolumes = []string{incusapi.BrokerExchangeVolume, brokerState, sockets, journalVolume, certStorageVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec
@@ -207,7 +207,7 @@ func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential,
 	for _, provider := range set.Providers {
 		local := provider.Spec.LocalFile
 		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
-			local.Volume != brokerControlVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
+			local.Volume != brokerControlVolume && local.Volume != certExportVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
 			return credential{local: *local, key: ref.Key}, nil
 		}
 	}
