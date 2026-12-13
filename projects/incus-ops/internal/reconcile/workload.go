@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -21,7 +22,7 @@ func (a *Applier) ObserveDeclared(ctx context.Context, key manifest.Identity, re
 
 func (a *Applier) workloadRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
-	if !errors.Is(err, journal.ErrOwnership) || entry.Applied == nil || entry.Applied.Member != a.memberID() {
+	if !errors.Is(err, journal.ErrOwnership) || entry.Applied == nil || (key.Kind == manifest.InstanceKind && entry.Applied.Member != a.memberID()) {
 		return entry, live, err
 	}
 	prior := entry.Applied

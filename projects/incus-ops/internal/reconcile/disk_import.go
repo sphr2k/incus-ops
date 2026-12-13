@@ -124,10 +124,15 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 			op, err = artifact.submit(ctx, meta, root)
 			return err
 		})
-		if op != uuid.Nil {
-			_, err = a.native.WaitOperation(ctx, op)
+		if err != nil {
+			return "", err
 		}
-		if verifyErr := artifact.verify(ctx, string(fingerprint)); verifyErr != nil {
+		verifyErr := artifact.verify(ctx, string(fingerprint))
+		if op != uuid.Nil && api.StatusErrorCheck(verifyErr, http.StatusNotFound) {
+			_, err = a.native.WaitOperation(ctx, op)
+			verifyErr = artifact.verify(ctx, string(fingerprint))
+		}
+		if verifyErr != nil {
 			return "", errors.Join(ErrRecovery, err, verifyErr)
 		}
 	} else if err != nil {

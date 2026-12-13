@@ -56,6 +56,12 @@ func TestRejectedInstanceUpdateCanReconcileAgain(t *testing.T) {
 			a, f, store, rev, _ := testApplier(t)
 			ctx := t.Context()
 			desired := desiredInstance()
+			f.change(func(s *fixture) {
+				s.afterPower = func(*http.Request) {
+					s.workload.Config["volatile.uuid"] = uuid.NewString()
+					s.afterPower = nil
+				}
+			})
 			if err := a.Instance(ctx, desired, rev); err != nil {
 				t.Fatal(err)
 			}

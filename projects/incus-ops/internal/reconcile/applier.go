@@ -291,10 +291,10 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		case api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
 			return ErrUnsupported
 		default:
-			return errors.Join(ErrRecovery, err)
+			return ErrRecovery
 		}
 	})
-	if err != nil && !errors.Is(err, ErrRecovery) {
+	if err != nil {
 		return err
 	}
 	confirmed := false
@@ -303,9 +303,6 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		if err != nil {
 			return err
 		}
-	}
-	if !confirmed && err != nil && !WorkloadQuiescent(ctx, a.native) {
-		return err
 	}
 	// The operation ID is useful only for this call. The native observation
 	// determines the result, including after a lost response.
@@ -350,7 +347,7 @@ func (a *Applier) recordObserved(ctx context.Context, req journal.Request, curre
 	observed := current.live()
 	observed.Fingerprint, observed.Member = projection, a.memberID()
 	if current.instance != nil {
-		if base := current.instance.Config["volatile.base_image"]; hexDigest(base) && (req.Action == journal.Create || req.Action == journal.Adopt) {
+		if base := current.instance.Config["volatile.base_image"]; hexDigest(base) && req.BaseImage == "" {
 			req.BaseImage = journal.Digest(base)
 		}
 	}

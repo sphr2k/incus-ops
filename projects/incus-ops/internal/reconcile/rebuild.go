@@ -53,6 +53,9 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if !eligible {
 		return entry, live, ErrImageChanged
 	}
+	if !WorkloadQuiescent(ctx, a.native) {
+		return entry, live, ErrRecovery
+	}
 	if err := a.checkRebuild(ctx, desired.Spec.Incus, entry, live, bound); err != nil {
 		return entry, live, err
 	}
@@ -89,6 +92,18 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		return entry, live, err
 	}
 	confirmation := journal.RebuildConfirmation(p.request)
+	if previousFingerprint == fingerprint {
+		p.request.Member = a.memberID()
+		p.request.ConfirmRebuild = confirmation
+		actual, err := rebuildResult(live.instance)
+		if err != nil || actual != p.request.Postcondition {
+			return entry, live, ErrRecovery
+		}
+		if err := a.recordObserved(ctx, p.request, live, actual); err != nil {
+			return entry, live, err
+		}
+		return a.entryAndRead(ctx, key, rev)
+	}
 	if desired.APIVersion != manifest.LifecycleVersion && !slices.Contains(a.options.RebuildApprovals, confirmation) {
 		return entry, live, &RebuildApprovalRequired{Confirmation: confirmation, From: live.instance.Config["volatile.base_image"], To: fingerprint}
 	}
@@ -136,16 +151,6 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	p.request.ConfirmRebuild = confirmation
 	if a.member.ID != uuid.Nil {
 		p.request.Member = a.memberID()
-	}
-	if previousFingerprint == fingerprint {
-		actual, err := rebuildResult(live.instance)
-		if err != nil || actual != p.request.Postcondition {
-			return entry, live, ErrRecovery
-		}
-		if err := a.recordObserved(ctx, p.request, live, actual); err != nil {
-			return entry, live, err
-		}
-		return a.entryAndRead(ctx, key, rev)
 	}
 	if err := a.execute(ctx, p); err != nil {
 		return entry, live, err

@@ -75,7 +75,7 @@ func (j *Journal) RecordObserved(ctx context.Context, req Request, marker Marker
 		baseImage := req.BaseImage
 		retained := false
 		if entry.Applied != nil {
-			if baseImage == "" {
+			if req.Action != Rebuild && entry.Applied.BaseImage != "" {
 				baseImage = entry.Applied.BaseImage
 			}
 			// Only resumption or a currently placed application can clear retention.

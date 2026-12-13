@@ -486,6 +486,9 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return err
 	}
 	req.Postcondition = journal.Hash(raw)
+	if !planned.Changed && live.marker.Desired == req.DesiredHash && !entry.Applied.Retained {
+		return a.recordObserved(ctx, req, live, req.Postcondition)
+	}
 	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, marker)
 		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)

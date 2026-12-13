@@ -102,6 +102,9 @@ func (a *Applier) readDeclaredInstance(ctx context.Context, key manifest.Identit
 // checkCreateInventory requires successful scoped listing in addition to the
 // direct 404 checked by execute. Coverage is supplied by the applier guard.
 func (a *Applier) checkCreateInventory(ctx context.Context, key manifest.Identity) error {
+	if !WorkloadQuiescent(ctx, a.native) {
+		return ErrRecovery
+	}
 	switch key.Kind {
 	case manifest.InstanceKind:
 		items, err := a.native.ListIdentityInstances(ctx)

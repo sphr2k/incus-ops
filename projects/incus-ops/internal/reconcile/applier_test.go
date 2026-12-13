@@ -72,9 +72,14 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/1.0/operations":
+		reply(w, http.StatusOK, map[string][]api.Operation{})
+	case "/1.0/certificates/" + strings.Repeat("a", 64):
+		reply(w, http.StatusOK, api.Certificate{Fingerprint: strings.Repeat("a", 64), CertificatePut: api.CertificatePut{Type: "client"}})
 	case "/1.0":
+		w.Header().Set("ETag", "\"fixture-config\"")
 		reply(w, http.StatusOK, map[string]any{
-			"auth":           "trusted",
+			"auth": "trusted", "auth_user_method": "tls", "auth_user_name": strings.Repeat("a", 64), "config": map[string]string{},
 			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd"},
 			"environment":    map[string]any{"architectures": []string{"x86_64"}},
 		})
