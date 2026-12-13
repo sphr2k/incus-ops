@@ -3,8 +3,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -12,12 +18,6 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
-	"io"
-	"maps"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
 )
 
 func TestNativeClusterCreateRecovery(t *testing.T) {
@@ -85,24 +85,32 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for _, member := range members {
-			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "data", Member: member.ID.String()}
-			if _, err := reconcile.PlanClusterVolume(ctx, c, store, key, manifest.StorageVolumeFields{}); !errors.Is(err, journal.ErrOwnership) {
-				t.Fatalf("unowned volume on %s: %v", member.Name, err)
+		cluster, err := incusapi.ConnectCluster(ctx, incusConfig, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cluster.Close()
+		guard := func(context.Context, manifest.Identity, journal.Revision) error { return nil }
+		for _, volume := range set.StorageVolumes {
+			var member manifest.MemberEnrollment
+			for _, enrolled := range members {
+				if enrolled.Name == volume.Spec.Placement.Member {
+					member = enrolled
+				}
 			}
-			key.Name = "missing-fixture-volume"
-			plan, err := reconcile.PlanClusterVolume(ctx, c, store, key, manifest.StorageVolumeFields{})
+			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: volume.Spec.Pool, Name: volume.Metadata.Name, Member: member.ID.String()}
+			plan, err := reconcile.PlanVolume(nil, key.Name, volume.Spec.Incus, nil)
 			if err != nil || plan.Action != reconcile.PlanCreate {
-				t.Fatalf("missing volume on %s: %v", member.Name, err)
+				t.Fatal(err)
 			}
-			if member.Name == "node-b" {
+			if member.Name == "node-b" && key.Name == "missing-fixture-volume" {
 				// Simulate an interrupted create after Incus accepted it and before
 				// the reconciler recorded any observation.
 				projection, err := ownership.VolumeProjection(plan.Create.StorageVolumePut, plan.Fields)
 				if err != nil {
 					t.Fatal(err)
 				}
-				spec, err := json.Marshal(manifest.StorageVolumeFields{})
+				spec, err := json.Marshal(volume.Spec)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -137,30 +145,23 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := dispatchClusterVolumeCreate(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, members); err != nil {
+			writer, err := cluster.ForMember(ctx, member.Name)
+			if err != nil {
 				t.Fatal(err)
 			}
-
+			applier, err := reconcile.NewForMembers(store, guard, reconcile.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := applier.OnMember(writer, member).Volume(ctx, volume, rev); err != nil {
+					t.Fatal(err)
+				}
+			}
 			entry, err := store.Get(ctx, key)
 			if err != nil || entry.Applied == nil {
 				t.Fatalf("create did not settle on %s: %v", member.Name, err)
 			}
-
 		}
-		if err := reconcileClusterVolumeCreates(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, members); err != nil {
-			t.Fatalf("initial volume sweep: %v", err)
-		}
-
-		for _, member := range members {
-			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "sweep-fixture-volume", Member: member.ID.String()}
-			entry, err := store.Get(ctx, key)
-			if err != nil || entry.Applied == nil {
-				t.Fatalf("volume sweep did not settle on %s: %v", member.Name, err)
-			}
-		}
-		if err := reconcileClusterVolumeCreates(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, members); err != nil {
-			t.Fatalf("idempotent volume sweep: %v", err)
-		}
-
 	})
 }

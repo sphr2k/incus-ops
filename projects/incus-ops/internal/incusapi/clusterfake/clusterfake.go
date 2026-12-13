@@ -109,9 +109,10 @@ type Process struct {
 }
 
 type volume struct {
-	config map[string]string
-	usedBy []string
-	files  map[string]*File
+	created time.Time
+	config  map[string]string
+	usedBy  []string
+	files   map[string]*File
 }
 
 // New starts one server per member and stops them when the test ends.
@@ -736,7 +737,7 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 			replyError(w, http.StatusConflict)
 			return
 		}
-		at.volumes[pool+"/"+post.Name] = &volume{config: clone(post.Config), files: map[string]*File{"/": {Directory: true, Mode: 0711}}}
+		at.volumes[pool+"/"+post.Name] = &volume{created: time.Now().UTC(), config: clone(post.Config), files: map[string]*File{"/": {Directory: true, Mode: 0711}}}
 		reply(w, nil)
 	case len(rest) >= 1:
 		c.mu.Lock()
@@ -765,7 +766,7 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 }
 
 func (c *Cluster) volumeRecord(m *member, name string, v *volume) api.StorageVolume {
-	return api.StorageVolume{Name: name, Type: "custom", ContentType: "filesystem", Project: c.Project, Location: m.spec.Name,
+	return api.StorageVolume{Name: name, CreatedAt: v.created, Type: "custom", ContentType: "filesystem", Project: c.Project, Location: m.spec.Name,
 		UsedBy: slices.Clone(v.usedBy), StorageVolumePut: api.StorageVolumePut{Config: clone(v.config)}}
 }
 
