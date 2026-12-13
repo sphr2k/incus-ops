@@ -194,6 +194,7 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 			t.Fatalf("rebuild image exports = %v, stopped exports = %d", exports, stoppedExports)
 		}
 	})
+	serveAuthoritativeOperations(daemon, "{}")
 	if err := a.Instance(ctx, desired, next); err != nil {
 		t.Fatalf("rebuild did not recover from native evidence: %v", err)
 	}

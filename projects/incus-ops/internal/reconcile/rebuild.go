@@ -18,6 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
 // RebuildApprovalRequired exposes an opaque confirmation for the current plan.
@@ -52,7 +53,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 	if !eligible {
 		return entry, live, ErrImageChanged
 	}
-	if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
+	if err := a.checkRebuild(ctx, desired.Spec.Incus, entry, live, bound); err != nil {
 		return entry, live, err
 	}
 	var fingerprint string
@@ -110,7 +111,7 @@ func (a *Applier) rebuild(ctx context.Context, desired manifest.Instance, key ma
 		if err != nil {
 			return entry, live, err
 		}
-		if err := a.checkRebuild(ctx, desired.Spec.Incus, live, bound); err != nil {
+		if err := a.checkRebuild(ctx, desired.Spec.Incus, entry, live, bound); err != nil {
 			return entry, live, err
 		}
 		// Native profiles, attachments and authorization still need fresh
@@ -144,7 +145,7 @@ func canRebuild(instance *api.Instance) bool {
 	return rebuildable(instance) && nativeBootDisabled(instance)
 }
 
-func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, live resourceState, bound bool) error {
+func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFields, entry journal.Entry, live resourceState, bound bool) error {
 	instance := live.instance
 	if !rebuildable(instance) || a.native.CheckVolumeProject(ctx) != nil {
 		return ErrUnsupported
@@ -164,8 +165,13 @@ func (a *Applier) checkRebuild(ctx context.Context, desired manifest.InstanceFie
 		if bound && (name == "ops-init" || name == "ops-launch" || name == "ops-socket") && device["readonly"] == "true" {
 			continue
 		}
-		if desired.Devices == nil || !maps.Equal((*desired.Devices)[name], device) ||
-			!launchVolumeName.MatchString(device["pool"]) || device["path"] == "" || path.Clean(device["path"]) == "/" {
+		declared := desired.Devices != nil && maps.Equal((*desired.Devices)[name], device)
+		// During recovery, a superseding revision can remove or replace a
+		// previously managed attachment. It remains mounted through the root
+		// replacement and is changed by the current configuration planner.
+		managed := entry.RebuildCleanup != (journal.RebuildCleanup{}) &&
+			slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Device, Name: name})
+		if (!declared && !managed) || !launchVolumeName.MatchString(device["pool"]) || device["path"] == "" || path.Clean(device["path"]) == "/" {
 			return ErrUnsupported
 		}
 		if strings.HasPrefix(name, "ops-file-") && device["readonly"] == "true" &&
@@ -261,7 +267,8 @@ func (a *Applier) rebuildPlan(ctx context.Context, desired manifest.Instance, ke
 	request := journal.Request{
 		Key: key, Revision: rev, Live: live.live(), Action: journal.Rebuild,
 		DesiredHash: live.marker.Desired, Postcondition: postcondition, RebuildSubject: rebuildSubject(live.instance),
-		RootSource: targetSource, OwnedFields: entry.Applied.OwnedFields, Lifecycle: entry.Applied.Lifecycle,
+		RootSource: targetSource, BaseImage: journal.Digest(fingerprint),
+		RebuildFrom: journal.Digest(live.instance.Config["volatile.base_image"]), OwnedFields: entry.Applied.OwnedFields, Lifecycle: entry.Applied.Lifecycle,
 	}
 	return plan{request: request, preflight: a.privateOCIAdmission(rev, desired.Spec.RegistryTarget), check: func(r resourceState) bool {
 		return canRebuild(r.instance) && r.instance.StatusCode == api.Stopped && rebuildSubject(r.instance) == request.RebuildSubject
@@ -322,4 +329,106 @@ func stableRebuildConfig(config api.ConfigMap) api.ConfigMap {
 		}
 	}
 	return stable
+}
+
+// Incus 7.7 writes volatile.base_image after creating the new root and
+// before applying OCI defaults. The old fingerprint cannot prove the old
+// root still exists: root deletion happens before either of those writes.
+func observedRebuildRoot(entry journal.Entry, live resourceState) journal.Digest {
+	pending, applied := entry.Pending, entry.Applied
+	if pending == nil || pending.Action != journal.Rebuild || applied == nil ||
+		applied.Lifecycle != journal.Disposable || applied.Retained ||
+		pending.BaseImage == "" || pending.RebuildFrom == "" || pending.BaseImage == pending.RebuildFrom ||
+		pending.NativeUUID == "" || pending.NativeUUID != applied.NativeUUID || pending.NativeUUID != live.nativeUUID() ||
+		pending.Marker != applied.Marker || pending.Marker != live.marker ||
+		!canRebuild(live.instance) || live.instance.StatusCode != api.Stopped ||
+		live.instance.Config["volatile.base_image"] != string(pending.BaseImage) {
+		return ""
+	}
+	return pending.BaseImage
+}
+
+// finishRebuildConfig removes defaults left by the old root. If current
+// desired still selects this root, fill its missing defaults. A superseding
+// rebuild receives a clean input and applies defaults for its own image.
+func (a *Applier) finishRebuildConfig(ctx context.Context, key manifest.Identity, rev journal.Revision,
+	entry journal.Entry, live resourceState, targetSource journal.Digest,
+) (journal.Entry, resourceState, error) {
+	if entry.RebuildCleanup == (journal.RebuildCleanup{}) {
+		return entry, live, nil
+	}
+	if !a.options.AllowPower || entry.Applied == nil || !canRebuild(live.instance) ||
+		live.instance.StatusCode != api.Stopped ||
+		live.instance.Config["volatile.base_image"] != string(entry.RebuildCleanup.Current) {
+		return entry, live, ErrRecovery
+	}
+	previous, err := a.native.OCIImageProcess(ctx, string(entry.RebuildCleanup.Previous))
+	if err != nil {
+		return entry, live, err
+	}
+	current := targetSource == "" || targetSource == entry.Applied.RootSource
+	payload := live.instance.Writable()
+	payload.Config = maps.Clone(payload.Config)
+	payload.Restore, payload.Stateful = "", false
+	candidates := previous.Defaults()
+	for name, value := range candidates {
+		if payload.Config[name] == value {
+			delete(payload.Config, name)
+		}
+	}
+	if current {
+		target, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
+		if err != nil {
+			return entry, live, err
+		}
+		profiles, err := a.profileConfig(ctx, live.instance.Profiles)
+		if err != nil {
+			return entry, live, err
+		}
+		for name, value := range target.Defaults() {
+			if payload.Config[name] == "" && profiles[name] == "" {
+				payload.Config[name] = value
+			}
+			candidates[name] = value
+		}
+	}
+	if !maps.Equal(payload.Config, live.instance.Config) {
+		fields := slices.Clone(entry.Applied.OwnedFields)
+		for name := range candidates {
+			if payload.Config[name] != live.instance.Config[name] {
+				field := ownership.Field{Kind: ownership.Config, Name: name}
+				if !slices.Contains(fields, field) {
+					fields = append(fields, field)
+				}
+			}
+		}
+		postcondition, err := ownership.InstanceProjection(payload, fields)
+		if err != nil {
+			return entry, live, err
+		}
+		request := journal.Request{
+			Key: key, Revision: rev, Live: live.live(), Action: journal.Update,
+			Lifecycle: entry.Applied.Lifecycle, RootSource: entry.Applied.RootSource, DesiredHash: live.marker.Desired,
+			OwnedFields: fields, Postcondition: journal.Hash(postcondition), OCIConfigRepair: true,
+		}
+		// Track native defaults for readback, but keep ownership with Incus.
+		p := plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, intent.Marker)
+			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
+		}}
+		if err := a.execute(ctx, p); err != nil {
+			return entry, live, err
+		}
+		entry, live, err = a.entryAndRead(ctx, key, rev)
+		if err != nil {
+			return entry, live, err
+		}
+	}
+	if current {
+		if err := a.journal.CompleteRebuildCleanup(ctx, entry, rev); err != nil {
+			return entry, live, err
+		}
+		entry.RebuildCleanup = journal.RebuildCleanup{}
+	}
+	return entry, live, nil
 }

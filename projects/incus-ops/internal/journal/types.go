@@ -150,6 +150,8 @@ type Request struct {
 	Postcondition   Digest
 	RootSource      Digest
 	BaseImage       Digest
+	RebuildFrom     Digest
+	OCIConfigRepair bool
 	OwnedFields     []ownership.Field
 	Lifecycle       Lifecycle
 }
@@ -189,6 +191,8 @@ type Intent struct {
 	Postcondition   Digest
 	RootSource      Digest
 	BaseImage       Digest `json:",omitempty"`
+	RebuildFrom     Digest `json:",omitempty"`
+	OCIConfigRepair bool   `json:",omitempty"`
 	OwnedFields     []ownership.Field
 	Lifecycle       Lifecycle
 }
@@ -227,7 +231,14 @@ type RetiredIntent struct {
 	Marker    Marker
 }
 
+// RebuildCleanup identifies a replaced root whose OCI defaults still need readback.
+type RebuildCleanup struct {
+	Previous Digest
+	Current  Digest
+}
+
 type Entry struct {
+	RebuildCleanup         RebuildCleanup  `json:",omitzero"`
 	RetiredIntents         []RetiredIntent `json:",omitempty"`
 	StartAttempts          uint8           `json:",omitempty"`
 	LastStart              time.Time       `json:",omitzero"`

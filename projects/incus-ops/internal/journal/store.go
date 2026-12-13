@@ -312,15 +312,20 @@ func (j *Journal) validate(ctx context.Context) error {
 				return ErrWrongJournal
 			}
 		}
+		if entry.RebuildCleanup != (RebuildCleanup{}) && ((!entry.RebuildCleanup.Previous.valid() || !entry.RebuildCleanup.Current.valid()) || entry.Key.Kind != manifest.InstanceKind || entry.Applied == nil) {
+			return ErrWrongJournal
+		}
 		if pending := entry.Pending; pending != nil {
+			if pending.OCIConfigRepair && (pending.Action != Update || entry.RebuildCleanup == (RebuildCleanup{}) || pending.RevokeBinding) {
+				return ErrWrongJournal
+			}
 			switch pending.Phase {
 			case Prepared, Submitting, Submitted, Uncertain, Verified:
 			default:
 				return ErrWrongJournal
 			}
 			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) ||
-				!validVolumeCreatedAt(entry.Key, pending.VolumeCreatedAt) || (pending.BaseImage != "" &&
-				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
+				!validVolumeCreatedAt(entry.Key, pending.VolumeCreatedAt) || !validImageEvidence(entry.Key, pending.Action, pending.BaseImage, pending.RebuildFrom) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}

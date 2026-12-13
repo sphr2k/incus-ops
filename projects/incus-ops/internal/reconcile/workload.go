@@ -40,7 +40,7 @@ func (a *Applier) workloadRead(ctx context.Context, key manifest.Identity, rev j
 	if readErr != nil {
 		return entry, resourceState{}, err
 	}
-	if live.present() && !unchangedWorkloadEffect(entry, live) && !partialWorkloadUpdate(entry, live) {
+	if !canReplanWorkload(entry, live) {
 		return entry, live, err
 	}
 	if !a.native.NoActiveProjectOperations(ctx) {
@@ -49,8 +49,7 @@ func (a *Applier) workloadRead(ctx context.Context, key manifest.Identity, rev j
 	// Recheck after the operation barrier. An earlier request could have
 	// completed between the initial read and the operation inventory.
 	latest, readErr := a.read(ctx, key)
-	if readErr != nil || latest.live() != live.live() ||
-		(latest.present() && !unchangedWorkloadEffect(entry, latest) && !partialWorkloadUpdate(entry, latest)) {
+	if readErr != nil || latest.live() != live.live() || !canReplanWorkload(entry, latest) {
 		return entry, latest, err
 	}
 	if !latest.present() {
@@ -74,11 +73,16 @@ func (a *Applier) workloadRead(ctx context.Context, key manifest.Identity, rev j
 			return entry, latest, readErr
 		}
 	}
-	if err := a.journal.ReplanWorkload(ctx, entry, rev, !latest.present(), observed); err != nil {
+	if err := a.journal.ReplanWorkload(ctx, entry, rev, !latest.present(), observed, observedRebuildRoot(entry, latest)); err != nil {
 		return entry, latest, err
 	}
 	entry, err = a.journal.Get(ctx, key)
 	return entry, latest, err
+}
+
+func canReplanWorkload(entry journal.Entry, live resourceState) bool {
+	return !live.present() || unchangedWorkloadEffect(entry, live) ||
+		partialWorkloadUpdate(entry, live) || observedRebuildRoot(entry, live) != ""
 }
 
 func unchangedWorkloadEffect(entry journal.Entry, live resourceState) bool {
@@ -94,7 +98,7 @@ func unchangedWorkloadEffect(entry journal.Entry, live resourceState) bool {
 		return false
 	}
 	switch pending.Action {
-	case journal.Update, journal.Rebuild:
+	case journal.Update:
 		return true
 	case journal.Power:
 		// Older intents encode only the target power in the postcondition.
@@ -153,7 +157,7 @@ func (a *Applier) workloadIdentityAbsent(ctx context.Context, key manifest.Ident
 func partialWorkloadUpdate(entry journal.Entry, live resourceState) bool {
 	pending := entry.Pending
 	return live.present() && pending != nil && pending.Action == journal.Update &&
-		!pending.RevokeBinding && entry.Applied != nil && entry.Launch == nil &&
+		!pending.RevokeBinding && !pending.OCIConfigRepair && entry.Applied != nil && entry.Launch == nil &&
 		pending.Marker == live.marker && matchesVolumeTime(entry.Applied, live) &&
 		((pending.NativeUUID != "" && pending.NativeUUID == live.nativeUUID() && pending.NativeUUID == entry.Applied.NativeUUID) ||
 			(pending.VolumeCreatedAt != "" && pending.VolumeCreatedAt == volumeCreatedAt(live.volume)))

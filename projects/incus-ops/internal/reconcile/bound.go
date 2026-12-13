@@ -195,11 +195,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err := volumes.validateNative(ctx, a.native); err != nil {
 		return err
 	}
+	source, err := InstanceRootSource(desired, nil)
+	if err != nil {
+		return err
+	}
+	entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, source)
+	if err != nil {
+		return err
+	}
 	if desired.Spec.Incus.Source != nil {
-		source, err := InstanceRootSource(desired, nil)
-		if err != nil {
-			return err
-		}
 		if source != entry.Applied.RootSource {
 			entry, live, err = a.rebuild(ctx, desired, key, rev, entry, live, source, true)
 			if err != nil {

@@ -62,8 +62,12 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		}
 	}
 	if live.instance != nil {
+		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
+		if err != nil {
+			return err
+		}
 		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
-			_, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
+			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
 			if err != nil {
 				return err
 			}
@@ -205,6 +209,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
+		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
+		if err != nil {
+			return err
+		}
+		request.Live = live.live()
 		if request.RootSource != entry.Applied.RootSource {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
 			if err != nil {
