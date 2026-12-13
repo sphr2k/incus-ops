@@ -141,7 +141,7 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	t.Cleanup(client.Close)
 	st := state.WrapCore(inmem.NewState())
 	members := memberFixture()
-	set := clusterSet(t, instanceDoc("app", "node-b", ""))
+	set := clusterSet(t, instanceDoc("app", "node-b", ", powerState: Running"))
 	set.Certificates = []manifest.Certificate{{Metadata: manifest.Metadata{Name: "edge", Project: "lab"}}}
 	g, err := compileMembers(set, members)
 	if err != nil {
