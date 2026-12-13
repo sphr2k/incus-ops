@@ -4,7 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cosi-project/runtime/pkg/resource/typed"
+
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 func TestMemberBrokerConditionIsVerifiedOnlyWhenReadyOnThePinnedRelease(t *testing.T) {
@@ -34,5 +37,26 @@ func TestMemberBrokerConditionIsVerifiedOnlyWhenReadyOnThePinnedRelease(t *testi
 		if got := memberBrokerCondition("oci", status, now); got.State != deploymentstatus.Pending || got.Reason == "" {
 			t.Fatalf("%s broker: %+v", name, got)
 		}
+	}
+}
+
+func TestMemberBrokerReadbackPreservesUnreportedEnrollment(t *testing.T) {
+	st := observedState(t, nil)
+	byID := map[string]*memberBroker{
+		"node-b": {member: manifest.MemberEnrollment{Name: "node-b"}},
+		"node-c": {member: manifest.MemberEnrollment{Name: "node-c"}},
+	}
+	publisher := statusPublisher{runtime: &Runtime{st: st, brokers: &memberBrokers{byID: byID}}}
+	ready := memberBrokerStatus{Ready: true, Reason: memberBrokerReady, ObservedAt: time.Now()}
+	if err := st.Create(t.Context(), typed.NewResource[memberBrokerStatus, memberBrokerExtension](
+		metadata(memberBrokerType, "node-b"), ready)); err != nil {
+		t.Fatal(err)
+	}
+	var report deploymentstatus.Deployment
+	publisher.memberBrokers(t.Context(), &report)
+	if got := report.MemberBrokers; len(got) != 2 || got[0].Member != "node-b" ||
+		got[0].State != deploymentstatus.Verified || got[1].Member != "node-c" ||
+		got[1].State != deploymentstatus.Pending || got[1].Reason != "member_broker_unreported" {
+		t.Fatalf("member readback = %+v, want ready B and unreported C", got)
 	}
 }

@@ -1085,6 +1085,9 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	if res.Pool != "" {
 		meta = append(meta, "pool "+res.Pool)
 	}
+	if res.Member != "" {
+		meta = append(meta, "member "+res.Member)
+	}
 	if res.Retained {
 		meta = append(meta, "retained")
 	}

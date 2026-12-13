@@ -1,17 +1,24 @@
 package incusapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 )
 
-func TestMemberScopedCheckRebuild(t *testing.T) {
+func TestMemberScopedRebuildChecksAndDispatch(t *testing.T) {
 	const member = "node-a"
 	var foreign atomic.Bool
 	var snapshots atomic.Bool
+	var rebuilds atomic.Int32
+	fingerprint := strings.Repeat("a", 64)
+	operation := uuid.New()
 	cfg := newTestMethodServer(t, http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		target := r.URL.Query().Get("target")
 		location := member
@@ -34,6 +41,22 @@ func TestMemberScopedCheckRebuild(t *testing.T) {
 			reply(w, []map[string]string{{"name": "app", "location": location}})
 		case r.URL.Path == "/1.0/instances/app":
 			reply(w, map[string]string{"name": "app", "location": location})
+		case r.URL.Path == "/1.0/images/"+fingerprint:
+			if target != member {
+				t.Errorf("image lookup used target %q", target)
+			}
+			reply(w, api.Image{Fingerprint: fingerprint, Architecture: "x86_64", Type: "container",
+				ImagePut: api.ImagePut{Properties: map[string]string{"type": "oci"}}})
+		case r.URL.Path == "/1.0/instances/app/rebuild":
+			rebuilds.Add(1)
+			var payload api.InstanceRebuildPost
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || r.Method != http.MethodPost ||
+				target != member || payload.Source.Fingerprint != fingerprint {
+				t.Errorf("rebuild request method=%s target=%q source=%+v error=%v", r.Method, target, payload.Source, err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "async", "status_code": 100,
+				"operation": "/1.0/operations/" + operation.String(), "metadata": api.Operation{ID: operation.String()}})
 		case strings.HasSuffix(r.URL.Path, "/snapshots"):
 			if target != member {
 				t.Errorf("snapshot inventory used target %q", target)
@@ -57,16 +80,19 @@ func TestMemberScopedCheckRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.CheckRebuild(t.Context(), "app"); err != nil {
-		t.Fatalf("local rebuild preflight: %v", err)
+	if got, err := writer.RebuildInstance(t.Context(), "app", fingerprint, "x86_64"); err != nil || got != operation {
+		t.Fatalf("local rebuild: %s, %v", got, err)
 	}
 	snapshots.Store(true)
-	if err := writer.CheckRebuild(t.Context(), "app"); !errors.Is(err, ErrRebuildSnapshots) {
+	if _, err := writer.RebuildInstance(t.Context(), "app", fingerprint, "x86_64"); !errors.Is(err, ErrRebuildSnapshots) {
 		t.Fatalf("snapshots: %v", err)
 	}
 	snapshots.Store(false)
 	foreign.Store(true)
-	if err := writer.CheckRebuild(t.Context(), "app"); !errors.Is(err, ErrClusterMember) {
+	if _, err := writer.RebuildInstance(t.Context(), "app", fingerprint, "x86_64"); !errors.Is(err, ErrClusterMember) {
 		t.Fatalf("foreign rebuild: %v", err)
+	}
+	if got := rebuilds.Load(); got != 1 {
+		t.Fatalf("native rebuild requests = %d, want one local request", got)
 	}
 }

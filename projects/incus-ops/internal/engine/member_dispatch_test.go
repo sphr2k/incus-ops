@@ -215,6 +215,17 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				f.fail(w, http.StatusNotFound)
 				return
 			}
+			if r.Method == http.MethodPut {
+				var payload api.StorageVolumePut
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					f.t.Errorf("decode member volume update: %v", err)
+					f.fail(w, http.StatusBadRequest)
+					return
+				}
+				volume.StorageVolumePut = payload
+				f.reply(w, nil)
+				return
+			}
 			f.reply(w, volume)
 		case path == "/1.0/instances" && r.Method == http.MethodGet:
 			instances := make([]*api.Instance, 0, len(f.instances))
@@ -499,6 +510,35 @@ func TestClusterQueueCreatesInstanceAndVolumeOnMemberBThroughMemberBsAddress(t *
 	volume, err := c.store.Get(t.Context(), volumeOn("data", members[1]))
 	if err != nil || volume.Applied == nil {
 		t.Fatalf("volume on member B not applied: %v", err)
+	}
+}
+
+func TestClusterQueueUpdatesOnlyThePlacedVolume(t *testing.T) {
+	f := newFakeMembers(t, true)
+	left, right := volumeDoc("data", "node-a"), volumeDoc("data", "node-b")
+	c := newClusterQueue(t, f, nil, left, right)
+	c.run(t)
+	members := memberFixture()
+	c.status(t, nativeID(volumeOn("data", members[0])), ready)
+	c.status(t, nativeID(volumeOn("data", members[1])), ready)
+
+	changed := strings.Replace(right, "pool: local,", "pool: local, incus: {description: updated},", 1)
+	revision := c.advance(t, "b", left, changed)
+	c.status(t, nativeID(volumeOn("data", members[1])), func(status actionStatus) bool {
+		return status.Ready && status.Revision == revision
+	})
+	path := "/1.0/storage-pools/local/volumes/custom/data"
+	want := memberRequest{"node-b", http.MethodPut, path, "node-b"}
+	got := f.served(func(request memberRequest) bool {
+		return request.method == http.MethodPut && request.path == path
+	})
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("volume update sent as %v, want %v", got, want)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a, b := f.volumes["node-a/data"].Description, f.volumes["node-b/data"].Description; a != "" || b != "updated" {
+		t.Fatalf("volume descriptions on A and B = %q, %q", a, b)
 	}
 }
 
