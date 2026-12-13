@@ -238,7 +238,7 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 			return reconcile.ErrGuard
 		}
 		source, err := readSource(ctx, q.st)
-		if err != nil || !source.Fresh || source.Revision != active || source.graph == nil {
+		if err != nil || !source.mayRetire(key) || source.Revision != active {
 			return reconcile.ErrGuard
 		}
 		if target, known := q.observationOf(ctx, source.graph, key); !known || !q.covered(ctx, target.Scope) {

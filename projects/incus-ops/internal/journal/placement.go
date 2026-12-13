@@ -79,8 +79,8 @@ func (j *Journal) DecodeSnapshot(data []byte) (manifest.Set, error) {
 	return manifest.DecodeClusterSnapshot(data, j.memberNames())
 }
 
-func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, data json.RawMessage) error {
-	if err := checkActivation(h, previous, commit, count, bindings, data); err != nil {
+func (j *Journal) checkSnapshotActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, data json.RawMessage, included bool) error {
+	if err := checkActivation(h, previous, commit, count, bindings, data, included); err != nil {
 		return err
 	}
 	if j.enrollment == nil {

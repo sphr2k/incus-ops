@@ -14,6 +14,7 @@ const maxSnapshotBytes = 8*MaxInputBytes + maxTreeBytes
 var errInvalidSnapshot = errors.New("invalid normalized manifest snapshot")
 
 type snapshotEnvelope struct {
+	Inclusion        *Inclusion            `json:"inclusion,omitempty"`
 	Resources        []json.RawMessage     `json:"resources"`
 	Assets           map[string]AssetEntry `json:"assets,omitempty"`
 	ForeignDocuments []ForeignDocument     `json:"foreignDocuments,omitempty"`
@@ -38,7 +39,7 @@ func EncodeClusterSnapshot(set Set, members []string) (json.RawMessage, error) {
 
 func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 	total := set.Count()
-	if total == 0 || total > maxDocuments {
+	if total == 0 && !set.Inclusion.Partial() || total > maxDocuments {
 		return nil, errInvalidSnapshot
 	}
 	resources := make([]any, 0, total)
@@ -97,6 +98,9 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		ForeignDocuments: set.ForeignDocuments,
 		ManagementInput:  set.management,
 	}
+	if set.Inclusion.Partial() {
+		env.Inclusion = &set.Inclusion
+	}
 	data, err := json.Marshal(env)
 	if err != nil || len(data) > maxSnapshotBytes {
 		return nil, errInvalidSnapshot
@@ -130,8 +134,16 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 		return Set{}, errInvalidSnapshot
 	}
 	var env snapshotEnvelope
-	if decodeStrict(data, &env) != nil || len(env.Resources) == 0 || len(env.Resources) > maxDocuments {
+	if decodeStrict(data, &env) != nil || len(env.Resources) == 0 && env.Inclusion == nil || len(env.Resources) > maxDocuments {
 		return Set{}, errInvalidSnapshot
+	}
+	var inclusion Inclusion
+	if env.Inclusion != nil {
+		inclusion = *env.Inclusion
+	}
+	if len(env.Resources) == 0 && inclusion.Partial() && len(env.Assets) == 0 &&
+		len(env.ForeignDocuments) == 0 && env.ManagementInput == nil {
+		return Set{Inclusion: inclusion}, nil
 	}
 	resources, err := translateSnapshotImages(env.Resources)
 	if err != nil {
@@ -144,7 +156,7 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 	if !env.ManagementInput.valid() {
 		return Set{}, errInvalidSnapshot
 	}
-	source := Set{ForeignDocuments: env.ForeignDocuments, Assets: env.Assets, management: env.ManagementInput}
+	source := Set{Inclusion: inclusion, ForeignDocuments: env.ForeignDocuments, Assets: env.Assets, management: env.ManagementInput}
 	set, err := decodeWithSource("", maxSnapshotBytes, decodeJournal, members, source, inputs...)
 	if err != nil {
 		return Set{}, errInvalidSnapshot

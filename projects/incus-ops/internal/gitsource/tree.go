@@ -139,6 +139,32 @@ func (collect *treeCollector) walk(ctx context.Context, tree *object.Tree, direc
 // directories from the exact accepted commit tree, rejecting symlinks,
 // submodules, traversal, and oversized content.
 func (revision fetchedRevision) readAssets(ctx context.Context, assetRoot string, paths []string) (map[string]manifest.AssetEntry, error) {
+	remaining := maxTreeBytes
+	return revision.readAssetsWithin(ctx, assetRoot, paths, &remaining)
+}
+
+func (revision fetchedRevision) decodeIncluded(ctx context.Context, cfg Config, files [][]byte, evidence manifest.Inclusion) (manifest.Set, error) {
+	remaining := maxTreeBytes
+	seen := make(map[string]bool)
+	assets := make(map[string]manifest.AssetEntry)
+	return manifest.DecodeIncludedFiles(ctx, cfg.Project, cfg.ClusterMembers, files, evidence, func(set *manifest.Set) error {
+		for _, path := range set.ReferencedGitPaths() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !seen[path] {
+				seen[path] = true
+				found, err := revision.readAssetsWithin(ctx, cfg.AssetRoot, []string{path}, &remaining)
+				if err == nil {
+					assets[path] = found[path]
+				}
+			}
+		}
+		return set.BindIncludedAssets(cfg.AssetRoot, assets)
+	})
+}
+
+func (revision fetchedRevision) readAssetsWithin(ctx context.Context, assetRoot string, paths []string, remaining *int) (map[string]manifest.AssetEntry, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -147,7 +173,6 @@ func (revision fetchedRevision) readAssets(ctx context.Context, assetRoot string
 		return nil, errors.New("unable to read Git commit tree for assets")
 	}
 	assets := make(map[string]manifest.AssetEntry, len(paths))
-	remaining := maxTreeBytes
 	for _, rel := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -161,11 +186,11 @@ func (revision fetchedRevision) readAssets(ctx context.Context, assetRoot string
 		}
 		switch entry.Mode {
 		case filemode.Regular, filemode.Executable:
-			data, err := revision.readAssetBlob(entry.Hash, min(manifest.MaxFileBytes, remaining))
+			data, err := revision.readAssetBlob(entry.Hash, min(manifest.MaxFileBytes, *remaining))
 			if err != nil {
 				return nil, err
 			}
-			remaining -= len(data)
+			*remaining -= len(data)
 			assets[rel] = manifest.AssetEntry{Data: data}
 		case filemode.Dir:
 			subTree, err := object.GetTree(revision.store, entry.Hash)
@@ -173,7 +198,7 @@ func (revision fetchedRevision) readAssets(ctx context.Context, assetRoot string
 				return nil, errors.New("unable to read Git asset directory")
 			}
 			files := make(map[string][]byte)
-			if err := revision.walkAssetDir(ctx, subTree, "", 0, files, &remaining); err != nil {
+			if err := revision.walkAssetDir(ctx, subTree, "", 0, files, remaining); err != nil {
 				return nil, err
 			}
 			if len(files) == 0 {

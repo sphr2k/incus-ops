@@ -148,10 +148,10 @@ func (set Set) validateSourceSecrets() error {
 		}
 		for _, ref := range []DirectSecretRef{source.PullAuth.Username, source.PullAuth.Password} {
 			if _, ok := providers[MetadataKey{item.Metadata.Project, ref.Provider}]; !ok {
-				return errors.New("OCI pullAuth must reference a declared same-project SecretProvider")
+				return invalidDeclaration(InstanceKind, item.Metadata, errors.New("OCI pullAuth must reference a declared same-project SecretProvider"))
 			}
 			if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, ref.Provider) {
-				return errors.New("OCI pullAuth provider must be listed by the IncusOps")
+				return invalidDeclaration(InstanceKind, item.Metadata, errors.New("OCI pullAuth provider must be listed by the IncusOps"))
 			}
 		}
 	}

@@ -46,6 +46,26 @@ type sourceSpec struct {
 	// Detail is the redacted cause of a blocked management handoff.
 	Detail string
 	graph  *graph
+	// cached permits declared-resource reconciliation after a fetch failure.
+	cached bool
+}
+
+func sourceReason(g *graph) string {
+	if g != nil && g.inclusion.Unknown {
+		return "source_identity_unknown"
+	}
+	if g != nil && g.inclusion.Partial() {
+		return "source_declarations_invalid"
+	}
+	return ""
+}
+
+func (s sourceSpec) usable() bool {
+	return s.graph != nil && (s.Fresh || s.cached && s.Reason == "source_unverified")
+}
+
+func (s sourceSpec) mayRetire(key manifest.Identity) bool {
+	return s.Fresh && s.graph != nil && !s.graph.inclusion.Unknown && !s.graph.inclusion.Protects(key)
 }
 
 type sourceExtension struct{}
@@ -79,8 +99,9 @@ type sourceController struct {
 	managementIdentity string
 	handoff            managementHandoff
 	// stagedPoll limits Git polls while a staged plan waits for its helper.
-	stagedPoll time.Time
-	trigger    *sourceTrigger
+	stagedPoll   time.Time
+	cacheEnabled bool
+	trigger      *sourceTrigger
 	// members is the exact enrollment in cluster mode and empty otherwise.
 	members []manifest.MemberEnrollment
 }
@@ -158,7 +179,15 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			}
 			// A staged plan is not binding. Keep watching Git for a newer
 			// revision at the normal interval (#453).
-			if err != nil || state.Staged == "" || time.Since(s.stagedPoll) < s.interval {
+			if time.Since(s.stagedPoll) < s.interval {
+				return last
+			}
+			if err != nil || state.Staged == "" {
+				if s.cacheEnabled {
+					result, _ := s.git.PollFromAccepted(ctx, last.Revision.Commit)
+					last.Candidate = result.FetchedRevision
+					s.stagedPoll = time.Now()
+				}
 				return last
 			}
 			staged, s.stagedPoll = state.Staged, time.Now()
@@ -176,7 +205,7 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			return last
 		}
 		g, err := s.compileGraph(set)
-		if err != nil || s.verifyIngressNetworks(ctx, g) != nil {
+		if err != nil || set.Inclusion.Partial() || s.verifyIngressNetworks(ctx, g) != nil {
 			return last
 		}
 		// Retire the staged plan and its helper before the newer revision
@@ -192,9 +221,13 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 	}
 	switch {
 	case err != nil || !result.Fresh:
+		if last.cached && !result.CheckedAt.IsZero() && result.Snapshot.IsRuntimeSnapshot() &&
+			result.Snapshot.DescendsFrom(last.Revision.Commit) && result.Snapshot.Revision != last.Revision.Commit {
+			last, _ = s.admit(ctx, last, result.Snapshot, false)
+		}
 		last.Fresh, last.Reason = false, "source_unverified"
 	case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
-		last.Fresh, last.Reason = true, ""
+		last.Fresh, last.Reason = true, sourceReason(last.graph)
 	default:
 		var candidate *handoffCandidate
 		last, candidate = s.accept(ctx, last, result.Snapshot)
@@ -241,7 +274,7 @@ func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
 	if err != nil {
 		return sourceSpec{}, err
 	}
-	active := sourceSpec{Revision: revision, Reason: "waiting_for_source"}
+	active := sourceSpec{Revision: revision, Reason: "waiting_for_source", cached: s.cacheEnabled}
 	if len(data) == 0 {
 		return active, nil
 	}
@@ -257,6 +290,10 @@ func (s *sourceController) restore(ctx context.Context) (sourceSpec, error) {
 }
 
 func (s *sourceController) accept(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot) (sourceSpec, *handoffCandidate) {
+	return s.admit(ctx, active, candidate, true)
+}
+
+func (s *sourceController) admit(ctx context.Context, active sourceSpec, candidate gitsource.Snapshot, fresh bool) (sourceSpec, *handoffCandidate) {
 	active.Fresh, active.Reason = false, "candidate_invalid"
 	set, err := candidate.Manifests()
 	if err != nil {
@@ -266,9 +303,11 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 	if err != nil {
 		return active, nil
 	}
-	if err := s.verifyIngressNetworks(ctx, g); err != nil {
-		active.Reason, active.Detail = "ingress_network_unverified", redact.Detail(err)
-		return active, nil
+	if !candidate.IsRuntimeSnapshot() {
+		if err := s.verifyIngressNetworks(ctx, g); err != nil {
+			active.Reason, active.Detail = "ingress_network_unverified", redact.Detail(err)
+			return active, nil
+		}
 	}
 	// A standalone runtime admits a cluster declaration only as the
 	// management handoff that switches it to cluster mode; it never
@@ -285,7 +324,13 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 			if _, err := set.ManagementIdentity(); err != nil {
 				return active, nil
 			}
-			if s.handoff != nil {
+			if fresh && !set.Inclusion.Partial() && s.handoff != nil {
+				if candidate.IsRuntimeSnapshot() {
+					if err := s.verifyIngressNetworks(ctx, g); err != nil {
+						active.Reason, active.Detail = "ingress_network_unverified", redact.Detail(err)
+						return active, nil
+					}
+				}
 				active.Reason = "management_upgrade_candidate"
 				return active, &handoffCandidate{
 					Active:         active.Revision,
@@ -303,7 +348,11 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 		active.Reason = "cluster_switch_requires_management_handoff"
 		return active, nil
 	}
-	revision, err := s.store.ActivateDesiredSnapshot(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
+	activate := s.store.ActivateDesiredSnapshot
+	if candidate.IsRuntimeSnapshot() {
+		activate = s.store.ActivateIncludedSnapshot
+	}
+	revision, err := activate(ctx, active.Revision, candidate.Revision, set, g.bindingTargets())
 	if err != nil {
 		// The journal checks member moves under its activation lock.
 		active.Reason = "candidate_rejected"
@@ -313,7 +362,8 @@ func (s *sourceController) accept(ctx context.Context, active sourceSpec, candid
 		return active, nil
 	}
 	active.Revision, active.graph = revision, g
-	active.Fresh, active.Reason = true, ""
+	active.Fresh, active.Reason = fresh, sourceReason(g)
+	active.cached = active.cached || candidate.IsRuntimeSnapshot()
 	return active, nil
 }
 

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -147,38 +149,38 @@ func peelCommit(store *memory.Storage, hash plumbing.Hash) (*object.Commit, erro
 	return nil, errors.New("too many nested Git tags")
 }
 
-func (revision fetchedRevision) verifyHistory(ctx context.Context, previous string) (bool, error) {
-	wanted := plumbing.NewHash(previous)
-	found := previous == ""
+func (revision fetchedRevision) history(ctx context.Context) ([]string, error) {
 	pending := []plumbing.Hash{revision.commit.Hash}
 	seen := map[plumbing.Hash]bool{revision.commit.Hash: true}
 	for len(pending) > 0 {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return nil, err
 		}
 		hash := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		commit, err := object.GetCommit(revision.store, hash)
 		if err != nil {
-			return false, errors.New("unable to verify complete Git history")
+			return nil, errors.New("unable to verify complete Git history")
 		}
 		if _, err := revision.store.EncodedObject(plumbing.TreeObject, commit.TreeHash); err != nil {
-			return false, errors.New("unable to verify complete Git history")
-		}
-		if hash == wanted {
-			found = true
+			return nil, errors.New("unable to verify complete Git history")
 		}
 		for _, parent := range commit.ParentHashes {
 			if !seen[parent] {
 				if len(seen) == maxPackObjects {
-					return false, errors.New("repository history exceeds Git object limit")
+					return nil, errors.New("repository history exceeds Git object limit")
 				}
 				seen[parent] = true
 				pending = append(pending, parent)
 			}
 		}
 	}
-	return found, nil
+	ancestors := make([]string, 0, len(seen))
+	for hash := range maps.Keys(seen) {
+		ancestors = append(ancestors, hash.String())
+	}
+	slices.Sort(ancestors)
+	return ancestors, nil
 }
 
 func readConfigFile(name string, limit int64, purpose string) ([]byte, error) {

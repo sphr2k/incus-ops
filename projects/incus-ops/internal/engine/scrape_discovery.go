@@ -48,22 +48,15 @@ func (c *scrapeDiscoveryController) Run(ctx context.Context, rt controller.Runti
 	nextVerify := time.Now().Add(time.Minute)
 	for ctx.Err() == nil {
 		active, err := readSource(ctx, c.store)
-		if state.IsNotFoundError(err) {
-			err = nil
-		}
 		if err == nil {
-			if initialized {
-				verify := !time.Now().Before(nextVerify)
-				err = c.sync(ctx, active, published, verify)
-				if verify {
-					nextVerify = time.Now().Add(time.Minute)
-				}
-			} else {
-				err = c.initialize(ctx, published)
-				initialized = err == nil
-				if initialized {
-					continue
-				}
+			verify := !time.Now().Before(nextVerify)
+			err = c.sync(ctx, active, published, verify, !initialized)
+			if err == nil && !initialized {
+				initialized = true
+				continue
+			}
+			if verify {
+				nextVerify = time.Now().Add(time.Minute)
 			}
 		}
 		c.metrics.ScrapeDiscoveryStale(err != nil)
@@ -105,7 +98,15 @@ func (c *scrapeDiscoveryController) initialize(ctx context.Context, published ma
 	return failures
 }
 
-func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec, published map[string][]byte, verify bool) error {
+func (c *scrapeDiscoveryController) sync(ctx context.Context, active sourceSpec, published map[string][]byte, verify, initialize bool) error {
+	// Both startup clearing and file replacement remove omitted targets.
+	// Keep the last published files until a complete source is available.
+	if active.graph == nil || active.graph.inclusion.Partial() {
+		return errors.New("scrape discovery needs a complete source")
+	}
+	if initialize {
+		return c.initialize(ctx, published)
+	}
 	next := make(map[string][]byte)
 	if g := active.graph; g != nil && g.handedOff && g.incusOps != nil && g.incusOps.Metadata.Project == c.project {
 		data, err := c.desired(ctx, g)
