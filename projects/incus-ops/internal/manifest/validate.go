@@ -29,6 +29,9 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
+	if version != LifecycleVersion && (spec.AutoStart != nil || spec.AutoRestart != nil) {
+		return errors.New("autoStart and autoRestart require v1alpha3")
+	}
 	if version == Version {
 		if spec.Health != nil || spec.RestartOnCrash != nil {
 			return errors.New("instance health and crash policy require v1alpha2")
@@ -38,7 +41,7 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 	if version == InstanceVersion {
 		spec.PowerState = defaultString(spec.PowerState, "Running")
 	}
-	if spec.RestartOnCrash == nil {
+	if version == InstanceVersion && spec.RestartOnCrash == nil {
 		enabled := true
 		spec.RestartOnCrash = &enabled
 	}
@@ -293,11 +296,43 @@ func (spec *InstanceSpec) takeDerivedBootConfig(journal bool) error {
 	return nil
 }
 
-// applyBootDefaults derives native boot keys for Running instances (ADR-037).
-// Management roles restart through Incus because no controller supervises
-// them. Secret-bound workloads start only through the reconciler after a
-// fresh broker ACK. Other workloads start on host start unless restartOnCrash
-// is disabled; crash recovery stays with the reconciler's restartOnCrash.
+// normalizeStartPolicy validates the authored options after power defaults.
+func (spec *InstanceSpec) normalizeStartPolicy() error {
+	if legacy := spec.RestartOnCrash; legacy != nil {
+		if spec.AutoStart != nil || spec.AutoRestart != nil {
+			return errors.New("restartOnCrash cannot be combined with autoStart or autoRestart")
+		}
+		// The old opt-out was a one-shot Running policy. Preserve the power
+		// of an existing instance without scheduling another automatic start.
+		if !*legacy && spec.PowerState == "Running" {
+			spec.PowerState = "Unmanaged"
+		}
+		spec.RestartOnCrash = nil
+	}
+	if spec.PowerState == "Unmanaged" {
+		return nil
+	}
+	want := spec.PowerState == "Running"
+	if spec.AutoStart != nil && *spec.AutoStart != want ||
+		spec.AutoRestart != nil && *spec.AutoRestart != want {
+		return errors.New("autoStart or autoRestart contradicts powerState")
+	}
+	return nil
+}
+
+// StartPolicy returns the effective v1alpha3 options before binding fences.
+func (spec InstanceSpec) StartPolicy() (autoStart, autoRestart bool) {
+	switch spec.PowerState {
+	case "Running":
+		return true, true
+	case "Unmanaged":
+		return spec.AutoStart != nil && *spec.AutoStart, spec.AutoRestart != nil && *spec.AutoRestart
+	default:
+		return false, false
+	}
+}
+
+// applyBootDefaults derives native power options after resolving bindings.
 func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	management := make(map[Identity]bool, 2)
 	if plan, err := set.managementInstances(); err == nil {
@@ -307,7 +342,7 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	}
 	for i := range set.Instances {
 		inst := &set.Instances[i]
-		if inst.Spec.PowerState != "Running" {
+		if inst.APIVersion != LifecycleVersion && inst.Spec.PowerState != "Running" {
 			continue
 		}
 		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
@@ -318,6 +353,13 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 			cfg = make(map[string]string, 2)
 		}
 		switch {
+		case inst.APIVersion == LifecycleVersion:
+			autoStart, autoRestart := inst.Spec.StartPolicy()
+			if compiled[id].Binding != nil {
+				autoStart, autoRestart = false, false
+			}
+			cfg["boot.autostart"] = strconv.FormatBool(autoStart)
+			cfg["boot.autorestart"] = strconv.FormatBool(autoRestart)
 		case management[id]:
 			cfg["boot.autostart"], cfg["boot.autorestart"] = "true", "true"
 		case compiled[id].Binding != nil:

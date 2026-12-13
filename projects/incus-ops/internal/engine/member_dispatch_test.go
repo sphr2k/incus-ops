@@ -50,6 +50,7 @@ type fakeMembers struct {
 	t         *testing.T
 	mu        sync.Mutex
 	clustered bool
+	daemonPID int
 	records   map[string]map[string]any
 	instances map[string]*api.Instance
 	// volumes are keyed by member and name: local volume names repeat.
@@ -172,7 +173,7 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 		case path == "/1.0":
 			f.reply(w, map[string]any{"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fakeIdentity, "config": map[string]string{},
 				"api_extensions": []string{"storage", "projects", "clustering", "instances", "network"},
-				"environment":    map[string]any{"server_clustered": f.clustered, "server_name": server, "architectures": []string{"x86_64"}}})
+				"environment":    map[string]any{"server_clustered": f.clustered, "server_name": server, "server_pid": f.daemonPID, "architectures": []string{"x86_64"}}})
 		case path == "/1.0/certificates/"+fakeIdentity:
 			f.reply(w, map[string]any{"type": "client", "fingerprint": fakeIdentity, "restricted": false})
 		case path == "/1.0/operations":

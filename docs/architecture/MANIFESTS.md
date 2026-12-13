@@ -187,11 +187,11 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
 
 Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-Client prüfen; für reproduzierbare Produktion Digest-Referenz statt Tag. `type` ist Incus `container` oder `virtual-machine`, nicht `oci`; OCI ergibt sich aus der Image-Quelle und dem beobachteten Image-Typ. Nicht `protocol: oci` für Systemcontainer verwenden. Für HAOS ist `source` entweder beim manuellen Import angelegt oder per vorab importiertem nativen Image adressiert; keine hypothetische HAOS-Registry erfinden.
 
-**Heutige Manifestversionen.** `powerState` akzeptiert `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)).
+**v1alpha1 und v1alpha2.** `powerState` akzeptiert `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)).
 
 #### Startoptionen im Zielmodell
 
-Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.md#betriebszustand). Der aktuelle Decoder unterstützt die beiden neuen Felder noch nicht.
+Seit `incus-ops.io/v1alpha3` gilt die Startmatrix aus [ADR-043](../adr/043-resource-lifecycle.md#betriebszustand).
 
 `spec.powerState` beschreibt den gewünschten Betriebszustand. `spec.autoStart` bezeichnet den automatischen Start beim Start des Hosts oder Incus-Daemons. `spec.autoRestart` bezeichnet den Wiederanlauf nach einem unerwarteten Prozessende. Beide Optionen sind boolesch. Bei einer Secret-Bindung führt incus-ops die angeforderten Starts nach bestätigter Bereitstellung aus. Beide nativen Incus-Schalter bleiben dabei deaktiviert.
 
@@ -201,26 +201,25 @@ Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.
 | `Stopped` | fest `false` | fest `false` | Gestoppt lassen |
 | `Unmanaged` | frei, Standard `false` | frei, Standard `false` | Nur bei einem passenden aktivierten Startanlass starten |
 
-Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart. `restartOnCrash` entfällt im Zielmodell.
+Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart. Beim Lesen älterer v1alpha3-Deklarationen mit `restartOnCrash: false` wird `Running` zu `Unmanaged` mit beiden Startoptionen aus. Dadurch bleibt der bestehende Betriebszustand erhalten. `restartOnCrash: true` wird entfernt und die Startmatrix angewendet. Alte und neue Schalter dürfen nicht gemeinsam angegeben werden.
 
 #### Native Startoptionen im Manifest
 
 In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
 
-**Heutige Umsetzung.** incus-ops leitet die nativen Einstellungen für `Running` selbst ab. Management-Rollen erhalten `boot.autostart` und `boot.autorestart` `"true"`, secret-gebundene Workloads beide `"false"` und werden nach Host-Start oder Prozessende durch den Reconciler nach frischem Broker-ACK gestartet, übrige Workloads erhalten `boot.autostart` `"true"` (bei `restartOnCrash: false` `"false"`). Den Neustart nach Prozessende übernimmt für Workloads `restartOnCrash`, nicht `boot.autorestart`. `Stopped` und `Unmanaged` setzen keine Boot-Werte. Wer eine Instanz nach dem Host-Start nicht laufen lassen will, setzt `Stopped`. Gespeicherte Journal-Snapshots mit früher erlaubten Werten werden beim Lesen neu abgeleitet. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+Bei v1alpha3 ohne Secret-Bindung setzt incus-ops beide nativen Optionen explizit. Für Secret-Bindungen bleiben beide aus. Running startet nach aktueller Broker-Freigabe und frisch bestätigtem Material. Bei Unmanaged und aktiviertem autoStart kann ein Wechsel der Incus-Daemon-PID auf demselben Member einen einmaligen Start auslösen. Dazu muss dieselbe Inkarnation unter derselben Revision vor und nach dem Wechsel beobachtet worden sein. Das erste Lesen und ein unveränderter oder fehlender PID-Wert lösen keinen Start aus. Incus 7.7 liefert für OCI-Shutdown-Ereignisse keine eindeutige Absturzursache. Für gebundene Unmanaged-Instanzen bleibt autoRestart bei solchen Ereignissen daher ohne Wirkung.
 
-Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
-`v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
+Bestehende `v1alpha1`- und `v1alpha2`-Dokumente und ihre gespeicherten Snapshots behalten ihre bisherige
 Power Policy; das Upgrade der Binärdatei startet sie nicht ungeplant.
 Eine Umstellung auf v1alpha2 ist eine explizite Manifeständerung. Für ein
 bisher unverwaltetes Objekt muss dabei `powerState: "Unmanaged"` gesetzt werden,
 wenn es unverwaltet bleiben soll.
 
-Bei v1alpha2 und `Running` startet der Reconciler nach einem Prozessende
+Bei v1alpha2 und v1alpha3 mit `Running` startet der Reconciler nach einem Prozessende
 erneut. Der Abstand zwischen schnellen Startversuchen wächst von zwei
 Sekunden auf höchstens eine Minute. Nach zwei Minuten ohne Startversuch
 beginnt der Backoff wieder von vorn. Die Versuche und die Information über
-den bereits beobachteten Start liegen im Journal. Mit
+den bereits beobachteten Start liegen im Journal. Bei v1alpha2 mit
 `restartOnCrash: false` bleibt ein einmal gestarteter und danach beendeter
 Dienst gestoppt. Ein expliziter Wechsel auf `Stopped` und anschließend
 zurück auf `Running` erlaubt wieder einen Start. Secret-gebundene

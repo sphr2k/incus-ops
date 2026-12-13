@@ -76,6 +76,9 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		if err := item.Spec.normalize(true, management); err != nil {
 			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 		}
+		if err := item.Spec.normalizeStartPolicy(); err != nil {
+			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
+		}
 	}
 	return nil
 }

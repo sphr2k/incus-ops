@@ -363,6 +363,18 @@ spec:
   incus:
     type: container
     source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+---
+apiVersion: incus-ops.io/v1alpha3
+kind: Instance
+metadata: {name: secret-unmanaged-v3}
+spec:
+  powerState: Unmanaged
+  autoStart: true
+  autoRestart: true
+  configurationRefs: [{name: bound-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
 `
 	set, err := Decode("project", strings.NewReader(manifests))
 	if err != nil {
@@ -377,14 +389,15 @@ spec:
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"unbound-v2":   "true",
-		"running-v1":   "true",
-		"no-restart":   "false",
-		"stopped-v2":   "",
-		"unmanaged-v1": "",
-		"static-bound": "true",
-		"secret-bound": "false",
-		"oci-v3":       "true",
+		"unbound-v2":          "true",
+		"running-v1":          "true",
+		"no-restart":          "false",
+		"stopped-v2":          "",
+		"unmanaged-v1":        "",
+		"static-bound":        "true",
+		"secret-bound":        "false",
+		"oci-v3":              "true",
+		"secret-unmanaged-v3": "false",
 	}
 	for _, decoded := range []Set{set, restored} {
 		for _, inst := range decoded.Instances {
@@ -399,7 +412,7 @@ spec:
 			if inst.Spec.Incus.Config != nil {
 				restart = (*inst.Spec.Incus.Config)["boot.autorestart"]
 			}
-			if wantRestart := map[string]string{"secret-bound": "false"}[inst.Metadata.Name]; restart != wantRestart {
+			if wantRestart := map[string]string{"secret-bound": "false", "secret-unmanaged-v3": "false", "oci-v3": "true"}[inst.Metadata.Name]; restart != wantRestart {
 				t.Fatalf("%s: boot.autorestart = %q, want %q", inst.Metadata.Name, restart, wantRestart)
 			}
 		}

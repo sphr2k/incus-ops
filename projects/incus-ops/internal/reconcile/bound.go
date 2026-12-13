@@ -101,6 +101,11 @@ type ChangedScopes struct {
 // of changed configuration. Native writes still run through the journal and
 // guard.
 type BoundRefresh struct {
+	// AuthorizeStart checks the current grant and material immediately before
+	// startup preparation. Restart recovery can use it before stopping.
+	AuthorizeStart func(context.Context) error
+	// DaemonStart admits one Unmanaged start for the observed incarnation.
+	DaemonStart func(*api.Instance) bool
 	BeforeStart func(context.Context) error
 	// Changed reports the scopes of a fresh configuration change without
 	// claiming it.
@@ -319,14 +324,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err := a.instanceWithImage(ctx, rendered, rev, true, nil, defaults.Local); err != nil {
 		return err
 	}
-	if desired.Spec.PowerState == "Unmanaged" {
+	unmanaged := desired.Spec.PowerState == "Unmanaged"
+	if unmanaged && (isRunning || refresh == nil || refresh.DaemonStart == nil || !a.options.AllowPower) {
 		return nil
 	}
 	if !a.options.AllowPower {
 		return ErrUnsupported
 	}
 	if desired.Spec.PowerState == "Stopped" {
-		return a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, desired.Spec.RestartOnCrash)
+		return a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, managedStartRetry(desired))
 	}
 	if _, err := volumes.read(ctx, a.native, launch); err != nil {
 		return ErrLaunchFile
@@ -334,18 +340,27 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err := volumes.verifyWrapper(ctx, a.native, launch); err != nil {
 		return err
 	}
-	var beforeStart func(context.Context) error
-	if refresh != nil {
-		beforeStart = refresh.BeforeStart
+	beforeStart := func(ctx context.Context) error {
+		if refresh == nil || refresh.AuthorizeStart == nil {
+			if desired.APIVersion == manifest.LifecycleVersion {
+				return ErrGuard
+			}
+		} else if err := refresh.AuthorizeStart(ctx); err != nil {
+			return err
+		}
+		if refresh != nil && refresh.BeforeStart != nil {
+			return refresh.BeforeStart(ctx)
+		}
+		return nil
 	}
-	restart := desired.Spec.RestartOnCrash
+	restart := managedStartRetry(desired)
 	if wasRunning && !isRunning {
 		// This is an explicitly allowed configuration restart, not a crash.
 		restart = nil
 	}
 	return a.powerWithPolicy(ctx, key, rev, "Running", func(current resourceState) bool {
-		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
-			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
+		return OwnedOCIInstance(current.instance) && nativeBootDisabled(current.instance) && current.instance.ExpandedConfig["boot.autorestart"] == "false" &&
+			matchesLaunch(current.instance, devices, command) && (!unmanaged || refresh.DaemonStart(current.instance))
 	}, beforeStart, restart)
 }
 

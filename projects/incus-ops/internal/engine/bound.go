@@ -121,7 +121,12 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if err := q.stageGuard(ctx, n.key, rev); err != nil {
 		return err
 	}
-	grant, publication, err := q.readyGrant(ctx, launch, n, rev)
+	readGrant := q.readyGrant
+	if n.instance.Spec.PowerState == "Stopped" {
+		// Stopping requires current policy, independently of provider availability.
+		readGrant = q.acknowledgedGrant
+	}
+	grant, publication, err := readGrant(ctx, launch, n, rev)
 	if err != nil {
 		return err
 	}
@@ -132,7 +137,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if err := q.stageGuard(ctx, key, active); err != nil {
 			return err
 		}
-		current, currentPublication, err := q.readyGrant(ctx, launch, n, active)
+		current, currentPublication, err := readGrant(ctx, launch, n, active)
 		if err != nil || currentPublication != publication || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
 			return errBinding
 		}
@@ -163,14 +168,35 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			}
 		}
 	}
+	if refresh == nil {
+		refresh = &reconcile.BoundRefresh{}
+	}
+	refresh.AuthorizeStart = func(ctx context.Context) error {
+		if n.instance.APIVersion == manifest.LifecycleVersion && launch.material == nil {
+			return errBinding
+		}
+		return guard(ctx, n.key, rev)
+	}
+	refresh.DaemonStart = q.boundDaemonStart(ctx, launch.native, n, rev, grant.ResourceID)
 	return applier.WithLiveFiles(n.liveFileDevices()).BoundInstance(ctx, *n.instance, rev, launch.volumes, grant, publication, refresh)
 }
 
-// readyGrant is the native dispatch fence of a bound start: the grant of n in
-// the prepared policy of launch's broker, acknowledged by that broker for its
-// current session and, when the reconciler delivers material, holding the
-// issued generation. One member's broker never stands in for another's.
+// readyGrant fences dispatch on a current grant and, when the reconciler
+// delivers material, a fresh generation resident on this member's broker.
 func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
+	binding, publication, err := q.acknowledgedGrant(ctx, launch, n, rev)
+	if err != nil {
+		return policy.Binding{}, policy.Revision{}, err
+	}
+	if launch.material != nil {
+		if err := launch.material.confirm(ctx, launch.rpc, publication, binding); err != nil {
+			return policy.Binding{}, policy.Revision{}, err
+		}
+	}
+	return binding, publication, nil
+}
+
+func (q *workQueue) acknowledgedGrant(ctx context.Context, launch *boundLauncher, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
 	prepared, err := launch.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
 		return policy.Binding{}, policy.Revision{}, errBinding
@@ -190,11 +216,6 @@ func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n nod
 			slices.Equal(n.binding.MountRoots, binding.MountRoots) &&
 			sameOutputSelectors(binding.Outputs, n.binding.Outputs) &&
 			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
-			if launch.material != nil {
-				if err := launch.material.confirm(ctx, launch.rpc, prepared.Revision, binding); err != nil {
-					return policy.Binding{}, policy.Revision{}, err
-				}
-			}
 			return binding, prepared.Revision, nil
 		}
 	}

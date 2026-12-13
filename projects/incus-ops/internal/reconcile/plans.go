@@ -184,7 +184,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			request.BaseImage = journal.Digest(fingerprint)
 		}
 	}
-	restart := instance.Spec.RestartOnCrash
+	restart := managedStartRetry(instance)
 	if live.instance == nil {
 		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
@@ -357,6 +357,15 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 	}}, true, nil
 }
 
+// managedStartRetry preserves the retry policy of older declarations.
+func managedStartRetry(instance manifest.Instance) *bool {
+	if instance.APIVersion == manifest.LifecycleVersion {
+		retry := true
+		return &retry
+	}
+	return instance.Spec.RestartOnCrash
+}
+
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
 	return a.powerWithPolicy(ctx, key, rev, desired, check, nil, nil)
 }
@@ -410,15 +419,7 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 			request.RestartOnCrash, request.StartAt = restart, time.Now()
 		}
 	}
-	if before != nil {
-		if err := a.authorize(ctx, key, rev); err != nil {
-			return err
-		}
-		if err := before(ctx); err != nil {
-			return err
-		}
-	}
-	return a.execute(ctx, plan{request: request, priorPower: current, check: check, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+	return a.execute(ctx, plan{request: request, priorPower: current, check: check, preflight: before, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)
 	}})
 }

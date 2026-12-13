@@ -74,6 +74,7 @@ type workQueue struct {
 	// imageCauses holds the last logged image import failure per resource,
 	// so a retried import logs its cause once and again only when it changes.
 	imageCauses         sync.Map
+	boundDaemonSamples  sync.Map // manifest.Identity to boundDaemonSample, serialized by the instance key lock
 	fileOperations      sync.RWMutex
 	keyLocks            keyLocker
 	slowOnce            sync.Once
