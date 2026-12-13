@@ -148,6 +148,31 @@ func storageCertKey(name string) string { return storagePrefix + "/" + name + "/
 func storagePrivKey(name string) string { return storagePrefix + "/" + name + "/key.pem" }
 func storageGenKey(name string) string  { return storagePrefix + "/" + name + "/generation" }
 
+// StoredGeneration returns an existing issuance record and when it was
+// committed. A partially written issuance cannot be used for migration.
+func (m *Manager) StoredGeneration(ctx context.Context, name string) (string, time.Time, error) {
+	if !policy.ValidFileKey(name) {
+		return "", time.Time{}, ErrInvalidExport
+	}
+	unlock := m.lockFor(name)
+	defer unlock()
+	raw, err := m.storage.Load(ctx, storageGenKey(name))
+	if err != nil || len(raw) == 0 {
+		return "", time.Time{}, ErrNotExported
+	}
+	generation, err := m.storage.Stat(ctx, storageGenKey(name))
+	if err != nil || generation.Modified.IsZero() {
+		return "", time.Time{}, ErrNotExported
+	}
+	for _, key := range []string{storageCertKey(name), storagePrivKey(name)} {
+		material, err := m.storage.Stat(ctx, key)
+		if err != nil || material.Modified.After(generation.Modified) {
+			return "", time.Time{}, ErrNotExported
+		}
+	}
+	return strings.TrimSpace(string(raw)), generation.Modified.UTC(), nil
+}
+
 // Ensure issues or renews one multi-SAN certificate containing the exact declared
 // DNSNames set using CertMagic DNS-01 only, persists it in private StorageDir,
 // and retains the matching chain and private key in private storage.
