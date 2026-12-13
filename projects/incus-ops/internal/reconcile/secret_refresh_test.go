@@ -57,9 +57,9 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refresh := &BoundRefresh{
-				RecoverStartup: func(context.Context) (bool, error) {
-					t.Fatal("deciding the activation admitted a recovery restart")
-					return false, nil
+				RecoverStartup: func(context.Context) *journal.RecoveryStop {
+					t.Fatal("deciding the activation planned a recovery restart")
+					return nil
 				},
 				Changed: func(context.Context) ChangedScopes { return test.changed },
 				Consume: func(context.Context, string) (bool, error) {

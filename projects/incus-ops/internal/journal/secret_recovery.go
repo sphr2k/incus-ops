@@ -21,42 +21,39 @@ func (r *SecretRecovery) Covers(run SecretRecovery) bool {
 	return r != nil && r.BindingID == run.BindingID && r.NativeUUID == run.NativeUUID
 }
 
-// ReconcileSecretRecovery changes only the single recovery allowance for this
-// binding. A confirmed, older observation cannot restore that allowance.
-func (j *Journal) ReconcileSecretRecovery(ctx context.Context, key manifest.Identity, source Revision,
-	publication policy.Revision, run SecretRecovery, confirmed bool,
-) (bool, error) {
+// RecoveryStop binds a startup recovery allowance to a native stop intent.
+type RecoveryStop struct {
+	Run         SecretRecovery
+	Publication policy.Revision
+}
+
+// ConfirmSecretRecovery restores the allowance after corroborating startup.
+// A confirmed, older observation cannot restore that allowance.
+func (j *Journal) ConfirmSecretRecovery(ctx context.Context, key manifest.Identity, source Revision,
+	publication policy.Revision, run SecretRecovery,
+) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ready(ctx); err != nil {
-		return false, err
+		return err
 	}
 	h, err := j.readHeader(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := checkRefreshBinding(h, source, publication, run.BindingID); err != nil {
-		return false, err
+		return err
 	}
-	admitted := false
-	err = j.editEntry(ctx, key, func(entry *Entry) error {
+	return j.editEntry(ctx, key, func(entry *Entry) error {
 		if entry.Pending != nil || entry.Launch == nil || entry.Launch.BindingID != run.BindingID ||
 			entry.Applied == nil || entry.Applied.Retained || run.NativeUUID == "" ||
 			entry.Applied.NativeUUID != run.NativeUUID || run.StartedAt.IsZero() {
 			return ErrOwnership
 		}
 		prior := entry.SecretRecovery
-		if confirmed {
-			if prior.Covers(run) && !run.StartedAt.Before(prior.StartedAt) {
-				entry.SecretRecovery = nil
-			}
-			return nil
-		}
-		if !prior.Covers(run) {
-			entry.SecretRecovery = &run
-			admitted = true
+		if prior.Covers(run) && !run.StartedAt.Before(prior.StartedAt) {
+			entry.SecretRecovery = nil
 		}
 		return nil
 	})
-	return admitted && err == nil, err
 }

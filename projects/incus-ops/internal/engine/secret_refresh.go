@@ -73,22 +73,22 @@ func recoveryDue(now time.Time, entry journal.Entry, run journal.SecretRecovery,
 	return unknown && !entry.SecretRecovery.Covers(run) && now.Sub(run.StartedAt) >= policy.StartupWindow
 }
 
-func (m secretRefreshControl) recoverStartup(ctx context.Context) (bool, error) {
+func (m secretRefreshControl) recoverStartup(ctx context.Context) *journal.RecoveryStop {
 	report, current := m.report(ctx)
 	if !current || m.liveOnly {
-		return false, nil
+		return nil
 	}
 	entry, _, run, running := m.running(ctx)
 	if !running || !recoveryDue(time.Now(), entry, run, report.Results[m.binding]) {
-		return false, nil
+		return nil
 	}
 	// Recheck after the native read. A receipt may have arrived while
 	// Incus was answering, or the broker may have lost its session.
 	latest, current := m.report(ctx)
 	if !current || latest.Session != report.Session || !recoveryDue(time.Now(), entry, run, latest.Results[m.binding]) {
-		return false, nil
+		return nil
 	}
-	return m.store.ReconcileSecretRecovery(ctx, m.node.key, m.source, m.revision, run, false)
+	return &journal.RecoveryStop{Run: run, Publication: m.revision}
 }
 
 func liveRecoveryCurrent(result policy.RefreshResult, run journal.SecretRecovery, now time.Time) bool {
@@ -244,7 +244,7 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 		}
 	} else {
 		if entry.SecretRecovery.Covers(run) && grant.RefreshInterval > 0 {
-			if _, err := q.store.ReconcileSecretRecovery(ctx, n.key, rev, publication, run, true); err != nil {
+			if err := q.store.ConfirmSecretRecovery(ctx, n.key, rev, publication, run); err != nil {
 				return "secret_recovery_record_pending", nil
 			}
 		}

@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,14 +122,52 @@ func TestSecretRecoveryAllowanceSurvivesReconcilerRestart(t *testing.T) {
 	}
 
 	run := journal.SecretRecovery{BindingID: binding, NativeUUID: nativeUUID, StartedAt: time.Now().Add(-policy.StartupWindow)}
-	record := func(run journal.SecretRecovery, corroborated, want bool) {
-		t.Helper()
-		got, err := store.ReconcileSecretRecovery(ctx, key, source, publication.Revision, run, corroborated)
-		if got != want || err != nil {
-			t.Fatalf("recovery admission = %t, %v, want %t", got, err, want)
-		}
+	entry, err := store.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	record(run, false, true)
+	request := journal.Request{
+		Key: key, Revision: source, Action: journal.Power, PowerTarget: "Stopped",
+		Live: journal.Live{Present: true, Marker: entry.Applied.Marker, NativeUUID: nativeUUID,
+			Fingerprint: journal.Hash([]byte("running fixture"))},
+		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
+		Postcondition: journal.Hash([]byte("stopped fixture")),
+	}
+	prepareStop := func(t *testing.T, run journal.SecretRecovery) journal.Intent {
+		t.Helper()
+		request.RecoveryStop = &journal.RecoveryStop{Run: run, Publication: publication.Revision}
+		intent, err := store.Prepare(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return intent
+	}
+	t.Run("abandoned stop leaves recovery available", func(t *testing.T) {
+		intent := prepareStop(t, run)
+		if err := store.AbandonPrepared(ctx, key, intent.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("pre-dispatch rejection leaves recovery available", func(t *testing.T) {
+		intent := prepareStop(t, run)
+		err := store.Submit(ctx, key, intent.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
+			return uuid.Nil, journal.ErrNotSubmitted
+		})
+		if !errors.Is(err, journal.ErrNotSubmitted) {
+			t.Fatalf("rejected stop: %v", err)
+		}
+		entry, err := store.Get(ctx, key)
+		if err != nil || entry.Pending != nil || entry.SecretRecovery != nil {
+			t.Fatalf("rejected stop retained pending intent or recovery allowance: %v", err)
+		}
+	})
+
+	intent := prepareStop(t, run)
+	if err := store.Submit(ctx, key, intent.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
+		return uuid.Nil, errors.New("stop response lost")
+	}); !errors.Is(err, journal.ErrUncertain) {
+		t.Fatalf("uncertain stop: %v", err)
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,14 +175,31 @@ func TestSecretRecoveryAllowanceSurvivesReconcilerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entry, err = store.Get(ctx, key)
+	if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain || !entry.SecretRecovery.Covers(run) {
+		t.Fatalf("uncertain stop lost its recovery reservation across restart: %v", err)
+	}
+	if err := store.VerifyNative(ctx, key, intent.ID, intent.Marker, intent.Postcondition, nativeUUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(ctx, key, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	next := run
 	next.StartedAt = next.StartedAt.Add(time.Minute)
-	record(next, false, false)
 	stale := run
 	stale.StartedAt = stale.StartedAt.Add(-time.Minute)
-	record(stale, true, false)
-	record(next, false, false)
-	record(next, true, false)
+	if err := store.ConfirmSecretRecovery(ctx, key, source, publication.Revision, stale); err != nil {
+		t.Fatal(err)
+	}
+	request.RecoveryStop = &journal.RecoveryStop{Run: next, Publication: publication.Revision}
+	if _, err := store.Prepare(ctx, request); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("another run without a current receipt could recover: %v", err)
+	}
+	if err := store.ConfirmSecretRecovery(ctx, key, source, publication.Revision, next); err != nil {
+		t.Fatal(err)
+	}
 	next.StartedAt = next.StartedAt.Add(time.Minute)
-	record(next, false, true)
+	prepareStop(t, next)
 }

@@ -20,6 +20,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		!validVolumeCreatedAt(req.Key, req.Live.VolumeCreatedAt) || !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
 		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
+		(req.RecoveryStop != nil && (req.PowerTarget != "Stopped" || req.RevokeBinding)) ||
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
 		(req.RevokeBinding && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
 			(req.Action != Power || req.PowerTarget != "Stopped")))) ||
@@ -44,7 +45,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		return Intent{}, err
 	}
 	var h *header
-	if j.enrollment != nil || req.Action == Delete {
+	if j.enrollment != nil || req.Action == Delete || req.RecoveryStop != nil {
 		h, err = j.readHeader(ctx)
 		if err != nil {
 			return Intent{}, err
@@ -80,8 +81,25 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 				return err
 			}
 		}
+		if recovery := req.RecoveryStop; recovery != nil {
+			run := recovery.Run
+			if err := checkRefreshBinding(h, req.Revision, recovery.Publication, run.BindingID); err != nil {
+				return err
+			}
+			if entry.Launch == nil || entry.Launch.BindingID != run.BindingID ||
+				entry.Applied == nil || entry.Applied.Retained || run.NativeUUID == "" ||
+				entry.Applied.NativeUUID != run.NativeUUID || req.Live.NativeUUID != run.NativeUUID ||
+				run.StartedAt.IsZero() {
+				return ErrOwnership
+			}
+			if entry.SecretRecovery.Covers(run) {
+				return ErrStale
+			}
+			entry.SecretRecovery = &run
+		}
 		intent = Intent{
-			Member: req.Member, RevokeBinding: req.RevokeBinding,
+			RecoveryStop: req.RecoveryStop != nil,
+			Member:       req.Member, RevokeBinding: req.RevokeBinding,
 			NativeUUID: req.Live.NativeUUID, VolumeCreatedAt: req.Live.VolumeCreatedAt, PowerTarget: req.PowerTarget,
 			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
@@ -184,7 +202,7 @@ func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			return err
 		}
 		if rejected {
-			entry.Pending = nil
+			clearRejectedIntent(entry, pending)
 			return nil
 		}
 		pending.Operation = operation
@@ -221,7 +239,7 @@ func (j *Journal) ConfirmRejected(ctx context.Context, key manifest.Identity, id
 		if pending.Operation != operation || pending.Before != observedBefore {
 			return ErrUncertain
 		}
-		entry.Pending = nil
+		clearRejectedIntent(entry, pending)
 		return nil
 	})
 }
@@ -301,12 +319,21 @@ func (j *Journal) AbandonPrepared(ctx context.Context, key manifest.Identity, id
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if _, err := matchIntent(entry, id, Prepared); err != nil {
+		pending, err := matchIntent(entry, id, Prepared)
+		if err != nil {
 			return err
 		}
-		entry.Pending = nil
+		clearRejectedIntent(entry, pending)
 		return nil
 	})
+}
+
+// Only definitive non-dispatch or rejection releases a recovery reservation.
+func clearRejectedIntent(entry *Entry, pending *Intent) {
+	if pending.RecoveryStop {
+		entry.SecretRecovery = nil
+	}
+	entry.Pending = nil
 }
 
 // Verify records the exact native ownership marker and postcondition obtained
@@ -396,7 +423,7 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			entry.RebuildCleanup = RebuildCleanup{}
 			// A verified replacement may be started even if the old root opted out of crash recovery.
 			recordPower(entry, false)
-		} else if pending.PowerTarget != "" {
+		} else if pending.PowerTarget != "" && !pending.RecoveryStop {
 			recordPower(entry, pending.PowerTarget == "Running")
 		}
 		fields := pending.OwnedFields

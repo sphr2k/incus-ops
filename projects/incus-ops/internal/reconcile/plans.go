@@ -373,11 +373,11 @@ func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.
 func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
 	check func(resourceState) bool, before func(context.Context) error, restart *bool,
 ) error {
-	return a.applyPower(ctx, key, rev, desired, check, before, restart, false)
+	return a.applyPower(ctx, key, rev, desired, check, before, restart, false, nil)
 }
 
 func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool, revokeBinding bool,
+	check func(resourceState) bool, before func(context.Context) error, restart *bool, revokeBinding bool, recovery *journal.RecoveryStop,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -409,15 +409,15 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 		return err
 	}
 	request := journal.Request{
-		Key: key, Revision: rev, Live: live.live(), Action: journal.Power, RevokeBinding: revokeBinding,
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Power, RevokeBinding: revokeBinding, RecoveryStop: recovery,
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
-	if restart != nil {
+	if restart != nil || recovery != nil {
 		request.PowerTarget = desired
-		if target == api.Running {
-			request.RestartOnCrash, request.StartAt = restart, time.Now()
-		}
+	}
+	if restart != nil && target == api.Running {
+		request.RestartOnCrash, request.StartAt = restart, time.Now()
 	}
 	return a.execute(ctx, plan{request: request, priorPower: current, check: check, preflight: before, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)

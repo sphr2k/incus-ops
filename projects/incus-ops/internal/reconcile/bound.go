@@ -107,7 +107,7 @@ type BoundRefresh struct {
 	// DaemonStart admits one Unmanaged start for the observed incarnation.
 	DaemonStart    func(*api.Instance) bool
 	BeforeStart    func(context.Context) error
-	RecoverStartup func(context.Context) (bool, error)
+	RecoverStartup func(context.Context) *journal.RecoveryStop
 	// Changed reports the scopes of a fresh configuration change without
 	// claiming it.
 	Changed func(context.Context) ChangedScopes
@@ -308,6 +308,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return err
 		}
 		var restart bool
+		var recovery *journal.RecoveryStop
 		var err error
 		if act.recover {
 			if refresh.AuthorizeStart == nil {
@@ -316,7 +317,8 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			if err := refresh.AuthorizeStart(ctx); err != nil {
 				return err
 			}
-			restart, err = refresh.RecoverStartup(ctx)
+			recovery = refresh.RecoverStartup(ctx)
+			restart = recovery != nil
 		} else {
 			restart, err = refresh.Consume(ctx, policy.ActivationRestart)
 		}
@@ -324,11 +326,12 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return err
 		}
 		if restart {
-			if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
+			if err := a.applyPower(ctx, key, rev, "Stopped", func(current resourceState) bool {
 				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 					current.marker == live.marker && current.nativeUUID() != "" && current.nativeUUID() == live.nativeUUID() &&
-					current.instance.LastUsedAt.Equal(live.instance.LastUsedAt)
-			}); err != nil {
+					current.instance.LastUsedAt.Equal(live.instance.LastUsedAt) &&
+					(recovery == nil || current.instance.LastUsedAt.Equal(recovery.Run.StartedAt))
+			}, nil, nil, false, recovery); err != nil {
 				return err
 			}
 			isRunning = false
@@ -652,7 +655,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 			return ErrUnsupported
 		}
 		restart := false
-		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, &restart, true); err != nil {
+		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, &restart, true, nil); err != nil {
 			return err
 		}
 		entry, live, err = a.entryAndRead(ctx, key, rev)

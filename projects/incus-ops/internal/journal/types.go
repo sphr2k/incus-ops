@@ -138,6 +138,7 @@ type Request struct {
 	RestartOnCrash  *bool
 	StartAt         time.Time
 	PowerTarget     string
+	RecoveryStop    *RecoveryStop
 	Key             manifest.Identity
 	Revision        Revision
 	Action          Action
@@ -176,6 +177,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	RecoveryStop    bool   `json:",omitempty"`
 	VolumeCreatedAt string `json:",omitempty"`
 	RevokeBinding   bool   `json:",omitempty"`
 	Member          string `json:",omitempty"`
