@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -87,6 +88,14 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": f.projectImages,
 		}})
 	case "/1.0/instances":
+		if r.Method == http.MethodGet {
+			items := []api.Instance{}
+			if f.workload != nil {
+				items = append(items, *f.workload)
+			}
+			reply(w, http.StatusOK, items)
+			return
+		}
 		payload := decode[api.InstancesPost](f.t, r)
 		wantMode := ""
 		if payload.Source.Protocol == "oci" {
@@ -165,6 +174,14 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.accept(w)
 	case volumePath:
+		if r.Method == http.MethodGet {
+			items := []api.StorageVolume{}
+			if f.volume != nil {
+				items = append(items, *f.volume)
+			}
+			reply(w, http.StatusOK, items)
+			return
+		}
 		payload := decode[api.StorageVolumesPost](f.t, r)
 		if r.Method != http.MethodPost || payload.Name != volumeName || payload.Type != "custom" {
 			f.t.Errorf("unexpected volume create request: %s", r.Method)
@@ -176,7 +193,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.volume = &api.StorageVolume{StorageVolumePut: payload.StorageVolumePut, Name: payload.Name,
-			Type: "custom", ContentType: payload.ContentType, Project: project}
+			Type: "custom", ContentType: payload.ContentType, Project: project, CreatedAt: time.Now().UTC()}
 		f.volumeETag++
 		f.changeCount++
 		reply(w, http.StatusOK, nil)

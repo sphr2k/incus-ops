@@ -287,8 +287,8 @@ func (q *workQueue) launchApplier(ctx context.Context, launch *boundLauncher, me
 }
 
 // recoverMissingBound detects a Doppler-bound instance that was deleted
-// out-of-band in Incus (404 Not Found) and clears its dead applied/launch
-// records once the broker has acknowledged revocation of the old binding.
+// out-of-band in Incus. It repairs proven name drift before considering
+// removal of the old association and checks broker revocation before reset.
 func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLauncher, n node, rev journal.Revision, applied journal.Applied, launch journal.Launch) error {
 	var missing bool
 	var err error
@@ -314,6 +314,17 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 	if err != nil || !missing {
 		return err
 	}
+	if native != nil {
+		stager, err := q.launchApplier(ctx, launcher, n.memberID(), q.stageGuard)
+		if err != nil {
+			return err
+		}
+		if err := stager.RestoreInstanceName(ctx, n.key, rev); err == nil {
+			return nil
+		} else if !errors.Is(err, journal.ErrOwnership) {
+			return err
+		}
+	}
 	prepared, err := launcher.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
 		return errBinding
@@ -321,6 +332,9 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 	ack, err := readBrokerAck(ctx, launcher.rpc, prepared.Revision)
 	if err != nil {
 		return errBinding
+	}
+	if native != nil && !native.ProveProjectInstanceIdentityAbsent(ctx, n.key.Name, applied.NativeUUID, applied.Marker.Resource.String()) {
+		return journal.ErrOwnership
 	}
 	if err := q.store.ResetMissingBoundInstance(ctx, n.key, rev, applied, launch, ack, brokerAckMaxAge); err != nil {
 		if err == journal.ErrPending {

@@ -123,10 +123,11 @@ func (m Marker) Values() map[string]string {
 // Live must come from an authoritative read in the effective project. The
 // fingerprint covers the native identity and concurrency preconditions.
 type Live struct {
-	NativeUUID  string
-	Present     bool
-	Marker      Marker
-	Fingerprint Digest
+	VolumeCreatedAt string
+	NativeUUID      string
+	Present         bool
+	Marker          Marker
+	Fingerprint     Digest
 }
 
 type Request struct {
@@ -173,22 +174,23 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
-	RevokeBinding bool   `json:",omitempty"`
-	Member        string `json:",omitempty"`
-	NativeUUID    string `json:",omitempty"`
-	PowerTarget   string `json:",omitempty"`
-	ID            uuid.UUID
-	Revision      Revision
-	Action        Action
-	Phase         Phase
-	Operation     uuid.UUID
-	Marker        Marker
-	Before        Digest
-	Postcondition Digest
-	RootSource    Digest
-	BaseImage     Digest `json:",omitempty"`
-	OwnedFields   []ownership.Field
-	Lifecycle     Lifecycle
+	VolumeCreatedAt string `json:",omitempty"`
+	RevokeBinding   bool   `json:",omitempty"`
+	Member          string `json:",omitempty"`
+	NativeUUID      string `json:",omitempty"`
+	PowerTarget     string `json:",omitempty"`
+	ID              uuid.UUID
+	Revision        Revision
+	Action          Action
+	Phase           Phase
+	Operation       uuid.UUID
+	Marker          Marker
+	Before          Digest
+	Postcondition   Digest
+	RootSource      Digest
+	BaseImage       Digest `json:",omitempty"`
+	OwnedFields     []ownership.Field
+	Lifecycle       Lifecycle
 }
 
 // RetainsResource reports whether an in-place operation keeps the same
@@ -199,16 +201,17 @@ func (intent Intent) RetainsResource(resource uuid.UUID) bool {
 }
 
 type Applied struct {
-	Member        string `json:",omitempty"`
-	NativeUUID    string `json:",omitempty"`
-	ID            uuid.UUID
-	Revision      Revision
-	Marker        Marker
-	Postcondition Digest
-	RootSource    Digest
-	OwnedFields   []ownership.Field
-	Lifecycle     Lifecycle
-	Retained      bool
+	VolumeCreatedAt string `json:",omitempty"`
+	Member          string `json:",omitempty"`
+	NativeUUID      string `json:",omitempty"`
+	ID              uuid.UUID
+	Revision        Revision
+	Marker          Marker
+	Postcondition   Digest
+	RootSource      Digest
+	OwnedFields     []ownership.Field
+	Lifecycle       Lifecycle
+	Retained        bool
 }
 
 // RetiredIntent records that the resource was absent after the operation

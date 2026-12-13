@@ -708,6 +708,9 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 		c.mu.Lock()
 		volumes := []api.StorageVolume{}
 		for _, m := range c.members {
+			if r.URL.Query().Get("target") != "" && m != at {
+				continue
+			}
 			for key, v := range m.volumes {
 				if name, found := strings.CutPrefix(key, pool+"/"); found {
 					volumes = append(volumes, c.volumeRecord(m, name, v))
@@ -742,6 +745,7 @@ func (c *Cluster) serveVolumes(at *member, w http.ResponseWriter, r *http.Reques
 		case v == nil:
 			replyError(w, http.StatusNotFound)
 		case len(rest) == 1 && r.Method == http.MethodGet:
+			w.Header().Set("ETag", `"volume"`)
 			reply(w, record)
 		case len(rest) == 2 && rest[1] == "files":
 			c.serveVolumeFile(v, w, r)

@@ -25,7 +25,8 @@ func (c *Client) ListMemberCustomVolumes(ctx context.Context, member, pool strin
 	}
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
-		if item.Location != member || item.Name == "" || item.Type != "custom" || seen[item.Name] {
+		if item.Location != member || item.Name == "" || item.Type != "custom" || seen[item.Name] ||
+			(item.Project != "" && item.Project != c.project) {
 			return nil, ErrClusterMember
 		}
 		seen[item.Name] = true
@@ -43,7 +44,8 @@ func (c *Client) GetMemberCustomVolume(ctx context.Context, member, pool, name s
 	if err != nil {
 		return nil, "", err
 	}
-	if volume == nil || volume.Location != member || volume.Name != name || volume.Type != "custom" {
+	if volume == nil || volume.Location != member || volume.Name != name || volume.Type != "custom" ||
+		(volume.Project != "" && volume.Project != c.project) {
 		return nil, "", ErrClusterMember
 	}
 	return volume, etag, nil
@@ -236,4 +238,34 @@ func (c *Client) CheckMemberStartup(ctx context.Context, name string, pools []st
 		return fmt.Errorf("member %s inventory: %w", name, err)
 	}
 	return nil
+}
+
+// ListIdentityInstances returns project-wide instance inventory, even for
+// member writers. A member must never interpret its local list as the name
+// namespace or use a partially rendered row to establish ownership.
+func (c *Client) ListIdentityInstances(ctx context.Context) ([]api.Instance, error) {
+	items, err := listInventory[api.Instance](ctx, c, "/1.0/instances", true)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.Name == "" || seen[item.Name] || item.Config == nil ||
+			(item.Project != "" && item.Project != c.project) ||
+			(c.clustered && !validMember.MatchString(item.Location)) {
+			return nil, ErrUnsafeMutation
+		}
+		seen[item.Name] = true
+	}
+	return items, nil
+}
+
+// ListLocalCustomVolumes scopes evidence to the enrolled member when the
+// caller writes through a member endpoint. Standalone volumes are pool-local.
+func (w *Writer) ListLocalCustomVolumes(ctx context.Context, pool string, enrollment uuid.UUID) ([]api.StorageVolume, error) {
+	if enrollment == uuid.Nil {
+		return w.ListCustomVolumes(ctx, pool)
+	}
+	endpoint := &Client{server: w.inventoryServer(), project: w.project, clustered: w.clustered}
+	return endpoint.ListEnrolledMemberCustomVolumes(ctx, w.member, enrollment, pool)
 }

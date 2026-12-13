@@ -57,7 +57,11 @@ func (q *workQueue) finalizeRetiredInstance(ctx context.Context, entry journal.E
 	if err != nil {
 		return false, err
 	}
-	if !native.ProveProjectInstanceAbsent(ctx, key.Name) {
+	if applied := entry.Applied; applied != nil {
+		if !native.ProveProjectInstanceIdentityAbsent(ctx, key.Name, applied.NativeUUID, applied.Marker.Resource.String()) {
+			return false, nil
+		}
+	} else if !native.ProveProjectInstanceAbsent(ctx, key.Name) {
 		return false, nil
 	}
 	var ack policy.Ack

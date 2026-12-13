@@ -318,15 +318,16 @@ func (j *Journal) validate(ctx context.Context) error {
 			default:
 				return ErrWrongJournal
 			}
-			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
+			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) ||
+				!validVolumeCreatedAt(entry.Key, pending.VolumeCreatedAt) || (pending.BaseImage != "" &&
 				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
 				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
 				return ErrWrongJournal
 			}
 		}
 		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
-			!j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
-				applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
+			!validVolumeCreatedAt(entry.Key, applied.VolumeCreatedAt) || !j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
+			applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal
 		}
 	}
@@ -664,6 +665,15 @@ func validNativeUUID(key manifest.Identity, value string) bool {
 	}
 	id, err := uuid.Parse(value)
 	return key.Kind == manifest.InstanceKind && err == nil && id != uuid.Nil && value == id.String()
+}
+
+func validVolumeCreatedAt(key manifest.Identity, value string) bool {
+	if value == "" {
+		return true
+	}
+	created, err := time.Parse(time.RFC3339Nano, value)
+	return key.Kind == manifest.StorageVolumeKind && err == nil && !created.IsZero() &&
+		created.UTC().Format(time.RFC3339Nano) == value
 }
 
 // VerifyBinding validates the whole journal under binding and the member
