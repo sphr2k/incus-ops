@@ -32,7 +32,7 @@ func (j *Journal) ResetMissingBoundInstance(ctx context.Context, expected Entry,
 	}
 	return j.editEntry(ctx, key, func(entry *Entry) error {
 		if !reflect.DeepEqual(entry.Applied, expected.Applied) || !reflect.DeepEqual(entry.Launch, expected.Launch) ||
-			!reflect.DeepEqual(entry.Pending, expected.Pending) {
+			!reflect.DeepEqual(entry.Pending, expected.Pending) || entry.RebuildCleanup != expected.RebuildCleanup {
 			return ErrStale
 		}
 		if entry.Applied == nil {
@@ -87,6 +87,7 @@ func (j *Journal) ResetMissingBoundInstance(ctx context.Context, expected Entry,
 			})
 		}
 		entry.Pending = nil
+		entry.RebuildCleanup = RebuildCleanup{}
 		entry.Applied = nil
 		entry.Launch = nil
 		entry.CertificateApplication = nil

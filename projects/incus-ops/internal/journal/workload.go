@@ -71,15 +71,6 @@ func (j *Journal) ReplanWorkload(ctx context.Context, expected Entry, rev Revisi
 			if entry.Launch != nil || (entry.Applied != nil && entry.Key.Kind == manifest.InstanceKind && slices.Contains(h.Bound, entry.Key)) {
 				return ErrOwnership
 			}
-			if entry.Applied != nil && entry.Key.Kind == manifest.InstanceKind {
-				h, err := j.readHeader(ctx)
-				if err != nil {
-					return err
-				}
-				if slices.Contains(h.Bound, entry.Key) {
-					return ErrOwnership
-				}
-			}
 			if pending := entry.Pending; pending != nil {
 				entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
 					Member: pending.Member, IntentID: pending.ID, Operation: pending.Operation,

@@ -142,7 +142,7 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplanWorkload(ctx, incumbent, rev, true, ""); !errors.Is(err, journal.ErrOwnership) {
+	if err := store.ReplanWorkload(ctx, incumbent, rev, true, "", ""); !errors.Is(err, journal.ErrOwnership) {
 		t.Fatalf("generic recovery bypassed the broker before revocation: %v", err)
 	}
 	held(errBinding)
