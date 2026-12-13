@@ -150,3 +150,22 @@ func TestDeclaredInstanceAdoptsUnambiguousIncarnation(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkloadQuiescenceRequiresKnownOperationToSettle(t *testing.T) {
+	a, daemon, _, _, _ := testApplier(t)
+	pending := &journal.Intent{Operation: uuid.New()}
+	serveAuthoritativeOperations(daemon, "{}")
+	daemon.change(func(f *fixture) {
+		previous := f.intercept
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/1.0/operations/"+pending.Operation.String() {
+				reply(w, http.StatusOK, api.Operation{ID: pending.Operation.String(), StatusCode: api.Running})
+				return true
+			}
+			return previous(w, r)
+		}
+	})
+	if WorkloadQuiescent(t.Context(), a.native, pending) {
+		t.Fatal("an empty project list hid a running member operation")
+	}
+}

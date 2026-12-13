@@ -3,13 +3,30 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
+
+// WorkloadQuiescent checks both project-wide and member-specific evidence.
+// A known active operation rules out recovery even if the list omits it.
+func WorkloadQuiescent(ctx context.Context, native *incusapi.Writer, pending *journal.Intent) bool {
+	if !native.NoActiveProjectOperations(ctx) {
+		return false
+	}
+	if pending == nil || pending.Operation == uuid.Nil {
+		return true
+	}
+	op, err := native.Operation(ctx, pending.Operation)
+	return (op == nil && api.StatusErrorCheck(err, http.StatusNotFound)) ||
+		(err == nil && op != nil && op.ID == pending.Operation.String() && incusapi.TerminalOperationStatus(op.StatusCode))
+}
 
 // RecoverDeclaredWorkload lets the bound reconciler settle an interrupted
 // dispatch before it prepares the current grant. This submits no native write.
@@ -43,7 +60,7 @@ func (a *Applier) workloadRead(ctx context.Context, key manifest.Identity, rev j
 	if !canReplanWorkload(entry, live) {
 		return entry, live, err
 	}
-	if !a.native.NoActiveProjectOperations(ctx) {
+	if !WorkloadQuiescent(ctx, a.native, entry.Pending) {
 		return entry, live, err
 	}
 	// Recheck after the operation barrier. An earlier request could have

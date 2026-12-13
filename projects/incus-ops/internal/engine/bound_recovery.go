@@ -5,10 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
-	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -74,7 +72,7 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 	if err := guard(ctx); err != nil {
 		return false, err
 	}
-	if !missingBoundQuiescent(ctx, native, entry.Pending) {
+	if !reconcile.WorkloadQuiescent(ctx, native, entry.Pending) {
 		return false, reconcile.ErrRecovery
 	}
 	absent := func(ctx context.Context) bool {
@@ -111,7 +109,7 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 		return false, err
 	}
 	// Recheck after the RPC, which may have waited while native state changed.
-	if !missingBoundQuiescent(ctx, native, entry.Pending) || !absent(ctx) {
+	if !reconcile.WorkloadQuiescent(ctx, native, entry.Pending) || !absent(ctx) {
 		return false, reconcile.ErrRecovery
 	}
 	if err := guard(ctx); err != nil {
@@ -124,16 +122,4 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 		return false, err
 	}
 	return true, nil
-}
-
-func missingBoundQuiescent(ctx context.Context, native *incusapi.Writer, pending *journal.Intent) bool {
-	if !native.NoActiveProjectOperations(ctx) {
-		return false
-	}
-	if pending == nil || pending.Operation == uuid.Nil {
-		return true
-	}
-	op, err := native.Operation(ctx, pending.Operation)
-	return (op == nil && api.StatusErrorCheck(err, http.StatusNotFound)) ||
-		(err == nil && op != nil && op.ID == pending.Operation.String() && incusapi.TerminalOperationStatus(op.StatusCode))
 }
