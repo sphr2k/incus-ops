@@ -22,15 +22,23 @@ func (g *graph) ingressNetworkRequirements() map[manifest.IngressNetworkRequirem
 }
 
 func (s *sourceController) verifyIngressNetworks(ctx context.Context, g *graph) error {
-	observed := make(map[string]*api.Network)
+	requirements := make([]manifest.IngressNetworkRequirement, 0)
 	for requirement := range g.ingressNetworkRequirements() {
+		requirements = append(requirements, requirement)
+	}
+	return verifyIngressRequirements(ctx, s.ingressNetworks, requirements)
+}
+
+func verifyIngressRequirements(ctx context.Context, reader ingressNetworkReader, requirements []manifest.IngressNetworkRequirement) error {
+	observed := make(map[string]*api.Network)
+	for _, requirement := range requirements {
 		network := observed[requirement.Name]
 		if network == nil {
-			if s.ingressNetworks == nil {
+			if reader == nil {
 				return fmt.Errorf("cannot verify Ingress network %q", requirement.Name)
 			}
 			var err error
-			network, _, err = s.ingressNetworks.GetNetwork(ctx, requirement.Name)
+			network, _, err = reader.GetNetwork(ctx, requirement.Name)
 			if err != nil || network == nil || network.Name != requirement.Name ||
 				!network.Managed || network.Status != api.NetworkStatusCreated {
 				return fmt.Errorf("ingress network %q is unavailable", requirement.Name)

@@ -140,7 +140,7 @@ func (c *policyController) sync(ctx context.Context) (status policyStatus) {
 		return status
 	}
 	var blockedReason string
-	if sourceErr == nil && active.Fresh && active.graph != nil {
+	if sourceErr == nil && active.usable() && !active.graph.inclusion.Partial() {
 		var before policy.Snapshot
 		if prepared.Revision.Valid() {
 			before, err = policy.DecodeBundle(prepared.Data)

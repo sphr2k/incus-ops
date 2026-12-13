@@ -129,7 +129,7 @@ func (c *dnsController) sync(ctx context.Context) map[string]dnsStatus {
 	for _, provider := range slices.Sorted(maps.Keys(active.graph.dnsPlans)) {
 		plan := active.graph.dnsPlans[provider]
 		reason := "dns_waiting_for_source"
-		if active.Fresh && !active.graph.managementPending() {
+		if active.Fresh && !active.graph.inclusion.Partial() && !active.graph.managementPending() {
 			reason = "dns_waiting_for_broker"
 			if !plan.publishes() {
 				reason = "dns_idle"

@@ -138,7 +138,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		result.Reason = "member_collection_unavailable"
 		return result, nil
 	}
-	if !active.Fresh {
+	if !active.Fresh || active.graph.inclusion.Partial() {
 		result.Reason = "source_unverified"
 		return result, nil
 	}
@@ -192,7 +192,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 			return q.store.WithActiveRevision(ctx, active.Revision, func() error {
 				current, err := readSource(ctx, q.st)
 				if err != nil || !current.Fresh || current.Revision != active.Revision ||
-					current.graph == nil || current.graph.managementPending() || !q.covered(ctx, scope) {
+					current.graph == nil || current.graph.inclusion.Partial() || current.graph.managementPending() || !q.covered(ctx, scope) {
 					return journal.ErrStale
 				}
 				return remove()

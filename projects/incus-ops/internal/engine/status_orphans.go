@@ -51,7 +51,7 @@ func (e *orphanEvidence) absent(entry journal.Entry) bool {
 }
 
 func (e *orphanEvidence) retired(entry journal.Entry) bool {
-	if !e.source.Fresh || entry.Key.Project != e.project || !entry.Key.IsNativeResource() ||
+	if !e.source.mayRetire(entry.Key) || entry.Key.Project != e.project || !entry.Key.IsNativeResource() ||
 		e.source.graph == nil || e.referenced(entry.Key) {
 		return false
 	}

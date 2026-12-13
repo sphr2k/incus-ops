@@ -202,7 +202,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Source.ValidUntil = sourceValidUntil(active.VerifiedAt, r.source.interval)
 	}
 	switch {
-	case active.Fresh && d.Source.ValidUntil.After(time.Now()) && active.Candidate == active.Revision.Commit:
+	case active.Fresh && sourceReason(active.graph) == "" && d.Source.ValidUntil.After(time.Now()) && active.Candidate == active.Revision.Commit:
 		d.Source.Condition = condition(deploymentstatus.Verified, "source_verified")
 	case active.Reason != "":
 		d.Source.Condition = condition(deploymentstatus.Unknown, active.Reason)

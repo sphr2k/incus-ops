@@ -40,7 +40,7 @@ func (set Set) compileIngressBundles(mapped map[MetadataKey][]ForeignDocument, a
 				}
 				return nil
 			}); err != nil {
-				return nil, err
+				return nil, invalidDeclaration(ConfigurationKind, config.Metadata, err)
 			}
 		}
 		return set.Configurations, nil
