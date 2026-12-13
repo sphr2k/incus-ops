@@ -73,8 +73,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/1.0":
 		reply(w, http.StatusOK, map[string]any{
-			"auth": "trusted", "api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"},
-			"environment": map[string]any{"architectures": []string{"x86_64"}},
+			"auth":           "trusted",
+			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd"},
+			"environment":    map[string]any{"architectures": []string{"x86_64"}},
 		})
 	case "/1.0/projects/" + project:
 		f.projectReads++

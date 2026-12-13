@@ -14,11 +14,12 @@ import (
 )
 
 type secretRefreshControl struct {
-	binding  string
-	revision policy.Revision
-	rpc      *brokercontrol.Client
-	store    *journal.Journal
-	source   journal.Revision
+	binding   string
+	revision  policy.Revision
+	rpc       *brokercontrol.Client
+	store     *journal.Journal
+	source    journal.Revision
+	liveClaim journal.RefreshClaim
 	// liveOnly: the binding has no Restart-scoped output at all.
 	liveOnly bool
 }
@@ -70,7 +71,10 @@ func (m secretRefreshControl) changed(ctx context.Context) reconcile.ChangedScop
 // per change. A Live change stays due until the broker has settled it, so a
 // materialization that failed after the claim is repeated; it is idempotent
 // and delivers Live scopes only.
-func (m secretRefreshControl) consume(ctx context.Context, activation string) (bool, error) {
+func (m *secretRefreshControl) consume(ctx context.Context, activation string) (bool, error) {
+	if activation == policy.ActivationLive {
+		m.liveClaim = journal.RefreshClaim{}
+	}
 	report, result, changed := m.changeOf(ctx)
 	if !changed || (activation == policy.ActivationLive && !result.Live) || (activation == policy.ActivationRestart && !result.Restart) {
 		return false, nil
@@ -85,7 +89,11 @@ func (m secretRefreshControl) consume(ctx context.Context, activation string) (b
 	if claim.Consumed {
 		// Never repeat a restart, and never let a claim admitted under
 		// another revision or for a restart turn into a Live activation.
-		return activation == policy.ActivationLive && claim.Activation == activation && claim.Revision == m.revision, nil
+		if activation != policy.ActivationLive || claim.Activation != activation || claim.Revision != m.revision {
+			return false, nil
+		}
+		m.liveClaim = claim
+		return true, nil
 	}
 	if claim.Activation != activation {
 		return false, nil
@@ -94,23 +102,41 @@ func (m secretRefreshControl) consume(ctx context.Context, activation string) (b
 	if err != nil || !accepted {
 		return false, err
 	}
-	return m.store.ConsumeRefreshClaim(ctx, m.source, m.binding, claim)
+	consumed, err := m.store.ConsumeRefreshClaim(ctx, m.source, m.binding, claim)
+	if consumed && err == nil && activation == policy.ActivationLive {
+		claim.Consumed = true
+		m.liveClaim = claim
+	}
+	return consumed, err
 }
 
-// liveApplied tells the broker that the materializer applied the Live outputs
-// of the change this reconciler claimed. A broker that cannot settle it keeps
-// reporting the change, and the idempotent materialization repeats.
-func (m secretRefreshControl) liveApplied(ctx context.Context) error {
+func (m *secretRefreshControl) liveCurrent(ctx context.Context) error {
+	claim := m.liveClaim
 	report, result, changed := m.changeOf(ctx)
-	if !changed || !result.Live {
+	if !claim.Consumed || !changed || !result.Live || report.Revision != claim.Revision ||
+		report.Session != claim.Session || result.Startup != claim.Startup || result.Event != claim.Event {
+		return errBinding
+	}
+	return nil
+}
+
+// liveApplied settles only the claim used for this materialization.
+func (m *secretRefreshControl) liveApplied(ctx context.Context) error {
+	claim := m.liveClaim
+	if !claim.Consumed {
 		return nil
 	}
-	claim, err := m.store.PrepareRefreshClaim(ctx, m.source, m.binding, m.revision, report.Session, result.Startup, result.Event, policy.ActivationLive)
-	if err != nil || !claim.Consumed || claim.Activation != policy.ActivationLive || claim.Revision != m.revision {
+	if err := m.liveCurrent(ctx); err != nil {
 		return err
 	}
-	_, err = m.rpc.ConfirmLiveApplied(ctx, m.revision, report.Session, m.binding, result.Startup, result.Event, claim.ID)
-	return err
+	confirmed, err := m.rpc.ConfirmLiveApplied(ctx, claim.Revision, claim.Session, m.binding, claim.Startup, claim.Event, claim.ID)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return errBinding
+	}
+	return nil
 }
 
 // refreshEvidence reports the refresh state of a running bound instance and

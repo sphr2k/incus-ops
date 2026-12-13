@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,28 +52,26 @@ func (s *stubCertManager) Revoke(name string) error {
 	return nil
 }
 
-func TestCertificateControllerParallelProgressAndFencing(t *testing.T) {
-	ctx := t.Context()
+func TestCertificateControllerPublishesWhileAnotherCertificateIsStalled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	st := state.WrapCore(inmem.NewState())
 	metrics := telemetry.NewReconcile()
 	rev := journal.Revision{Commit: strings.Repeat("a", 40), Generation: 1}
 
 	stalledStarted := make(chan struct{})
 	releaseStalled := make(chan struct{})
-	var fastDone atomic.Bool
+	var signalStalled sync.Once
 
 	mgr := &stubCertManager{
 		ensureFn: func(ctx context.Context, req certs.EnsureRequest) (certs.EnsureResult, error) {
 			if req.Name == "cert-slow" {
-				close(stalledStarted)
+				signalStalled.Do(func() { close(stalledStarted) })
 				select {
 				case <-releaseStalled:
 				case <-ctx.Done():
 					return certs.EnsureResult{}, ctx.Err()
 				}
-			}
-			if req.Name == "cert-fast" {
-				fastDone.Store(true)
 			}
 			return certs.EnsureResult{
 				Generation: "gen-" + req.Name,
@@ -108,42 +105,52 @@ func TestCertificateControllerParallelProgressAndFencing(t *testing.T) {
 		},
 	}
 
-	// 1. Unverified source must fence issuance.
-	staleStatus := ctrl.reconcileOne(ctx, sourceSpec{Revision: rev, Fresh: false, graph: g}, g.certificates["cert-fast"], policy.Revision{}, true)
-	if staleStatus.Ready || staleStatus.Reason != "source_unverified" {
-		t.Fatalf("stale source was not fenced: %+v", staleStatus)
-	}
-
-	// 2. Parallel independent progress: cert-fast completes while cert-slow is stalled.
-	active := sourceSpec{Revision: rev, Fresh: true, graph: g}
-	if err := st.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
+	declared := typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID),
+		sourceSpec{Revision: rev, graph: g})
+	if err := st.Create(ctx, declared); err != nil {
 		t.Fatal(err)
 	}
-
-	// Run two goroutines simulating syncAll's bounded parallel worker dispatch.
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_ = ctrl.reconcileOne(ctx, active, g.certificates["cert-slow"], policy.Revision{}, true)
-	}()
-	<-stalledStarted
-	var fastRes CertificateStatus
-	go func() {
-		defer wg.Done()
-		fastRes = ctrl.reconcileOne(ctx, active, g.certificates["cert-fast"], policy.Revision{}, true)
-	}()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for !fastDone.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	startLoop(t, ctx, cancel, st, ctrl)
+	status := func(name string) CertificateStatus {
+		item, err := st.Get(ctx, metadata(certStatusType, name))
+		if err != nil {
+			return CertificateStatus{}
+		}
+		return *item.(*certStatusResource).TypedSpec()
 	}
-	if !fastDone.Load() {
-		t.Fatal("cert-fast was blocked by stalled cert-slow")
+	eventuallyTrue(t, ctx, "unverified source to block issuance", func() bool {
+		result := status("cert-fast")
+		return !result.Ready && result.Reason == "source_unverified"
+	})
+	select {
+	case <-stalledStarted:
+		t.Fatal("unverified source reached the certificate manager")
+	default:
+	}
+	current, err := st.Get(ctx, declared.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := current.(*sourceResource)
+	source.TypedSpec().Fresh = true
+	if err := st.Update(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stalledStarted:
+	case <-ctx.Done():
+		t.Fatal("slow certificate never reached the certificate manager")
+	}
+	eventuallyTrue(t, ctx, "fast certificate status while slow issuance is blocked", func() bool {
+		result := status("cert-fast")
+		return result.Ready && result.Generation == "gen-cert-fast"
+	})
+	if result := status("cert-slow"); result.Ready {
+		t.Fatalf("blocked certificate unexpectedly ready: %+v", result)
 	}
 	close(releaseStalled)
-	wg.Wait()
-	if !fastRes.Ready || fastRes.Generation != "gen-cert-fast" {
-		t.Fatalf("unexpected fast cert status: %+v", fastRes)
-	}
+	eventuallyTrue(t, ctx, "slow certificate status after release", func() bool {
+		result := status("cert-slow")
+		return result.Ready && result.Generation == "gen-cert-slow"
+	})
 }

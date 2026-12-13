@@ -24,10 +24,8 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
-	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/certs"
 	"github.com/sphr2k/incus-ops/internal/issuer"
 	"github.com/sphr2k/incus-ops/internal/journal"
@@ -199,8 +197,8 @@ func TestIssuerStatusDropsRevokedCertificates(t *testing.T) {
 }
 
 // With the general issuer as the certificate controller's manager, removing
-// undeclared certificates never touches broker control identities: they
-// live in the control issuer, which the controller does not manage.
+// undeclared certificates leaves the reserved control issuer untouched,
+// even when both purposes hold a certificate with the same name.
 func TestCertificateControllerNeverRevokesControlIdentities(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -209,16 +207,18 @@ func TestCertificateControllerNeverRevokesControlIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployment, member := uuid.New(), uuid.New()
-	control, err := issuer.Open(brokercontrol.ControlIssuerConfig(storage, deployment))
+	control, err := issuer.Open(issuer.Config{Dir: issuer.DirFor(storage, issuer.PurposeControl), Name: "deployment", Purpose: issuer.PurposeControl})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := brokercontrol.IssueMemberCredentials(ctx, control, deployment, member, uuid.New(), "https://192.0.2.7:7443"); err != nil {
+	if _, err := control.Ensure(ctx, certs.EnsureRequest{
+		Name: "stale",
+		URIs: []*url.URL{{Scheme: issuer.ControlURIScheme, Host: issuer.ControlURIHost, Path: "/v1/test/reconciler"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	controlHeld, err := control.Held(ctx)
-	if err != nil || len(controlHeld) != 2 {
+	if err != nil || !slices.Equal(controlHeld, []string{"stale"}) {
 		t.Fatalf("control identities = %v, %v", controlHeld, err)
 	}
 	// An undeclared general certificate, so revocation demonstrably runs.

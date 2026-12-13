@@ -26,7 +26,7 @@ The reconciler already has an authenticated channel to every member: the Incus A
 - **Cluster configuration.** A member whose broker the runtime runs names its `origin` and `epoch` only. `pins` there are rejected (`ValidateMemberBrokers`), because a second, operator-provided trust source would go stale. Everything else stays strictly validated. The primary member can omit its broker block. The managed reconciler discovers that broker's private NIC endpoint and verifies its certificate on the owned exchange volume. The primary uses the deployment UUID as its transport member in standalone mode and switches to the enrolled member ID on cluster admission. A runtime without managed member brokers still requires operator pins for explicitly declared peers (`Validate`).
 - **Bootstrap and cutover of the primary broker.** A new primary starts with an empty trust set and publishes its certificate. The reconciler stages its pin and authenticates before starting controllers. During an existing deployment's handoff, the worker preserves the old policy and session before stopping the broker. It stages a temporary pin after both roles stop, then verifies a new mTLS session and the same policy revision. The successor replaces the temporary pin with its retained identity before opening the journal.
 
-- **The internal issuer stays** for later consumers (ADR-041). Broker control does not use it, and the runtime does not open it. `brokercontrol.IssueMemberCredentials` remains, unused by the runtime.
+- **The internal issuer stays** for later consumers (ADR-041). Broker control does not use it, and the runtime does not open it. The unused issuance adapter for the superseded CA path was removed.
 
 ## Alternatives considered
 
