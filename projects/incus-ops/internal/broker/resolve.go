@@ -204,22 +204,21 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	var result policy.Resolution
-	var err error
-	if isMaterialize {
-		var handled bool
-		result, handled, err = b.resolvePushed(true)
-		if !handled {
+	b.mu.Lock()
+	result, handled, err := b.resolvePushedLocked(isMaterialize)
+	if !handled {
+		b.mu.Unlock()
+		if isMaterialize {
 			result, err = b.resolveLive(ctx)
-		}
-	} else {
-		var handled bool
-		result, handled, err = b.resolvePushed(false)
-		if !handled {
+		} else {
 			result, err = b.resolve(ctx)
 		}
+		b.mu.Lock()
+		// A push can arrive while a local provider lookup is in flight.
+		if pushed, handled, pushErr := b.resolvePushedLocked(isMaterialize); handled {
+			result, err = pushed, pushErr
+		}
 	}
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.lifetime.Err() != nil:

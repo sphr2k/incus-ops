@@ -182,7 +182,16 @@ func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
 		f.intent.Consumed != f.result.Event {
 		return
 	}
-	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live, certificates: maps.Clone(delivered.Certificates.Live), at: now.UTC()}
+	digest := b.scopeDigest(delivered).live
+	certificates := delivered.Certificates.Live
+	if b.material != nil && f.delivered != nil && f.delivered.event == f.result.Event &&
+		(f.delivered.digest != digest || !maps.Equal(f.delivered.certificates, certificates)) {
+		// An acknowledgment names the claim, so it cannot distinguish
+		// two different deliveries under that claim.
+		f.result.CheckedAt, f.next = time.Time{}, now
+		return
+	}
+	f.delivered = &liveDelivery{event: f.result.Event, digest: digest, certificates: maps.Clone(certificates), at: now.UTC()}
 }
 
 // liveApplied settles the Live scope of the claimed change. A Restart scope
@@ -301,15 +310,20 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, confirmed
 	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
 	recoverLive := !confirmed && b.hasLiveOutputs()
-	values, handled, err := b.resolvePushed(recoverLive)
+	b.mu.Lock()
+	values, handled, err := b.resolvePushedLocked(recoverLive)
 	if !handled {
+		b.mu.Unlock()
 		if recoverLive {
 			values, err = b.resolveLive(ctx)
 		} else {
 			values, err = b.resolve(ctx)
 		}
+		b.mu.Lock()
+		if pushed, handled, pushErr := b.resolvePushedLocked(recoverLive); handled {
+			values, err = pushed, pushErr
+		}
 	}
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	f.fetching = false
 	if b.refresh != f || startup != f.intent.ID || confirmed != f.confirmed() || b.lifetime.Err() != nil {
@@ -408,33 +422,24 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, no
 	if !recovery && (!f.confirmed() || f.startup != startup) {
 		return false
 	}
-	if applied {
-		if f.intent.Consumed != event || f.claim != claim {
-			return false
-		}
-		if !recovery || f.delivered == nil {
-			return f.liveApplied(event, now)
-		}
-		if f.delivered.digest != f.observed.live {
-			f.result.CheckedAt, f.next = time.Time{}, now
-			return false
+	if applied && (f.intent.Consumed != event || f.claim != claim || f.delivered == nil || f.delivered.event != event) {
+		return false
+	}
+	// An event may describe B even though the broker already holds C.
+	matches := true
+	if material := b.material; material != nil {
+		matches = now.Before(material.freshUntil) && material.digest.live == f.observed.live &&
+			(recovery || material.digest.restart == f.observed.restart)
+		if applied {
+			matches = matches && maps.Equal(material.certificates.Live, f.delivered.certificates)
 		}
 	}
-	// The production broker receives provider snapshots asynchronously.
-	// An event may describe B even though the broker already holds C.
-	if material := b.material; material != nil {
-		matches := material.digest == f.observed
-		if recovery {
-			matches = material.digest.live == f.observed.live
-			if applied {
-				matches = matches && maps.Equal(material.certificates.Live, f.delivered.certificates)
-			}
-		}
-		if !now.Before(material.freshUntil) || !matches {
-			f.result.CheckedAt = time.Time{}
-			f.next = now
-			return false
-		}
+	if applied && (recovery || b.material != nil) {
+		matches = matches && f.delivered.digest == f.observed.live
+	}
+	if !matches {
+		f.result.CheckedAt, f.next = time.Time{}, now
+		return false
 	}
 	if applied {
 		return f.liveApplied(event, now)
