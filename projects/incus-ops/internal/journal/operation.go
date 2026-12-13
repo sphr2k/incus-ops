@@ -44,16 +44,10 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		return Intent{}, err
 	}
 	var h *header
-	if j.enrollment != nil || req.Action == Delete {
+	if j.enrollment != nil || req.Action == Delete || req.Action == Create {
 		h, err = j.readHeader(ctx)
 		if err != nil {
 			return Intent{}, err
-		}
-	}
-	if req.Action == Delete {
-		target, authorized := h.pruneTarget(req.Key)
-		if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
-			return Intent{}, ErrUnsafe
 		}
 	}
 	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
@@ -64,6 +58,12 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		}
 		if entry.Pending != nil {
 			return ErrPending
+		}
+		if req.Action == Delete {
+			target, authorized := h.pruneTarget(*entry)
+			if j.enrollment != nil || !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
+				return ErrUnsafe
+			}
 		}
 		if req.OCIConfigRepair && (req.Action != Update || entry.RebuildCleanup == (RebuildCleanup{}) || req.RevokeBinding) {
 			return ErrUnsafe
@@ -80,8 +80,13 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 				return err
 			}
 		}
+		var deletionPolicy string
+		if req.Action == Create {
+			deletionPolicy = j.declaredDeletionPolicy(h, req.Key, true, "")
+		}
 		intent = Intent{
-			Member: req.Member, RevokeBinding: req.RevokeBinding,
+			DeletionPolicy: deletionPolicy,
+			Member:         req.Member, RevokeBinding: req.RevokeBinding,
 			NativeUUID: req.Live.NativeUUID, VolumeCreatedAt: req.Live.VolumeCreatedAt, PowerTarget: req.PowerTarget,
 			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
@@ -406,8 +411,14 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			fields = entry.Applied.OwnedFields
 			postcondition = entry.Applied.Postcondition
 		}
+		deletionPolicy := pending.DeletionPolicy
+		if entry.Applied != nil && entry.Applied.Marker.Resource == pending.Marker.Resource &&
+			entry.Applied.NativeUUID == pending.NativeUUID && entry.Applied.VolumeCreatedAt == pending.VolumeCreatedAt {
+			deletionPolicy = entry.Applied.DeletionPolicy
+		}
 		entry.Applied = &Applied{
-			Member: pending.Member, VolumeCreatedAt: pending.VolumeCreatedAt,
+			DeletionPolicy: deletionPolicy,
+			Member:         pending.Member, VolumeCreatedAt: pending.VolumeCreatedAt,
 			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
 			Postcondition: postcondition, RootSource: pending.RootSource, OwnedFields: fields,
 			Lifecycle: pending.Lifecycle,

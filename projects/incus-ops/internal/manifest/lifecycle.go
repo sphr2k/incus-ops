@@ -142,6 +142,11 @@ func lifecycleOf(spec InstanceSpec) *Lifecycle {
 	return &Lifecycle{spec.PowerState, spec.RootLifecycle, spec.UpdatePolicy, spec.DeletionPolicy}
 }
 
+// ExplicitlyDeletes identifies an authored opt-in for an existing resource.
+func (spec InstanceSpec) ExplicitlyDeletes() bool { return spec.explicitDelete }
+
+func (spec StorageVolumeSpec) ExplicitlyDeletes() bool { return spec.explicitDelete }
+
 func (set Set) PruneEnabled() bool {
 	return set.IncusOps != nil && set.IncusOps.APIVersion == LifecycleVersion &&
 		(set.IncusOps.Spec.Prune == nil || *set.IncusOps.Spec.Prune)

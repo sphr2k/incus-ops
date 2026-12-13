@@ -207,7 +207,7 @@ func serveAuthoritativeOperations(f *fixture, operationsJSON string) {
 				w.Header().Set("ETag", `"fixture-config"`)
 				reply(w, http.StatusOK, map[string]any{
 					"auth": "trusted", "auth_user_method": "tls", "auth_user_name": fingerprint,
-					"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild"},
+					"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_backup"},
 					"environment":    map[string]any{"architectures": []string{"x86_64"}},
 					"config":         map[string]string{"authorization.client.tls": "allow"},
 				})

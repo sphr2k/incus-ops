@@ -508,6 +508,37 @@ func digest(value any) (journal.Digest, error) {
 // the Incus object. The caller verifies the object is absent from that revision.
 func (a *Applier) Retain(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) && key.Kind == manifest.InstanceKind {
+		if err := a.authorize(ctx, key, rev); err != nil {
+			return err
+		}
+		// Retirement does not rename the instance. Its original identity
+		// remains recoverable if the declaration returns.
+		entry, err = a.journal.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Member != a.memberID() {
+			return journal.ErrOwnership
+		}
+		items, err := a.native.ListIdentityInstances(ctx)
+		if err != nil {
+			return errors.Join(ErrRead, err)
+		}
+		name, err := matchInstance(items, *entry.Applied)
+		if err != nil || name == "" || name == key.Name {
+			return journal.ErrOwnership
+		}
+		keyAtNativeName := key
+		keyAtNativeName.Name = name
+		live, err = a.read(ctx, keyAtNativeName)
+		if err != nil {
+			return err
+		}
+		if live.marker != entry.Applied.Marker || live.nativeUUID() != entry.Applied.NativeUUID {
+			return journal.ErrOwnership
+		}
+	}
 	if err != nil {
 		return err
 	}

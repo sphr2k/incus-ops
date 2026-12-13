@@ -224,14 +224,18 @@ func (source ImageSource) valid() bool {
 		source.Alias != "" && !strings.ContainsAny(source.Alias, " \t\r\n\x00?#")
 }
 
-func (spec *StorageVolumeSpec) normalize() error {
+func (spec *StorageVolumeSpec) normalize(versioned bool) error {
 	if !validName(spec.Pool) {
 		return errors.New("storage volume requires a valid pool")
 	}
 	spec.Incus.ContentType = defaultString(spec.Incus.ContentType, "filesystem")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.Incus.ContentType != "filesystem" || spec.DeletionPolicy != "Retain" {
-		return errors.New("storage volumes must be filesystem volumes with Retain policy")
+	fallback := "Retain"
+	if versioned {
+		fallback = "Delete"
+	}
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, fallback)
+	if spec.Incus.ContentType != "filesystem" || (spec.DeletionPolicy != "Retain" && (!versioned || spec.DeletionPolicy != "Delete")) {
+		return errors.New("invalid storage volume content type or deletion policy")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {

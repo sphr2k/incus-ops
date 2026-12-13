@@ -2,7 +2,6 @@ package journal
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/google/uuid"
@@ -15,51 +14,6 @@ type PruneTarget struct {
 	Key        manifest.Identity
 	Resource   uuid.UUID
 	NativeUUID string
-}
-
-func (j *Journal) updatePruneTargets(ctx context.Context, h *header, snapshot json.RawMessage) error {
-	if len(snapshot) == 0 {
-		h.PruneEnabled = false
-		return nil
-	}
-	next, err := manifest.DecodeSnapshot(snapshot)
-	if err != nil {
-		return err
-	}
-	h.PruneEnabled = next.PruneEnabled() && !next.Inclusion.Unknown
-	declared := make(map[manifest.Identity]bool, len(next.Instances))
-	for _, instance := range next.Instances {
-		declared[instanceKey(instance)] = true
-	}
-
-	// Do not revive an old removal authorization once the name is declared again.
-	targets := make([]PruneTarget, 0, len(h.PruneTargets))
-	for _, target := range h.PruneTargets {
-		if !declared[target.Key] {
-			targets = append(targets, target)
-		}
-	}
-	if len(h.Snapshot) > 0 {
-		previous, err := manifest.DecodeSnapshot(h.Snapshot)
-		if err != nil {
-			return err
-		}
-		for _, instance := range previous.Instances {
-			key := instanceKey(instance)
-			if declared[key] || instance.APIVersion != manifest.LifecycleVersion || instance.Spec.DeletionPolicy != "Delete" {
-				continue
-			}
-			entry, err := j.readEntry(ctx, key)
-			if err != nil {
-				return err
-			}
-			if applied := entry.Applied; applied != nil && applied.NativeUUID != "" && applied.Lifecycle == Disposable {
-				targets = append(targets, PruneTarget{key, applied.Marker.Resource, applied.NativeUUID})
-			}
-		}
-	}
-	h.PruneTargets = targets
-	return nil
 }
 
 func instanceKey(instance manifest.Instance) manifest.Identity {
@@ -79,23 +33,97 @@ func (j *Journal) PruneTarget(ctx context.Context, revision Revision, key manife
 	if h.Active != revision {
 		return PruneTarget{}, false, ErrStale
 	}
-	target, exists := h.pruneTarget(key)
-	return target, exists, nil
+	if j.enrollment != nil {
+		return PruneTarget{}, false, nil
+	}
+	entry, err := j.readEntry(ctx, key)
+	if err != nil {
+		return PruneTarget{}, false, err
+	}
+	target, allowed := h.pruneTarget(entry)
+	return target, allowed, nil
 }
 
-func (h *header) pruneTarget(key manifest.Identity) (PruneTarget, bool) {
-	if h.PruneEnabled {
-		for _, target := range h.PruneTargets {
-			if target.Key == key {
-				set, err := manifest.DecodeSnapshot(h.Snapshot)
-				if err == nil && !set.Inclusion.Unknown && !set.Inclusion.Protects(key) {
-					return target, true
-				}
-				break
-			}
+// An earlier snapshot or retired name never supplies deletion authority.
+func (h *header) pruneTarget(entry Entry) (PruneTarget, bool) {
+	applied := entry.Applied
+	key := entry.Key
+	if applied == nil || applied.DeletionPolicy != "Delete" ||
+		key.Kind != manifest.InstanceKind || applied.Lifecycle != Disposable ||
+		applied.Member != "" || applied.NativeUUID == "" || applied.Marker.Resource == uuid.Nil {
+		return PruneTarget{}, false
+	}
+	set, err := manifest.DecodeSnapshot(h.Snapshot)
+	if err != nil || !set.PruneEnabled() || set.ProjectName() != key.Project || set.Inclusion.Unknown || set.Inclusion.Protects(key) {
+		return PruneTarget{}, false
+	}
+	for _, instance := range set.Instances {
+		if instanceKey(instance) == key {
+			return PruneTarget{}, false
 		}
 	}
-	return PruneTarget{}, false
+	return PruneTarget{key, applied.Marker.Resource, applied.NativeUUID}, true
+}
+
+func (j *Journal) declaredDeletionPolicy(h *header, key manifest.Identity, creating bool, prior string) string {
+	set, err := j.DecodeSnapshot(h.Snapshot)
+	if err != nil || set.Inclusion.Protects(key) {
+		return ""
+	}
+	for _, instance := range set.Instances {
+		if instanceKey(instance) != key {
+			continue
+		}
+		if instance.Spec.DeletionPolicy == "Delete" &&
+			(creating || instance.Spec.ExplicitlyDeletes() || prior == "Delete") {
+			return "Delete"
+		}
+		return "Retain"
+	}
+	for _, volume := range set.StorageVolumes {
+		if key.Kind == manifest.StorageVolumeKind && volume.Metadata.Project == key.Project &&
+			volume.Metadata.Name == key.Name && volume.Spec.Pool == key.Pool &&
+			(key.Member == "" && volume.Spec.Placement == nil ||
+				volume.Spec.Placement != nil && j.enrollment[volume.Spec.Placement.Member].String() == key.Member) {
+			if volume.Spec.DeletionPolicy == "Delete" &&
+				(creating || volume.Spec.ExplicitlyDeletes() || prior == "Delete") {
+				return "Delete"
+			}
+			return "Retain"
+		}
+	}
+	return ""
+}
+
+// ApplyDeletionPolicy records the accepted declaration's policy after
+// verifying the same native incarnation. Legacy instance defaults alone
+// cannot grant Delete to an already existing object.
+func (j *Journal) ApplyDeletionPolicy(ctx context.Context, key manifest.Identity, rev Revision, live Live) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	if h.Active != rev {
+		return ErrStale
+	}
+	return j.editEntry(ctx, key, func(entry *Entry) error {
+		applied := entry.Applied
+		if entry.Pending != nil || applied == nil || !live.Present || !live.Fingerprint.valid() || live.Marker != applied.Marker ||
+			(key.Kind == manifest.InstanceKind && (applied.NativeUUID == "" || applied.NativeUUID != live.NativeUUID)) ||
+			(key.Kind == manifest.StorageVolumeKind && (applied.VolumeCreatedAt == "" || applied.VolumeCreatedAt != live.VolumeCreatedAt)) {
+			return ErrOwnership
+		}
+		policy := j.declaredDeletionPolicy(h, key, false, applied.DeletionPolicy)
+		if policy != "" {
+			applied.DeletionPolicy = policy
+		}
+		return nil
+	})
 }
 
 // CommitPruned removes applied ownership only after the reconciler proves native

@@ -63,6 +63,17 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 			retained[node.key] = true
 		}
 	}
+	// A separately declared custom volume survives deletion of its
+	// consumer, even when both declarations disappeared in this revision.
+	entries, err := q.store.List(ctx)
+	if err != nil {
+		return true, err
+	}
+	for _, owned := range entries {
+		if owned.Key.Kind == manifest.StorageVolumeKind && owned.Applied != nil {
+			retained[owned.Key] = true
+		}
+	}
 	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
 	if err != nil {
 		return true, err

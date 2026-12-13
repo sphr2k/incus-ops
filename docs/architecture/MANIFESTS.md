@@ -35,7 +35,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 ### Gemeinsame Spec-Felder
 
 - `dependsOn`: explizite Objektref-Liste; `kind`, `name`, optional `project`, `pool`; harte Existenz-/Konvergenzabhängigkeit, keine implizite App-Readiness.
-- `deletionPolicy`: Legacy- und persistente Ressourcen bleiben bei `Retain`. Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`; die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Für VMs, StorageVolumes und andere persistente Ressourcen ist Retain fest; Rootdisk-Delete nur manuell. Kein Delete durch Auslassen einer Datei.
+- `deletionPolicy`: Legacy-Deklarationen und persistente Instanzen verwenden `Retain`. Neue disposable OCI-Instanzen und Custom Volumes verwenden unter `incus-ops.io/v1alpha3` standardmäßig `Delete`. Ein vorhandenes Objekt ohne wirksames `Delete` braucht eine ausdrückliche, erfolgreich angewendete `Delete`-Deklaration. Die globale Prune-Freigabe und native Sicherheitsbedingungen bestimmen, ob eine Löschung ausgeführt werden darf.
 - `incus`: typisierter nativer payload, pro Kind erlaubte Felder. Bei Erweiterung neue Felder erst durch Schema-Review hinzufügen.
 - `allowRestart` (nur Instance): explizite Erlaubnis für Cold-Updates; Default false für persistent, true für ausdrücklich disposable OCI. `RecreateRoot` erfordert Disposable und erlaubt den hierfür nötigen geplanten Stop/Start.
 
@@ -44,7 +44,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | Kind | Incus-API-Typen als Basis | MVP-Scope |
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
-| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Retain |
+| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | Custom filesystem, versionierte Löschrichtlinie |
 | IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
@@ -132,7 +132,7 @@ spec:
 
 `incus-ops.io/v1alpha3` ist für Instance und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
 
-IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine zuvor akzeptierte Instance v1alpha3 mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
+IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Für eine entfernte Deklaration zählt die zuletzt wirksam angewendete Richtlinie der beobachteten Inkarnation. Incus 7.7 bietet keinen bedingten Delete-Endpunkt. Instanzlöschung setzt einen Single-Writer-Bereich voraus. Die Löschung von Custom Volumes bleibt gesperrt, weil deren Erstellungszeitpunkt keine eigenständige Inkarnationskennung liefert. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
 
 ## 3. Instance API
 

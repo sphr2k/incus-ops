@@ -18,6 +18,22 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
+func (a *Applier) applyDeletionPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if entry.Applied == nil {
+		return journal.ErrOwnership
+	}
+	// Legacy observations without a native identity cannot establish policy.
+	if live.volume != nil && entry.Applied.VolumeCreatedAt == "" ||
+		live.instance != nil && entry.Applied.NativeUUID == "" {
+		return nil
+	}
+	return a.journal.ApplyDeletionPolicy(ctx, key, rev, live.live())
+}
+
 // Prune deletes an absent Git declaration only after recording the intent and
 // confirming its previously accepted native incarnation. Retained identifies
 // separately managed custom volumes; none are deleted by this path.
@@ -39,10 +55,19 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if err != nil {
 		return err
 	}
+	if !WorkloadQuiescent(ctx, a.native, nil) {
+		return ErrRecovery
+	}
+	if err := a.checkPruneIdentity(ctx, live, entry, target); err != nil {
+		return err
+	}
 	// Running workloads carry the derived boot.autostart=true. Disable native
 	// boot first so a daemon start cannot revive the instance being removed.
-	if OwnedOCIInstance(live.instance) && entry.Applied != nil && !nativeBootDisabled(live.instance) &&
-		live.nativeUUID() == target.NativeUUID && live.marker.Resource == target.Resource {
+	if OwnedOCIInstance(live.instance) && !nativeBootDisabled(live.instance) {
+		if live.instance.Stateful || util.IsTrue(live.instance.ExpandedConfig["security.protection.delete"]) ||
+			a.native.CheckPruneInventory(ctx, live.instance.Name) != nil {
+			return ErrUnsupported
+		}
 		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
 			return err
 		}
@@ -90,6 +115,9 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			if err := a.checkPrune(ctx, current, entry, target, retained); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
 			}
+			if !WorkloadQuiescent(ctx, a.native, nil) {
+				return uuid.Nil, incusapi.ErrNotDispatched
+			}
 			if err := a.guard(ctx, key, rev); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
 			}
@@ -102,6 +130,22 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			return a.native.DeleteWorkload(ctx, key.Name)
 		},
 	})
+}
+
+func (a *Applier) checkPruneIdentity(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget) error {
+	if live.instance == nil || entry.Applied == nil || live.nativeUUID() != target.NativeUUID ||
+		live.marker.Resource != target.Resource {
+		return journal.ErrOwnership
+	}
+	items, err := a.native.ListIdentityInstances(ctx)
+	if err != nil {
+		return errors.Join(ErrRead, err)
+	}
+	name, err := matchInstance(items, *entry.Applied)
+	if err != nil || name != live.instance.Name {
+		return journal.ErrOwnership
+	}
+	return nil
 }
 
 func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget,
@@ -184,8 +228,37 @@ func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error 
 			return ErrOperation
 		}
 	}
-	if err != nil || live.present() {
+	if err != nil || !a.prunedIdentityAbsent(ctx, entry.Key, live, pending) {
 		return pendingRecovery(pending, "native_prune_not_confirmed", ErrRecovery)
 	}
 	return a.journal.CommitPruned(ctx, entry.Key, pending.ID)
+}
+
+// A replacement at the name can establish that the submitted delete's
+// original target is gone, provided authoritative inventory excludes a rename.
+func (a *Applier) prunedIdentityAbsent(ctx context.Context, key manifest.Identity, live resourceState, pending *journal.Intent) bool {
+	if !live.present() {
+		return a.native.ProveProjectInstanceIdentityAbsent(ctx, key.Name, pending.NativeUUID, pending.Marker.Resource.String())
+	}
+	if live.nativeUUID() == "" || live.nativeUUID() == pending.NativeUUID || live.marker.Resource == pending.Marker.Resource ||
+		!WorkloadQuiescent(ctx, a.native, pending) {
+		return false
+	}
+	items, err := a.native.ListIdentityInstances(ctx)
+	if err != nil {
+		return false
+	}
+	found := false
+	for i := range items {
+		item := resourceState{instance: &items[i]}
+		if item.nativeUUID() == pending.NativeUUID ||
+			item.instance.Config["user.incus-ops.resource-id"] == pending.Marker.Resource.String() {
+			return false
+		}
+		if item.instance.Name == key.Name && item.nativeUUID() == live.nativeUUID() {
+			found = true
+		}
+	}
+	latest, err := a.read(ctx, key)
+	return found && err == nil && latest.live() == live.live()
 }

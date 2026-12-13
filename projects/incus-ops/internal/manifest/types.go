@@ -165,14 +165,15 @@ type PreStartStep struct {
 }
 
 type InstanceSpec struct {
-	Placement         *Placement             `json:"placement,omitempty"`
-	Health            *InstanceHealth        `json:"health,omitempty"`
-	RestartOnCrash    *bool                  `json:"restartOnCrash,omitempty"`
-	DNS               []DNSPublication       `json:"dns,omitempty"`
-	PowerState        string                 `json:"powerState"`
-	RootLifecycle     string                 `json:"rootLifecycle"`
-	UpdatePolicy      string                 `json:"updatePolicy"`
-	DeletionPolicy    string                 `json:"deletionPolicy"`
+	Placement         *Placement       `json:"placement,omitempty"`
+	Health            *InstanceHealth  `json:"health,omitempty"`
+	RestartOnCrash    *bool            `json:"restartOnCrash,omitempty"`
+	DNS               []DNSPublication `json:"dns,omitempty"`
+	PowerState        string           `json:"powerState"`
+	RootLifecycle     string           `json:"rootLifecycle"`
+	UpdatePolicy      string           `json:"updatePolicy"`
+	DeletionPolicy    string           `json:"deletionPolicy"`
+	explicitDelete    bool
 	AllowRestart      *bool                  `json:"allowRestart,omitempty"`
 	DependsOn         []Reference            `json:"dependsOn,omitempty"`
 	StoragePool       string                 `json:"storagePool,omitempty"`
@@ -214,9 +215,10 @@ type ImageSource struct {
 }
 
 type StorageVolumeSpec struct {
-	Placement      *Placement          `json:"placement,omitempty"`
-	Pool           string              `json:"pool"`
-	DeletionPolicy string              `json:"deletionPolicy"`
+	Placement      *Placement `json:"placement,omitempty"`
+	Pool           string     `json:"pool"`
+	DeletionPolicy string     `json:"deletionPolicy"`
+	explicitDelete bool
 	DependsOn      []Reference         `json:"dependsOn,omitempty"`
 	Incus          StorageVolumeFields `json:"incus"`
 }

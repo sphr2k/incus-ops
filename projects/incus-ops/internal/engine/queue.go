@@ -322,6 +322,13 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 			if entry.Applied == nil && entry.Pending == nil {
 				return false, nil
 			}
+			// Publish retirement independently of Delete admission. Recovery
+			// of a submitted deletion uses the acknowledgement obtained before it.
+			if entry.Launch != nil && entry.Pending == nil && (entry.Applied == nil || !entry.Applied.Retained) {
+				if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
+					return false, err
+				}
+			}
 			if handled, err := q.prune(ctx, entry, rev); handled || err != nil {
 				return false, err
 			}
@@ -340,8 +347,10 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 				}
 				return settled, err
 			}
-			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
-				return false, err
+			if entry.Pending != nil {
+				if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
+					return false, err
+				}
 			}
 			retainer, err := q.on(ctx, q.retainer, entryMember(entry))
 			if err != nil {

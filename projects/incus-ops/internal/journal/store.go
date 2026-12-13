@@ -519,7 +519,7 @@ func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, c
 
 func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
-	if count == 0 && !set.Inclusion.Partial() {
+	if count == 0 && !set.Inclusion.Partial() && (set.IncusOps == nil || set.IncusOps.APIVersion != manifest.LifecycleVersion) {
 		return nil, 0, ErrUnsafe
 	}
 	var data json.RawMessage
@@ -561,7 +561,10 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 		return nil
 	}
 	if !included && count > 0 && count < h.SnapshotSize-count {
-		return ErrSnapshotShrink
+		set, err := manifest.DecodeSnapshot(snapshot)
+		if err != nil || set.IncusOps == nil || set.IncusOps.APIVersion != manifest.LifecycleVersion {
+			return ErrSnapshotShrink
+		}
 	}
 	if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
 		return ErrRegression
@@ -603,11 +606,9 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
 		}
-		if j.enrollment == nil {
-			if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
-				return err
-			}
-		}
+		// Previous-snapshot prune targets from older releases carry no
+		// evidence that their nominated policy was ever applied.
+		h.PruneEnabled, h.PruneTargets = false, nil
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
 		h.Snapshot = snapshot

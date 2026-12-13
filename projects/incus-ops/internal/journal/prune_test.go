@@ -139,3 +139,74 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 		t.Fatalf("delete commit did not release ownership: %+v, %v", entry, err)
 	}
 }
+
+func TestDeletePolicyRequiresVerifiedApplicationOnExistingIncarnation(t *testing.T) {
+	j, _, rev := newJournal(t)
+	ctx := t.Context()
+	set := pruneSnapshot(t, true, true)
+	instance := &set.Instances[len(set.Instances)-1]
+	instance.Spec.DeletionPolicy = "Retain"
+	var err error
+	rev, err = j.ActivateDesiredSnapshot(ctx, rev, rev.Commit, set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := instanceKey(*instance)
+	native := uuid.NewString()
+	apply := func(req Request) Intent {
+		t.Helper()
+		intent := prepare(t, j, req)
+		if err := j.Submit(ctx, key, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
+			return operationID, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.VerifyNative(ctx, key, intent.ID, intent.Marker, intent.Postcondition, native); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Commit(ctx, key, intent.ID); err != nil {
+			t.Fatal(err)
+		}
+		return intent
+	}
+	create := request(rev, Create)
+	create.Key, create.Lifecycle = key, Disposable
+	created := apply(create)
+
+	// A generic verified native update does not apply the current Git policy.
+	rev, err = j.ActivateDesiredSnapshot(ctx, rev, revisionTwo, pruneSnapshot(t, true, true), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := request(rev, Update)
+	update.Key, update.Lifecycle = key, Disposable
+	update.Live = Live{Present: true, Marker: created.Marker, NativeUUID: native, Fingerprint: Hash([]byte("etag"))}
+	updated := apply(update)
+	entry, err := j.Get(ctx, key)
+	if err != nil || entry.Applied == nil || entry.Applied.DeletionPolicy != "Retain" {
+		t.Fatalf("unrelated update conferred Delete: %+v, %v", entry.Applied, err)
+	}
+
+	// Simulate older on-disk state with a predecessor-based target and no
+	// effective policy. The legacy target cannot grant Delete during upgrade.
+	if err := j.editEntry(ctx, key, func(entry *Entry) error {
+		entry.Applied.DeletionPolicy = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rev, err = j.ActivateIncludedSnapshot(ctx, rev, strings.Repeat("c", 40), pruneSnapshot(t, false, true), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		doc.Header.PruneEnabled = true
+		doc.Header.PruneTargets = []PruneTarget{{Key: key, Resource: updated.Marker.Resource, NativeUUID: native}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := j.PruneTarget(ctx, rev, key); found || err != nil {
+		t.Fatalf("legacy target conferred Delete: %t, %v", found, err)
+	}
+}

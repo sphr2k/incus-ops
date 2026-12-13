@@ -176,6 +176,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	DeletionPolicy  string `json:",omitempty"`
 	VolumeCreatedAt string `json:",omitempty"`
 	RevokeBinding   bool   `json:",omitempty"`
 	Member          string `json:",omitempty"`
@@ -205,6 +206,7 @@ func (intent Intent) RetainsResource(resource uuid.UUID) bool {
 }
 
 type Applied struct {
+	DeletionPolicy  string `json:",omitempty"`
 	VolumeCreatedAt string `json:",omitempty"`
 	Member          string `json:",omitempty"`
 	NativeUUID      string `json:",omitempty"`

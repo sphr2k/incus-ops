@@ -265,6 +265,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			}
 		}
 	}
+	if instance.APIVersion == manifest.LifecycleVersion || entry.Applied != nil && entry.Applied.DeletionPolicy == "Delete" {
+		if err := a.applyDeletionPolicy(ctx, key, rev); err != nil {
+			return err
+		}
+	}
 	if state == "Unmanaged" {
 		return nil
 	}
@@ -454,7 +459,7 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 	return true
 }
 
-// Volume applies a retained custom volume. Existing volume size changes are
+// Volume applies a declared custom volume. Existing volume size changes are
 // limited to an explicitly verifiable increase.
 func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev journal.Revision) error {
 	// In cluster mode the local volume is keyed by the member it is placed
@@ -499,6 +504,9 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	}
 	if !planned.Changed && live.marker.Desired == req.DesiredHash &&
 		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+		if volume.APIVersion == manifest.LifecycleVersion || entry.Applied.DeletionPolicy == "Delete" {
+			return a.applyDeletionPolicy(ctx, key, rev)
+		}
 		return nil
 	}
 	if entry.Applied.VolumeCreatedAt == "" {
@@ -511,10 +519,16 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return err
 	}
 	req.Postcondition = journal.Hash(raw)
-	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
+	if err := a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
 		payload.Config = withMarker(payload.Config, intent.Marker)
 		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
-	}})
+	}}); err != nil {
+		return err
+	}
+	if volume.APIVersion == manifest.LifecycleVersion || entry.Applied.DeletionPolicy == "Delete" {
+		return a.applyDeletionPolicy(ctx, key, rev)
+	}
+	return nil
 }
 
 func safeVolumeSize(before, after string) bool {

@@ -21,6 +21,7 @@ type snapshotEnvelope struct {
 	// ManagementInput lets a later release reproduce identity scheme 2.
 	// Snapshots of releases before scheme 2 omit it.
 	ManagementInput *managementInput `json:"managementInput,omitempty"`
+	ExplicitDeletes []Identity       `json:"explicitDeletes,omitempty"`
 }
 
 // EncodeSnapshot serializes desired resources and any bounded referenced
@@ -76,11 +77,18 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
+	var explicitDeletes []Identity
 	for _, item := range set.Instances {
+		if item.Spec.explicitDelete {
+			explicitDeletes = append(explicitDeletes, Identity{Kind: InstanceKind, Project: item.Metadata.Project, Name: item.Metadata.Name})
+		}
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
 	for _, item := range set.StorageVolumes {
+		if item.Spec.explicitDelete {
+			explicitDeletes = append(explicitDeletes, Identity{Kind: StorageVolumeKind, Project: item.Metadata.Project, Name: item.Metadata.Name, Pool: item.Spec.Pool, Member: placementMember(item.Spec.Placement)})
+		}
 		item.Metadata = identityMetadata(item.Metadata)
 		resources = append(resources, item)
 	}
@@ -97,6 +105,7 @@ func encodeSnapshot(set Set, members []string) (json.RawMessage, error) {
 		Assets:           set.Assets,
 		ForeignDocuments: set.ForeignDocuments,
 		ManagementInput:  set.management,
+		ExplicitDeletes:  explicitDeletes,
 	}
 	if set.Inclusion.Partial() {
 		env.Inclusion = &set.Inclusion
@@ -142,7 +151,7 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 		inclusion = *env.Inclusion
 	}
 	if len(env.Resources) == 0 && inclusion.Partial() && len(env.Assets) == 0 &&
-		len(env.ForeignDocuments) == 0 && env.ManagementInput == nil {
+		len(env.ForeignDocuments) == 0 && env.ManagementInput == nil && len(env.ExplicitDeletes) == 0 {
 		return Set{Inclusion: inclusion}, nil
 	}
 	resources, err := translateSnapshotImages(env.Resources)
@@ -161,22 +170,54 @@ func decodeSnapshot(data []byte, members []string) (Set, error) {
 	if err != nil {
 		return Set{}, errInvalidSnapshot
 	}
+	for _, key := range env.ExplicitDeletes {
+		var explicit *bool
+		switch key.Kind {
+		case InstanceKind:
+			for i := range set.Instances {
+				item := &set.Instances[i]
+				if (Identity{Kind: InstanceKind, Project: item.Metadata.Project, Name: item.Metadata.Name}) == key &&
+					item.APIVersion == LifecycleVersion && item.Spec.DeletionPolicy == "Delete" {
+					explicit = &item.Spec.explicitDelete
+					break
+				}
+			}
+		case StorageVolumeKind:
+			for i := range set.StorageVolumes {
+				item := &set.StorageVolumes[i]
+				if (Identity{Kind: StorageVolumeKind, Project: item.Metadata.Project, Name: item.Metadata.Name, Pool: item.Spec.Pool, Member: placementMember(item.Spec.Placement)}) == key &&
+					item.APIVersion == LifecycleVersion && item.Spec.DeletionPolicy == "Delete" {
+					explicit = &item.Spec.explicitDelete
+					break
+				}
+			}
+		}
+		if explicit == nil || *explicit {
+			return Set{}, errInvalidSnapshot
+		}
+		*explicit = true
+	}
 	return set, nil
 }
 
 // SameSnapshot reports whether next encodes the same revision as stored.
 // A snapshot written before identity scheme 2 has no authored management
-// input; reactivating the same revision may add it.
+// input. Older snapshots also omit authored Delete opt-ins. Reactivating
+// the same verified revision can supply either piece of evidence.
 func SameSnapshot(stored, next []byte) bool {
 	if bytes.Equal(stored, next) {
 		return true
 	}
 	var before, after snapshotEnvelope
-	if decodeStrict(stored, &before) != nil || decodeStrict(next, &after) != nil ||
-		before.ManagementInput != nil || after.ManagementInput == nil {
+	if decodeStrict(stored, &before) != nil || decodeStrict(next, &after) != nil {
 		return false
 	}
-	after.ManagementInput = nil
+	if before.ManagementInput == nil {
+		after.ManagementInput = nil
+	}
+	if len(before.ExplicitDeletes) == 0 {
+		after.ExplicitDeletes = nil
+	}
 	data, err := json.Marshal(after)
 	return err == nil && bytes.Equal(stored, data)
 }
