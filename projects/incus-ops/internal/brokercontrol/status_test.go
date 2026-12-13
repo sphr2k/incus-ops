@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -46,5 +47,36 @@ func TestAckRejectsStaleAndInvalidStatus(t *testing.T) {
 	status.Session = uuid.Nil.String()
 	if _, err := Ack(status, r, now, time.Second); err == nil {
 		t.Fatal("invalid session accepted")
+	}
+}
+
+func TestAuthenticatedBrokerObservationCapsOnlySmallClockLead(t *testing.T) {
+	now := time.Now()
+	revision := policy.Revision{Epoch: uuid.New(), Generation: 13, Hash: strings.Repeat("a", 64)}
+	scope := Scope{Deployment: uuid.New(), Member: uuid.New()}
+	session := uuid.New()
+	for _, test := range []struct {
+		name       string
+		offset     time.Duration
+		wantOffset time.Duration
+		wantValid  bool
+	}{
+		{"observed OCI lead", 6 * time.Millisecond, 0, true},
+		{"positive bound", maxAuthenticatedObservationLead, 0, true},
+		{"excessive lead", maxAuthenticatedObservationLead + time.Nanosecond, maxAuthenticatedObservationLead + time.Nanosecond, false},
+		{"recent observation", -time.Second, -time.Second, true},
+		{"stale observation", -21 * time.Second, -21 * time.Second, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			status := &pb.BrokerStatus{Session: session.String(), Accepted: Revision(revision), Active: Revision(revision),
+				Scope: scope.Proto(), Ready: true, ObservedAtUnixNano: now.Add(test.offset).UnixNano()}
+			capAuthenticatedObservationLead(status, now)
+			if got := status.GetObservedAtUnixNano(); got != now.Add(test.wantOffset).UnixNano() {
+				t.Fatalf("observation clock offset = %s, want %s", time.Unix(0, got).Sub(now), test.wantOffset)
+			}
+			if _, err := ScopedAck(status, scope, revision, now, 20*time.Second); (err == nil) != test.wantValid {
+				t.Fatalf("scoped ACK = %v, want valid %t", err, test.wantValid)
+			}
+		})
 	}
 }
