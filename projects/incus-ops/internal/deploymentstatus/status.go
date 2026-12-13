@@ -65,13 +65,12 @@ type VolumeMaintenance struct {
 	ManagementReferenced   int `json:"managementReferenced"`
 	ManagementUnreferenced int `json:"managementUnreferenced"`
 	Condition
-	Protected       int `json:"protected"`
-	Desired         int `json:"desired"`
-	Referenced      int `json:"referenced"`
-	Snapshots       int `json:"snapshots"`
-	Changed         int `json:"changed"`
-	Collected       int `json:"collected"`
-	PendingRecovery int `json:"pendingRecovery"`
+	Protected  int `json:"protected"`
+	Desired    int `json:"desired"`
+	Referenced int `json:"referenced"`
+	Snapshots  int `json:"snapshots"`
+	Changed    int `json:"changed"`
+	Collected  int `json:"collected"`
 }
 
 type Deployment struct {

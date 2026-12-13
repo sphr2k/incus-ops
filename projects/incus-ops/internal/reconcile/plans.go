@@ -184,7 +184,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			request.BaseImage = journal.Digest(fingerprint)
 		}
 	}
-	restart := instance.Spec.RestartOnCrash
 	if live.instance == nil {
 		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
@@ -244,7 +243,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 				return err
 			}
-			restart = nil
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
@@ -264,7 +262,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
+	return a.power(ctx, key, rev, state, nil)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
@@ -354,17 +352,11 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
-	return a.powerWithPolicy(ctx, key, rev, desired, check, nil, nil)
-}
-
-func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool,
-) error {
-	return a.applyPower(ctx, key, rev, desired, check, before, restart, false)
+	return a.applyPower(ctx, key, rev, desired, check, nil, false)
 }
 
 func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool, revokeBinding bool,
+	check func(resourceState) bool, before func(context.Context) error, revokeBinding bool,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {

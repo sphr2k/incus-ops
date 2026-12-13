@@ -871,7 +871,7 @@ spec:
 			if s.workload.Config["boot.autostart"] != "true" {
 				t.Fatalf("boot.autostart drift was not repaired to true: %+v", s.workload.Config)
 			}
-			// Crash recovery belongs to restartOnCrash, not native autorestart.
+			// Running is reconciled from native power state.
 			for _, key := range []string{"boot.autorestart", "boot.autostart.priority"} {
 				if _, exists := s.workload.Config[key]; exists {
 					t.Fatalf("live %s override survived: %+v", key, s.workload.Config)
@@ -897,7 +897,7 @@ spec:
 			t.Fatal(err)
 		}
 		daemon.change(func(s *fixture) {
-			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Running {
+			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Stopped || instance.Spec.PowerState != "Unmanaged" {
 				t.Fatalf("restartOnCrash false did not disable host start: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 		})

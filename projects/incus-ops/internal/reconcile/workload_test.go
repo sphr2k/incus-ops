@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -200,6 +201,28 @@ func TestDeclaredVolumeObservesUpdateAfterLostResponse(t *testing.T) {
 	f.change(func(s *fixture) {
 		if s.changeCount != 2 || s.volume.Description != description {
 			t.Fatalf("observed volume update was replayed: %d writes", s.changeCount)
+		}
+	})
+}
+
+func TestPowerRechecksIncarnationAfterPreflight(t *testing.T) {
+	a, f, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	instance.Spec.PowerState = "Stopped"
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	before := func(context.Context) error {
+		f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = uuid.NewString() })
+		return nil
+	}
+	if err := a.applyPower(ctx, instanceKey, rev, "Running", nil, before, false); !errors.Is(err, journal.ErrStale) {
+		t.Fatalf("start after replacement: %v", err)
+	}
+	f.change(func(s *fixture) {
+		if s.workload.StatusCode != api.Stopped || s.changeCount != 1 {
+			t.Fatal("replacement was started")
 		}
 	})
 }

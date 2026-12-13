@@ -78,7 +78,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.TokenFile, "token-file", "", "Read-only HTTPS token file")
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
-	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the Git snapshot, resource ownership and trust state")
 	legacyControlDir := flags.String("control-dir", "", "Legacy broker control during a fenced transport handoff")
 	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for every provider credential; required with a broker")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")

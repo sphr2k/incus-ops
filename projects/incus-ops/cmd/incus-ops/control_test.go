@@ -104,6 +104,10 @@ func (cliBackend) VerifyNative(_ context.Context, status deploymentstatus.Deploy
 	return status.Evaluate(time.Now(), rev, digest)
 }
 
+func (cliBackend) Trigger(context.Context, bool) (controlapi.TriggerResult, error) {
+	return controlapi.TriggerResult{RunID: 7, Completed: true, SourceFresh: true}, nil
+}
+
 type cliFixture struct {
 	url, pin             string
 	clientCert, clientKy string

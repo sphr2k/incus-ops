@@ -52,14 +52,13 @@ func TestStandaloneCutoverPreflightCheckpointAndRehearsal(t *testing.T) {
 	writeBrokerState(t, brokerStatePath, origState)
 
 	in := PreflightInput{
-		DeploymentID:      uuid.New(),
-		OriginalMemberID:  uuid.New(),
-		AcceptedRevision:  strings.Repeat("f", 40),
-		OldWriterPaused:   true,
-		PendingOperations: 0,
-		JournalPath:       journalPath,
-		BrokerStatePath:   brokerStatePath,
-		CertStorageDir:    certStorageDir,
+		DeploymentID:     uuid.New(),
+		OriginalMemberID: uuid.New(),
+		AcceptedRevision: strings.Repeat("f", 40),
+		OldWriterPaused:  true,
+		JournalPath:      journalPath,
+		BrokerStatePath:  brokerStatePath,
+		CertStorageDir:   certStorageDir,
 		Target: TargetTopology{
 			ReleaseDigest:      "sha256:" + strings.Repeat("c", 64),
 			ReconcilerRole:     "ops-reconcile",
@@ -70,16 +69,11 @@ func TestStandaloneCutoverPreflightCheckpointAndRehearsal(t *testing.T) {
 		},
 	}
 
-	// Single-writer fence rejects running old writer or pending operations.
+	// Single-writer fence rejects a running old writer.
 	unpaused := in
 	unpaused.OldWriterPaused = false
 	if _, err := Preflight(unpaused); !errors.Is(err, ErrWriterNotFenced) {
 		t.Fatalf("expected ErrWriterNotFenced for active writer, got %v", err)
-	}
-	pending := in
-	pending.PendingOperations = 1
-	if _, err := Preflight(pending); !errors.Is(err, ErrWriterNotFenced) {
-		t.Fatalf("expected ErrWriterNotFenced for pending ops, got %v", err)
 	}
 
 	// Retired legacy broker mounts/sockets in target topology are rejected.
