@@ -3,8 +3,10 @@ package journal
 import (
 	"context"
 	"reflect"
+	"slices"
 	"time"
 
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
@@ -14,8 +16,12 @@ import (
 func (j *Journal) ReplanWorkload(ctx context.Context, expected Entry, rev Revision, missing bool, observedUpdate Digest) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := j.checkActive(ctx, rev); err != nil {
+	h, err := j.readHeader(ctx)
+	if err != nil {
 		return err
+	}
+	if h.Active.Generation == 0 || h.Active != rev {
+		return ErrStale
 	}
 	return j.editEntry(ctx, expected.Key, func(entry *Entry) error {
 		if !reflect.DeepEqual(entry.Pending, expected.Pending) || !reflect.DeepEqual(entry.Applied, expected.Applied) {
@@ -43,8 +49,8 @@ func (j *Journal) ReplanWorkload(ctx context.Context, expected Entry, rev Revisi
 			entry.Applied.OwnedFields = ownership.ProjectionFields(entry.Applied.OwnedFields, pending.OwnedFields)
 		}
 		if missing {
-			// Broker-bound incarnations require separate revocation evidence.
-			if entry.Launch != nil {
+			// Even before RecordLaunch, a staged instance may have a grant.
+			if entry.Launch != nil || (entry.Applied != nil && entry.Key.Kind == manifest.InstanceKind && slices.Contains(h.Bound, entry.Key)) {
 				return ErrOwnership
 			}
 			if pending := entry.Pending; pending != nil {

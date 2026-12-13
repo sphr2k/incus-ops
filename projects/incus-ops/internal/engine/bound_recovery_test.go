@@ -136,6 +136,15 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	delete(f.instances, "copied")
 	f.mu.Unlock()
 
+	// A disappearance between the engine read and StageInstance must
+	// not let generic replanning discard a still-granted incarnation.
+	incumbent, err := store.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplanWorkload(ctx, incumbent, rev, true, ""); !errors.Is(err, journal.ErrOwnership) {
+		t.Fatalf("generic recovery bypassed the broker before revocation: %v", err)
+	}
 	held(errBinding)
 	revoked, _ := publish()
 	held(errBinding) // The broker still reports the old policy.
