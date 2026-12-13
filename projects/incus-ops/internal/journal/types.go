@@ -130,6 +130,9 @@ type Live struct {
 }
 
 type Request struct {
+	// RevokeBinding permits a stop or launch cleanup on the last recorded
+	// member of a removed instance, while its launch record still exists.
+	RevokeBinding   bool
 	Member          string `json:",omitempty"`
 	RestartOnCrash  *bool
 	StartAt         time.Time
@@ -170,6 +173,7 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 // Intent identifies the persisted operation and its expected result. The
 // fingerprint and postcondition are digests, never full native API payloads.
 type Intent struct {
+	RevokeBinding bool   `json:",omitempty"`
 	Member        string `json:",omitempty"`
 	NativeUUID    string `json:",omitempty"`
 	PowerTarget   string `json:",omitempty"`

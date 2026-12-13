@@ -20,6 +20,8 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
 		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
+		(req.RevokeBinding && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
+			(req.Action != Power || req.PowerTarget != "Stopped")))) ||
 		(req.BaseImage != "" && (req.Action != Create || req.Key.Kind != manifest.InstanceKind || !req.BaseImage.valid())) {
 		return Intent{}, ErrUnsafe
 	}
@@ -40,26 +42,25 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return Intent{}, err
 	}
-	if j.enrollment != nil {
-		h, err := j.readHeader(ctx)
+	var h *header
+	if j.enrollment != nil || req.Action == Delete {
+		h, err = j.readHeader(ctx)
 		if err != nil {
-			return Intent{}, err
-		}
-		if err := j.checkOperationPlacement(h, req); err != nil {
 			return Intent{}, err
 		}
 	}
 	if req.Action == Delete {
-		h, err := j.readHeader(ctx)
-		if err != nil {
-			return Intent{}, err
-		}
 		target, authorized := h.pruneTarget(req.Key)
 		if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
 			return Intent{}, ErrUnsafe
 		}
 	}
 	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
+		if j.enrollment != nil {
+			if err := j.checkOperationPlacement(h, req, entry); err != nil {
+				return err
+			}
+		}
 		if entry.Pending != nil {
 			return ErrPending
 		}
@@ -76,7 +77,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 			}
 		}
 		intent = Intent{
-			Member:     req.Member,
+			Member: req.Member, RevokeBinding: req.RevokeBinding,
 			NativeUUID: req.Live.NativeUUID, PowerTarget: req.PowerTarget,
 			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
 			Marker: Marker{
@@ -274,7 +275,8 @@ func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id
 			if err != nil {
 				return err
 			}
-			if err := j.checkOperationPlacement(h, Request{Key: key, Member: pending.Member}); err != nil {
+			req := Request{Key: key, Member: pending.Member, RevokeBinding: pending.RevokeBinding, Live: Live{NativeUUID: pending.NativeUUID}}
+			if err := j.checkOperationPlacement(h, req, entry); err != nil {
 				return err
 			}
 		}

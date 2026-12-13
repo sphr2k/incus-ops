@@ -629,7 +629,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 			return ErrUnsupported
 		}
 		restart := false
-		if err := a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, &restart); err != nil {
+		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, &restart, true); err != nil {
 			return err
 		}
 		entry, live, err = a.entryAndRead(ctx, key, rev)
@@ -668,7 +668,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 	}
 	request := journal.Request{
 		Key: key, Revision: rev, Live: live.live(), Lifecycle: entry.Applied.Lifecycle,
-		RootSource: entry.Applied.RootSource, DesiredHash: desired,
+		RootSource: entry.Applied.RootSource, DesiredHash: desired, RevokeBinding: true,
 	}
 	update, changed, err := instanceUpdate(request, live, spec, entry, a)
 	if err != nil || !changed {

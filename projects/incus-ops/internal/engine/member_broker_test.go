@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -738,6 +739,45 @@ func TestBoundInstanceOnMemberBLaunchesOnlyAfterBsBrokerAcknowledgesAndHoldsItsM
 	}
 	if _, onA := c.fake.Volume("node-a", "local", "ops-launch-contracts"); onA {
 		t.Fatal("member B's launch contract was staged on the original member")
+	}
+}
+
+func TestRemovedBoundInstanceIsRetainedOnItsMember(t *testing.T) {
+	c := newBrokerCluster(t, []string{"app-b"}, plainDoc("keep", "node-a"), boundDoc("app-b", "node-b"))
+	c.queue.run(t)
+	key := instanceKey("app-b")
+	id := nativeID(key)
+	c.queue.status(t, id, func(s actionStatus) bool { return s.Reason == "member_broker_pending" })
+	c.sync(t)
+	c.queue.status(t, id, ready)
+	before, err := c.queue.store.Get(t.Context(), key)
+	if err != nil || before.Applied == nil || before.Launch == nil {
+		t.Fatalf("bound instance before retirement: %+v, %v", before, err)
+	}
+
+	rev, err := c.queue.store.ActivateDesiredSnapshot(t.Context(), c.queue.active.Revision, strings.Repeat("b", 40), clusterSet(t, plainDoc("keep", "node-a")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the runtime-only broker role installed by the fixture.
+	graph := *c.queue.active.graph
+	graph.nodes = maps.Clone(graph.nodes)
+	delete(graph.nodes, id)
+	c.queue.active.Revision, c.queue.active.graph = rev, &graph
+	c.queue.publish(t)
+	status := c.sync(t)
+	if !status.Ready {
+		t.Fatalf("member broker after revocation: %+v", status)
+	}
+	c.queue.status(t, id, func(s actionStatus) bool { return s.Revision == rev && s.Retained })
+	after, err := c.queue.store.Get(t.Context(), key)
+	if err != nil || after.Applied == nil || !after.Applied.Retained || after.Pending != nil ||
+		after.Applied.NativeUUID != before.Applied.NativeUUID || after.Applied.Member != c.members[1].ID.String() {
+		t.Fatalf("retired instance journal: %+v, %v", after, err)
+	}
+	instance, exists := c.fake.Instance("node-b", "app-b")
+	if !exists || instance.StatusCode != api.Stopped || instance.Devices["ops-launch"] != nil || instance.Devices["ops-socket"] != nil {
+		t.Fatalf("retired native instance: %+v", instance.Instance)
 	}
 }
 

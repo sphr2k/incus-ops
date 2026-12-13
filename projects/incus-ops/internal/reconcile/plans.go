@@ -390,6 +390,12 @@ func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.
 func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
 	check func(resourceState) bool, before func(context.Context) error, restart *bool,
 ) error {
+	return a.applyPower(ctx, key, rev, desired, check, before, restart, false)
+}
+
+func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
+	check func(resourceState) bool, before func(context.Context) error, restart *bool, revokeBinding bool,
+) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
@@ -420,7 +426,7 @@ func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, re
 		return err
 	}
 	request := journal.Request{
-		Key: key, Revision: rev, Live: live.live(), Action: journal.Power,
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Power, RevokeBinding: revokeBinding,
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
