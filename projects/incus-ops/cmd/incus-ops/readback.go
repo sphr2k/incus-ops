@@ -1266,6 +1266,12 @@ func memberBrokerDetail(member deploymentstatus.MemberBroker) render.Detail {
 	if member.PolicyGeneration > 0 {
 		value = fmt.Sprintf("%s (gen %d)", value, member.PolicyGeneration)
 	}
+	if member.AckFailure != "" {
+		value += ", " + member.AckFailure
+		if member.ClockAheadMS > 0 {
+			value += fmt.Sprintf(" (%d ms ahead)", member.ClockAheadMS)
+		}
+	}
 	if member.ReleaseHeld {
 		value += ", earlier release"
 	}

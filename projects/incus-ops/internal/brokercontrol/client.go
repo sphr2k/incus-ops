@@ -60,7 +60,7 @@ func (c *Client) GetStatus(ctx context.Context) (*pb.BrokerStatus, error) {
 		return nil, err
 	}
 	if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
-		return nil, ErrInvalidStatus
+		return nil, AckRejection{Reason: "scope_mismatch"}
 	}
 	return status, nil
 }

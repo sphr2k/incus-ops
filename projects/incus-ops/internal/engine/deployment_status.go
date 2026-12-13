@@ -458,6 +458,10 @@ func memberBrokerCondition(name string, status memberBrokerStatus, now time.Time
 	if stale && status.Reason != "" {
 		member.Reason = "member_broker_status_stale"
 	}
+	if !stale {
+		member.AckFailure = status.AckFailure
+		member.ClockAheadMS = status.ClockAheadMS
+	}
 	if status.Ready && status.Reason == memberBrokerReady && !status.ReleaseHeld && !stale {
 		member.Condition = condition(deploymentstatus.Verified, memberBrokerReady)
 	}

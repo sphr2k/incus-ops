@@ -146,6 +146,8 @@ type MemberBroker struct {
 	Release          string `json:"release,omitempty"`
 	ReleaseHeld      bool   `json:"releaseHeld,omitempty"`
 	PolicyGeneration uint64 `json:"policyGeneration,omitempty"`
+	AckFailure       string `json:"ackFailure,omitempty"`
+	ClockAheadMS     int64  `json:"clockAheadMs,omitempty"`
 }
 
 type Resource struct {

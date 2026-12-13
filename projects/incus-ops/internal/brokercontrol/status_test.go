@@ -1,6 +1,7 @@
 package brokercontrol
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,18 @@ func TestAckRejectsStaleAndInvalidStatus(t *testing.T) {
 	if _, err := Ack(status, r, now, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Ack(status, r, now.Add(2*time.Second), time.Second); err == nil {
-		t.Fatal("stale status accepted")
+	for _, test := range []struct {
+		now  time.Time
+		want AckRejection
+	}{
+		{now.Add(2 * time.Second), AckRejection{Reason: "status_stale"}},
+		{now.Add(-500 * time.Millisecond), AckRejection{Reason: "status_from_future", ClockAhead: 500 * time.Millisecond}},
+	} {
+		_, err := Ack(status, r, test.now, time.Second)
+		var rejection AckRejection
+		if !errors.Is(err, ErrInvalidStatus) || !errors.As(err, &rejection) || rejection != test.want {
+			t.Fatalf("ACK rejection = %v (%+v), want %+v", err, rejection, test.want)
+		}
 	}
 	status.ReadyBindings = []string{id, id}
 	if _, err := Ack(status, r, now, time.Second); err == nil {

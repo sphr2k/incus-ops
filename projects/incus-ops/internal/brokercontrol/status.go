@@ -171,27 +171,47 @@ func (h *StatusHub) WatchStatus(ctx context.Context, req *pb.StatusRequest, stre
 
 var ErrInvalidStatus = errors.New("invalid or stale broker status")
 
+// AckRejection carries safe diagnostics for a rejected broker observation.
+type AckRejection struct {
+	Reason     string
+	ClockAhead time.Duration
+}
+
+func (e AckRejection) Error() string { return ErrInvalidStatus.Error() + ": " + e.Reason }
+func (e AckRejection) Unwrap() error { return ErrInvalidStatus }
+
 // Ack validates the observed revision and freshness before translating to the
 // existing power-gating contract. The caller must still check its binding.
 func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.Ack, error) {
-	if status == nil || !status.Ready || !expected.Valid() || status.Active == nil || status.Accepted == nil ||
-		!proto.Equal(status.Active, Revision(expected)) || !proto.Equal(status.Accepted, status.Active) {
-		return policy.Ack{}, ErrInvalidStatus
+	switch {
+	case status == nil:
+		return policy.Ack{}, AckRejection{Reason: "empty_status"}
+	case !status.Ready || status.Active == nil || status.Accepted == nil:
+		return policy.Ack{}, AckRejection{Reason: "policy_not_ready"}
+	case !expected.Valid() || !proto.Equal(status.Active, Revision(expected)) || !proto.Equal(status.Accepted, status.Active):
+		return policy.Ack{}, AckRejection{Reason: "policy_revision_mismatch"}
 	}
 	session, err := uuid.Parse(status.Session)
 	if err != nil || session == uuid.Nil {
-		return policy.Ack{}, ErrInvalidStatus
+		return policy.Ack{}, AckRejection{Reason: "invalid_session"}
 	}
 	ack := policy.Ack{Version: policy.Version, Revision: expected, Ready: append([]string{}, status.ReadyBindings...), RefreshedAt: time.Unix(0, status.ObservedAtUnixNano)}
 	seen := make(map[string]bool, len(ack.Ready))
 	for _, id := range ack.Ready {
 		if !policy.ValidBindingID(id) || seen[id] {
-			return policy.Ack{}, ErrInvalidStatus
+			return policy.Ack{}, AckRejection{Reason: "invalid_binding_inventory"}
 		}
 		seen[id] = true
 	}
 	if !ack.Current(expected, now, maxAge) {
-		return policy.Ack{}, ErrInvalidStatus
+		switch {
+		case ack.RefreshedAt.After(now):
+			return policy.Ack{}, AckRejection{Reason: "status_from_future", ClockAhead: ack.RefreshedAt.Sub(now)}
+		case maxAge <= 0 || now.Sub(ack.RefreshedAt) > maxAge:
+			return policy.Ack{}, AckRejection{Reason: "status_stale"}
+		default:
+			return policy.Ack{}, AckRejection{Reason: "invalid_acknowledgement"}
+		}
 	}
 	return ack, nil
 }
@@ -199,7 +219,7 @@ func Ack(status *pb.BrokerStatus, expected policy.Revision, now time.Time, maxAg
 // ScopedAck validates both the deployment/member scope and the policy revision.
 func ScopedAck(status *pb.BrokerStatus, scope Scope, expected policy.Revision, now time.Time, maxAge time.Duration) (policy.Ack, error) {
 	if !scope.Valid() || !scope.Matches(status.GetScope()) {
-		return policy.Ack{}, ErrInvalidStatus
+		return policy.Ack{}, AckRejection{Reason: "scope_mismatch"}
 	}
 	return Ack(status, expected, now, maxAge)
 }
