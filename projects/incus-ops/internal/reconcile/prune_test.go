@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -61,26 +62,20 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 			incarnation := uuid.NewString()
 			replacement := uuid.NewString()
 			deletes := 0
-			rejectFirst := true
+			restricted := false
 			daemon.change(func(f *fixture) {
 				previous := f.intercept
 				f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
 					switch r.URL.Path {
+					case "/1.0/projects/" + project:
+						reply(w, http.StatusOK, api.Project{Name: project, ProjectPut: api.ProjectPut{Config: api.ConfigMap{"restricted": map[bool]string{true: "true", false: "false"}[restricted]}}})
+						return true
 					case "/1.0/instances/" + name + "/snapshots", "/1.0/instances/" + name + "/backups":
 						reply(w, http.StatusOK, []string{})
 						return true
 					case "/1.0/instances/" + name:
 						if r.Method == http.MethodDelete {
-							if rejectFirst {
-								rejectFirst = false
-								f.loseResponse = true
-								f.accept(w)
-								return true
-							}
 							deletes++
-							f.workload = &api.Instance{InstancePut: api.InstancePut{Config: api.ConfigMap{"volatile.uuid": replacement}},
-								Name: name, Project: project, StatusCode: api.Stopped, Type: "container"}
-							f.etag++
 							f.loseResponse = true
 							f.accept(w)
 							return true
@@ -155,20 +150,33 @@ func TestEffectiveInstanceDeletionPolicyThroughNativePrune(t *testing.T) {
 				}
 				return
 			}
+			// An imported replacement in an unrestricted project could be
+			// indistinguishable from the original, even without duplicates.
+			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); !errors.Is(err, journal.ErrOwnership) {
+				t.Fatalf("unrestricted import was eligible: %v", err)
+			}
+			daemon.change(func(f *fixture) { restricted = true })
 			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); err == nil {
 				t.Fatal("expected disconnect before admission")
 			}
+			// The first request is still in transit. Incus reports no operations.
 			activate("1", "", false)
-			if _, err := a.Recover(ctx, instanceKey, rev); !errors.Is(err, ErrOperation) {
-				t.Fatalf("unchanged original was not released for replanning: %v", err)
-			}
-			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); !errors.Is(err, ErrGuard) {
-				t.Fatalf("paused deletion was retried: %v", err)
+			if _, err := a.Recover(ctx, instanceKey, rev); !errors.Is(err, ErrRecovery) {
+				t.Fatalf("idle inventory settled a delayed DELETE: %v", err)
 			}
 			activate("2", "", true)
 			if err := a.Prune(ctx, target, rev, nil, func() error { return nil }); err == nil {
-				t.Fatal("expected lost response")
+				t.Fatal("pruning resumed while admission was unknown")
 			}
+			daemon.change(func(f *fixture) {
+				if deletes != 1 {
+					t.Fatalf("sent %d requests before admission", deletes)
+				}
+				// The first request finally completes and the name is reused.
+				f.workload = &api.Instance{InstancePut: api.InstancePut{Config: api.ConfigMap{"volatile.uuid": replacement}},
+					Name: name, Project: project, StatusCode: api.Stopped, Type: "container"}
+				f.etag++
+			})
 			if _, err := a.Recover(ctx, instanceKey, rev); err != nil {
 				t.Fatalf("could not settle the original delete: %v", err)
 			}

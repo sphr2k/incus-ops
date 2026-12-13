@@ -59,7 +59,9 @@ type fakeMembers struct {
 	// operations is the project's operation index.
 	operations string
 	// pruneInventory can override a specific instance snapshot or backup list.
-	pruneInventory map[string]any
+	pruneInventory    map[string]any
+	loseDelete        bool
+	restrictedProject bool
 	// poolDriver overrides a member's pool driver; poolErrors fails that
 	// many of its pool reads with 503.
 	poolDriver map[string]string
@@ -187,7 +189,7 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 			}
 			f.reply(w, maps.Clone(record))
 		case path == "/1.0/projects/lab":
-			f.reply(w, map[string]any{"name": "lab", "config": map[string]string{"features.storage.volumes": "true"}})
+			f.reply(w, map[string]any{"name": "lab", "config": map[string]any{"features.storage.volumes": "true", "restricted": fmt.Sprint(f.restrictedProject)}})
 		case path == "/1.0/storage-pools/local":
 			if f.poolErrors[target] > 0 {
 				f.poolErrors[target]--
@@ -292,6 +294,10 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				return
 			}
 			delete(f.instances, name)
+			if f.loseDelete {
+				f.drop(w, name)
+				return
+			}
 			f.accept(w)
 		case strings.HasPrefix(path, "/1.0/instances/") && r.Method == http.MethodGet:
 			instance, known := f.instances[strings.TrimPrefix(path, "/1.0/instances/")]

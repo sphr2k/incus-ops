@@ -56,7 +56,8 @@ type Applier struct {
 	liveFiles []string
 	// member is the enrollment native is scoped to in cluster mode. It is
 	// zero for a standalone applier.
-	member manifest.MemberEnrollment
+	member           manifest.MemberEnrollment
+	instanceCoverage func(context.Context) bool
 	// pruneCheck is scoped to the boot override and stop during prune.
 	pruneCheck func(context.Context, resourceState, journal.Entry) error
 }
@@ -82,9 +83,9 @@ func NewForMembers(operations *journal.Journal, guard Guard, options Options) (*
 // member. Its instance operations record member as their originating
 // enrollment, it accepts only local volume keys of member, and it verifies
 // results against member alone.
-func (a *Applier) OnMember(native *incusapi.Writer, member manifest.MemberEnrollment) *Applier {
+func (a *Applier) OnMember(native *incusapi.Writer, member manifest.MemberEnrollment, coverage func(context.Context) bool) *Applier {
 	scoped := *a
-	scoped.native, scoped.member = native, member
+	scoped.native, scoped.member, scoped.instanceCoverage = native, member, coverage
 	return &scoped
 }
 
@@ -290,7 +291,7 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		if rejection != nil {
 			return uuid.Nil, journal.ErrNotSubmitted
 		}
-		if r.Pruning && a.member.ID != uuid.Nil {
+		if r.Pruning {
 			entry, err := a.journal.Get(ctx, r.Key)
 			if err == nil {
 				err = a.pruneCheck(ctx, live, entry)

@@ -197,7 +197,7 @@ func (q *workQueue) on(ctx context.Context, applier *reconcile.Applier, member s
 	if err != nil {
 		return nil, err
 	}
-	return applier.OnMember(w, enrolled), nil
+	return applier.OnMember(w, enrolled, q.instanceCoverage), nil
 }
 
 // stagerOn binds the binding stager to member when it is an applier.

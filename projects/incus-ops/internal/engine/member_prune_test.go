@@ -17,7 +17,7 @@ import (
 )
 
 func TestClusterPruneUsesPlacedIncarnationAndRetainsLocalVolumes(t *testing.T) {
-	for _, scenario := range []string{"delete", "paused", "retained policy", "stale source", "missing volume coverage", "wrong member volume key", "snapshot", "unknown backup inventory", "moved", "duplicate incarnation", "replaced enrollment"} {
+	for _, scenario := range []string{"delete", "lost delete without sibling coverage", "unrestricted import", "paused", "retained policy", "stale source", "missing volume coverage", "wrong member volume key", "snapshot", "unknown backup inventory", "moved", "duplicate incarnation", "replaced enrollment"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFakeMembers(t, true)
@@ -101,11 +101,31 @@ func TestClusterPruneUsesPlacedIncarnationAndRetainsLocalVolumes(t *testing.T) {
 			case "replaced enrollment":
 				f.records["node-b"]["config"] = map[string]string{"user.incus-ops.enrollment": uuid.NewString()}
 			}
+			f.restrictedProject = scenario != "unrestricted import"
+			f.loseDelete = scenario == "lost delete without sibling coverage"
 			f.requests = nil
 			f.mu.Unlock()
 			handled, err := c.queue.prune(ctx, entry, rev)
 			writes := f.served(func(r memberRequest) bool { return r.method == http.MethodPut || r.method == http.MethodDelete })
-			if scenario != "delete" {
+			if scenario == "lost delete without sibling coverage" {
+				entry, readErr := c.store.Get(ctx, key)
+				if !handled || err == nil || readErr != nil || entry.Pending == nil || entry.Pending.Action != journal.Delete {
+					t.Fatalf("missing uncertain delete: %+v, %v, %v", entry.Pending, err, readErr)
+				}
+				scope := observer.Scope{Kind: observer.InstanceType, Project: key.Project, Member: memberFixture()[0].ID.String()}
+				if err := c.st.Destroy(ctx, scope.CoveragePointer()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.queue.prune(ctx, entry, rev); err == nil {
+					t.Fatal("closed prune without sibling coverage")
+				}
+				entry, readErr = c.store.Get(ctx, key)
+				if readErr != nil || entry.Pending == nil || entry.Applied == nil {
+					t.Fatal("lost original association")
+				}
+				c.publish(t)
+				handled, err = c.queue.prune(ctx, entry, rev)
+			} else if scenario != "delete" {
 				if len(writes) != 0 {
 					t.Fatalf("protected removal dispatched writes: %v", writes)
 				}

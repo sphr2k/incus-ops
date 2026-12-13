@@ -153,6 +153,10 @@ func (a *Applier) checkPruneIdentity(ctx context.Context, live resourceState, en
 		(a.member.ID != uuid.Nil && live.instance.Location != a.member.Name) {
 		return journal.ErrOwnership
 	}
+	// A sole backup import can carry both the original UUID and its marker.
+	if err := a.native.CheckRenameIdentityProject(ctx, live.instance.Type); err != nil {
+		return errors.Join(journal.ErrOwnership, err)
+	}
 	if err := a.native.CheckPruneMember(ctx, a.member.ID); err != nil {
 		return errors.Join(ErrRead, err)
 	}
@@ -244,13 +248,13 @@ func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry jour
 
 func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error {
 	pending := entry.Pending
-	unknown := pending.Operation == uuid.Nil
+
 	failed := false
 	if pending.Operation != uuid.Nil {
 		op, err := a.native.Operation(ctx, pending.Operation)
 		switch {
 		case op == nil && api.StatusErrorCheck(err, http.StatusNotFound):
-			unknown = true
+
 			if !a.native.NoActiveProjectOperations(ctx) {
 				return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
 			}
@@ -269,29 +273,13 @@ func (a *Applier) recoverPruned(ctx context.Context, entry journal.Entry) error 
 			return ErrOperation
 		}
 	}
-	// The response may have been lost before Incus admitted the request.
-	// An idle project and the same stopped original allow a fresh decision
-	// under current Git, never a replay of the old name-based request.
-	if unknown && err == nil && live.instance != nil && live.instance.StatusCode == api.Stopped &&
-		live.marker == pending.Marker && live.nativeUUID() == pending.NativeUUID &&
-		live.live().Fingerprint == pending.Before && pending.Member == a.memberID() {
-		target := journal.PruneTarget{Key: entry.Key, NativeUUID: pending.NativeUUID, Resource: pending.Marker.Resource}
-		if err := a.checkPruneIdentity(ctx, live, entry, target); err != nil {
-			return err
-		}
-		if !WorkloadQuiescent(ctx, a.native, pending) {
-			return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
-		}
-		last, err := a.read(ctx, entry.Key)
-		if err == nil && last.instance != nil && last.instance.StatusCode == api.Stopped && last.live() == live.live() {
-			if err := a.journal.ReleaseUnappliedDelete(ctx, entry.Key, pending.ID, last.live()); err != nil {
-				return err
-			}
-			return ErrOperation
-		}
-	}
+	// A request with a lost response may still be awaiting admission. Even
+	// repeated idle reads cannot authorize a second name-based DELETE.
 	if err != nil || !a.prunedIdentityAbsent(ctx, entry.Key, live, pending) {
 		return pendingRecovery(pending, "native_prune_not_confirmed", ErrRecovery)
+	}
+	if a.member.ID != uuid.Nil && (a.instanceCoverage == nil || !a.instanceCoverage(ctx)) {
+		return pendingRecovery(pending, "native_member_unverified", ErrRecovery)
 	}
 	return a.journal.CommitPruned(ctx, entry.Key, pending.ID)
 }

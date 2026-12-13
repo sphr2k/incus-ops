@@ -9,6 +9,15 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
+func (q *workQueue) instanceCoverage(ctx context.Context) bool {
+	for id := range q.members.members {
+		if !q.covered(ctx, observer.Scope{Kind: observer.InstanceType, Project: q.project, Member: id}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
 	if err := q.retainGuard(ctx, key, rev); err != nil {
 		return err
@@ -33,10 +42,8 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 			return reconcile.ErrGuard
 		}
 		pools = q.members.pools[member.Name]
-		for id := range q.members.members {
-			if !q.covered(ctx, observer.Scope{Kind: observer.InstanceType, Project: q.project, Member: id}) {
-				return reconcile.ErrGuard
-			}
+		if !q.instanceCoverage(ctx) {
+			return reconcile.ErrGuard
 		}
 	}
 	for _, pool := range pools {
