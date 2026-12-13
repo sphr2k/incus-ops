@@ -209,8 +209,8 @@ Start- und Revocation-Guards lesen zusätzlich frischen Status direkt.
 Startup-Intents gelten für die laufende Broker-Sitzung. Refresh-Claims
 werden mit einer stabilen ID im privaten Reconciler-Journal reserviert und
 vor der nativen Power-Operation dauerhaft konsumiert. Ein Crash vor
-der Power-Operation kann den Restart verlieren. Bereits eingeleitete
-native Operationen übernimmt die Recovery des Operationsjournals.
+der Power-Operation kann den Restart verlieren. Nach einem Verbindungsverlust prüft der nächste Abgleich den nativen
+Power-Zustand und die aktuelle Broker-Freigabe.
 
 Für ältere Broker-Transporte gilt
 [Broker-Control-RPC-Migration](OPERATIONS.md#broker-control-rpc-migration).

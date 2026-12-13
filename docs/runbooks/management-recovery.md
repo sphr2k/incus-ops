@@ -39,12 +39,12 @@ For native custom volumes, the Go client can create an export with `CreateStorag
 
 1. Capture the coordinated checkpoint and verify the replacement release and wrapper. Keep the prior image, wrapper and backup until compatibility and data checks pass.
 2. Start the updated broker with the existing high-water state and policy volumes. Confirm its acknowledgment matches the expected epoch, generation and digest.
-3. Start the updated reconciler with the existing journal and verify it opens the expected scope and sees the accepted Git source. Re-enable apply after checking pending operations and ownership. Verify an existing workload's data and readiness.
+3. Start the updated reconciler with the existing journal and verify it opens the expected scope and sees the accepted Git source. Re-enable apply after checking native Incus operations and ownership. Verify an existing workload's data and readiness.
 4. Migrate a workload's wrapper under its authorized restart policy. Keep old wrapper volumes while instances use them. Use the rollback procedure below if a management binary must be replaced with an earlier release.
 
 ## Roll back a management binary
 
-1. Pause apply, settle pending operations and capture the current coordinated checkpoint. Hold Git at the reviewed revision during validation and keep the original writer stopped. Verify the earlier release and wrapper digests.
+1. Pause apply, verify that native mutations have completed and capture the current coordinated checkpoint. Hold Git at the reviewed revision during validation and keep the original writer stopped. Verify the earlier release and wrapper digests.
 2. Start the earlier reconciler against a writable copy of a compatible journal, with the original scope and both apply and initialization disabled. An inspection start can persist the verified Git snapshot into that copy. For a build from before persisted desired snapshots, use the matching pre-upgrade journal. That build can reject a newer journal as `operation journal is unavailable` even when the numeric schema is unchanged.
 3. Keep the latest independently verified broker policy and high-water state when replacing the broker binary. Start with empty acknowledgment and socket directories. Require a fresh acknowledgment for the exact expected epoch, generation, digest and bindings. Keep issuance paused if the earlier broker cannot accept the current state or if policy freshness is uncertain.
 4. Compare the journal's accepted revision, settled ownership and launch contracts with the live inventory. Resolve differences introduced since the checkpoint while apply remains paused. Enable apply after those checks pass, verify the existing workload and retained data, and keep the newer checkpoint for recovery.

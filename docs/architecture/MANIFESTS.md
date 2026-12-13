@@ -207,7 +207,7 @@ Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widers
 
 In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
 
-**Heutige Umsetzung.** incus-ops leitet die nativen Einstellungen für `Running` selbst ab. Management-Rollen erhalten `boot.autostart` und `boot.autorestart` `"true"`, secret-gebundene Workloads beide `"false"` und werden nach Host-Start oder Prozessende durch den Reconciler nach frischem Broker-ACK gestartet, übrige Workloads erhalten `boot.autostart` `"true"` (bei `restartOnCrash: false` `"false"`). Den Neustart nach Prozessende übernimmt für Workloads `restartOnCrash`, nicht `boot.autorestart`. `Stopped` und `Unmanaged` setzen keine Boot-Werte. Wer eine Instanz nach dem Host-Start nicht laufen lassen will, setzt `Stopped`. Gespeicherte Journal-Snapshots mit früher erlaubten Werten werden beim Lesen neu abgeleitet. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+**Heutige Umsetzung.** Bei `Running` setzt incus-ops für beide Management-Rollen die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Für Workloads mit Secret-Bindung stehen beide auf `"false"`. Der Reconciler prüft vor dem Start die aktuelle Broker-Freigabe. Für andere laufende Workloads setzt er `boot.autostart` auf `"true"`. Bei `Stopped` und `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
@@ -216,15 +216,9 @@ Eine Umstellung auf v1alpha2 ist eine explizite Manifeständerung. Für ein
 bisher unverwaltetes Objekt muss dabei `powerState: "Unmanaged"` gesetzt werden,
 wenn es unverwaltet bleiben soll.
 
-Bei v1alpha2 und `Running` startet der Reconciler nach einem Prozessende
-erneut. Der Abstand zwischen schnellen Startversuchen wächst von zwei
-Sekunden auf höchstens eine Minute. Nach zwei Minuten ohne Startversuch
-beginnt der Backoff wieder von vorn. Die Versuche und die Information über
-den bereits beobachteten Start liegen im Journal. Mit
-`restartOnCrash: false` bleibt ein einmal gestarteter und danach beendeter
-Dienst gestoppt. Ein expliziter Wechsel auf `Stopped` und anschließend
-zurück auf `Running` erlaubt wieder einen Start. Secret-gebundene
-Instanzen verwenden bei jedem Start die aktuelle Broker-Freigabe.
+`Running` ist ein dauerhafter Laufwunsch. Nach einem Prozessende oder einem manuellen Stopp startet der Reconciler die Instanz beim nächsten zulässigen Abgleich. Er speichert keine Startversuche. Für Wartung gilt `Stopped` oder eine Reconcile-Pause.
+
+**Inkompatible Änderung.** Bei Workloads mit `restartOnCrash: false` wird aus `Running` der effektive Zustand `Unmanaged`. Beide nativen Boot-Optionen sind dann aus. Die bisherige Garantie eines einmaligen Starts entfällt. Auch eine neu angelegte Instanz bleibt damit zunächst gestoppt. Ein explizites `Stopped` bleibt wirksam.
 
 `health.mode` ist in v1alpha2 standardmäßig `Instance`. Die Probe prüft
 den nativen Incus-Status unter einem aktuell verifizierten Sollstand.

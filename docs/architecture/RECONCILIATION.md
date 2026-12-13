@@ -216,18 +216,18 @@ Bei Incus-Ops-eigenen Instanzen sind `limits.cpu`, `limits.memory`, `boot.autost
 
 Serverseitige Normalisierung (units, leere Maps, defaults, booleans in Stringmaps) adapter-spezifisch; Hash über gewünschte Projektion plus erwartete normalisierte Managed Projection; wenn API den Wert nach Write normalisiert und nicht äquivalent erkennbar ist, blockieren nach begrenztem Retry statt permanenter Schreibschleife. Fehlende native Config-Keys im GET können effektive Defaults bedeuten; lokale explizite Ownership muss dennoch konsistent bleiben. Security-sensitive/native Escape-Hatch-Keys siehe Secrets/Operations.
 
-Ownership marker in `user.incus-ops.owner`, `.source`, `.resource-id`, `.desired-hash` (wo native `user.*` unterstützt; pro Kind prüfen). Keine Secret-Werte. Bei Objekten ohne markerfähige Config nur Journal-Ownership und explizite UID/Fingerprint-Bindung; kein automatisches Pruning. Eine neue Instanzinkarnation erhält eine zufällige Ressourcen-ID im nativen Marker. Nach Bestätigung speichert der Reconciler sie mit der Ownership. Marker dienen Crash-Recovery, nicht als Trust Boundary gegen Admin. Ein existierendes unmarkiertes Objekt wird nie automatisch adoptiert. Unbekannter Marker oder fremde Owner-ID = Conflict. Manuelles Löschen und neu Erstellen unter gleichem Namen erzeugt ein neues unowned Objekt und wird nicht überschrieben; wenn Objekt fehlt, Wiederherstellung nur gemäß Lifecycle-Policy (persistente Rootdisk/Volume nicht als leere Ersatzinstanz erzeugen).
+Die nativen Felder `user.incus-ops.owner`, `.source`, `.resource-id` und `.desired-hash` enthalten keine Secrets. Eine Kopie kann diese Werte übernehmen. Deshalb prüft incus-ops die Zuordnung zur beobachteten Inkarnation und die Eindeutigkeit im zuständigen Inventar. Fremde oder unvollständige Marker blockieren die Übernahme.
 
-Für eine bestehende persistente Instanz oder ein Custom Filesystem Volume den einzigen Reconciler mit `reconcile run --plan-adoption` und seinen normalen Projekt-, TLS-, Git- und Journal-Optionen starten. Der Status `adoption_approval_required` zeigt Ressourcen-ID im GitOps-Namensraum, akzeptierten Commit und `AdoptionApproval`. Nach Prüfung des Manifests denselben Reconciler mit `--approve-adoption <AdoptionApproval>` starten. Beide Modi laufen bei pausiertem regulärem Apply. Der Digest bindet Controller, Server, Git-Quelle, Commit, Ziel, Erstellungszeit, ETag und die geplante Ownership. Eine veränderte Vorbedingung verlangt einen neuen Plan.
+Fehlt die lokale Zuordnung, prüft der Reconciler die automatische Übernahme am deklarierten Namen. Das gilt auch, wenn die Antwort auf das Erstellen verloren ging und inzwischen eine andere Revision gilt. Bei nachgewiesenen Voraussetzungen erhält das Objekt eine neue Ressourcen-ID. Eine alte Secret-Freigabe geht dabei nicht auf das Objekt über. Bei bereits bestätigter Zuordnung blockiert eine abweichende native UUID den Zugriff. Bei Custom Volumes kann ein abweichender Erstellungszeitpunkt einen Austausch anzeigen. Der Zeitpunkt allein beweist keine Identität.
 
 Die Übernahme setzt nur die Ownership-Marker über den nativen bedingten Update-Aufruf und speichert die im Manifest benannten Feldpfade mit einem Digest der beobachteten Werte. Instanzkonfiguration, Geräte, Volumedaten und Power bleiben dabei erhalten. Für manuell importierte Roots `incus.source` auslassen. Eine angegebene lokale Image-Quelle muss mit dem nativen Basis-Fingerprint übereinstimmen. Gebundene OCI-Instanzen müssen gestoppt sein, mit deaktiviertem Autostart und gelösten Secret-Mounts. Erst der reguläre Reconciler übernimmt weitere Änderungen und die Broker-Freigabe.
 
-## 5. Algorithmus und Crash-Protokoll
+## 5. Abgleich und Wiederanlauf
 
 ```text
 reconcile(key, revision):
   validate current active revision & coverage
-  lock key; read live + ETag; read journal
+  lock key; read current ownership and native state with ETag
   verify owner / adoption / lifecycle policy
   ensure dependencies, binding, wrapper and image prerequisites
   compute normalized managed projection & safe delta
@@ -240,15 +240,15 @@ reconcile(key, revision):
   requeue if revision changed or transient error
 ```
 
-Nach Timeout oder Neustart plant der Reconciler aus der aktiven Revision, gespeicherten Ownership und aktuellen Incus-Reads. Bei unklarer Antwort prüft der laufende Aufruf die native Operation, soweit verfügbar, und liest Identität und Postcondition erneut. Ist der Zustand nicht eindeutig, blockiert die Mutation. COSI plant erneute Abgleiche über Events, Resync und Retry. Ein bestätigtes HTTP 412 führt zur Neuplanung. Konfigurations- und Volume-Updates verlangen den aktuellen ETag.
+Nach Timeout oder Neustart plant der Reconciler aus der aktiven Revision, gespeicherten Ownership und aktuellen Incus-Reads. Eine native Operations-ID gilt nur für den laufenden Aufruf. Nach einer verlorenen Antwort prüft der nächste Abgleich die aktuelle Identität und die beobachtbare Wirkung. Ist der Zustand nicht eindeutig, blockiert die Mutation. COSI plant erneute Abgleiche über Events, Resync und Retry. Ein bestätigtes HTTP 412 führt zur Neuplanung. Konfigurations- und Volume-Updates verlangen den aktuellen ETag.
 
-Die über `-journal` geöffnete Datenbank speichert die aktive Revision mit Sollsnapshot, bestätigte Ownership und Projektion, bestätigte Image-Fingerprints sowie Bindungs- und Trust-Zustand.
+Die über `-journal` geöffnete Datenbank speichert die aktive Revision mit Sollsnapshot, bestätigte Ownership und Projektion, bestätigte Image-Fingerprints sowie Bindungs- und Trust-Zustand. Der Dateipfad bleibt erhalten. Alte Operationsphasen und Startversuche werden nicht ausgewertet. Die CLI entfernt den Befehl `journal` und die Control-API entfernt `ListJournal`. `status`, `get` und `describe` zeigen den aktuellen Abgleich.
 
 Für Start und Stop auf Incus 7.7 gilt eine ausdrückliche Single-Writer-Freigabe mit einem frischen Abgleich der nativen Identität und der Power-State-Vorbedingung. Ephemere Instanzen sind von diesem Pfad ausgeschlossen.
 
 Bei Custom Volumes unter Incus 7.7 deckt der native ETag Name, Typ und Konfiguration ab. Der letzte native GET prüft zusätzlich die Beschreibung. Weicht sie vom Plan ab, verwirft der Reconciler den Plan vor dem PUT und plant erneut. Änderungen an Volume-Beschreibungen durch andere Writer erfordern einen pausierten Reconciler, da der Server diese Änderungen zwischen dem letzten GET und dem PUT nicht über `If-Match` abgleicht.
 
-Der Journal-Eintrag einer Instanz bindet die gewählte Image-Quelle an die Ownership. Ein geänderter Image-Digest verlangt eine Lifecycle-Operation. Der native Pfad für Create, Update und Power lässt Rootdisk und persistente Volumes bestehen. Änderungen der Volume-Größe erfordern eine belegte bisherige Größe und erlauben nur die Erweiterung.
+Die bestätigte Zuordnung einer Instanz bindet die gewählte Image-Quelle an die Ownership. Ein geänderter Image-Digest verlangt eine Lifecycle-Operation. Der native Pfad für Create, Update und Power lässt Rootdisk und persistente Volumes bestehen. Änderungen der Volume-Größe erfordern eine belegte bisherige Größe und erlauben nur die Erweiterung.
 
 ## 6. Image- und Power-Lifecycle
 
