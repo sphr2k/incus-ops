@@ -62,6 +62,12 @@ func InstanceImageDefaults(ctx context.Context, native *incusapi.Client, live *a
 	}
 
 	image, err := native.OCIImageDefaults(ctx, fingerprint)
+	if errors.Is(err, incusapi.ErrOCIImageMissing) && !launchIdentity {
+		// Incus can remove an imported image while its root remains usable.
+		// Leave omitted process settings intact until defaults can be read.
+		// Never guess the identity used to deliver secret files.
+		return InstanceDefaults{}, nil
+	}
 	if err != nil {
 		return InstanceDefaults{}, errors.Join(ErrRead, err)
 	}

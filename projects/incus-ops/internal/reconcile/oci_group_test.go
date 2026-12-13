@@ -65,3 +65,48 @@ func TestInstanceImageDefaultsReadsProcessOnceForSeveralLocalOverrides(t *testin
 		t.Fatalf("OCI second pass changed=%t err=%v", changed, err)
 	}
 }
+
+func TestMissingOCIImageDoesNotBlockPowerOrLimits(t *testing.T) {
+	a, daemon, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := strings.Repeat("b", 64)
+	daemon.change(func(f *fixture) {
+		f.workload.Config["image.type"] = "oci"
+		f.workload.Config["volatile.base_image"] = fingerprint
+		f.workload.Config["oci.uid"] = "1000"
+		f.workload.Config["oci.entrypoint"] = "/bin/app"
+		f.workload.ExpandedConfig = f.workload.Config
+		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/1.0/images/"+fingerprint+"/export" {
+				return false
+			}
+			replyError(w, http.StatusNotFound)
+			return true
+		}
+	})
+	(*instance.Spec.Incus.Config)["limits.cpu"] = "2"
+	for _, power := range []string{"Running", "Stopped", "Running"} {
+		instance.Spec.PowerState = power
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatalf("power %s after removal of image: %v", power, err)
+		}
+		daemon.change(func(f *fixture) {
+			cfg := f.workload.Config
+			if f.workload.StatusCode.String() != power || cfg["limits.cpu"] != "2" ||
+				cfg["oci.uid"] != "1000" || cfg["oci.entrypoint"] != "/bin/app" || cfg["volatile.base_image"] != fingerprint {
+				t.Fatal("power or CPU update changed the existing OCI root or process")
+			}
+		})
+	}
+	live, err := a.read(ctx, instanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstanceImageDefaults(ctx, a.native.Client, live.instance, instance.Spec.Incus, true); err == nil {
+		t.Fatal("missing image supplied an unproven secret mount identity")
+	}
+}

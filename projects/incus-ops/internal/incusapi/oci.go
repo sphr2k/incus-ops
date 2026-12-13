@@ -32,9 +32,10 @@ const (
 )
 
 var (
-	ociFingerprint   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	ErrOCILaunch     = errors.New("OCI launch arguments are unavailable or invalid")
-	ErrOCINativeInit = errors.New("OCI application uses the native PID 1 path")
+	ociFingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrOCIImageMissing = errors.New("OCI image metadata is no longer available")
+	ErrOCILaunch       = errors.New("OCI launch arguments are unavailable or invalid")
+	ErrOCINativeInit   = errors.New("OCI application uses the native PID 1 path")
 )
 
 // OCIImageDefaults reuses successful reads of immutable image metadata
@@ -162,6 +163,9 @@ func (c *Client) OCIImageProcess(ctx context.Context, fingerprint string) (OCIPr
 		return OCIProcess{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return OCIProcess{}, errors.Join(ErrOCILaunch, ErrOCIImageMissing)
+	}
 	if response.StatusCode != http.StatusOK || response.Header.Get("X-Incus-Type") != "oci" {
 		return OCIProcess{}, ErrOCILaunch
 	}
