@@ -170,3 +170,70 @@ func adoptionSubject(live resourceState) journal.Digest {
 	value, _ := digest(native)
 	return value
 }
+
+// adoptDeclared binds an unmarked incarnation at the declared name. It
+// shares the compatibility adoption plan and its native write fences.
+func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journal.Revision) (journal.Entry, resourceState, error) {
+	key := target.Key
+	entry, err := a.journal.Get(ctx, key)
+	if err != nil {
+		return entry, resourceState{}, err
+	}
+	if entry.Applied != nil || entry.Pending != nil || entry.Launch != nil {
+		return entry, resourceState{}, journal.ErrOwnership
+	}
+	live, err := a.read(ctx, key)
+	if err != nil {
+		return entry, live, err
+	}
+	if !live.present() || live.marker != (journal.Marker{}) {
+		return entry, live, journal.ErrOwnership
+	}
+	p, err := a.adoptionPlan(target, rev, live)
+	if err != nil {
+		return entry, live, err
+	}
+	p.preflight = func(ctx context.Context) error {
+		if !a.native.AuthoritativeInventory(ctx) {
+			return journal.ErrOwnership
+		}
+		if live.instance != nil {
+			return a.checkInstanceAdoption(ctx, key, live.nativeUUID())
+		}
+		if volumeCreatedAt(live.volume) == "" {
+			return journal.ErrOwnership
+		}
+		return nil // execute checks the scoped volume inventory.
+	}
+	p.request.ConfirmAdopt = a.journal.AdoptionConfirmation(p.request)
+	if err := a.execute(ctx, p); err != nil {
+		return entry, live, err
+	}
+	return a.entryAndRead(ctx, key, rev)
+}
+
+func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string) error {
+	if incarnation == "" {
+		return journal.ErrOwnership
+	}
+	items, err := a.native.ListIdentityInstances(ctx)
+	if err != nil {
+		return errors.Join(ErrRead, err)
+	}
+	found := false
+	for i := range items {
+		item := &items[i]
+		if (resourceState{instance: item}).nativeUUID() != incarnation {
+			continue
+		}
+		marker, err := journal.ReadMarker(item.Config)
+		if found || item.Name != key.Name || err != nil || marker != (journal.Marker{}) {
+			return journal.ErrOwnership
+		}
+		found = true
+	}
+	if !found {
+		return journal.ErrOwnership
+	}
+	return nil
+}

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -26,6 +27,9 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		return ErrGuard
 	}
 	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: true}, rev)
+	}
 	if err != nil {
 		return err
 	}
@@ -123,6 +127,9 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		return ErrGuard
 	}
 	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if disk == nil && errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: wrapped}, rev)
+	}
 	if err != nil {
 		return err
 	}
@@ -350,6 +357,7 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			if err != nil {
 				return plan{}, err
 			}
+			request.BaseImage = journal.Digest(fingerprint)
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
@@ -487,7 +495,10 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	if !a.placedHere(volume.Spec.Placement) {
 		return ErrGuard
 	}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	entry, live, err := a.workloadRead(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Volume: &volume}, rev)
+	}
 	if err != nil {
 		return err
 	}

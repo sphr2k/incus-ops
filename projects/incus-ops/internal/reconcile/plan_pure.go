@@ -82,7 +82,7 @@ func PlanInstanceUpdate(live api.Instance, spec manifest.InstanceFields, last []
 	if err != nil {
 		return InstancePlan{}, err
 	}
-	if changed && (!safeInstanceUpdate(live, payload) || !sameRootPool(live, spec)) {
+	if changed && (!safeInstanceUpdate(live, payload) || !sameRootPool(live, spec) || removesLocalRoot(live, payload)) {
 		return InstancePlan{}, ErrUnsupported
 	}
 	action := PlanNoop
@@ -134,4 +134,16 @@ func PlanVolume(live *api.StorageVolume, name string, spec manifest.StorageVolum
 func sameInitialOwnership(before, after api.ConfigMap) bool {
 	return before["initial.uid"] == after["initial.uid"] &&
 		before["initial.gid"] == after["initial.gid"]
+}
+
+func removesLocalRoot(live api.Instance, payload api.InstancePut) bool {
+	for name, device := range live.Devices {
+		if device["type"] == "disk" && device["path"] == "/" {
+			next := payload.Devices[name]
+			if next["type"] != "disk" || next["path"] != "/" || next["pool"] != device["pool"] {
+				return true
+			}
+		}
+	}
+	return false
 }

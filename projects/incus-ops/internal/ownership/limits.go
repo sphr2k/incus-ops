@@ -82,9 +82,30 @@ func PlanManagedInstance(live api.Instance, desired manifest.InstanceFields, las
 	otherFields := slices.DeleteFunc(slices.Clone(last), func(field Field) bool {
 		return field.Kind == Config && InstanceLimit(field.Name)
 	})
+	description := Field{Kind: Description}
+	if !slices.Contains(otherFields, description) && (live.Description != "" || scoped.Description != nil) {
+		otherFields = append(otherFields, description)
+	}
+	profiles := Field{Kind: Profiles}
+	if !slices.Contains(otherFields, profiles) && scoped.Profiles != nil {
+		otherFields = append(otherFields, profiles)
+	}
+	secureBoot := Field{Kind: Config, Name: "security.secureboot"}
+	_, localSecureBoot := live.Config[secureBoot.Name]
+	if live.Type == string(api.InstanceTypeVM) && !slices.Contains(otherFields, secureBoot) &&
+		(localSecureBoot || (scoped.Config != nil && (*scoped.Config)[secureBoot.Name] != "")) {
+		otherFields = append(otherFields, secureBoot)
+	}
 	payload, next, changed, err := PlanInstance(live, scoped, otherFields)
 	if err != nil {
 		return api.InstancePut{}, nil, false, err
+	}
+	// Keep removal evidence even when a field was discovered from a local
+	// override rather than a previously applied declaration.
+	for _, field := range []Field{description, secureBoot} {
+		if slices.Contains(otherFields, field) && !slices.Contains(next, field) {
+			next = append(next, field)
+		}
 	}
 	limits := InstanceLimitChanges(live.Config, desired.Config)
 	if len(limits) != 0 {

@@ -89,7 +89,7 @@ func (f launchRecoveryFixture) StageInstance(context.Context, manifest.Instance,
 	return errors.New("already-launched fixture cannot go through staging")
 }
 
-func (f launchRecoveryFixture) Recover(ctx context.Context, key manifest.Identity, _ journal.Revision) (journal.Entry, error) {
+func (f launchRecoveryFixture) RecoverDeclaredWorkload(ctx context.Context, key manifest.Identity, _ journal.Revision) (journal.Entry, error) {
 	if err := f.store.Commit(ctx, key, f.intent); err != nil {
 		return journal.Entry{}, err
 	}
@@ -183,7 +183,7 @@ func (s *stagingRecorder) StageInstance(context.Context, manifest.Instance, jour
 	return nil
 }
 
-func (s *stagingRecorder) Recover(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error) {
+func (s *stagingRecorder) RecoverDeclaredWorkload(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error) {
 	return journal.Entry{}, nil
 }
 

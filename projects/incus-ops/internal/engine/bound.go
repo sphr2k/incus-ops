@@ -21,7 +21,7 @@ import (
 
 type bindingStager interface {
 	StageInstance(context.Context, manifest.Instance, journal.Revision) error
-	Recover(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error)
+	RecoverDeclaredWorkload(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error)
 }
 
 type boundLauncher struct {
@@ -97,7 +97,7 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if entry.Pending != nil {
 		// Pending work belongs to the old grant. Journal recovery only
 		// verifies its result, while a new grant still fences all writes.
-		if _, err := stager.Recover(ctx, n.key, rev); err != nil {
+		if _, err := stager.RecoverDeclaredWorkload(ctx, n.key, rev); err != nil {
 			return err
 		}
 		entry, err = q.store.Get(ctx, n.key)
