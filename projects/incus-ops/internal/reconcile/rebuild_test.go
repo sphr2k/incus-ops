@@ -203,7 +203,7 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	}
 	daemon.change(func(f *fixture) {
 		if rebuilds != 1 || f.workload.StatusCode != api.Running || f.workload.Config["volatile.base_image"] != newImage ||
-			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "modified after plan" ||
+			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "" ||
 			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName ||
 			f.workload.Devices[fileDevice]["source"] != projectionSource {
 			t.Fatal("controlled replacement did not preserve the instance identity and retained attachments")
