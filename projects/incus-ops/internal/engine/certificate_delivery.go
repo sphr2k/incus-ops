@@ -42,8 +42,12 @@ func certificateConsumer(n node, use certificateUse, observation *certificateObs
 		Project: n.key.Project, Instance: n.key.Name, Member: n.member.Name, Scope: use.scope,
 		Condition: condition(deploymentstatus.Unknown, "certificate_application_unobserved"),
 	}
-	if n.instance.Spec.PowerState == "Stopped" {
+	switch n.instance.Spec.PowerState {
+	case "Stopped":
 		consumer.Condition = condition(deploymentstatus.NotApplicable, deploymentstatus.CertificateConsumerStopped)
+		return consumer
+	case "Unmanaged":
+		consumer.Condition = condition(deploymentstatus.NotApplicable, deploymentstatus.CertificateConsumerUnmanaged)
 		return consumer
 	}
 	if observation == nil {

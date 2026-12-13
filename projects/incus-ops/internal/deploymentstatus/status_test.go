@@ -117,6 +117,11 @@ func TestStrictRolloutEvidence(t *testing.T) {
 			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerStopped}
 			d.Resources = append(d.Resources, resource)
 		}},
+		{"unmanaged certificate consumer", "rollout_converged", func(d *Deployment) {
+			resource := certificate("", "", time.Time{}, time.Time{})
+			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerUnmanaged}
+			d.Resources = append(d.Resources, resource)
+		}},
 		{"expired certificate delivery", "certificate_application_unverified", func(d *Deployment) {
 			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now, now))
 		}},

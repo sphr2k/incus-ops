@@ -231,4 +231,6 @@ func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedIns
 	n.instance = &stopped
 	g.nodes[id] = n
 	check(nil, deploymentstatus.NotApplicable)
+	stopped.Spec.PowerState = "Unmanaged"
+	check(nil, deploymentstatus.NotApplicable)
 }

@@ -240,10 +240,14 @@ type CertificateConsumer struct {
 	FreshUntil          time.Time `json:"freshUntil,omitzero"`
 }
 
-const CertificateConsumerStopped = "certificate_consumer_intentionally_stopped"
+const (
+	CertificateConsumerStopped   = "certificate_consumer_intentionally_stopped"
+	CertificateConsumerUnmanaged = "certificate_consumer_power_unmanaged"
+)
 
 func (c CertificateConsumer) ApplicationRequired() bool {
-	return c.State != NotApplicable || c.Reason != CertificateConsumerStopped
+	return c.State != NotApplicable ||
+		(c.Reason != CertificateConsumerStopped && c.Reason != CertificateConsumerUnmanaged)
 }
 
 func (c CertificateConsumer) current(now, published time.Time) bool {
