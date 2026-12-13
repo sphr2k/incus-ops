@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
 	"github.com/sphr2k/incus-ops/internal/reconcile"
@@ -15,6 +17,8 @@ import (
 
 type secretRefreshControl struct {
 	binding   string
+	node      node
+	native    *incusapi.Writer
 	revision  policy.Revision
 	rpc       *brokercontrol.Client
 	store     *journal.Journal
@@ -40,12 +44,64 @@ func (m secretRefreshControl) prepare(ctx context.Context) error {
 	return m.rpc.PrepareStartup(ctx, m.revision, report.Session, m.binding, uuid.New())
 }
 
+// The wrapper receipt covers preparation. Require a later native read of the
+// current running incarnation before reporting its startup configuration.
+func startupCorroborated(instance *api.Instance, result policy.RefreshResult, now time.Time) bool {
+	return instance != nil && instance.StatusCode == api.Running && result.Startup != uuid.Nil &&
+		!result.StartupConfirmedAt.IsZero() && !result.StartupConfirmedAt.After(now) &&
+		receiptMatchesStart(instance, result.StartupConfirmedAt)
+}
+
+func (m secretRefreshControl) running(ctx context.Context) (journal.Entry, *api.Instance, journal.SecretRecovery, bool) {
+	entry, err := m.store.Get(ctx, m.node.key)
+	if err != nil {
+		return journal.Entry{}, nil, journal.SecretRecovery{}, false
+	}
+	instance, _, err := m.native.GetInstance(ctx, m.node.key.Name)
+	if err != nil || !currentBoundRun(m.node, entry, instance) || entry.Launch.BindingID != m.binding ||
+		instance.LastUsedAt.IsZero() {
+		return journal.Entry{}, nil, journal.SecretRecovery{}, false
+	}
+	run := journal.SecretRecovery{BindingID: m.binding, NativeUUID: entry.Applied.NativeUUID, StartedAt: instance.LastUsedAt}
+	return entry, instance, run, true
+}
+
+func recoveryDue(now time.Time, entry journal.Entry, run journal.SecretRecovery, result policy.RefreshResult) bool {
+	unknown := result.State == policy.RefreshUnconfirmed ||
+		(!result.StartupConfirmedAt.IsZero() && result.StartupConfirmedAt.Before(run.StartedAt))
+	return unknown && !entry.SecretRecovery.Covers(run) && now.Sub(run.StartedAt) >= policy.StartupWindow
+}
+
+func (m secretRefreshControl) recoverStartup(ctx context.Context) (bool, error) {
+	report, current := m.report(ctx)
+	if !current || m.liveOnly {
+		return false, nil
+	}
+	entry, _, run, running := m.running(ctx)
+	if !running || !recoveryDue(time.Now(), entry, run, report.Results[m.binding]) {
+		return false, nil
+	}
+	// Recheck after the native read. A receipt may have arrived while
+	// Incus was answering, or the broker may have lost its session.
+	latest, current := m.report(ctx)
+	if !current || latest.Session != report.Session || !recoveryDue(time.Now(), entry, run, latest.Results[m.binding]) {
+		return false, nil
+	}
+	return m.store.ReconcileSecretRecovery(ctx, m.node.key, m.source, m.revision, run, false)
+}
+
 // changeOf returns the fresh changed result of this binding, if any.
 func (m secretRefreshControl) changeOf(ctx context.Context) (policy.RefreshReport, policy.RefreshResult, bool) {
 	report, current := m.report(ctx)
 	result := report.Results[m.binding]
 	if !current || result.State != policy.RefreshChanged || !result.Fresh(time.Now()) {
 		return report, policy.RefreshResult{}, false
+	}
+	if m.native != nil {
+		_, instance, _, running := m.running(ctx)
+		if !running || !startupCorroborated(instance, result, time.Now()) {
+			return report, policy.RefreshResult{}, false
+		}
 	}
 	return report, m.named(result), true
 }
@@ -62,8 +118,13 @@ func (m secretRefreshControl) named(result policy.RefreshResult) policy.RefreshR
 
 // changed reports the scopes of a fresh change without claiming it.
 func (m secretRefreshControl) changed(ctx context.Context) reconcile.ChangedScopes {
-	_, result, _ := m.changeOf(ctx)
-	return reconcile.ChangedScopes{Restart: result.Restart, Live: result.Live}
+	report, result, changed := m.changeOf(ctx)
+	scopes := reconcile.ChangedScopes{Restart: result.Restart, Live: result.Live}
+	if m.native != nil && !m.liveOnly && !changed && report.Current(m.revision, time.Now(), brokerAckMaxAge) {
+		entry, _, run, running := m.running(ctx)
+		scopes.Recover = running && recoveryDue(time.Now(), entry, run, report.Results[m.binding])
+	}
+	return scopes
 }
 
 // consume claims the current change for the given activation and reports
@@ -161,14 +222,25 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 	if err != nil {
 		return "", nil
 	}
-	// The evidence describes the last known change even after its claim
-	// window has passed: a pending restart stays pending.
+	// Only use a preparation receipt with a later observation of the current
+	// running incarnation. A previous run's generation is not current.
 	result := manager.named(report.Results[grant.ID])
-	if len(n.certificates) > 0 && launch.material != nil {
-		if issued, known := launch.material.issuedFor(publication, grant); known {
-			if _, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil {
-				if err := q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result); err != nil {
-					return "certificate_application_record_pending", nil
+	manager.native, manager.store, manager.node = launch.native, q.store, n
+	entry, instance, run, running := manager.running(ctx)
+	if !running || !startupCorroborated(instance, result, time.Now()) {
+		result = policy.RefreshResult{State: policy.RefreshUnconfirmed, CheckedAt: result.CheckedAt}
+	} else {
+		if entry.SecretRecovery.Covers(run) && grant.RefreshInterval > 0 {
+			if _, err := q.store.ReconcileSecretRecovery(ctx, n.key, rev, publication, run, true); err != nil {
+				return "secret_recovery_record_pending", nil
+			}
+		}
+		if len(n.certificates) > 0 && launch.material != nil {
+			if issued, known := launch.material.issuedFor(publication, grant); known {
+				if _, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil {
+					if err := q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result); err != nil {
+						return "certificate_application_record_pending", nil
+					}
 				}
 			}
 		}

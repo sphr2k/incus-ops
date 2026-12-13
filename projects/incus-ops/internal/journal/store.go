@@ -130,6 +130,10 @@ func (d document) DeepCopy() document {
 			application.Generations = application.Generations.Clone()
 			c.CertificateApplication = &application
 		}
+		if c.SecretRecovery != nil {
+			recovery := *c.SecretRecovery
+			c.SecretRecovery = &recovery
+		}
 		copy.Entry = &c
 	}
 	return copy

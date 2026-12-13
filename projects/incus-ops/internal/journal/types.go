@@ -238,6 +238,7 @@ type RebuildCleanup struct {
 }
 
 type Entry struct {
+	SecretRecovery         *SecretRecovery `json:",omitempty"`
 	RebuildCleanup         RebuildCleanup  `json:",omitzero"`
 	RetiredIntents         []RetiredIntent `json:",omitempty"`
 	StartAttempts          uint8           `json:",omitempty"`

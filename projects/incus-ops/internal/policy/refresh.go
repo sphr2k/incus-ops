@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	StartupHeader = "X-Incus-Ops-Startup"
-	ConfirmPath   = "/v1/startup/confirm"
-	StartupWindow = 2 * time.Minute
+	StartupHeader     = "X-Incus-Ops-Startup"
+	ConfirmPath       = "/v1/startup/confirm"
+	StartupFailedPath = "/v1/startup/failed"
+	StartupWindow     = 2 * time.Minute
 )
 
 type StartupIntent struct {

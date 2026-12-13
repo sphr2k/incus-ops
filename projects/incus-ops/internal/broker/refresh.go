@@ -25,15 +25,16 @@ type bindingRefresh struct {
 	next      time.Time
 	fetching  bool
 	result    policy.RefreshResult
-	candidate policy.Resolution
 	delivered *liveDelivery
 	// observed is the last output fingerprint seen, by a startup or a check.
 	// published counts its changes per scope; applied is what the workload
 	// confirmed.
-	observed            scopeDigest
-	published, applied  scopeGeneration
-	appliedCertificates policy.CertificateGenerations
-	startupConfirmedAt  time.Time
+	observed             scopeDigest
+	published, applied   scopeGeneration
+	appliedCertificates  policy.CertificateGenerations
+	startupConfirmedAt   time.Time
+	confirmedReceipt     uuid.UUID
+	unconfirmedCheckedAt time.Time
 }
 
 type startupReceipt struct {
@@ -73,23 +74,6 @@ func (b *Binding) startupReceipt(values policy.Resolution) *startupReceipt {
 	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: b.scopeDigest(values), certificates: values.Certificates.Clone()}
 }
 
-// A journaled restart can reuse the freshly verified outputs for its
-// authorized startup, even if the ordinary provider snapshot has since expired.
-func (b *Binding) restartValues() (policy.Resolution, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	f := b.refresh
-	now := time.Now()
-	if f == nil || f.result.State != policy.RefreshChanged || !f.result.Fresh(now) {
-		return policy.Resolution{}, false
-	}
-	intent := f.intent
-	if !intent.Active(f.session, now) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup || intent.Consumed != f.result.Event {
-		return policy.Resolution{}, false
-	}
-	return f.candidate, true
-}
-
 func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	receipt, err := uuid.Parse(r.Header.Get(policy.StartupHeader))
 	if err != nil || receipt == uuid.Nil || !b.readRequest(w, r) {
@@ -114,10 +98,42 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	f.applied = f.published
 	f.appliedCertificates = f.pending.certificates
 	f.startupConfirmedAt = now
+	f.confirmedReceipt = receipt
 	f.pending = nil
-	f.candidate = policy.Resolution{}
 	f.next = now.Add(f.interval)
 	f.result = policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// failStartup withdraws preparation evidence when init returns from its final
+// exec or is canceled after reporting preparation. A failed receipt from
+// another run cannot invalidate the currently armed startup.
+func (b *Binding) failStartup(w http.ResponseWriter, r *http.Request) {
+	receipt, err := uuid.Parse(r.Header.Get(policy.StartupHeader))
+	if err != nil || receipt == uuid.Nil || !b.readRequest(w, r) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f := b.refresh
+	if b.lifetime.Err() != nil || f == nil || f.intent.Session != f.session {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	prepared := f.intent.ID == f.startup && f.confirmedReceipt == receipt
+	pending := f.pending != nil && f.intent.ID == f.pending.startup && f.pending.receipt == receipt
+	if !prepared && !pending {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	f.startup = f.intent.ID
+	f.pending, f.delivered = nil, nil
+	f.confirmedReceipt = uuid.Nil
+	f.startupConfirmedAt = time.Time{}
+	f.baseline, f.applied = scopeDigest{}, scopeGeneration{}
+	f.appliedCertificates = policy.CertificateGenerations{}
+	f.result = policy.RefreshResult{State: policy.RefreshUnconfirmed}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -181,12 +197,9 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
 		settled.State, settled.Restart, settled.Event = policy.RefreshChanged, true, uuid.New()
-		// The candidate for the restart predates the Live outputs just
-		// applied. Check again at the next round so the restart starts with
-		// current values and fresh evidence.
+		settled.CheckedAt = time.Time{}
+		// Check current outputs again before authorizing a restart.
 		f.next = now
-	} else {
-		f.candidate = policy.Resolution{}
 	}
 	f.result = settled
 	return true
@@ -240,33 +253,30 @@ func (b *Binding) refreshRound(round time.Time) (policy.RefreshResult, bool) {
 		return policy.RefreshResult{}, false
 	}
 	expired := f.result.State == policy.RefreshChanged && !f.result.Fresh(round)
-	if expired {
-		f.candidate = policy.Resolution{}
-	}
 	intent := f.intent
-	if f.startup == uuid.Nil || intent.Session != f.session || intent.ID != f.startup {
-		return policy.RefreshResult{State: policy.RefreshUnconfirmed}, true
-	}
-	if f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
+	confirmed := f.startup != uuid.Nil && intent.Session == f.session && intent.ID == f.startup &&
+		!f.startupConfirmedAt.IsZero()
+	if confirmed && f.result.State == policy.RefreshChanged && f.result.Event == intent.Consumed && f.result.Fresh(round) {
 		return f.reported(), true
 	}
-	// A member can miss a Live change's claim window while reconciling.
-	// Recheck the material promptly to open a fresh event without reusing
-	// stale authorization or replaying a Restart change.
-	recheckLive := expired && f.result.Live && !f.result.Restart
-	if f.interval > 0 && (recheckLive || !round.Before(f.next)) && !f.fetching && acquire(b.resolver.slots) {
+	// An expired event cannot authorize a dispatch. Recheck the current
+	// outputs even if the configured polling interval is longer.
+	if f.interval > 0 && (expired || !round.Before(f.next)) && !f.fetching && acquire(b.resolver.slots) {
 		if b.resolver.limiter.Allow() {
 			f.fetching = true
 			f.next = round.Add(f.interval)
-			go b.refreshOutputs(f, f.startup)
+			go b.refreshOutputs(f, intent.ID, confirmed)
 		} else {
 			<-b.resolver.slots
 		}
 	}
+	if !confirmed {
+		return policy.RefreshResult{State: policy.RefreshUnconfirmed, CheckedAt: f.unconfirmedCheckedAt}, true
+	}
 	return f.reported(), true
 }
 
-func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID) {
+func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, confirmed bool) {
 	defer func() { <-b.resolver.slots }()
 	ctx, cancel := context.WithTimeout(b.lifetime, resolveTimeout)
 	defer cancel()
@@ -277,20 +287,26 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f.fetching = false
-	if b.refresh != f || startup != f.startup || b.lifetime.Err() != nil {
+	if b.refresh != f || startup != f.intent.ID || b.lifetime.Err() != nil {
 		return
 	}
 	now := time.Now()
+	if !confirmed {
+		f.unconfirmedCheckedAt = now.UTC()
+		return
+	}
+	if f.startupConfirmedAt.IsZero() {
+		return
+	}
 	if f.result.State == policy.RefreshChanged && f.result.Fresh(now) {
 		intent := f.intent
 		if intent.Session == f.session && intent.Consumed == f.result.Event {
 			// A concurrent round may already be fetching when the
-			// reconciler claims a change. Keep that event's startup payload.
+			// reconciler claims a change. Keep that claim stable until its window ends.
 			return
 		}
 	}
 	result := policy.RefreshResult{Startup: startup, State: policy.RefreshUnchanged, CheckedAt: now.UTC()}
-	f.candidate = policy.Resolution{}
 	switch {
 	case err != nil || ctx.Err() != nil || !b.canStartWith(values):
 		result.State = policy.RefreshUnavailable
@@ -300,7 +316,6 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID) {
 		result.Restart, result.Live = current.restart != f.baseline.restart, current.live != f.baseline.live
 		if result.Restart || result.Live {
 			result.State, result.Event = policy.RefreshChanged, uuid.New()
-			f.candidate = values
 		}
 	}
 	f.delivered = nil
@@ -337,6 +352,15 @@ func (b *Binding) claimRefresh(startup, event, claim uuid.UUID, applied bool, no
 	if applied {
 		return f.intent.Consumed == event && f.claim == claim && f.liveApplied(event, now)
 	}
+	// The production broker receives provider snapshots asynchronously.
+	// An event may describe B even though the broker already holds C.
+	if material := b.material; material != nil {
+		if !now.Before(material.freshUntil) || material.digest != f.observed {
+			f.result.CheckedAt = time.Time{}
+			f.next = now
+			return false
+		}
+	}
 	if f.intent.Consumed == event {
 		return f.claim == claim
 	}
@@ -358,7 +382,9 @@ func (b *Binding) armStartup(previous, startup uuid.UUID, now time.Time) bool {
 	if f.intent.ID != previous {
 		return false
 	}
-	f.intent = policy.StartupIntent{Session: f.session, ID: startup, IssuedAt: now.UTC(), Consumed: f.intent.Consumed}
+	f.intent = policy.StartupIntent{Session: f.session, ID: startup, IssuedAt: now.UTC()}
+	f.pending = nil
+	f.unconfirmedCheckedAt = time.Time{}
 	return true
 }
 

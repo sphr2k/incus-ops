@@ -161,3 +161,47 @@ func fixture(t *testing.T, handler http.HandlerFunc) Contract {
 	return Contract{Version: policy.Version, BindingID: testBinding, MinGeneration: 2, Socket: socket,
 		Argv: []string{"/opt/app", "", "two words", "a\"b'c", "\\x"}, ExpectedEnv: []string{"APP_KEY", "EMPTY"}}
 }
+
+func TestRunReportsFinalExecFailureAfterPreparation(t *testing.T) {
+	const receipt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	calls := make(chan string, 3)
+	contract := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.URL.Path
+		if r.URL.Path == policy.ResolvePath {
+			w.Header().Set(policy.StartupHeader, receipt)
+			_ = json.NewEncoder(w).Encode(policy.Resolution{Version: policy.Version, BindingID: testBinding,
+				Generation: 3, Env: map[string]string{"APP_KEY": "fixture-value", "EMPTY": ""}})
+			return
+		}
+		if r.Header.Get(policy.StartupHeader) != receipt {
+			t.Error("startup report did not match the delivered receipt")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	dir := t.TempDir()
+	// LookPath accepts this executable file, but the kernel rejects its format.
+	program := filepath.Join(dir, "invalid-executable")
+	if err := os.WriteFile(program, []byte("synthetic invalid executable format\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contract.Argv = []string{program}
+	data, err := contract.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "contract.json")
+	if err := os.WriteFile(path, data, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), path); !errors.Is(err, ErrExec) {
+		t.Fatalf("run returned %v, want ErrExec", err)
+	}
+	close(calls)
+	var got []string
+	for path := range calls {
+		got = append(got, path)
+	}
+	if want := []string{policy.ResolvePath, policy.ConfirmPath, policy.StartupFailedPath}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("startup sequence = %v, want %v", got, want)
+	}
+}

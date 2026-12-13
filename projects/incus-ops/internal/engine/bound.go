@@ -160,10 +160,11 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			refresh.StaticTreeFiles, refresh.LiveTreeRoots = n.binding.StaticTreeFiles, n.binding.LiveTreeRoots
 		}
 		if grant.RefreshInterval > 0 || len(n.certificates) > 0 {
-			manager := secretRefreshControl{rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+			manager := secretRefreshControl{node: n, native: launch.native, rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 			refresh.BeforeStart = manager.prepare
 			if grant.RefreshInterval > 0 {
 				refresh.Changed, refresh.Consume = manager.changed, manager.consume
+				refresh.RecoverStartup = manager.recoverStartup
 				refresh.ValidateLive, refresh.LiveApplied = manager.liveCurrent, manager.liveApplied
 			}
 		}

@@ -94,7 +94,7 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 
 // ChangedScopes names the activation scopes whose configuration changed.
 type ChangedScopes struct {
-	Restart, Live bool
+	Restart, Live, Recover bool
 }
 
 // BoundRefresh supplies broker-side startup authorization and the activation
@@ -105,8 +105,9 @@ type BoundRefresh struct {
 	// startup preparation. Restart recovery can use it before stopping.
 	AuthorizeStart func(context.Context) error
 	// DaemonStart admits one Unmanaged start for the observed incarnation.
-	DaemonStart func(*api.Instance) bool
-	BeforeStart func(context.Context) error
+	DaemonStart    func(*api.Instance) bool
+	BeforeStart    func(context.Context) error
+	RecoverStartup func(context.Context) (bool, error)
 	// Changed reports the scopes of a fresh configuration change without
 	// claiming it.
 	Changed func(context.Context) ChangedScopes
@@ -151,6 +152,7 @@ func RestartAuthorized(spec manifest.InstanceSpec, allowPower bool) bool {
 
 // activation is what a running instance does about changed configuration.
 type activation struct {
+	recover bool
 	// restart: a Restart scope changed and one restart is authorized. It
 	// delivers every scope, so nothing is materialized separately.
 	restart bool
@@ -168,8 +170,13 @@ func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpe
 		return activation{}
 	}
 	changed := refresh.Changed(ctx)
-	if changed.Restart && RestartAuthorized(spec, allowPower) {
-		return activation{restart: true}
+	if RestartAuthorized(spec, allowPower) {
+		if changed.Restart {
+			return activation{restart: true}
+		}
+		if changed.Recover && refresh.RecoverStartup != nil {
+			return activation{recover: true}
+		}
 	}
 	return activation{live: changed.Live}
 }
@@ -293,17 +300,31 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 				return err
 			}
 		}
-	case act.restart:
+	case act.restart || act.recover:
 		if err := a.authorize(ctx, key, rev); err != nil {
 			return err
 		}
-		restart, err := refresh.Consume(ctx, policy.ActivationRestart)
+		var restart bool
+		var err error
+		if act.recover {
+			if refresh.AuthorizeStart == nil {
+				return ErrGuard
+			}
+			if err := refresh.AuthorizeStart(ctx); err != nil {
+				return err
+			}
+			restart, err = refresh.RecoverStartup(ctx)
+		} else {
+			restart, err = refresh.Consume(ctx, policy.ActivationRestart)
+		}
 		if err != nil {
 			return err
 		}
 		if restart {
 			if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
-				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command)
+				return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
+					current.marker == live.marker && current.nativeUUID() != "" && current.nativeUUID() == live.nativeUUID() &&
+					current.instance.LastUsedAt.Equal(live.instance.LastUsedAt)
 			}); err != nil {
 				return err
 			}

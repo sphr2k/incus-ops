@@ -25,8 +25,8 @@ func scopesOf(grant policy.Binding) declaredScopes {
 // configurationDelivery turns the broker's refresh evidence for one binding
 // into what the workload has applied and what is published beyond that. It
 // infers nothing from policy acknowledgement or material readiness: applied
-// means the workload confirmed a startup or the reconciler confirmed a Live
-// update.
+// means a preparation receipt corroborated by the current native run, or a
+// successful Live materialization.
 func configurationDelivery(result policy.RefreshResult, declared declaredScopes, restartAuthorized bool) deploymentstatus.ConfigurationDelivery {
 	generations := result.Generations
 	restart := deploymentstatus.ScopeDelivery{AppliedGeneration: generations.RestartApplied, PublishedGeneration: generations.RestartPublished}

@@ -172,9 +172,6 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if pending.Event == change.Event || b.claimRefresh(startup, pending.Event, claim, true, time.Now()) {
 			t.Fatal("the pending restart is still covered by the live claim")
 		}
-		if _, prepared := b.restartValues(); prepared {
-			t.Fatal("a live claim authorized restart values")
-		}
 		// Reading the pending restart also schedules a prompt recheck, without
 		// waiting for the interval, so the restart gets current values and
 		// fresh evidence under a new event.

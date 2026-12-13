@@ -30,6 +30,9 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 		allowPower bool
 		want       activation
 	}{
+		{"uncertain startup with authorized recovery", ChangedScopes{Recover: true}, running(&allowed), true, true, activation{recover: true}},
+		{"uncertain startup without restart permission", ChangedScopes{Recover: true}, running(&forbidden), true, true, activation{}},
+		{"uncertain startup on stopped instance", ChangedScopes{Recover: true}, running(&allowed), false, true, activation{}},
 		{"nothing changed", ChangedScopes{}, running(&allowed), true, true, activation{}},
 		{"live scope changed", live, running(&allowed), true, true, activation{live: true}},
 		{"live scope changed, restart forbidden", live, running(&forbidden), true, true, activation{live: true}},
@@ -50,6 +53,10 @@ func TestChangedScopeDecidesActivation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refresh := &BoundRefresh{
+				RecoverStartup: func(context.Context) (bool, error) {
+					t.Fatal("deciding the activation admitted a recovery restart")
+					return false, nil
+				},
 				Changed: func(context.Context) ChangedScopes { return test.changed },
 				Consume: func(context.Context, string) (bool, error) {
 					t.Fatal("deciding the activation claimed the change")

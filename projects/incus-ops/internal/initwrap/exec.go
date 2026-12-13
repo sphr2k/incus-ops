@@ -40,11 +40,18 @@ func Run(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	confirmStartup(ctx, contract, values.StartupReceipt)
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
-	return replaceProcess(program, contract.Argv, env)
+	// The receipt covers preparation. The process replacement can still fail.
+	confirmStartup(ctx, contract, values.StartupReceipt)
+	if ctx.Err() != nil {
+		failStartup(ctx, contract, values.StartupReceipt)
+		return ErrUnavailable
+	}
+	err = replaceProcess(program, contract.Argv, env)
+	failStartup(ctx, contract, values.StartupReceipt)
+	return err
 }
 
 func inject(inherited, names []string, values map[string]string) []string {

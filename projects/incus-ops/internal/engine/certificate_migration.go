@@ -129,7 +129,7 @@ func (q *workQueue) retainCertificateApplication(ctx context.Context, native *in
 	if err != nil {
 		return err
 	}
-	if !currentBoundRun(n, entry, instance) || !receiptMatchesStart(instance, result.StartupConfirmedAt) {
+	if !currentBoundRun(n, entry, instance) || !startupCorroborated(instance, result, time.Now()) {
 		return nil
 	}
 	run := journal.CertificateRunEvidence{Launch: *entry.Launch, NativeUUID: entry.Applied.NativeUUID,

@@ -146,6 +146,10 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.confirmStartup(w, r)
 		return
 	}
+	if r.URL.Path == policy.StartupFailedPath && r.Method == http.MethodPost && r.URL.RawQuery == "" {
+		b.failStartup(w, r)
+		return
+	}
 	outcome := telemetry.BrokerResponseError
 	if b.resolver.metrics != nil {
 		started := time.Now()
@@ -209,14 +213,10 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result, err = b.resolveLive(ctx)
 		}
 	} else {
-		var prepared bool
-		result, prepared = b.restartValues()
-		if !prepared {
-			var handled bool
-			result, handled, err = b.resolvePushed(false)
-			if !handled {
-				result, err = b.resolve(ctx)
-			}
+		var handled bool
+		result, handled, err = b.resolvePushed(false)
+		if !handled {
+			result, err = b.resolve(ctx)
 		}
 	}
 	b.mu.Lock()
@@ -236,6 +236,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
+		defer clear(body)
 		var receipt *startupReceipt
 		if !isMaterialize {
 			receipt = b.startupReceipt(result)
