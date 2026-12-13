@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cliPlatform, devVersion, lastJSONLine, needsSnapshotRefresh } from "./run-cloud.mjs";
+import { cliPlatform, devVersion, lastJSONLine, needsSnapshotRefresh, retried, transient } from "./run-cloud.mjs";
 
 test("the dev version joins the last release tag and the short revision", () => {
   assert.equal(devVersion("v0.47.4", "8ed2311429c1bb64eaf0b593789b9f7e0934e6d0"), "v0.47.4-dev.8ed2311");
@@ -23,4 +23,40 @@ test("the sandbox result is the last stdout line", () => {
 test("only a cold build refreshes the cache snapshot", () => {
   assert.equal(needsSnapshotRefresh(16), false);
   assert.equal(needsSnapshotRefresh(61), true);
+});
+
+test("server errors and failed connections are transient, rejections are not", () => {
+  assert.equal(transient(Object.assign(new Error("origin unavailable"), { status: 502 })), true);
+  assert.equal(transient(Object.assign(new Error("busy"), { status: 409, retryable: true })), true);
+  assert.equal(transient(new TypeError("fetch failed")), true);
+  assert.equal(transient(Object.assign(new Error("no such snapshot"), { status: 404 })), false);
+  assert.equal(transient(new Error("unexpected")), false);
+});
+
+test("a transient failure is retried with the given delays and then succeeds", async () => {
+  const waits = [];
+  const reports = [];
+  let calls = 0;
+  const result = await retried(
+    async () => {
+      if (++calls < 3) throw Object.assign(new Error("API 502"), { status: 502 });
+      return "sandbox";
+    },
+    { delays: [15, 30, 60], sleep: async (ms) => waits.push(ms), report: (line) => reports.push(line) },
+  );
+  assert.equal(result, "sandbox");
+  assert.deepEqual(waits, [15000, 30000]);
+  assert.deepEqual(reports, ["API 502; retrying in 15s", "API 502; retrying in 30s"]);
+});
+
+test("a rejection fails at once and a lasting outage fails after the last delay", async () => {
+  const options = { delays: [1, 2], sleep: async () => {}, report: () => {} };
+  let calls = 0;
+  const rejected = Object.assign(new Error("no such snapshot"), { status: 404 });
+  await assert.rejects(retried(async () => { calls++; throw rejected; }, options), /no such snapshot/);
+  assert.equal(calls, 1);
+  calls = 0;
+  const outage = Object.assign(new Error("API 503"), { status: 503 });
+  await assert.rejects(retried(async () => { calls++; throw outage; }, options), /API 503/);
+  assert.equal(calls, 3);
 });
