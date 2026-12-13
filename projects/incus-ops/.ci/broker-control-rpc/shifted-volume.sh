@@ -21,8 +21,8 @@ incus storage show "$pool" | grep '^driver:'
 incus network create rpc-fixture ipv4.address=auto ipv4.nat=false ipv6.address=none
 incus storage volume create "$pool" ops-control security.shifted=true
 for name in broker reconciler workload; do
-  incus init images:alpine/3.22 "$name" -c security.idmap.isolated=true
-  incus config device add "$name" control-net nic network=rpc-fixture name=rpc0
+  # Alpine configures DHCP on its primary interface during boot.
+  incus init images:alpine/3.22 "$name" --network rpc-fixture -c security.idmap.isolated=true
 done
 incus config device add broker control disk pool="$pool" source=ops-control path=/ops-broker-tls
 incus config device add reconciler control disk pool="$pool" source=ops-control path=/ops-broker-tls readonly=true
@@ -46,7 +46,7 @@ incus exec broker -- sh -c 'umask 022; printf "%s\n" "$1" > /ops-broker-tls/reco
 
 broker_address() {
   incus query /1.0/instances/broker/state | jq -er '
-    [.network.rpc0.addresses[]? | select(.family=="inet" and .scope=="global") | .address] |
+    [.network.eth0.addresses[]? | select(.family=="inet" and .scope=="global") | .address] |
     select(length==1) | .[0]
   '
 }
@@ -56,7 +56,11 @@ for try in $(seq 1 30); do
   fi
   sleep 1
 done
-test -n "$address"
+if [[ -z "${address:-}" ]]; then
+  echo 'The broker primary interface did not obtain a fixture bridge address.' >&2
+  incus exec broker -- ip address show dev eth0
+  exit 1
+fi
 origin="https://$address:7443"
 start_broker() {
   incus exec broker --user 65532 --group 65532 -- sh -c '
