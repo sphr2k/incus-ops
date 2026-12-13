@@ -132,6 +132,7 @@ func (s *Service) status() (deploymentstatus.Deployment, error) {
 
 func encodeStatus(status deploymentstatus.Deployment) ([]byte, error) {
 	// The reader evaluates freshness and convergence itself.
+	status = status.WithCurrentCertificateEvidence(time.Now())
 	status.Overall, status.Verification = nil, nil
 	if status.Resources == nil {
 		status.Resources = []deploymentstatus.Resource{}

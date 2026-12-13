@@ -129,6 +129,7 @@ func TestPushMaterialDeliveryRetryCoherentReplacementAndLive(t *testing.T) {
 		FreshUntil:         now.Add(10 * time.Minute),
 		Env:                map[string]string{"APP_TOKEN": secretEnvV1},
 		Files:              map[string]string{"/run/secrets/tls.crt": secretCertV1, "/run/secrets/tls.key": secretKeyV1},
+		Certificates:       policy.CertificateGenerations{Live: map[string]string{"gateway": "cert-1"}},
 	}
 
 	// Reject partial delivery (missing tls.key), extra destination, wrong incarnation, wrong session, expired.
@@ -188,13 +189,19 @@ func TestPushMaterialDeliveryRetryCoherentReplacementAndLive(t *testing.T) {
 		t.Fatal("conflicting retry at same revision was accepted")
 	}
 
+	changedEvidence := bundleV1
+	changedEvidence.Certificates = policy.CertificateGenerations{Live: map[string]string{"gateway": "cert-2"}}
+	if err := client.PushMaterialBundle(t.Context(), changedEvidence); err == nil {
+		t.Fatal("retry accepted a different certificate generation at the same material revision")
+	}
+
 	// Confirm independent material readiness and absence of secret bytes in status and durable state.
 	status, err = client.GetStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	readiness, err := brokercontrol.ConfirmMaterial(status, scope, rev, s.session, record.ID, record.ResourceID, "gen-1", time.Now(), time.Minute)
-	if err != nil || !readiness.Ready || readiness.MaterialRevision != 1 {
+	if err != nil || !readiness.Ready || readiness.MaterialRevision != 1 || readiness.Certificates.Live["gateway"] != "cert-1" {
 		t.Fatalf("ConfirmMaterial failed: readiness=%+v err=%v", readiness, err)
 	}
 	statusBytes, err := proto.Marshal(status)
@@ -216,7 +223,7 @@ func TestPushMaterialDeliveryRetryCoherentReplacementAndLive(t *testing.T) {
 
 	// Local Unix socket serves exact authorized values for both Startup (/v1/resolve) and Live (/v1/materialize).
 	if code, got := resolveUnix(t, cfg.SocketDir, record.ID); code != http.StatusOK ||
-		got.Env["APP_TOKEN"] != secretEnvV1 || got.Files["/run/secrets/tls.crt"] != secretCertV1 || got.Files["/run/secrets/tls.key"] != secretKeyV1 {
+		len(got.Certificates.Live) != 0 || got.Env["APP_TOKEN"] != secretEnvV1 || got.Files["/run/secrets/tls.crt"] != secretCertV1 || got.Files["/run/secrets/tls.key"] != secretKeyV1 {
 		t.Fatalf("unexpected startup resolution: code=%d got=%+v", code, got)
 	}
 	if code, got := materializeUnix(t, cfg.SocketDir, record.ID); code != http.StatusOK ||

@@ -30,7 +30,7 @@ func TestRefreshRequiresConfirmedStartupAndUsesAuthorizedValues(t *testing.T) {
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
 		session := uuid.New()
 		const interval = time.Minute
-		b.configureRefresh(interval, session)
+		b.configureRefresh(interval, session, false)
 
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -117,7 +117,7 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 			return map[string]string{"SELECTED": value}, failure
 		}))
 		b := bind(t, resolver, bindingA, map[string]string{"VALUE": "SELECTED"})
-		b.configureRefresh(time.Minute, uuid.New())
+		b.configureRefresh(time.Minute, uuid.New(), false)
 		request := func(path, receipt string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 			req.Header.Set(policy.StartupHeader, receipt)
@@ -162,4 +162,54 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 			t.Fatal("claimed candidate not reused")
 		}
 	})
+}
+
+func TestCertificateEvidenceFollowsAcknowledgedOutputs(t *testing.T) {
+	b := bind(t, NewResolver(nil), bindingA, map[string]string{"VALUE": "SELECTED"})
+	session := uuid.New()
+	b.configureRefresh(0, session, true)
+	f := b.refresh
+	startup := uuid.New()
+	if !b.armStartup(uuid.Nil, startup, time.Now()) {
+		t.Fatal("could not arm startup")
+	}
+	certificates := policy.CertificateGenerations{
+		Restart: map[string]string{"gateway": "cert-first"},
+		Live:    map[string]string{"gateway": "cert-first"},
+	}
+	b.refresh.pending = b.startupReceipt(policy.Resolution{Certificates: certificates})
+	if b.refresh.pending == nil {
+		t.Fatal("could not record the startup response")
+	}
+	certificates.Restart["gateway"] = "cert-second"
+	certificates.Live["gateway"] = "cert-second"
+
+	req := httptest.NewRequest(http.MethodPost, policy.ConfirmPath, strings.NewReader("{}"))
+	req.Header.Set(policy.StartupHeader, f.pending.receipt.String())
+	response := httptest.NewRecorder()
+	b.ServeHTTP(response, req)
+	started := f.reported()
+	if response.Code != http.StatusNoContent || started.AppliedCertificates.Restart["gateway"] != "cert-first" ||
+		started.AppliedCertificates.Live["gateway"] != "cert-first" || started.StartupConfirmedAt.IsZero() {
+		t.Fatalf("startup did not confirm the response generation: %d, %+v", response.Code, started)
+	}
+
+	event := uuid.New()
+	now := time.Now()
+	f.intent.Consumed = event
+	f.result = policy.RefreshResult{Startup: startup, Event: event, State: policy.RefreshChanged, Live: true, CheckedAt: now}
+	b.liveDelivered(policy.Resolution{Certificates: certificates}, now)
+	certificates.Live["gateway"] = "cert-third"
+	if f.liveApplied(uuid.New(), now) || f.reported().AppliedCertificates.Live["gateway"] != "cert-first" {
+		t.Fatal("delivery or a mismatched receipt advanced the applied generation")
+	}
+	if !f.liveApplied(event, now) {
+		t.Fatal("could not confirm the delivered Live generation")
+	}
+	reported := f.reported()
+	applied := reported.AppliedCertificates
+	if applied.Restart["gateway"] != "cert-first" || applied.Live["gateway"] != "cert-second" ||
+		!reported.StartupConfirmedAt.Equal(started.StartupConfirmedAt) {
+		t.Fatalf("Live confirmation changed the wrong scope or generation: %+v", applied)
+	}
 }

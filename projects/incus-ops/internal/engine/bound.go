@@ -152,17 +152,19 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		return err
 	}
 	var refresh *reconcile.BoundRefresh
-	if grant.RefreshInterval > 0 || (n.binding != nil && len(n.binding.StaticTreeFiles)+len(n.binding.LiveTreeRoots) > 0) {
+	if grant.RefreshInterval > 0 || len(n.certificates) > 0 || (n.binding != nil && len(n.binding.StaticTreeFiles)+len(n.binding.LiveTreeRoots) > 0) {
 		refresh = &reconcile.BoundRefresh{}
 		if n.binding != nil {
 			// Live roots are passed even without static siblings left, so
 			// that removing the last one is still compared.
 			refresh.StaticTreeFiles, refresh.LiveTreeRoots = n.binding.StaticTreeFiles, n.binding.LiveTreeRoots
 		}
-		if grant.RefreshInterval > 0 {
+		if grant.RefreshInterval > 0 || len(n.certificates) > 0 {
 			manager := secretRefreshControl{rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
 			refresh.BeforeStart = manager.prepare
-			refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
+			if grant.RefreshInterval > 0 {
+				refresh.Changed, refresh.Consume, refresh.LiveApplied = manager.changed, manager.consume, manager.liveApplied
+			}
 		}
 	}
 	return applier.WithLiveFiles(n.liveFileDevices()).BoundInstance(ctx, *n.instance, rev, launch.volumes, grant, publication, refresh)

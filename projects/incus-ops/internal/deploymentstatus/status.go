@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -218,8 +219,89 @@ type ScopeDelivery struct {
 // CertificateLifecycle carries public facts about an issued certificate. It
 // never carries key material or anything derived from it.
 type CertificateLifecycle struct {
-	NotAfter   time.Time `json:"notAfter,omitzero"`
-	ObservedAt time.Time `json:"observedAt,omitzero"`
+	Issuance         Condition             `json:"issuance,omitzero"`
+	IssuedGeneration string                `json:"issuedGeneration,omitempty"`
+	NotAfter         time.Time             `json:"notAfter,omitzero"`
+	ObservedAt       time.Time             `json:"observedAt,omitzero"`
+	Consumers        []CertificateConsumer `json:"consumers,omitempty"`
+}
+
+// CertificateConsumer reports one declared use of a certificate in a
+// workload's activation scope. Generations are opaque issuance identifiers.
+type CertificateConsumer struct {
+	Condition
+	Project             string    `json:"project"`
+	Instance            string    `json:"instance"`
+	Member              string    `json:"member,omitempty"`
+	Scope               string    `json:"scope"`
+	DeliveredGeneration string    `json:"deliveredGeneration,omitempty"`
+	AppliedGeneration   string    `json:"appliedGeneration,omitempty"`
+	ObservedAt          time.Time `json:"observedAt,omitzero"`
+	FreshUntil          time.Time `json:"freshUntil,omitzero"`
+}
+
+const (
+	CertificateConsumerStopped   = "certificate_consumer_intentionally_stopped"
+	CertificateConsumerUnmanaged = "certificate_consumer_power_unmanaged"
+	CertificateConsumerInherited = "certificate_application_inherited_unobserved"
+)
+
+func (c CertificateConsumer) ApplicationRequired() bool {
+	return c.State != NotApplicable ||
+		(c.Reason != CertificateConsumerStopped && c.Reason != CertificateConsumerUnmanaged)
+}
+
+func (c CertificateConsumer) current(now, published time.Time) bool {
+	return recent(c.ObservedAt, now, MaxAckAge) && !c.ObservedAt.After(published) && now.Before(c.FreshUntil)
+}
+
+func (c CertificateConsumer) converged(generation string, now, published time.Time) bool {
+	applied := c.State == Verified && c.AppliedGeneration == generation
+	inherited := c.State == Unknown && c.Reason == CertificateConsumerInherited && c.AppliedGeneration == ""
+	return (applied || inherited) && c.Project != "" && c.Instance != "" &&
+		(c.Scope == "Restart" || c.Scope == "Live") &&
+		generation != "" && c.DeliveredGeneration == generation &&
+		c.current(now, published)
+}
+
+// WithCurrentCertificateEvidence expires individual consumer readbacks before
+// rendering. The source snapshot remains immutable and retains its lifecycle
+// and freshness evidence for strict verification.
+func (d Deployment) WithCurrentCertificateEvidence(now time.Time) Deployment {
+	copied := false
+	for i, resource := range d.Resources {
+		if resource.Certificate == nil {
+			continue
+		}
+		certificate := *resource.Certificate
+		changed := false
+		for j, consumer := range certificate.Consumers {
+			if consumer.ObservedAt.IsZero() || consumer.current(now, d.PublishedAt) {
+				continue
+			}
+			if !changed {
+				certificate.Consumers = slices.Clone(certificate.Consumers)
+				changed = true
+			}
+			consumer.Condition = Condition{Unknown, "certificate_application_stale"}
+			consumer.DeliveredGeneration, consumer.AppliedGeneration = "", ""
+			certificate.Consumers[j] = consumer
+		}
+		if changed {
+			if !copied {
+				d.Resources = slices.Clone(d.Resources)
+				copied = true
+			}
+			resource.Certificate = &certificate
+			if certificate.Issuance.State == Verified {
+				resource.Reconciliation = Condition{Pending, "certificate_consumers_pending"}
+				resource.Diff = Diff{State: Unknown, Reason: "certificate_application_unverified"}
+			}
+			resource.AppliedRevision, d.AppliedRevision = "", ""
+			d.Resources[i] = resource
+		}
+	}
+	return d
 }
 
 type Desired struct {
@@ -420,6 +502,21 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		if !resource.Accepted && resource.Reconciliation.State == Verified &&
 			(resource.Retained || provenAbsent(resource)) {
 			continue
+		}
+		if resource.Certificate != nil && len(resource.Certificate.Consumers) > 0 {
+			certificate := resource.Certificate
+			if certificate.Issuance.State != Verified || certificate.ObservedAt.IsZero() ||
+				certificate.ObservedAt.After(d.PublishedAt) || !now.Before(certificate.NotAfter) {
+				return Condition{Pending, "certificate_issuance_unverified"}
+			}
+			for _, consumer := range certificate.Consumers {
+				if !consumer.ApplicationRequired() {
+					continue
+				}
+				if !consumer.converged(certificate.IssuedGeneration, now, d.PublishedAt) {
+					return Condition{Pending, "certificate_application_unverified"}
+				}
+			}
 		}
 		if !resource.Accepted || resource.Reconciliation.State != Verified {
 			return Condition{Pending, "resource_not_converged"}

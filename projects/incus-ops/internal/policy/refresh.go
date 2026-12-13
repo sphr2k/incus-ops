@@ -34,7 +34,10 @@ type RefreshResult struct {
 	// Generations counts, per scope, what is published and what the workload
 	// confirmed as applied.
 	Generations RefreshGenerations `json:"generations,omitzero"`
-	CheckedAt   time.Time          `json:"checkedAt,omitempty"`
+	// AppliedCertificates identifies the certificate material in the confirmed outputs.
+	AppliedCertificates CertificateGenerations `json:"appliedCertificates,omitzero"`
+	CheckedAt           time.Time              `json:"checkedAt,omitempty"`
+	StartupConfirmedAt  time.Time              `json:"startupConfirmedAt,omitzero"`
 }
 
 // RefreshGenerations are per-scope counters of one broker session. A scope's

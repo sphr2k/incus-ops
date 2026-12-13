@@ -63,6 +63,16 @@ type Binding struct {
 	RefreshInterval time.Duration         `json:"refreshInterval,omitempty"`
 }
 
+// HasCertificateOutputs controls startup evidence independently of refresh.
+func (b Binding) HasCertificateOutputs() bool {
+	for _, projection := range b.Outputs {
+		for range projection.CertificateNames {
+			return true
+		}
+	}
+	return false
+}
+
 type Revision struct {
 	Epoch      uuid.UUID `json:"epoch"`
 	Generation uint64    `json:"generation"`

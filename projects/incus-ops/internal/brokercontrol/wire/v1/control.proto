@@ -39,6 +39,12 @@ enum RefreshState {
   REFRESH_STATE_CHANGED = 4;
 }
 
+// Only opaque issuance IDs keyed by declared certificate name.
+message CertificateGenerations {
+  map<string, string> restart = 1;
+  map<string, string> live = 2;
+}
+
 message RefreshResult {
   string startup = 1;
   string event = 2;
@@ -56,6 +62,9 @@ message RefreshResult {
   uint64 restart_published_generation = 9;
   uint64 live_applied_generation = 10;
   uint64 live_published_generation = 11;
+  CertificateGenerations applied_certificates = 12;
+  // When OCI Init confirmed startup for the applied outputs.
+  int64 startup_confirmed_at_unix_nano = 13;
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -66,6 +75,7 @@ message MaterialStatus {
   int64 issued_at_unix_nano = 4;
   int64 fresh_until_unix_nano = 5;
   bool ready = 6;
+  CertificateGenerations certificates = 7;
 }
 
 message BrokerStatus {
@@ -131,6 +141,7 @@ message PushMaterialRequest {
   int64 fresh_until_unix_nano = 9;
   map<string, string> env = 10;
   map<string, string> files = 11;
+  CertificateGenerations certificates = 12;
 }
 message PushMaterialReceipt {
   Scope scope = 1;

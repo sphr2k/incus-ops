@@ -24,14 +24,15 @@ var (
 // residentMaterial holds pre-resolved authorized workload values in RAM only.
 // It is never persisted to disk, journal, status, or logs.
 type residentMaterial struct {
-	incarnation uuid.UUID
-	revision    uint64
-	generation  string
-	issuedAt    time.Time
-	freshUntil  time.Time
-	env         map[string]string
-	files       map[string]string
-	digest      scopeDigest
+	incarnation  uuid.UUID
+	revision     uint64
+	generation   string
+	issuedAt     time.Time
+	freshUntil   time.Time
+	env          map[string]string
+	files        map[string]string
+	certificates policy.CertificateGenerations
+	digest       scopeDigest
 }
 
 func (b *Binding) nowTime() time.Time {
@@ -107,6 +108,10 @@ func (b *Binding) installMaterial(req *pb.PushMaterialRequest, now time.Time) er
 		}
 		files[target] = val
 	}
+	certificates, err := brokercontrol.ParseCertificateGenerations(req.GetCertificates())
+	if err != nil {
+		return errMaterialInvalid
+	}
 	candidate := policy.Resolution{Env: env, Files: files}
 	if body, err := b.encodeResolution(candidate); err != nil {
 		return errMaterialInvalid
@@ -130,7 +135,7 @@ func (b *Binding) installMaterial(req *pb.PushMaterialRequest, now time.Time) er
 				cur.generation == gen &&
 				cur.issuedAt.Equal(issuedAt) &&
 				cur.freshUntil.Equal(freshUntil) &&
-				cur.digest == digest {
+				cur.digest == digest && cur.certificates.Equal(certificates) {
 				return nil
 			}
 			return errMaterialConflict
@@ -144,14 +149,15 @@ func (b *Binding) installMaterial(req *pb.PushMaterialRequest, now time.Time) er
 	}
 	b.clearMaterialLocked()
 	b.material = &residentMaterial{
-		incarnation: incarnation,
-		revision:    rev,
-		generation:  gen,
-		issuedAt:    issuedAt,
-		freshUntil:  freshUntil,
-		env:         env,
-		files:       files,
-		digest:      digest,
+		incarnation:  incarnation,
+		revision:     rev,
+		generation:   gen,
+		issuedAt:     issuedAt,
+		freshUntil:   freshUntil,
+		env:          env,
+		files:        files,
+		certificates: certificates,
+		digest:       digest,
 	}
 	return nil
 }
@@ -170,6 +176,7 @@ func (b *Binding) materialReadiness(now time.Time) (brokercontrol.MaterialReadin
 		IssuedAt:           b.material.issuedAt,
 		FreshUntil:         b.material.freshUntil,
 		Ready:              b.lifetime.Err() == nil && now.Before(b.material.freshUntil),
+		Certificates:       b.material.certificates.Clone(),
 	}, true
 }
 
@@ -195,10 +202,14 @@ func (b *Binding) resolvePushed(liveOnly bool) (policy.Resolution, bool, error) 
 				files[target] = val
 			}
 		}
-		return policy.Resolution{Env: map[string]string{}, Files: files}, true, nil
+		return policy.Resolution{
+			Env: map[string]string{}, Files: files,
+			Certificates: policy.CertificateGenerations{Live: maps.Clone(b.material.certificates.Live)},
+		}, true, nil
 	}
 	return policy.Resolution{
-		Env:   maps.Clone(b.material.env),
-		Files: maps.Clone(b.material.files),
+		Env:          maps.Clone(b.material.env),
+		Files:        maps.Clone(b.material.files),
+		Certificates: b.material.certificates.Clone(),
 	}, true, nil
 }

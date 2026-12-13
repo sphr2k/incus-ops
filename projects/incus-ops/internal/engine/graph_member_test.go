@@ -337,7 +337,7 @@ func TestClusterReadbackUsesPlacedInstanceMemberObservation(t *testing.T) {
 	}
 	p := &statusPublisher{runtime: &Runtime{st: st}, project: "lab"}
 	active := sourceSpec{graph: g}
-	if item := p.nativeResource(t.Context(), active, id, g.nodes[id], journal.Entry{}, nil, false); item.Observed.State != "Present" {
+	if item := p.nativeResource(t.Context(), active, id, g.nodes[id], journal.Entry{}, actionStatus{}, nil, false); item.Observed.State != "Present" {
 		t.Fatalf("placed instance readback = %q, want Present", item.Observed.State)
 	}
 	if !p.coverageComplete(t.Context(), g) {

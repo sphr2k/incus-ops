@@ -76,6 +76,8 @@ func (h *StatusHub) PublishWithMaterial(session uuid.UUID, accepted policy.Revis
 					LiveChanged:              result.State == policy.RefreshChanged && result.Live,
 					RestartAppliedGeneration: result.Generations.RestartApplied, RestartPublishedGeneration: result.Generations.RestartPublished,
 					LiveAppliedGeneration: result.Generations.LiveApplied, LivePublishedGeneration: result.Generations.LivePublished,
+					AppliedCertificates:        certificateGenerationsProto(result.AppliedCertificates),
+					StartupConfirmedAtUnixNano: optionalTime(result.StartupConfirmedAt),
 				}
 			}
 		}

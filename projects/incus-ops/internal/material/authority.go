@@ -86,14 +86,15 @@ type cachedSnapshot struct {
 }
 
 type bindingState struct {
-	incarnation uuid.UUID
-	revision    uint64
-	generation  string
-	digest      [sha256.Size]byte
-	issuedAt    time.Time
-	freshUntil  time.Time
-	env         map[string]string
-	files       map[string]string
+	incarnation  uuid.UUID
+	revision     uint64
+	generation   string
+	digest       [sha256.Size]byte
+	issuedAt     time.Time
+	freshUntil   time.Time
+	certificates policy.CertificateGenerations
+	env          map[string]string
+	files        map[string]string
 }
 
 // ResolveResult returns the compiled workload MaterialBundle along with whether
@@ -379,6 +380,7 @@ func (a *Authority) ResolveBinding(
 
 	// Resolve coherent certificate projections directly from reconcile's CertMagic storage.
 	certValues := make(map[policy.CertificateSource]string, len(certNeeds))
+	certGenerations := make(map[string]string, len(certNeeds))
 	if len(certNeeds) > 0 {
 		if a.certs == nil {
 			return ResolveResult{}, ErrCertificateUnready
@@ -396,6 +398,7 @@ func (a *Authority) ResolveBinding(
 			if proj.NotAfter.Before(freshUntil) {
 				freshUntil = proj.NotAfter
 			}
+			certGenerations[certName] = proj.Generation
 			for _, part := range parts {
 				switch part.Part {
 				case policy.CertificateChain:
@@ -452,6 +455,23 @@ func (a *Authority) ResolveBinding(
 		rendered[id] = val
 	}
 
+	var certificates policy.CertificateGenerations
+	recordCertificates := func(selector string, target *map[string]string) {
+		for _, input := range plans[selector].Inputs {
+			if input.Certificate == nil {
+				continue
+			}
+			name := input.Certificate.Name
+			gen := certGenerations[name]
+			if gen == "" {
+				continue
+			}
+			if *target == nil {
+				*target = make(map[string]string)
+			}
+			(*target)[name] = gen
+		}
+	}
 	env := make(map[string]string, len(binding.Env))
 	files := make(map[string]string, len(binding.Files))
 	size := 0
@@ -465,6 +485,7 @@ func (a *Authority) ResolveBinding(
 			return ResolveResult{}, ErrMaterialOversized
 		}
 		env[target] = v
+		recordCertificates(sel, &certificates.Restart)
 	}
 	for target, sel := range binding.Files {
 		v, ok := rendered[sel]
@@ -476,6 +497,11 @@ func (a *Authority) ResolveBinding(
 			return ResolveResult{}, ErrMaterialOversized
 		}
 		files[target] = v
+		if binding.FileActivations[target] == policy.ActivationLive {
+			recordCertificates(sel, &certificates.Live)
+		} else {
+			recordCertificates(sel, &certificates.Restart)
+		}
 	}
 
 	digest := outputDigest(env, files)
@@ -488,11 +514,12 @@ func (a *Authority) ResolveBinding(
 		// consumers do not restart/reactivate). If a fresh source read advanced
 		// the freshness deadline, issue a fresh delivery revision/generation so
 		// the broker can accept the renewed freshness window.
-		if freshUntil.After(prev.freshUntil) {
+		if freshUntil.After(prev.freshUntil) || !certificates.Equal(prev.certificates) {
 			prev.revision = max(prev.revision, a.residentFloor(binding)) + 1
 			prev.generation = "mat-" + uuid.NewString()
 			prev.issuedAt = now
 			prev.freshUntil = freshUntil
+			prev.certificates = certificates
 		}
 		return ResolveResult{
 			Bundle: brokercontrol.MaterialBundle{
@@ -506,8 +533,8 @@ func (a *Authority) ResolveBinding(
 				FreshUntil:         prev.freshUntil,
 				Env:                maps.Clone(env),
 				Files:              maps.Clone(files),
+				Certificates:       prev.certificates.Clone(),
 			},
-			Changed: false,
 		}, nil
 	}
 
@@ -521,14 +548,15 @@ func (a *Authority) ResolveBinding(
 		clear(prev.files)
 	}
 	a.bindings[binding.ID] = &bindingState{
-		incarnation: binding.ResourceID,
-		revision:    nextRev,
-		generation:  nextGen,
-		digest:      digest,
-		issuedAt:    now,
-		freshUntil:  freshUntil,
-		env:         maps.Clone(env),
-		files:       maps.Clone(files),
+		incarnation:  binding.ResourceID,
+		revision:     nextRev,
+		generation:   nextGen,
+		digest:       digest,
+		issuedAt:     now,
+		freshUntil:   freshUntil,
+		certificates: certificates,
+		env:          maps.Clone(env),
+		files:        maps.Clone(files),
 	}
 	return ResolveResult{
 		Bundle: brokercontrol.MaterialBundle{
@@ -542,6 +570,7 @@ func (a *Authority) ResolveBinding(
 			FreshUntil:         freshUntil,
 			Env:                env,
 			Files:              files,
+			Certificates:       certificates.Clone(),
 		},
 		Changed: true,
 	}, nil
@@ -583,8 +612,8 @@ func (a *Authority) handleResolveFailure(
 				FreshUntil:         prev.freshUntil,
 				Env:                maps.Clone(prev.env),
 				Files:              maps.Clone(prev.files),
+				Certificates:       prev.certificates.Clone(),
 			},
-			Changed: false,
 		}, nil
 	}
 	return ResolveResult{}, err

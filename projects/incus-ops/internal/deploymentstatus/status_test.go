@@ -42,6 +42,16 @@ func TestStrictRolloutEvidence(t *testing.T) {
 	if result := healthy().Evaluate(now, revision, child); result.State != Verified {
 		t.Fatalf("valid platform digest: %+v", result)
 	}
+	certificate := func(delivered, applied string, observed, expires time.Time) Resource {
+		return Resource{Kind: "Certificate", Name: "edge", Project: "example", Accepted: true,
+			Reconciliation: Condition{Verified, "certificate_ready"}, Health: Condition{NotApplicable, "service_not_declared"},
+			Certificate: &CertificateLifecycle{Issuance: Condition{Verified, "certificate_ready"},
+				IssuedGeneration: "cert-current", NotAfter: now.Add(time.Hour), ObservedAt: now, Consumers: []CertificateConsumer{
+					{Condition: Condition{Verified, "certificate_application_observed"}, Project: "example", Instance: "edge",
+						Scope: "Live", DeliveredGeneration: delivered, AppliedGeneration: applied, ObservedAt: observed, FreshUntil: expires},
+				}},
+		}
+	}
 	for _, test := range []struct {
 		name, reason string
 		change       func(*Deployment)
@@ -95,6 +105,43 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		}},
 		{"acknowledged with unknown material state", "material_unreported", func(d *Deployment) {
 			d.Broker.Material = Condition{Unknown, "material_unreported"}
+		}},
+		{"applied certificate", "rollout_converged", func(d *Deployment) {
+			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now, now.Add(time.Minute)))
+		}},
+		{"certificate delivered but not applied", "certificate_application_unverified", func(d *Deployment) {
+			d.Resources = append(d.Resources, certificate("cert-current", "cert-old", now, now.Add(time.Minute)))
+		}},
+		{"intentionally stopped certificate consumer", "rollout_converged", func(d *Deployment) {
+			resource := certificate("", "", time.Time{}, time.Time{})
+			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerStopped}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"unmanaged certificate consumer", "rollout_converged", func(d *Deployment) {
+			resource := certificate("", "", time.Time{}, time.Time{})
+			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerUnmanaged}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"inherited certificate with current delivery", "rollout_converged", func(d *Deployment) {
+			resource := certificate("cert-current", "", now, now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"inherited certificate with stale delivery", "certificate_application_unverified", func(d *Deployment) {
+			resource := certificate("cert-current", "", now.Add(-MaxAckAge-time.Second), now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"inherited certificate with replaced issuance", "certificate_application_unverified", func(d *Deployment) {
+			resource := certificate("cert-old", "", now, now.Add(time.Minute))
+			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			d.Resources = append(d.Resources, resource)
+		}},
+		{"expired certificate delivery", "certificate_application_unverified", func(d *Deployment) {
+			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now, now))
+		}},
+		{"stale certificate application", "certificate_application_unverified", func(d *Deployment) {
+			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now.Add(-MaxAckAge-time.Second), now.Add(time.Minute)))
 		}},
 		{"pending resource", "resource_not_converged", func(d *Deployment) { d.Resources[0].Reconciliation.State = Pending }},
 		{"failed smoke", "resource_health_unverified", func(d *Deployment) { d.Resources[0].Health.State = Unhealthy }},

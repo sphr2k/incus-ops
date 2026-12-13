@@ -127,13 +127,29 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 		return "", nil
 	}
 	manager := secretRefreshControl{rpc: launch.rpc, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
-	report, current := manager.report(ctx)
-	if !current {
+	status, err := launch.rpc.GetStatus(ctx)
+	if err != nil {
+		return "", nil
+	}
+	report, err := brokercontrol.RefreshReport(status, publication, time.Now(), brokerAckMaxAge)
+	if err != nil {
 		return "", nil
 	}
 	// The evidence describes the last known change even after its claim
 	// window has passed: a pending restart stays pending.
 	result := manager.named(report.Results[grant.ID])
+	if len(n.certificates) > 0 && launch.material != nil {
+		if issued, known := launch.material.issuedFor(publication, grant); known {
+			if _, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil {
+				if err := q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result); err != nil {
+					return "certificate_application_record_pending", nil
+				}
+			}
+		}
+	}
+	if grant.RefreshInterval <= 0 {
+		return "", nil
+	}
 	authorized := reconcile.RestartAuthorized(n.instance.Spec, launch.options.AllowPower)
 	delivery := configurationDelivery(result, scopesOf(grant), authorized)
 	if result.State == policy.RefreshChanged {

@@ -69,6 +69,21 @@ type DopplerSource struct {
 
 var ErrProjection = errors.New("invalid secret projection")
 
+// CertificateNames visits the declared certificate inputs of a compiled
+// projection. Structured inputs cannot themselves be structured.
+func (p Projection) CertificateNames(yield func(string) bool) {
+	if p.Certificate != nil && !yield(p.Certificate.Name) {
+		return
+	}
+	if p.Structured != nil {
+		for _, input := range p.Structured.Inputs {
+			if input.Certificate != nil && !yield(input.Certificate.Name) {
+				return
+			}
+		}
+	}
+}
+
 func (p Projection) Selector() string {
 	data, _ := json.Marshal(p)
 	return "s_" + hash(data)

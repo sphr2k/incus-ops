@@ -334,6 +334,10 @@ func TestAuthorityCoherentCertMagicProjectionWithoutExportDir(t *testing.T) {
 			"/run/secrets/tls.crt": "TLS_CHAIN",
 			"/run/secrets/tls.key": "TLS_KEY",
 		},
+		FileActivations: map[string]string{
+			"/run/secrets/tls.crt": policy.ActivationLive,
+			"/run/secrets/tls.key": policy.ActivationRestart,
+		},
 		Outputs: map[string]policy.Projection{
 			"TLS_CHAIN": {Certificate: &policy.CertificateSource{Name: "edge-wildcard", Part: policy.CertificateChain}},
 			"TLS_KEY":   {Certificate: &policy.CertificateSource{Name: "edge-wildcard", Part: policy.CertificatePrivateKey}},
@@ -346,6 +350,16 @@ func TestAuthorityCoherentCertMagicProjectionWithoutExportDir(t *testing.T) {
 	}
 	if res.Bundle.Files["/run/secrets/tls.crt"] != string(chain1) || res.Bundle.Files["/run/secrets/tls.key"] != string(key1) {
 		t.Fatal("coherent TLS pair mismatch")
+	}
+	generation := res.Bundle.Certificates.Live["edge-wildcard"]
+	if !strings.HasPrefix(generation, "cert-") || res.Bundle.Certificates.Restart["edge-wildcard"] != generation ||
+		len(res.Bundle.Certificates.Live) != 1 || len(res.Bundle.Certificates.Restart) != 1 {
+		t.Fatalf("certificate evidence did not match both scopes: %+v", res.Bundle.Certificates)
+	}
+	res.Bundle.Certificates.Live["edge-wildcard"] = "caller-owned"
+	reused, err := auth.ResolveBinding(t.Context(), ProtectedIndex{}, rev, session, binding, time.Time{})
+	if err != nil || reused.Changed || reused.Bundle.Certificates.Live["edge-wildcard"] != generation {
+		t.Fatalf("the next delivery did not preserve the generation of unchanged material: %v", err)
 	}
 	for _, v := range res.Bundle.Files {
 		if strings.Contains(v, acmePrivateKey) {

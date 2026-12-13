@@ -26,7 +26,9 @@ import (
 	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
-func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry) ([]deploymentstatus.Resource, map[manifest.Identity]journal.Entry) {
+func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set manifest.Set, entries map[manifest.Identity]journal.Entry,
+	fences map[string]certificateFence, inherited *journal.InheritedCertificateRuns, readCertificate certificateReader,
+) ([]deploymentstatus.Resource, map[manifest.Identity]journal.Entry) {
 	if set.Count()+len(entries) > maxStatusResources {
 		return nil, nil
 	}
@@ -40,9 +42,31 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			live[instances[i].Name] = &instances[i]
 		}
 	}
+	certificateConsumers := make(map[string][]deploymentstatus.CertificateConsumer)
 	for id, n := range g.nodes {
 		entry := entries[n.key]
-		item := p.nativeResource(ctx, active, id, n, entry, live[n.key.Name], err == nil)
+		action := p.action(ctx, id, active.Revision)
+		instance := live[n.key.Name]
+		item := p.nativeResource(ctx, active, id, n, entry, action, instance, err == nil)
+		if len(n.certificates) > 0 {
+			var observation *certificateObservation
+			if readCertificate != nil && item.Observed.State == "Present" && item.Observed.Power == "Running" &&
+				currentBoundRun(n, entry, instance) {
+				fence := fences[n.memberID()]
+				observation = readCertificate(ctx, n.memberID(), entry, fence)
+				if !observation.current(entry, fence, time.Now()) {
+					observation = nil
+				}
+			}
+			var applied policy.CertificateGenerations
+			if previous := entry.CertificateApplication; observation != nil && previous != nil && matchesCertificateRun(*previous, entry, instance) {
+				applied = previous.Generations
+			}
+			legacy := inheritedGenerations(inherited, n, entry, instance)
+			for _, use := range n.certificates {
+				certificateConsumers[use.name] = append(certificateConsumers[use.name], certificateConsumer(n, use, observation, applied, legacy))
+			}
+		}
 		byIdentity[n.key] = item.Reconciliation
 		result = append(result, item)
 	}
@@ -79,7 +103,7 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	}
 	for _, declaration := range set.Certificates {
 		item := configurationStatus(manifest.CertificateKind, declaration.Metadata)
-		p.certificate(ctx, &item, active.Revision, time.Now())
+		p.certificate(ctx, &item, active.Revision, certificateConsumers[item.Name], time.Time{})
 		result = append(result, item)
 	}
 	for _, declaration := range set.Providers {
@@ -191,42 +215,67 @@ func providerCondition(read material.SourceRead, known bool, now time.Time) depl
 	}
 }
 
-// certificate replaces the acceptance of a Certificate declaration with its
-// issuance evidence: converged only for a successful issuance observed
-// recently for the active revision and not yet expired.
-func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatus.Resource, rev journal.Revision, now time.Time) {
-	observed, err := p.runtime.st.Get(ctx, metadata(certStatusType, item.Name))
-	if err != nil {
-		item.Reconciliation = condition(deploymentstatus.Pending, "certificate_unobserved")
-		return
+// certificate publishes issuance independently of delivery and application
+// to the consumers in the current accepted declaration.
+func (p *statusPublisher) certificate(ctx context.Context, item *deploymentstatus.Resource, rev journal.Revision,
+	consumers []deploymentstatus.CertificateConsumer, now time.Time,
+) {
+	lifecycle := &deploymentstatus.CertificateLifecycle{
+		Issuance:  condition(deploymentstatus.Pending, "certificate_unobserved"),
+		Consumers: consumers,
 	}
-	status := observed.(*certStatusResource).TypedSpec()
-	switch {
-	case status.Revision != rev || status.ObservedAt.IsZero() || now.Sub(status.ObservedAt) > 2*certSyncInterval:
-		item.Reconciliation = condition(deploymentstatus.Pending, "certificate_status_stale")
-	case status.Reason == "certificate_issuance_failed" || status.Reason == certRevocationFailed:
-		item.Reconciliation = condition(deploymentstatus.Unhealthy, status.Reason)
-	case !status.Ready:
-		item.Reconciliation = condition(deploymentstatus.Pending, status.Reason)
-	case !now.Before(status.NotAfter):
-		item.Certificate = &deploymentstatus.CertificateLifecycle{NotAfter: status.NotAfter, ObservedAt: status.ObservedAt}
-		item.Reconciliation = condition(deploymentstatus.Unhealthy, "certificate_expired")
-	default:
-		item.Certificate = &deploymentstatus.CertificateLifecycle{NotAfter: status.NotAfter, ObservedAt: status.ObservedAt}
-		item.Reconciliation = condition(deploymentstatus.Verified, status.Reason)
+	if observed, err := p.runtime.st.Get(ctx, metadata(certStatusType, item.Name)); err == nil {
+		status := observed.(*certStatusResource).TypedSpec()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		switch {
+		case status.Revision != rev || status.ObservedAt.IsZero() || status.ObservedAt.After(now) ||
+			now.Sub(status.ObservedAt) > 2*certSyncInterval:
+			lifecycle.Issuance = condition(deploymentstatus.Pending, "certificate_status_stale")
+		case status.Reason == "certificate_issuance_failed" || status.Reason == certRevocationFailed:
+			lifecycle.Issuance = condition(deploymentstatus.Unhealthy, status.Reason)
+		case !status.Ready:
+			lifecycle.Issuance = condition(deploymentstatus.Pending, status.Reason)
+		case !now.Before(status.NotAfter):
+			lifecycle.NotAfter, lifecycle.ObservedAt = status.NotAfter, status.ObservedAt
+			lifecycle.Issuance = condition(deploymentstatus.Unhealthy, "certificate_expired")
+		default:
+			lifecycle.NotAfter, lifecycle.ObservedAt = status.NotAfter, status.ObservedAt
+			lifecycle.IssuedGeneration = status.Generation
+			lifecycle.Issuance = condition(deploymentstatus.Verified, status.Reason)
+		}
+	}
+	slices.SortFunc(consumers, func(a, b deploymentstatus.CertificateConsumer) int {
+		return cmp.Or(cmp.Compare(a.Project, b.Project), cmp.Compare(a.Instance, b.Instance), cmp.Compare(a.Member, b.Member),
+			cmp.Compare(a.Scope, b.Scope))
+	})
+	item.Reconciliation = lifecycle.Issuance
+	for i := range consumers {
+		evaluateCertificateConsumer(&consumers[i], lifecycle.IssuedGeneration)
+		if item.Reconciliation.State == deploymentstatus.Verified && consumers[i].Reason == deploymentstatus.CertificateConsumerInherited {
+			item.Reconciliation.Reason = "certificate_inherited_consumers_unobserved"
+		}
+		if lifecycle.Issuance.State == deploymentstatus.Verified && consumers[i].ApplicationRequired() &&
+			consumers[i].State != deploymentstatus.Verified && consumers[i].Reason != deploymentstatus.CertificateConsumerInherited {
+			item.Reconciliation = condition(deploymentstatus.Pending, "certificate_consumers_pending")
+			item.Diff = deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "certificate_application_unverified"}
+		}
+	}
+	item.Certificate = lifecycle
+	if item.Reconciliation.State == deploymentstatus.Verified {
 		item.AppliedRevision = rev.Commit
 	}
 }
 
 func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec, id resource.ID, n node, entry journal.Entry,
-	live *api.Instance, inventoryOK bool,
+	action actionStatus, live *api.Instance, inventoryOK bool,
 ) deploymentstatus.Resource {
 	item := resourceStatus(n.key.Kind, n.key.Name, n.key.Project, n.key.Pool, true)
 	item.Member = n.key.Member
 	item.Desired = sanitizedDesired(n)
 	var observedVersion uint64
 	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
-	action := p.action(ctx, id, active.Revision)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
 	p.journalResource(&item, entry, action)
 	// Delivery evidence belongs to the action that observed it; an action of
