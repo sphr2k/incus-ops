@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -80,5 +81,34 @@ func TestPowerStartRequiresAuthorizationAtDispatch(t *testing.T) {
 	entry, err := store.Get(ctx, instanceKey)
 	if err != nil || entry.Pending != nil {
 		t.Fatalf("rejected start left a pending native operation: %+v, %v", entry.Pending, err)
+	}
+}
+
+func TestPowerStopRejectionAllowsLaterSubmission(t *testing.T) {
+	a, daemon, store, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	instance.Spec.PowerState = "Running"
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.change(func(f *fixture) {
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPut && r.URL.Path == "/1.0/instances/"+name+"/state" {
+				replyError(w, http.StatusForbidden)
+				return true
+			}
+			return false
+		}
+	})
+	if err := a.power(ctx, instanceKey, rev, "Stopped", nil); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("stop rejection: %v", err)
+	}
+	if entry, err := store.Get(ctx, instanceKey); err != nil || entry.Pending != nil {
+		t.Fatalf("rejected stop retained an intent: %+v, %v", entry.Pending, err)
+	}
+	daemon.change(func(f *fixture) { f.intercept = nil })
+	if err := a.power(ctx, instanceKey, rev, "Stopped", nil); err != nil {
+		t.Fatal(err)
 	}
 }

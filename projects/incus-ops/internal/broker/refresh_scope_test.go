@@ -452,6 +452,7 @@ func TestOrdinaryLiveAcknowledgmentRejectsSupersededMaterial(t *testing.T) {
 		redeliver         bool
 	}{
 		{"changed output", "live-c", false},
+		{"return to baseline", "live-c", true},
 		{"changed certificate evidence", "live-b", false},
 		{"redelivery with changed certificate evidence", "live-b", true},
 	} {
@@ -506,6 +507,13 @@ func TestOrdinaryLiveAcknowledgmentRejectsSupersededMaterial(t *testing.T) {
 				if b.claimRefresh(startup, previous.Event, claim, true, time.Now()) {
 					t.Fatal("superseded Live delivery was acknowledged")
 				}
+				wantCertificate := "cert-c"
+				if tc.name == "return to baseline" {
+					// C may already be on disk. A matching the old receipt
+					// cannot establish what is installed now.
+					wantCertificate = "cert-a"
+					install("live-a", wantCertificate)
+				}
 				current := observe()
 				currentClaim := uuid.New()
 				if !current.Live || current.Event == previous.Event ||
@@ -520,7 +528,7 @@ func TestOrdinaryLiveAcknowledgmentRejectsSupersededMaterial(t *testing.T) {
 					!b.claimRefresh(startup, current.Event, currentClaim, true, time.Now()) {
 					t.Fatal("only the current claim should acknowledge the latest delivery")
 				}
-				if got := observe(); got.State != policy.RefreshUnchanged || got.AppliedCertificates.Live["fixture"] != "cert-c" {
+				if got := observe(); got.State != policy.RefreshUnchanged || got.AppliedCertificates.Live["fixture"] != wantCertificate {
 					t.Fatalf("latest Live evidence was not applied: %+v", got)
 				}
 			})
