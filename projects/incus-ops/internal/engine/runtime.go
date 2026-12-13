@@ -288,7 +288,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err != nil {
 		return err
 	}
-	r.store, err = openBoundJournal(ctx, w, cfg, binding)
+	r.store, err = openBoundJournal(ctx, r.client, cfg, binding)
 	if err != nil {
 		return err
 	}
@@ -814,18 +814,18 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 // one-time migration of a journal still bound to the pinned server key
 // creates a missing ID, but only after that journal validates under the key
 // binding.
-func openBoundJournal(ctx context.Context, w *incusapi.Writer, cfg Config, key journal.Binding) (*journal.Journal, error) {
-	cluster, err := w.ClusterID(ctx)
+func openBoundJournal(ctx context.Context, client *incusapi.Client, cfg Config, key journal.Binding) (*journal.Journal, error) {
+	cluster, err := client.ClusterID(ctx)
 	if errors.Is(err, incusapi.ErrClusterIDMissing) && !cfg.InitializeJournal {
 		if verifyErr := journal.VerifyBinding(ctx, cfg.JournalPath, key); verifyErr != nil {
 			return nil, errors.Join(err, verifyErr)
 		}
-		if cluster, err = w.EnsureClusterID(ctx, uuid.New()); err != nil {
+		if cluster, err = client.EnsureClusterID(ctx, uuid.New()); err != nil {
 			return nil, err
 		}
 		// Incus checks the ETag outside its update transaction. Read the
 		// ID again so a concurrent writer's value cannot split the journals.
-		again, err := w.ClusterID(ctx)
+		again, err := client.ClusterID(ctx)
 		if err != nil || again != cluster {
 			return nil, errors.New("the Incus cluster ID changed while it was created; restart to migrate the journal")
 		}

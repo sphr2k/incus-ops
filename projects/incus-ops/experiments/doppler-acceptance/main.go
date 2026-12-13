@@ -415,6 +415,11 @@ func prepareFixtureBase(ctx context.Context, admin incus.InstanceServer, endpoin
 		return err
 	}
 	defer client.Close()
+	// The reconciler binds its journal to the cluster ID and never creates it
+	// when it initializes a journal.
+	if _, err := client.EnsureClusterID(ctx, uuid.New()); err != nil {
+		return err
+	}
 	writer, err := incusapi.NewWriter(client)
 	if err != nil {
 		return err
