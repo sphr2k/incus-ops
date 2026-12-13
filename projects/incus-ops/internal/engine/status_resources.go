@@ -564,7 +564,8 @@ func (p *statusPublisher) volumeDiff(ctx context.Context, n node, entry journal.
 
 func markerMatches(config api.ConfigMap, entry journal.Entry) bool {
 	marker, err := journal.ReadMarker(config)
-	return err == nil && entry.Applied != nil && !entry.Applied.Retained && marker == entry.Applied.Marker
+	return err == nil && entry.Applied != nil && !entry.Applied.Retained && marker == entry.Applied.Marker &&
+		(entry.Applied.NativeUUID == "" || config["volatile.uuid"] == entry.Applied.NativeUUID)
 }
 
 func managedDiffError(err error) deploymentstatus.Diff {
