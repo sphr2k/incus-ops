@@ -116,14 +116,14 @@ func (set Set) validateDNS() error {
 	for _, item := range set.DNSProviders {
 		key := MetadataKey{item.Metadata.Project, item.Metadata.Name}
 		if _, exists := dnsProviders[key]; exists || ManagementName(key.Name) {
-			return errors.New("duplicate or reserved DNSProvider identity")
+			return invalidDeclaration(DNSProviderKind, item.Metadata, errors.New("duplicate or reserved DNSProvider identity"))
 		}
 		cf := item.Spec.Cloudflare
 		if _, exists := providers[MetadataKey{key.Project, cf.TokenRef.Provider}]; !exists {
-			return errors.New("DNSProvider tokenRef must select a declared same-project SecretProvider")
+			return invalidDeclaration(DNSProviderKind, item.Metadata, errors.New("DNSProvider tokenRef must select a declared same-project SecretProvider"))
 		}
 		if set.IncusOps != nil && !slices.Contains(set.IncusOps.Spec.BrokerProviders, cf.TokenRef.Provider) {
-			return errors.New("DNSProvider tokenRef provider must be listed by the IncusOps")
+			return invalidDeclaration(DNSProviderKind, item.Metadata, errors.New("DNSProvider tokenRef provider must be listed by the IncusOps"))
 		}
 		dnsProviders[key] = item.Spec
 	}
@@ -131,11 +131,11 @@ func (set Set) validateDNS() error {
 	for _, cert := range set.Certificates {
 		key := MetadataKey{cert.Metadata.Project, cert.Metadata.Name}
 		if certs[key] || ManagementName(key.Name) {
-			return errors.New("duplicate or reserved Certificate identity")
+			return invalidDeclaration(CertificateKind, cert.Metadata, errors.New("duplicate or reserved Certificate identity"))
 		}
 		provider, exists := dnsProviders[MetadataKey{key.Project, cert.Spec.DNSProviderRef.Name}]
 		if !exists {
-			return errors.New("Certificate dnsProviderRef must select a same-project DNSProvider")
+			return invalidDeclaration(CertificateKind, cert.Metadata, errors.New("Certificate dnsProviderRef must select a same-project DNSProvider"))
 		}
 		for _, dnsName := range cert.Spec.DNSNames {
 			check := strings.TrimPrefix(dnsName, "*.")
@@ -143,7 +143,7 @@ func (set Set) validateDNS() error {
 				!slices.ContainsFunc(provider.AllowedDomains, func(domain string) bool {
 					return DNSNameWithin(check, domain)
 				}) {
-				return errors.New("Certificate dnsName is outside DNSProvider allowedDomains")
+				return invalidDeclaration(CertificateKind, cert.Metadata, errors.New("Certificate dnsName is outside DNSProvider allowedDomains"))
 			}
 		}
 		certs[key] = true
@@ -154,17 +154,17 @@ func (set Set) validateDNS() error {
 		for _, request := range item.Spec.DNS {
 			provider, exists := dnsProviders[MetadataKey{item.Metadata.Project, request.ProviderRef.Name}]
 			if !exists || ManagementName(item.Metadata.Name) {
-				return errors.New("DNS publication requires a same-project DNSProvider and a workload instance")
+				return invalidDeclaration(InstanceKind, item.Metadata, errors.New("DNS publication requires a same-project DNSProvider and a workload instance"))
 			}
 			cf := provider.Cloudflare
 			if cf.Target == "" || cf.Owner == "" {
-				return errors.New("DNSProvider referenced by Instance.spec.dns requires target and owner")
+				return invalidDeclaration(InstanceKind, item.Metadata, errors.New("DNSProvider referenced by Instance.spec.dns requires target and owner"))
 			}
 			if request.Hostname == cf.Target || !DNSNameWithin(request.Hostname, cf.Zone) ||
 				!slices.ContainsFunc(provider.AllowedDomains, func(domain string) bool {
 					return DNSNameWithin(request.Hostname, domain)
 				}) {
-				return errors.New("DNS hostname is out of scope or points to itself")
+				return invalidDeclaration(InstanceKind, item.Metadata, errors.New("DNS hostname is out of scope or points to itself"))
 			}
 			key := recordName{cf.ZoneID, request.Hostname}
 			kind := dnsTargetType(cf.Target)

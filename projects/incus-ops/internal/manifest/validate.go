@@ -409,7 +409,7 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	for _, item := range set.Instances {
 		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
 		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
-			return err
+			return &declarationError{id, err}
 		}
 		if devices := item.Spec.Incus.Devices; devices != nil {
 			for _, name := range slices.Sorted(maps.Keys(*devices)) {
@@ -426,15 +426,15 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	for _, item := range set.StorageVolumes {
 		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name, Member: placementMember(item.Spec.Placement)}
 		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
-			return err
+			return &declarationError{id, err}
 		}
 	}
 
-	if set.PruneEnabled() || len(members) != 0 {
+	if set.PruneEnabled() || len(members) != 0 || set.Inclusion.Partial() {
 		for _, id := range order {
 			for _, dependency := range graph[id] {
-				if _, exists := graph[dependency]; !exists {
-					return fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)
+				if _, exists := graph[dependency]; !exists && (set.PruneEnabled() || len(members) != 0 || set.Inclusion.Protects(dependency)) {
+					return &declarationError{id, fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)}
 				}
 			}
 		}
@@ -449,7 +449,7 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 			return nil
 		}
 		if visiting[id] {
-			return fmt.Errorf("dependency cycle involving %s %s/%s", id.Kind, id.Project, id.Name)
+			return &declarationError{id, fmt.Errorf("dependency cycle involving %s %s/%s", id.Kind, id.Project, id.Name)}
 		}
 		visiting[id] = true
 		for _, dependency := range dependencies {

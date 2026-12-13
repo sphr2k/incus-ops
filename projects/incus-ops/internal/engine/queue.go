@@ -312,6 +312,10 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 	}
 	for _, entry := range items {
 		if entry.Key.Project == q.project && nativeID(entry.Key) == id && retirableEntry(entry) {
+			active, err := readSource(ctx, q.st)
+			if err != nil || active.Revision != rev || !active.mayRetire(entry.Key) {
+				return false, reconcile.ErrGuard
+			}
 			if finalized, err := q.finalizeRetiredInstance(ctx, entry, rev); finalized || err != nil {
 				return false, err
 			}
@@ -389,8 +393,19 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		return errManagementStorage
 	}
 	active, err := readSource(ctx, q.st)
-	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
+	if err != nil || !active.usable() || active.Revision != rev {
 		return reconcile.ErrGuard
+	}
+	switch intended {
+	case reconcileResource, stageInstance:
+	case retainResource:
+		if !active.mayRetire(key) {
+			return reconcile.ErrGuard
+		}
+	default:
+		if !active.Fresh {
+			return reconcile.ErrGuard
+		}
 	}
 	if active.graph.managementPending() || active.graph.managementRole(key) != (intended == updateManagementLimits) {
 		return errManagementUnavailable
@@ -444,6 +459,14 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	if intended == adoptResource || intended == recoverResource {
 		return nil
 	}
+	if n.config != nil && len(n.config.IngressNetworks) > 0 {
+		if native == nil {
+			return errDependency
+		}
+		if err := verifyIngressRequirements(ctx, native, n.config.IngressNetworks); err != nil {
+			return errors.Join(errDependency, err)
+		}
+	}
 	if intended == stageInstance {
 		if n.binding == nil || n.binding.Provider != policy.Doppler {
 			return errBinding
@@ -484,6 +507,10 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 		id, native := dependencyID(dep)
 		if !native {
 			continue
+		}
+		if active.graph.inclusion.Protects(manifest.Identity{Kind: manifest.StorageVolumeKind,
+			Project: dep.Scope.Project, Name: dep.Name}) && dep.Kind == observer.VolumeType {
+			return errDependency
 		}
 		if _, declared := active.graph.nodes[id]; declared {
 			action, err := q.st.Get(ctx, metadata(statusType, id))

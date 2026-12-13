@@ -283,16 +283,56 @@ func (r *Runtime) connect(ctx context.Context, cfg Config) (*incusapi.Writer, *m
 	return w, members, o, err
 }
 
+// Discovery runs during initial Incus connection retries. Only the bound
+// runtime controller can activate the resulting snapshot.
+func prefetchUntilConnected(ctx context.Context, git snapshotSource, interval time.Duration) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			_, _ = git.Poll(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
+	cachePath, err := filepath.Abs(cfg.JournalPath + ".git-snapshot")
+	if err != nil {
+		return err
+	}
+	cfg.Git.CachePath = cachePath
+	cfg.Git.CacheOwner = binding.Controller.String()
+	scope := &sourceController{project: cfg.Incus.Project, pools: cfg.Observer.Pools, launch: cfg.Launch}
+	if cfg.Cluster != nil {
+		scope.members = cfg.Cluster.Enrollments()
+	}
+	cfg.Git.CheckSnapshot = func(set manifest.Set) error {
+		_, err := scope.compileGraph(set)
+		return err
+	}
+	r.git, err = gitsource.New(ctx, cfg.Git)
+	if err != nil {
+		return err
+	}
+	stopPrefetch := prefetchUntilConnected(ctx, r.git, cfg.PollInterval)
 	w, members, o, err := r.connect(ctx, cfg)
+	stopPrefetch()
 	if err != nil {
 		return err
 	}
 	r.store, err = openBoundJournal(ctx, r.client, cfg, binding)
-	if err != nil {
-		return err
-	}
-	r.git, err = gitsource.New(ctx, cfg.Git)
 	if err != nil {
 		return err
 	}
@@ -366,7 +406,7 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if err := q.buildAppliers(cfg, options); err != nil {
 		return err
 	}
-	s := &sourceController{git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
+	s := &sourceController{cacheEnabled: true, git: r.git, store: r.store, project: cfg.Incus.Project, pools: cfg.Observer.Pools, interval: cfg.PollInterval,
 		metrics: cfg.Metrics, launch: cfg.Launch, managementIdentity: cfg.ManagementIdentity, ingressNetworks: r.client}
 	if cfg.Cluster != nil {
 		s.members = cfg.Cluster.Enrollments()
@@ -521,6 +561,17 @@ func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
 	result, err := r.git.Poll(ctx)
 	if err != nil || !result.Fresh || result.Snapshot.Revision != revision {
 		return errors.New("reconciler could not verify the authorized bootstrap revision")
+	}
+	set, err := result.Snapshot.Manifests()
+	if err != nil || set.Inclusion.Partial() {
+		return errors.New("bootstrap requires a complete Git snapshot")
+	}
+	graph, err := r.source.compileGraph(set)
+	if err != nil {
+		return err
+	}
+	if err := r.source.verifyIngressNetworks(ctx, graph); err != nil {
+		return err
 	}
 	current, err := r.source.restore(ctx)
 	if err != nil {

@@ -80,7 +80,7 @@ func (h *healthController) sample(ctx context.Context, rt controller.Runtime) er
 		}
 	}
 	var live map[string]api.Instance
-	if active.Fresh && len(targets) > 0 {
+	if active.usable() && len(targets) > 0 {
 		inventoryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		instances, err := h.client.ListInstances(inventoryCtx)
 		cancel()

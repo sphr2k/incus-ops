@@ -443,7 +443,7 @@ func (j *Journal) ActiveSnapshot(ctx context.Context) (Revision, json.RawMessage
 // Activate accepts an already validated Git snapshot using compare-and-swap
 // on the previously accepted generation. Git ancestry is checked by the source.
 func (j *Journal) Activate(ctx context.Context, previous Revision, commit string) (Revision, error) {
-	return j.activate(ctx, previous, commit, 0, nil, nil)
+	return j.activate(ctx, previous, commit, 0, nil, nil, false)
 }
 
 // ActivateSnapshot records the manifest count with the active commit so the
@@ -452,7 +452,7 @@ func (j *Journal) ActivateSnapshot(ctx context.Context, previous Revision, commi
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, nil, nil)
+	return j.activate(ctx, previous, commit, count, nil, nil, false)
 }
 
 // ActivateSnapshotWithBindings records launch protection in the same commit
@@ -463,7 +463,7 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, bindings, nil)
+	return j.activate(ctx, previous, commit, count, bindings, nil, false)
 }
 
 // ActivateDesiredSnapshot persists the validated desired state with its commit
@@ -475,7 +475,20 @@ func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision
 	if err != nil {
 		return Revision{}, err
 	}
-	return j.activate(ctx, previous, commit, count, bindings, data)
+	return j.activate(ctx, previous, commit, count, bindings, data, false)
+}
+
+// ActivateIncludedSnapshot accepts source-discovery evidence, retaining the
+// existing revision, binding and placement fences. The number of admitted
+// declarations is not evidence that the source directory is complete.
+func (j *Journal) ActivateIncludedSnapshot(ctx context.Context, previous Revision, commit string,
+	set manifest.Set, bindings []manifest.Identity,
+) (Revision, error) {
+	data, count, err := j.desiredSnapshot(set)
+	if err != nil {
+		return Revision{}, err
+	}
+	return j.activate(ctx, previous, commit, count, bindings, data, true)
 }
 
 // CheckDesiredSnapshot applies the activation rules without changing the
@@ -496,12 +509,12 @@ func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, c
 	if err != nil {
 		return err
 	}
-	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data)
+	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data, false)
 }
 
 func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
-	if count == 0 {
+	if count == 0 && !set.Inclusion.Partial() {
 		return nil, 0, ErrUnsafe
 	}
 	var data json.RawMessage
@@ -520,7 +533,7 @@ func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error
 	return data, count, nil
 }
 
-func checkActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, snapshot json.RawMessage) error {
+func checkActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, snapshot json.RawMessage, included bool) error {
 	if !commitPattern.MatchString(commit) {
 		return ErrUnsafe
 	}
@@ -542,7 +555,7 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 		}
 		return nil
 	}
-	if count > 0 && count < h.SnapshotSize-count {
+	if !included && count > 0 && count < h.SnapshotSize-count {
 		return ErrSnapshotShrink
 	}
 	if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
@@ -552,7 +565,7 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 }
 
 func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int,
-	bindings []manifest.Identity, snapshot json.RawMessage,
+	bindings []manifest.Identity, snapshot json.RawMessage, included bool,
 ) (Revision, error) {
 	if !commitPattern.MatchString(commit) {
 		return Revision{}, ErrUnsafe
@@ -564,7 +577,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 	var revision Revision
 	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
 		h := doc.Header
-		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot); err != nil {
+		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot, included); err != nil {
 			return err
 		}
 		for _, key := range bindings {
@@ -576,7 +589,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 			if len(snapshot) > 0 {
 				h.Snapshot = snapshot
 			}
-			if count > 0 {
+			if count > 0 || included {
 				h.SnapshotSize = count
 			}
 			revision = previous

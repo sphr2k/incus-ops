@@ -29,6 +29,7 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
+	Inclusion        Inclusion
 	Instances        []Instance
 	StorageVolumes   []StorageVolume
 	Configurations   []Configuration

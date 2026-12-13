@@ -42,7 +42,8 @@ type lifecycleSources struct {
 
 func (sources lifecycleSources) normalize(set Set, project string) error {
 	if len(sources.images) > 0 && len(sources.refs) == 0 {
-		return errors.New("image declarations require a v1alpha3 instance imageRef")
+		return invalidDeclaration("Image", Metadata{Project: defaultString(sources.images[0].Metadata.Project, project), Name: sources.images[0].Metadata.Name},
+			errors.New("image declarations require a v1alpha3 instance imageRef"))
 	}
 	images := make(map[MetadataKey]ImageSpec, len(sources.images))
 	for _, image := range sources.images {
@@ -61,7 +62,7 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		if ref, ok := sources.refs[i]; ok {
 			image, present := images[MetadataKey{item.Metadata.Project, ref.Name}]
 			if !present || !resolveImageSource(&item.Spec, image) {
-				return fmt.Errorf("Instance %s has an unresolved or conflicting Image reference", item.Metadata.Name)
+				return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s has an unresolved or conflicting Image reference", item.Metadata.Name))
 			}
 		}
 		config := set.IncusOps
@@ -69,11 +70,11 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 			(config.Spec.ReconcilerRef.Name == item.Metadata.Name || config.Spec.BrokerRef.Name == item.Metadata.Name)
 		if !management || item.Spec.Health != nil || item.Spec.RestartOnCrash != nil {
 			if err := item.Spec.normalizeInstancePolicy(item.APIVersion); err != nil {
-				return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+				return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 			}
 		}
 		if err := item.Spec.normalize(true, management); err != nil {
-			return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 		}
 	}
 	return nil

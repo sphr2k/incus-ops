@@ -205,7 +205,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		return status, err
 	}
 	var blockedReason string
-	if active.Fresh {
+	if active.usable() && !active.graph.inclusion.Partial() {
 		var before policy.Snapshot
 		if prepared.Revision.Valid() {
 			if before, err = policy.DecodeBundle(prepared.Data); err != nil {

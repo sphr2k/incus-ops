@@ -54,6 +54,17 @@ func isManifestFile(name string) bool {
 // RenderSource expands an immutable deployment input. The output contains
 // only resource documents, sorted by source path for consistent diagnostics.
 func RenderSource(ctx context.Context, files []SourceFile) ([][]byte, error) {
+	return renderSource(ctx, files, nil)
+}
+
+// RenderIncludedSource marks failed individual templates as unknown declarations.
+func RenderIncludedSource(ctx context.Context, files []SourceFile) ([][]byte, Inclusion, error) {
+	var evidence Inclusion
+	docs, err := renderSource(ctx, files, &evidence)
+	return docs, evidence, err
+}
+
+func renderSource(ctx context.Context, files []SourceFile, evidence *Inclusion) ([][]byte, error) {
 	if len(files) > MaxSourceFiles {
 		return nil, errors.New("too many deployment source files")
 	}
@@ -100,7 +111,11 @@ func RenderSource(ctx context.Context, files []SourceFile) ([][]byte, error) {
 			var err error
 			data, err = r.render(name)
 			if err != nil {
-				return nil, err
+				if evidence == nil || ctx.Err() != nil {
+					return nil, err
+				}
+				evidence.Unknown = true
+				continue
 			}
 		}
 		remaining -= len(data)

@@ -26,7 +26,7 @@ func (j *Journal) updatePruneTargets(ctx context.Context, h *header, snapshot js
 	if err != nil {
 		return err
 	}
-	h.PruneEnabled = next.PruneEnabled()
+	h.PruneEnabled = next.PruneEnabled() && !next.Inclusion.Unknown
 	declared := make(map[manifest.Identity]bool, len(next.Instances))
 	for _, instance := range next.Instances {
 		declared[instanceKey(instance)] = true
@@ -87,7 +87,11 @@ func (h *header) pruneTarget(key manifest.Identity) (PruneTarget, bool) {
 	if h.PruneEnabled {
 		for _, target := range h.PruneTargets {
 			if target.Key == key {
-				return target, true
+				set, err := manifest.DecodeSnapshot(h.Snapshot)
+				if err == nil && !set.Inclusion.Unknown && !set.Inclusion.Protects(key) {
+					return target, true
+				}
+				break
 			}
 		}
 	}

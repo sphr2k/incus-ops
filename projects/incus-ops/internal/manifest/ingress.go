@@ -828,5 +828,5 @@ func (jwt IngressJWT) addNativeSpec(name string, body map[string]any) (bool, err
 }
 
 func (ing Ingress) error(err error) error {
-	return fmt.Errorf("Ingress %s/%s: %w", ing.Metadata.Project, ing.Metadata.Name, err)
+	return invalidDeclaration(IngressKind, ing.Metadata, fmt.Errorf("Ingress %s/%s: %w", ing.Metadata.Project, ing.Metadata.Name, err))
 }

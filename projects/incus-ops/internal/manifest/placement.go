@@ -47,12 +47,12 @@ func (set Set) validatePlacement(members []string) error {
 	}
 	for _, instance := range set.Instances {
 		if err := check(instance.Metadata.Name, instance.Spec.Placement, instance.Spec.DependsOn); err != nil {
-			return err
+			return invalidDeclaration(InstanceKind, instance.Metadata, err)
 		}
 	}
 	for _, volume := range set.StorageVolumes {
 		if err := check(volume.Metadata.Name, volume.Spec.Placement, volume.Spec.DependsOn); err != nil {
-			return err
+			return &declarationError{Identity{Kind: StorageVolumeKind, Project: volume.Metadata.Project, Name: volume.Metadata.Name, Pool: volume.Spec.Pool, Member: placementMember(volume.Spec.Placement)}, err}
 		}
 	}
 	return nil
