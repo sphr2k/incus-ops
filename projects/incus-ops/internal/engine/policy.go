@@ -252,7 +252,7 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 			MountRoots:      slices.Clone(n.binding.MountRoots),
 			Outputs:         maps.Clone(n.binding.Outputs),
 		}
-		if n.instance != nil && n.instance.Spec.PowerState == "Running" && (n.binding.RefreshInterval > 0 || len(n.certificates) > 0) {
+		if n.instance != nil && n.instance.Spec.PowerState == "Running" && n.binding.RefreshInterval > 0 {
 			grant.RefreshInterval = n.binding.RefreshInterval
 		}
 		old := prior[n.key]

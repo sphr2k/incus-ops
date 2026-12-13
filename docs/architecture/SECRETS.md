@@ -164,7 +164,7 @@ Ein Neustart setzt `restartOnChange: true`, einen erfolgreichen Online-Abruf, ei
 
 `incus-ops describe certificate <name>` zeigt die akzeptierte Deklaration und den Ausstellungsstatus. Für jeden deklarierten Verbraucher nennt es außerdem Member und Aktivierungs-Scope sowie die ausgelieferte und die bestätigte Generation. Die Bestätigung gilt für die Ausgabe, die OCI-Init beim Start oder der Live-Materializer tatsächlich übernommen hat. Ein neues Zertifikat oder ein Broker-ACK allein bestätigt keine Anwendung.
 
-Status, Diff und strikte Prüfung verwenden denselben aktuellen Nachweis. Sie verlangen für eine deklarierte Nutzung die ausgestellte Generation sowohl bei der Auslieferung als auch in der Bestätigung. Nach einem Sitzungs- oder Inkarnationswechsel braucht der Verbraucher einen neuen Nachweis. Der Startnachweis funktioniert auch ohne periodischen Refresh. Die Ausgabe enthält nur opake Ausstellungs-IDs und Statusmetadaten.
+Status, Diff und strikte Prüfung verwenden denselben aktuellen Nachweis. Für laufende Verbraucher muss die ausgestellte Generation sowohl ausgeliefert als auch bestätigt sein. Bei deklariertem `powerState: Stopped` ist die Anwendung des Zertifikats nicht anwendbar. Die Prüfung des nativen Power-Zustands bleibt erforderlich. Nach einem Sitzungs- oder Inkarnationswechsel braucht der laufende Verbraucher einen neuen Nachweis. Der Startnachweis funktioniert auch ohne periodischen Refresh. Die Ausgabe enthält nur opake Ausstellungs-IDs und Statusmetadaten.
 
 ### Registry-Auth für Image-Import (Entwurf)
 

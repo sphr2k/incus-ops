@@ -240,6 +240,12 @@ type CertificateConsumer struct {
 	FreshUntil          time.Time `json:"freshUntil,omitzero"`
 }
 
+const CertificateConsumerStopped = "certificate_consumer_intentionally_stopped"
+
+func (c CertificateConsumer) ApplicationRequired() bool {
+	return c.State != NotApplicable || c.Reason != CertificateConsumerStopped
+}
+
 func (c CertificateConsumer) current(now, published time.Time) bool {
 	return recent(c.ObservedAt, now, MaxAckAge) && !c.ObservedAt.After(published) && now.Before(c.FreshUntil)
 }
@@ -497,6 +503,9 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 				return Condition{Pending, "certificate_issuance_unverified"}
 			}
 			for _, consumer := range certificate.Consumers {
+				if !consumer.ApplicationRequired() {
+					continue
+				}
 				if !consumer.confirms(certificate.IssuedGeneration, now, d.PublishedAt) {
 					return Condition{Pending, "certificate_application_unverified"}
 				}

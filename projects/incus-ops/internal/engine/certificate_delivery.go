@@ -42,6 +42,10 @@ func certificateConsumer(n node, use certificateUse, observation *certificateObs
 		Project: n.key.Project, Instance: n.key.Name, Member: n.member.Name, Scope: use.scope,
 		Condition: condition(deploymentstatus.Unknown, "certificate_application_unobserved"),
 	}
+	if n.instance.Spec.PowerState == "Stopped" {
+		consumer.Condition = condition(deploymentstatus.NotApplicable, deploymentstatus.CertificateConsumerStopped)
+		return consumer
+	}
 	if observation == nil {
 		return consumer
 	}
@@ -55,6 +59,9 @@ func certificateConsumer(n node, use certificateUse, observation *certificateObs
 }
 
 func evaluateCertificateConsumer(consumer *deploymentstatus.CertificateConsumer, issued string) {
+	if !consumer.ApplicationRequired() {
+		return
+	}
 	switch {
 	case issued == "":
 		consumer.Condition = condition(deploymentstatus.Pending, "certificate_issuance_unverified")

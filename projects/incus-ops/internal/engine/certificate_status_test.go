@@ -9,10 +9,13 @@ import (
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
 	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -126,4 +129,106 @@ func TestCertificateObservationRequiresCurrentBrokerAndIncarnation(t *testing.T)
 	if !sample.current(entry, current, now) {
 		t.Fatal("the current enrolled broker's fresh observation did not satisfy the fence")
 	}
+}
+
+func TestResourceReadbackWithdrawsCertificateEvidenceForLostMemberAndReplacedInstance(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeMembers(t, true)
+	client, err := incusapi.Connect(ctx, fake.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	st := state.WrapCore(inmem.NewState())
+	members := memberFixture()
+	set := clusterSet(t, instanceDoc("app", "node-b", ""))
+	set.Certificates = []manifest.Certificate{{Metadata: manifest.Metadata{Name: "edge", Project: "lab"}}}
+	g, err := compileMembers(set, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := instanceKey("app")
+	id := nativeID(key)
+	n := g.nodes[id]
+	n.certificates = []certificateUse{{name: "edge", scope: policy.ActivationLive}}
+	g.nodes[id] = n
+	marker := journal.Marker{Controller: uuid.New(), Source: uuid.New(), Resource: uuid.New(), Desired: journal.Hash([]byte("desired"))}
+	nativeUUID := uuid.NewString()
+	config := marker.Values()
+	config["volatile.uuid"] = nativeUUID
+	instance := api.Instance{InstancePut: api.InstancePut{Config: config}, Name: key.Name, Project: key.Project,
+		Type: string(api.InstanceTypeContainer), StatusCode: api.Running, Location: members[1].Name}
+	target := n.observation()
+	observedInstanceAt(t, st, target)
+	publishInventory := func(instance api.Instance) {
+		t.Helper()
+		fake.mu.Lock()
+		fake.instances[key.Name] = &instance
+		fake.mu.Unlock()
+		digest, err := observer.InstanceDigest(instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := st.Get(ctx, target.Pointer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := item.(*observer.ObservedInstance).TypedSpec()
+		spec.Power, spec.Digest = api.Running, digest
+		if err := st.Update(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publishInventory(instance)
+
+	now := time.Now()
+	rev := journal.Revision{Commit: strings.Repeat("a", 40), Generation: 3}
+	policyRev := policy.Revision{Epoch: uuid.New(), Generation: 2, Hash: strings.Repeat("b", 64)}
+	session := uuid.New()
+	generations := policy.CertificateGenerations{Live: map[string]string{"edge": "cert-current"}}
+	issuance := CertificateStatus{Revision: rev, Ready: true, Reason: "certificate_ready", Generation: "cert-current",
+		NotAfter: now.Add(time.Hour), ObservedAt: now}
+	if err := st.Create(ctx, typed.NewResource[CertificateStatus, certStatusExtension](metadata(certStatusType, "edge"), issuance)); err != nil {
+		t.Fatal(err)
+	}
+	action := actionStatus{Revision: rev, Ready: true, Certificates: &certificateObservation{
+		resource: marker.Resource, session: session, revision: policyRev, observedAt: now,
+		freshUntil: now.Add(time.Minute), delivered: generations, applied: generations,
+	}}
+	if err := st.Create(ctx, typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), action)); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[manifest.Identity]journal.Entry{key: {
+		Applied: &journal.Applied{Marker: marker, NativeUUID: nativeUUID},
+		Launch:  &journal.Launch{ResourceID: marker.Resource},
+	}}
+	publisher := &statusPublisher{runtime: &Runtime{client: client, st: st}, project: key.Project}
+	fences := map[string]certificateFence{n.memberID(): {session: session, revision: policyRev}}
+	check := func(fences map[string]certificateFence, want string) {
+		t.Helper()
+		resources, _ := publisher.resources(ctx, sourceSpec{Revision: rev, Fresh: true, graph: g}, set, entries, fences)
+		for _, resource := range resources {
+			if resource.Kind == string(manifest.CertificateKind) {
+				consumers := resource.Certificate.Consumers
+				if len(consumers) != 1 || consumers[0].Member != members[1].Name || consumers[0].State != want {
+					t.Fatalf("consumer readback = %+v, want %s on %s", consumers, want, members[1].Name)
+				}
+				return
+			}
+		}
+		t.Fatal("declared certificate is missing from readback")
+	}
+	check(fences, deploymentstatus.Verified)
+	check(nil, deploymentstatus.Unknown)
+	check(fences, deploymentstatus.Verified)
+	instance.Config = marker.Values()
+	instance.Config["volatile.uuid"] = uuid.NewString()
+	publishInventory(instance)
+	check(fences, deploymentstatus.Unknown)
+
+	stopped := *n.instance
+	stopped.Spec.PowerState = "Stopped"
+	n.instance = &stopped
+	g.nodes[id] = n
+	check(nil, deploymentstatus.NotApplicable)
 }
