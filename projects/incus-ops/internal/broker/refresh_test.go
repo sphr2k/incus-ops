@@ -163,3 +163,50 @@ func TestRPCRefreshClaimAndStartupCAS(t *testing.T) {
 		}
 	})
 }
+
+func TestCertificateEvidenceFollowsAcknowledgedOutputs(t *testing.T) {
+	b := bind(t, NewResolver(nil), bindingA, map[string]string{"VALUE": "SELECTED"})
+	session := uuid.New()
+	b.configureRefresh(time.Minute, session)
+	f := b.refresh
+	startup := uuid.New()
+	if !b.armStartup(uuid.Nil, startup, time.Now()) {
+		t.Fatal("could not arm startup")
+	}
+	certificates := policy.CertificateGenerations{
+		Restart: map[string]string{"gateway": "cert-first"},
+		Live:    map[string]string{"gateway": "cert-first"},
+	}
+	b.refresh.pending = b.startupReceipt(policy.Resolution{Certificates: certificates})
+	if b.refresh.pending == nil {
+		t.Fatal("could not record the startup response")
+	}
+	certificates.Restart["gateway"] = "cert-second"
+	certificates.Live["gateway"] = "cert-second"
+
+	req := httptest.NewRequest(http.MethodPost, policy.ConfirmPath, strings.NewReader("{}"))
+	req.Header.Set(policy.StartupHeader, f.pending.receipt.String())
+	response := httptest.NewRecorder()
+	b.ServeHTTP(response, req)
+	started := f.reported().AppliedCertificates
+	if response.Code != http.StatusNoContent || started.Restart["gateway"] != "cert-first" || started.Live["gateway"] != "cert-first" {
+		t.Fatalf("startup did not confirm the response generation: %d, %+v", response.Code, started)
+	}
+
+	event := uuid.New()
+	now := time.Now()
+	f.intent.Consumed = event
+	f.result = policy.RefreshResult{Startup: startup, Event: event, State: policy.RefreshChanged, Live: true, CheckedAt: now}
+	b.liveDelivered(policy.Resolution{Certificates: certificates}, now)
+	certificates.Live["gateway"] = "cert-third"
+	if f.liveApplied(uuid.New(), now) || f.reported().AppliedCertificates.Live["gateway"] != "cert-first" {
+		t.Fatal("delivery or a mismatched receipt advanced the applied generation")
+	}
+	if !f.liveApplied(event, now) {
+		t.Fatal("could not confirm the delivered Live generation")
+	}
+	applied := f.reported().AppliedCertificates
+	if applied.Restart["gateway"] != "cert-first" || applied.Live["gateway"] != "cert-second" {
+		t.Fatalf("Live confirmation changed the wrong scope or generation: %+v", applied)
+	}
+}

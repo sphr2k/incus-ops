@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"time"
 
@@ -29,13 +30,15 @@ type bindingRefresh struct {
 	// observed is the last output fingerprint seen, by a startup or a check.
 	// published counts its changes per scope; applied is what the workload
 	// confirmed.
-	observed           scopeDigest
-	published, applied scopeGeneration
+	observed            scopeDigest
+	published, applied  scopeGeneration
+	appliedCertificates policy.CertificateGenerations
 }
 
 type startupReceipt struct {
 	startup, receipt uuid.UUID
 	digest           scopeDigest
+	certificates     policy.CertificateGenerations
 }
 
 func (b *Binding) configureRefresh(interval time.Duration, session uuid.UUID) {
@@ -66,7 +69,7 @@ func (b *Binding) startupReceipt(values policy.Resolution) *startupReceipt {
 	if !intent.Active(f.session, time.Now()) || intent.IssuedAt.Before(f.created) || intent.ID == f.startup {
 		return nil
 	}
-	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: b.scopeDigest(values)}
+	return &startupReceipt{startup: intent.ID, receipt: uuid.New(), digest: b.scopeDigest(values), certificates: values.Certificates.Clone()}
 }
 
 // A journaled restart can reuse the freshly verified outputs for its
@@ -108,6 +111,7 @@ func (b *Binding) confirmStartup(w http.ResponseWriter, r *http.Request) {
 	f.startup, f.baseline = f.pending.startup, f.pending.digest
 	f.observe(f.pending.digest)
 	f.applied = f.published
+	f.appliedCertificates = f.pending.certificates
 	f.pending = nil
 	f.candidate = policy.Resolution{}
 	f.next = now.Add(f.interval)
@@ -142,8 +146,9 @@ func (b *Binding) scopeDigest(values policy.Resolution) scopeDigest {
 // liveDelivery remembers the Live outputs handed to the materializer for a
 // claimed change until the reconciler reports them applied.
 type liveDelivery struct {
-	event  uuid.UUID
-	digest [sha256.Size]byte
+	event        uuid.UUID
+	digest       [sha256.Size]byte
+	certificates map[string]string
 }
 
 // liveDelivered notes what the materializer received for a claimed Live
@@ -156,7 +161,7 @@ func (b *Binding) liveDelivered(delivered policy.Resolution, now time.Time) {
 		f.intent.Session != f.session || f.intent.Consumed != f.result.Event {
 		return
 	}
-	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live}
+	f.delivered = &liveDelivery{event: f.result.Event, digest: b.scopeDigest(delivered).live, certificates: maps.Clone(delivered.Certificates.Live)}
 }
 
 // liveApplied settles the Live scope of the claimed change. A Restart scope
@@ -169,6 +174,7 @@ func (f *bindingRefresh) liveApplied(event uuid.UUID, now time.Time) bool {
 	f.baseline.live = f.delivered.digest
 	f.observe(scopeDigest{restart: f.observed.restart, live: f.delivered.digest})
 	f.applied.live = f.published.live
+	f.appliedCertificates.Live = f.delivered.certificates
 	f.delivered = nil
 	settled := policy.RefreshResult{Startup: f.startup, State: policy.RefreshUnchanged, CheckedAt: f.result.CheckedAt}
 	if f.result.Restart {
@@ -209,6 +215,7 @@ func (f *bindingRefresh) reported() policy.RefreshResult {
 	if result.Startup == uuid.Nil {
 		return result
 	}
+	result.AppliedCertificates = f.appliedCertificates.Clone()
 	result.Generations = policy.RefreshGenerations{
 		RestartApplied: f.applied.restart, RestartPublished: f.applied.restart,
 		LiveApplied: f.applied.live, LivePublished: f.applied.live,

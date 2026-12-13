@@ -92,32 +92,16 @@ type bindingState struct {
 	digest       [sha256.Size]byte
 	issuedAt     time.Time
 	freshUntil   time.Time
-	certificates CertificateGenerations
+	certificates policy.CertificateGenerations
 	env          map[string]string
 	files        map[string]string
-}
-
-// CertificateGenerations records the opaque CertMagic generation rendered
-// into each activation scope. It contains no material or key-derived values.
-type CertificateGenerations struct {
-	Restart map[string]string
-	Live    map[string]string
-}
-
-func (g CertificateGenerations) clone() CertificateGenerations {
-	return CertificateGenerations{Restart: maps.Clone(g.Restart), Live: maps.Clone(g.Live)}
-}
-
-func (g CertificateGenerations) equal(other CertificateGenerations) bool {
-	return maps.Equal(g.Restart, other.Restart) && maps.Equal(g.Live, other.Live)
 }
 
 // ResolveResult returns the compiled workload MaterialBundle along with whether
 // effective outputs changed relative to the binding's previous generation.
 type ResolveResult struct {
-	Bundle       brokercontrol.MaterialBundle
-	Changed      bool
-	Certificates CertificateGenerations
+	Bundle  brokercontrol.MaterialBundle
+	Changed bool
 }
 
 // Authority owns provider resolution, deduplicated refresh, effective-output
@@ -471,7 +455,7 @@ func (a *Authority) ResolveBinding(
 		rendered[id] = val
 	}
 
-	var certificates CertificateGenerations
+	var certificates policy.CertificateGenerations
 	recordCertificates := func(selector string, target *map[string]string) {
 		for _, input := range plans[selector].Inputs {
 			if input.Certificate == nil {
@@ -530,7 +514,7 @@ func (a *Authority) ResolveBinding(
 		// consumers do not restart/reactivate). If a fresh source read advanced
 		// the freshness deadline, issue a fresh delivery revision/generation so
 		// the broker can accept the renewed freshness window.
-		if freshUntil.After(prev.freshUntil) || !certificates.equal(prev.certificates) {
+		if freshUntil.After(prev.freshUntil) || !certificates.Equal(prev.certificates) {
 			prev.revision = max(prev.revision, a.residentFloor(binding)) + 1
 			prev.generation = "mat-" + uuid.NewString()
 			prev.issuedAt = now
@@ -549,8 +533,8 @@ func (a *Authority) ResolveBinding(
 				FreshUntil:         prev.freshUntil,
 				Env:                maps.Clone(env),
 				Files:              maps.Clone(files),
+				Certificates:       prev.certificates.Clone(),
 			},
-			Changed: false, Certificates: prev.certificates.clone(),
 		}, nil
 	}
 
@@ -586,8 +570,9 @@ func (a *Authority) ResolveBinding(
 			FreshUntil:         freshUntil,
 			Env:                env,
 			Files:              files,
+			Certificates:       certificates.Clone(),
 		},
-		Changed: true, Certificates: certificates.clone(),
+		Changed: true,
 	}, nil
 }
 
@@ -627,8 +612,8 @@ func (a *Authority) handleResolveFailure(
 				FreshUntil:         prev.freshUntil,
 				Env:                maps.Clone(prev.env),
 				Files:              maps.Clone(prev.files),
+				Certificates:       prev.certificates.Clone(),
 			},
-			Changed: false, Certificates: prev.certificates.clone(),
 		}, nil
 	}
 	return ResolveResult{}, err

@@ -41,6 +41,7 @@ type MaterialBundle struct {
 	FreshUntil         time.Time
 	Env                map[string]string
 	Files              map[string]string
+	Certificates       policy.CertificateGenerations
 }
 
 // MaterialReadiness is the metadata-only observation of a binding's resident
@@ -52,6 +53,7 @@ type MaterialReadiness struct {
 	IssuedAt           time.Time
 	FreshUntil         time.Time
 	Ready              bool
+	Certificates       policy.CertificateGenerations
 }
 
 // ValidMaterialGeneration checks that an opaque generation ID is non-empty,
@@ -82,7 +84,10 @@ func (b MaterialBundle) Validate() error {
 	if len(b.Env)+len(b.Files) == 0 {
 		return ErrInvalidMaterial
 	}
-	size := 0
+	size, valid := certificateMetadataSize(b.Certificates)
+	if !valid {
+		return ErrInvalidMaterial
+	}
 	for k, v := range b.Env {
 		if !policy.ValidEnvName(k) || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
 			return ErrInvalidMaterial
@@ -117,6 +122,7 @@ func (b MaterialBundle) proto(scope Scope) *pb.PushMaterialRequest {
 		FreshUntilUnixNano: b.FreshUntil.UnixNano(),
 		Env:                maps.Clone(b.Env),
 		Files:              maps.Clone(b.Files),
+		Certificates:       certificateGenerationsProto(b.Certificates),
 	}
 }
 
@@ -128,6 +134,7 @@ func materialStatusProto(m MaterialReadiness) *pb.MaterialStatus {
 		IssuedAtUnixNano:   optionalTime(m.IssuedAt),
 		FreshUntilUnixNano: optionalTime(m.FreshUntil),
 		Ready:              m.Ready,
+		Certificates:       certificateGenerationsProto(m.Certificates),
 	}
 }
 
@@ -145,7 +152,12 @@ func parseMaterialStatus(raw *pb.MaterialStatus) (MaterialReadiness, error) {
 	if raw.GetIssuedAtUnixNano() <= 0 || raw.GetFreshUntilUnixNano() <= raw.GetIssuedAtUnixNano() {
 		return MaterialReadiness{}, ErrInvalidMaterial
 	}
+	certificates, err := ParseCertificateGenerations(raw.GetCertificates())
+	if err != nil {
+		return MaterialReadiness{}, err
+	}
 	return MaterialReadiness{
+		Certificates:       certificates,
 		Incarnation:        incarnation,
 		MaterialRevision:   raw.GetMaterialRevision(),
 		MaterialGeneration: raw.GetMaterialGeneration(),
@@ -153,6 +165,37 @@ func parseMaterialStatus(raw *pb.MaterialStatus) (MaterialReadiness, error) {
 		FreshUntil:         time.Unix(0, raw.GetFreshUntilUnixNano()),
 		Ready:              raw.GetReady(),
 	}, nil
+}
+
+func certificateMetadataSize(g policy.CertificateGenerations) (int, bool) {
+	size := 0
+	for _, scope := range []map[string]string{g.Restart, g.Live} {
+		for name, generation := range scope {
+			if !policy.ValidFileKey(name) || !ValidMaterialGeneration(generation) {
+				return 0, false
+			}
+			size += len(name) + len(generation)
+			if size > MaxMaterialPayloadBytes {
+				return 0, false
+			}
+		}
+	}
+	return size, true
+}
+
+func certificateGenerationsProto(g policy.CertificateGenerations) *pb.CertificateGenerations {
+	if len(g.Restart)+len(g.Live) == 0 {
+		return nil
+	}
+	return &pb.CertificateGenerations{Restart: maps.Clone(g.Restart), Live: maps.Clone(g.Live)}
+}
+
+func ParseCertificateGenerations(raw *pb.CertificateGenerations) (policy.CertificateGenerations, error) {
+	g := policy.CertificateGenerations{Restart: raw.GetRestart(), Live: raw.GetLive()}
+	if _, valid := certificateMetadataSize(g); !valid {
+		return policy.CertificateGenerations{}, ErrInvalidMaterial
+	}
+	return g.Clone(), nil
 }
 
 // ConfirmMaterial independently validates that a live BrokerStatus proves

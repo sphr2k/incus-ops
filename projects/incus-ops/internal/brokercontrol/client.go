@@ -226,6 +226,11 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 			(g != (policy.RefreshGenerations{}) && result.Startup == uuid.Nil) {
 			return policy.RefreshReport{}, ErrInvalidStatus
 		}
+		result.AppliedCertificates, err = ParseCertificateGenerations(r.GetAppliedCertificates())
+		if err != nil || (len(result.AppliedCertificates.Restart) != 0 && result.Generations.RestartApplied == 0) ||
+			(len(result.AppliedCertificates.Live) != 0 && result.Generations.LiveApplied == 0) {
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
 		if r.CheckedAtUnixNano != 0 {
 			result.CheckedAt = time.Unix(0, r.CheckedAtUnixNano)
 		}
