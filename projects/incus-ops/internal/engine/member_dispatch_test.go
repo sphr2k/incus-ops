@@ -175,6 +175,8 @@ func (f *fakeMembers) serve(server string) http.HandlerFunc {
 				"environment":    map[string]any{"server_clustered": f.clustered, "server_name": server, "architectures": []string{"x86_64"}}})
 		case path == "/1.0/certificates/"+fakeIdentity:
 			f.reply(w, map[string]any{"type": "client", "fingerprint": fakeIdentity, "restricted": false})
+		case path == "/1.0/images/"+strings.Repeat("e", 64):
+			f.reply(w, api.Image{Fingerprint: strings.Repeat("e", 64), Architecture: "x86_64", Type: "container", ImagePut: api.ImagePut{Properties: map[string]string{"type": "oci"}}})
 		case path == "/1.0/operations":
 			f.reply(w, json.RawMessage(f.operations))
 		case strings.HasPrefix(path, "/1.0/cluster/members/"):
@@ -815,11 +817,35 @@ func TestClusterObservesCreateAfterLostResponseOnItsMember(t *testing.T) {
 	if err != nil || entry.Applied != nil {
 		t.Fatalf("unobserved create recorded as applied: %+v, %v", entry, err)
 	}
-	if err := applier.Instance(ctx, desired, c.active.Revision); err != nil {
+	// A sole copy can carry the interrupted create's marker. Its own
+	// identity must be adopted afresh under the latest declaration.
+	f.mu.Lock()
+	live := f.instances[key.Name]
+	old := live.Config["user.incus-ops.resource-id"]
+	live.Config["volatile.uuid"] = uuid.NewString()
+	live.CreatedAt, live.Architecture = time.Now(), "x86_64"
+	live.Config["volatile.base_image"] = strings.Repeat("e", 64)
+	f.mu.Unlock()
+	doc := strings.Replace(ociInstanceDoc("app-b", "node-b"), "incus: {type: container, ", "incus: {type: container, description: latest, ", 1)
+	rev := c.advance(t, "b", doc)
+	desired = *c.active.graph.nodes[nativeID(key)].instance
+	root, err := reconcile.InstanceRootSource(desired, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal([]string{string(root), "x86_64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordStagedImage(ctx, rev, journal.Hash(raw), journal.Digest(strings.Repeat("e", 64))); err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Instance(ctx, desired, rev); err != nil {
 		t.Fatal(err)
 	}
 	entry, err = c.store.Get(ctx, key)
-	if err != nil || entry.Applied == nil || entry.Applied.Member != member {
+	if err != nil || entry.Applied == nil || entry.Applied.Member != member ||
+		entry.Applied.Marker.Resource.String() == old || live.Description != "latest" {
 		t.Fatalf("instance was not observed on its member: %+v, %v", entry, err)
 	}
 	if posts := f.served(isPost("/1.0/instances")); len(posts) != 1 || posts[0].target != "node-b" {

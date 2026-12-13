@@ -111,6 +111,9 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 		return false, err
 	}
 	if err := q.store.ResetMissingBoundInstance(ctx, entry, rev, ack, brokerAckMaxAge); err != nil {
+		if errors.Is(err, journal.ErrPending) {
+			return false, errBinding
+		}
 		return false, err
 	}
 	return true, nil

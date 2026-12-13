@@ -205,8 +205,8 @@ func adoptionSubject(live resourceState) journal.Digest {
 	return value
 }
 
-// adoptDeclared binds an unmarked incarnation at the declared name. It
-// shares the compatibility adoption plan and its native write fences.
+// An unrecorded creation and a sole copy can be indistinguishable.
+// Adopt by declared name with a new ID, never with inherited authority.
 func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journal.Revision) (journal.Entry, resourceState, error) {
 	key := target.Key
 	entry, err := a.journal.Get(ctx, key)
@@ -224,10 +224,22 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 		return entry, live, journal.ErrOwnership
 	}
 	if live.marker != (journal.Marker{}) {
-		if err := a.observeCreated(ctx, target, rev, live); err != nil {
+		binding := a.journal.Binding()
+		if live.marker.Controller != binding.Controller || live.marker.Source != binding.Source {
+			return entry, live, journal.ErrOwnership
+		}
+		if !WorkloadQuiescent(ctx, a.native) {
+			return entry, live, ErrRecovery
+		}
+		entries, err := a.journal.List(ctx)
+		if err != nil {
 			return entry, live, err
 		}
-		return a.entryAndRead(ctx, key, rev)
+		for _, other := range entries {
+			if other.Applied != nil && other.Applied.Marker.Resource == live.marker.Resource {
+				return entry, live, journal.ErrOwnership
+			}
+		}
 	}
 	p, err := a.adoptionPlan(ctx, target, rev, live, true)
 	if err != nil {
@@ -266,7 +278,7 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 		if entry.Key == key || entry.Key.Kind != manifest.InstanceKind {
 			continue
 		}
-		if entry.Applied != nil && (entry.Applied.NativeUUID == incarnation || entry.Applied.Marker.Resource == expected.Resource) {
+		if entry.Applied != nil && entry.Applied.NativeUUID == incarnation {
 			return journal.ErrOwnership
 		}
 	}

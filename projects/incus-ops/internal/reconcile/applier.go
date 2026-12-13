@@ -257,10 +257,6 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		if err != nil {
 			return err
 		}
-		if live.live() != r.Live || (r.Action == journal.Power &&
-			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
-			return journal.ErrStale
-		}
 		switch {
 		case r.Action == journal.Create:
 			err = a.checkCreateInventory(ctx, r.Key)
@@ -277,6 +273,18 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 			if err := p.preflight(ctx); err != nil {
 				return err
 			}
+		}
+		// A grant check may block. Power and rebuild use name-based
+		// endpoints, so verify their subject after the last callback.
+		if r.Action == journal.Power || r.Action == journal.Rebuild {
+			live, err = a.read(ctx, r.Key)
+			if err != nil {
+				return err
+			}
+		}
+		if live.live() != r.Live || (r.Action == journal.Power &&
+			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
+			return journal.ErrStale
 		}
 		op, err = p.submit(ctx, marker)
 		switch {

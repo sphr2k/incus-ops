@@ -142,7 +142,8 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 			return zero, ErrOwnership
 		}
 	case Adopt:
-		if !live.Present || applied != nil || live.Marker != (Marker{}) ||
+		if !live.Present || applied != nil ||
+			(live.Marker != (Marker{}) && (live.Marker.Controller != j.binding.Controller || live.Marker.Source != j.binding.Source)) ||
 			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
 			return zero, ErrOwnership
 		}
