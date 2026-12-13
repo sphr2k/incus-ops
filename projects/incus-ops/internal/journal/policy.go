@@ -156,12 +156,8 @@ func (h *header) grantsKey(key manifest.Identity) (bool, error) {
 	return false, nil
 }
 
-// recordMember is the member a record's launch belongs to: the member of its
-// pending operation, else of its applied state. Empty when standalone.
+// recordMember is the applied member. It is empty in standalone mode.
 func recordMember(entry *Entry) string {
-	if entry.Pending != nil && entry.Pending.Member != "" {
-		return entry.Pending.Member
-	}
 	if entry.Applied != nil {
 		return entry.Applied.Member
 	}
@@ -354,10 +350,6 @@ func (j *Journal) preparePolicy(ctx context.Context, expected Revision, member, 
 				maps.EqualFunc(existing.Outputs, grant.Outputs, func(a, b policy.Projection) bool {
 					return a.Selector() == b.Selector()
 				})
-			if pending := entry.Pending; pending != nil && (!unchanged || !pending.RetainsResource(grant.ResourceID) ||
-				pending.Action == Rebuild && !existing.SameGrant(grant)) {
-				continue
-			}
 			if unchanged {
 				grant.ID = existing.ID
 			} else {

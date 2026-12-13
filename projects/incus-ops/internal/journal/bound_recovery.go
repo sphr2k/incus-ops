@@ -32,20 +32,11 @@ func (j *Journal) ResetMissingBoundInstance(ctx context.Context, expected Entry,
 	}
 	return j.editEntry(ctx, key, func(entry *Entry) error {
 		if !reflect.DeepEqual(entry.Applied, expected.Applied) || !reflect.DeepEqual(entry.Launch, expected.Launch) ||
-			!reflect.DeepEqual(entry.Pending, expected.Pending) || entry.RebuildCleanup != expected.RebuildCleanup {
+			!reflect.DeepEqual(entry.CertificateApplication, expected.CertificateApplication) {
 			return ErrStale
 		}
 		if entry.Applied == nil {
 			return ErrOwnership
-		}
-		if pending := entry.Pending; pending != nil {
-			if j.inFlight[pending.ID] {
-				return ErrPending
-			}
-			if pending.Member != entry.Applied.Member || (!pending.RetainsResource(entry.Applied.Marker.Resource) &&
-				(pending.Action != Delete || pending.Marker.Resource != entry.Applied.Marker.Resource)) {
-				return ErrOwnership
-			}
 		}
 
 		// A staged instance can have a grant before it has a Launch record.
@@ -79,21 +70,34 @@ func (j *Journal) ResetMissingBoundInstance(ctx context.Context, expected Entry,
 				return ErrPending
 			}
 		}
-		if pending := entry.Pending; pending != nil {
-			entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
-				Member: pending.Member, IntentID: pending.ID, Operation: pending.Operation,
-				Revision: pending.Revision, SettledAt: rev, Action: pending.Action,
-				Phase: pending.Phase, Marker: pending.Marker,
-			})
-		}
-		entry.Pending = nil
-		entry.RebuildCleanup = RebuildCleanup{}
 		entry.Applied = nil
 		entry.Launch = nil
 		entry.CertificateApplication = nil
-		entry.Started = false
-		entry.StartAttempts = 0
-		entry.LastStart = time.Time{}
 		return nil
 	})
+}
+
+// checkRetiredLaunch runs under the journal mutex, fencing policy rotation
+// while checking revocation of the recorded launch.
+func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	// Only the broker of the launch's own member can prove its revocation.
+	current := h.policyOf(recordMember(entry))
+	if current == nil || current.Source != rev || current.Revision.Generation < entry.Launch.Generation ||
+		!ack.Current(current.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
+		return ErrPending
+	}
+	snapshot, err := policy.DecodeBundle(current.Data)
+	if err != nil || snapshot.Revision != current.Revision {
+		return ErrWrongJournal
+	}
+	for _, binding := range snapshot.Bundle.Bindings {
+		if policyTarget(binding) == entry.Key || binding.ID == entry.Launch.BindingID {
+			return ErrPending
+		}
+	}
+	return nil
 }

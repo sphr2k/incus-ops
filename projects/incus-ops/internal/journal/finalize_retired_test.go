@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -22,10 +21,7 @@ func TestFinalizeAbsentInstance(t *testing.T) {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.ProjectName(), Name: "prune-fixture"}
 	req := request(active, Create)
 	req.Key = key
-	intent := prepare(t, j, req)
-	if err := j.Submit(ctx, key, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }); err != nil {
-		t.Fatal(err)
-	}
+	marker := recordFixture(t, j, req, uuid.NewString())
 	get := func(j *Journal) Entry {
 		t.Helper()
 		entry, err := j.Get(ctx, key)
@@ -44,18 +40,12 @@ func TestFinalizeAbsentInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := get(j)
-	if err := finalize(j, pending, next); !errors.Is(err, ErrPending) {
-		t.Fatalf("pending entry: %v", err)
-	}
-	if err := j.SettleAbsent(ctx, pending, next, policy.Ack{}, 0); err != nil {
+	before := get(j)
+	if err := j.Retain(ctx, key, next, marker); err != nil {
 		t.Fatal(err)
 	}
 	settled := get(j)
-	if len(settled.RetiredIntents) != 1 {
-		t.Fatal("fixture did not settle the intent")
-	}
-	if err := finalize(j, pending, next); !errors.Is(err, ErrStale) {
+	if err := finalize(j, before, next); !errors.Is(err, ErrStale) {
 		t.Fatalf("changed entry: %v", err)
 	}
 	if err := finalize(j, settled, active); !errors.Is(err, ErrStale) {
@@ -75,7 +65,7 @@ func TestFinalizeAbsentInstance(t *testing.T) {
 	}
 	defer func() { _ = reopened.Close() }()
 	view, err := reopened.Readback(ctx)
-	if err != nil || len(view.Entries) != 0 || view.Pending != 0 || view.Revision != next {
+	if err != nil || len(view.Entries) != 0 || view.Revision != next {
 		t.Fatalf("unexpected durable state: %+v, %v", view, err)
 	}
 }

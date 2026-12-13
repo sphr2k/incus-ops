@@ -29,8 +29,8 @@ func clusterMigration() ClusterMigration {
 // standaloneFixture is a populated standalone journal: two revisions, a
 // desired snapshot with a bound instance, an applied instance with its native
 // incarnation, a broker policy with DNS grants, a refresh claim, a launch
-// record, a staged image, a disk import, a pending and a retired intent, an
-// applied local volume and a prune target whose incarnation is already gone.
+// record, a staged image, an applied local volume and a prune target whose
+// incarnation is already gone.
 type standaloneFixture struct {
 	path     string
 	active   Revision
@@ -95,18 +95,6 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 		t.Fatal(err)
 	}
 	if err := j.RecordStagedImage(ctx, active, Hash([]byte("image source")), Hash([]byte("image native"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.ReserveDiskImport(ctx, active, Hash([]byte("disk source")), Hash([]byte("disk native"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.editEntry(ctx, testKey, func(entry *Entry) error {
-		entry.Pending = &Intent{ID: uuid.New(), NativeUUID: live.NativeUUID, Revision: active, Action: Update, Phase: Prepared,
-			Marker: live.Marker, Postcondition: Hash([]byte("next")), Lifecycle: Persistent}
-		entry.RetiredIntents = []RetiredIntent{{IntentID: uuid.New(), Operation: uuid.New(), Revision: first, SettledAt: active,
-			Action: Create, Phase: Uncertain, Marker: live.Marker}}
-		return nil
-	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range append([]manifest.Identity{migrationVolume}, extraVolumes...) {
@@ -188,17 +176,10 @@ func TestMigrateToClusterAssignsEveryStandaloneRecordToTheOriginalMember(t *test
 		t.Fatal(err)
 	}
 	before := fixture.instance
-	if instance.Applied == nil || instance.Applied.Member != original || instance.Applied.ID != before.Applied.ID ||
+	if instance.Applied == nil || instance.Applied.Member != original ||
 		instance.Applied.Marker != before.Applied.Marker || instance.Applied.NativeUUID != before.Applied.NativeUUID ||
 		instance.Applied.Revision != before.Applied.Revision {
 		t.Fatalf("applied instance record not kept on the original member: %+v", instance.Applied)
-	}
-	if instance.Pending == nil || instance.Pending.Member != original || instance.Pending.ID != before.Pending.ID || instance.Pending.Phase != Prepared {
-		t.Fatalf("pending intent not kept on the original member: %+v", instance.Pending)
-	}
-	if len(instance.RetiredIntents) != 1 || instance.RetiredIntents[0].Member != original ||
-		instance.RetiredIntents[0].IntentID != before.RetiredIntents[0].IntentID || instance.RetiredIntents[0].Revision != before.RetiredIntents[0].Revision {
-		t.Fatalf("retired intent not kept on the original member: %+v", instance.RetiredIntents)
 	}
 	if instance.Launch == nil || *instance.Launch != *before.Launch {
 		t.Fatalf("launch record not kept: %+v", instance.Launch)
@@ -288,13 +269,12 @@ func TestMigrateToClusterMovesTheBrokerPolicyClaimsAndHeaderRecordsToTheOriginal
 		"refresh claims": same(document{Header: &header{RefreshClaims: before.RefreshClaims}}, document{Header: &header{RefreshClaims: after.RefreshClaims}}),
 		"bound":          slices.Equal(before.Bound, after.Bound),
 		"images":         same(document{Header: &header{Images: before.Images}}, document{Header: &header{Images: after.Images}}),
-		"disk imports":   same(document{Header: &header{DiskImports: before.DiskImports}}, document{Header: &header{DiskImports: after.DiskImports}}),
 	} {
 		if !kept {
 			t.Errorf("%s changed in migration", name)
 		}
 	}
-	if len(before.RefreshClaims) != 1 || len(before.Bound) != 1 || len(before.Images) != 1 || len(before.DiskImports) != 1 {
+	if len(before.RefreshClaims) != 1 || len(before.Bound) != 1 || len(before.Images) != 1 {
 		t.Fatal("fixture lacks header records")
 	}
 	// The original broker's reads see the inherited policy.
@@ -534,9 +514,9 @@ func TestDryRunClusterMigrationReportsTheResultAndWritesNothingBesideTheInput(t 
 		t.Fatal(err)
 	}
 	if report.Member != migrationOriginal.Name || report.AlreadyCluster || report.Instances != 1 || report.Volumes != 1 ||
-		report.PendingIntents != 1 || report.AppliedRecords != 2 || report.RetiredIntents != 1 || report.Launches != 1 ||
+		report.AppliedRecords != 2 || report.Launches != 1 ||
 		report.SnapshotInstances != 1 || report.SnapshotVolumes != 1 || report.DroppedPruneTargets != 1 || !report.PolicyMoved ||
-		report.RefreshClaims != 1 || report.Bound != 1 || report.Images != 1 || report.DiskImports != 1 || len(report.Problems) != 0 {
+		report.RefreshClaims != 1 || report.Bound != 1 || report.Images != 1 || len(report.Problems) != 0 {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 	if !bytes.Equal(fileBytes(t, fixture.path), before) || !slices.Equal(dirNames(t, filepath.Dir(fixture.path)), names) {

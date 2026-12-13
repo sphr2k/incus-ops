@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -52,7 +51,7 @@ spec: {incus: {type: "container", source: {type: "image", protocol: "oci", serve
 	return set
 }
 
-func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
+func TestPruneAttributionSurvivesPauseAndFencesUUID(t *testing.T) {
 	j, path, initial := newJournal(t)
 	ctx := t.Context()
 	set := pruneSnapshot(t, true, true)
@@ -63,18 +62,8 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.ProjectName(), Name: "prune-fixture"}
 	create := request(active, Create)
 	create.Key, create.Lifecycle = key, Disposable
-	intent := prepare(t, j, create)
-	call := func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }
-	if err := j.Submit(ctx, key, intent.ID, call); err != nil {
-		t.Fatal(err)
-	}
 	native := uuid.NewString()
-	if err := j.VerifyNative(ctx, key, intent.ID, intent.Marker, intent.Postcondition, native); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Commit(ctx, key, intent.ID); err != nil {
-		t.Fatal(err)
-	}
+	marker := recordFixture(t, j, create, native)
 	paused, err := j.ActivateDesiredSnapshot(ctx, active, revisionTwo, pruneSnapshot(t, false, false), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -105,19 +94,18 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, found, err := j.PruneTarget(ctx, active, key)
-	if !found || err != nil || target.NativeUUID != native || target.Resource != intent.Marker.Resource {
+	if !found || err != nil || target.NativeUUID != native || target.Resource != marker.Resource {
 		t.Fatalf("target changed across paused revisions: %+v, %v", target, err)
 	}
 	remove := request(active, Delete)
 	remove.Key, remove.Lifecycle = key, Disposable
-	remove.Live = Live{Present: true, Marker: intent.Marker, NativeUUID: uuid.NewString(), Fingerprint: Hash([]byte("etag"))}
-	if _, err := j.Prepare(ctx, remove); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("prepared delete for different native UUID: %v", err)
+	remove.Live = Live{Present: true, Marker: marker, NativeUUID: uuid.NewString(), Fingerprint: Hash([]byte("etag"))}
+	if _, err := j.NextMarker(ctx, remove); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("admitted delete for different native UUID: %v", err)
 	}
 	remove.Live.NativeUUID = native
-	deleting := prepare(t, j, remove)
-	if err := j.Submit(ctx, key, deleting.ID, call); err != nil {
-		t.Fatal(err)
+	if deleting := nextMarker(t, j, remove); deleting != marker {
+		t.Fatal("delete changed the marker")
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
@@ -127,15 +115,19 @@ func TestPruneIntentSurvivesPauseAndFencesUUID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = reopened.Close() }()
-	entry, err := reopened.Get(ctx, key)
-	if err != nil || entry.Pending == nil || entry.Pending.NativeUUID != native || entry.Pending.Operation != operationID {
-		t.Fatalf("delete intent lost after reopen: %+v, %v", entry, err)
+	wrong := marker
+	wrong.Resource = uuid.New()
+	if err := reopened.CommitPruned(ctx, key, active, wrong); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("different prune marker: %v", err)
 	}
-	if err := reopened.CommitPruned(ctx, key, deleting.ID); err != nil {
+	if err := reopened.CommitPruned(ctx, key, paused, marker); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale prune revision: %v", err)
+	}
+	if err := reopened.CommitPruned(ctx, key, active, marker); err != nil {
 		t.Fatal(err)
 	}
-	entry, err = reopened.Get(ctx, key)
-	if err != nil || entry.Pending != nil || entry.Applied != nil {
+	entry, err := reopened.Get(ctx, key)
+	if err != nil || entry.Applied != nil {
 		t.Fatalf("delete commit did not release ownership: %+v, %v", entry, err)
 	}
 }

@@ -10,11 +10,10 @@ type Readback struct {
 	Revision              Revision
 	Snapshot              json.RawMessage
 	Entries               []Entry
-	Pending               int
 	InheritedCertificates *InheritedCertificateRuns
 }
 
-// Readback samples the active snapshot and recovery records under one lock.
+// Readback samples the active snapshot and applied records under one lock.
 // The publisher selects its sanitized fields from this private result.
 func (j *Journal) Readback(ctx context.Context) (Readback, error) {
 	j.mu.Lock()
@@ -30,12 +29,7 @@ func (j *Journal) Readback(ctx context.Context) (Readback, error) {
 	if err != nil {
 		return Readback{}, err
 	}
-	result := Readback{Revision: h.Active, Snapshot: slices.Clone(h.Snapshot), Entries: entries, Pending: len(h.DiskImports),
+	result := Readback{Revision: h.Active, Snapshot: slices.Clone(h.Snapshot), Entries: entries,
 		InheritedCertificates: h.InheritedCertificates.clone()}
-	for _, entry := range entries {
-		if entry.Pending != nil {
-			result.Pending++
-		}
-	}
 	return result, nil
 }

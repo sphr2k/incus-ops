@@ -146,17 +146,8 @@ func TestMemberPolicyRejectsRemovedInstanceWithAppliedOwnership(t *testing.T) {
 	}
 	req := request(rev, Create)
 	req.Member = member.ID.String()
-	intent := prepare(t, j, req)
-	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.VerifyNativeOnMember(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition, uuid.NewString(), req.Member); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
-		t.Fatal(err)
-	}
-	data, policyRev, err := (policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 1, Bindings: []policy.Binding{{ID: "b-" + strings.Repeat("a", 32), ResourceID: intent.Marker.Resource, Project: testKey.Project, Instance: testKey.Name, Provider: policy.Doppler, Env: map[string]string{"VALUE": "FIXTURE"}}}}).Encode()
+	marker := recordFixture(t, j, req, uuid.NewString())
+	data, policyRev, err := (policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 1, Bindings: []policy.Binding{{ID: "b-" + strings.Repeat("a", 32), ResourceID: marker.Resource, Project: testKey.Project, Instance: testKey.Name, Provider: policy.Doppler, Env: map[string]string{"VALUE": "FIXTURE"}}}}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
