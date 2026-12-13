@@ -211,7 +211,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			}
 		}
 	}
-	if !a.canReserveEntrypoint(ctx, live.instance, entry) || !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
+	if !safeLaunchFields(desired.Spec.Incus, live.instance, entry, volumes) {
 		return ErrLaunch
 	}
 	var staticTreeFiles map[string]string
@@ -236,7 +236,15 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return err
 	}
 
-	devices, err := launchDevices(volumes, launch, live.instance, desired.Spec.Incus.Config, len(grant.Files) > 0, grant.MountRoots)
+	command := launchCommand(launch)
+	projected := renderLaunch(desired, nil, command)
+	defaults, err := InstanceImageDefaults(ctx, a.native.Client, live.instance, projected.Spec.Incus,
+		len(grant.Files) > 0 || len(grant.MountRoots) > 0)
+	if err != nil {
+		return err
+	}
+	devices, err := launchDevices(volumes, launch, live.instance, defaults.withProcessIdentity(desired.Spec.Incus.Config),
+		len(grant.Files) > 0, grant.MountRoots)
 	if err != nil {
 		return err
 	}
@@ -246,12 +254,17 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if !sameRootPool(*live.instance, desired.Spec.Incus) {
 		return ErrUnsupported
 	}
-	command := launchCommand(launch)
 	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
 	wasRunning := isRunning
 	stop, err := planConfigurationStop(live.instance, desired.Spec, appliedFields(entry), a.liveFiles,
 		a.options.AllowPower, netChanged, !matchesLaunch(live.instance, devices, command))
+	if err != nil {
+		return err
+	}
+	rendered := renderLaunch(desired, devices, command)
+	_, stop, err = planInstanceConfiguration(*live.instance, rendered.Spec.Incus, appliedFields(entry), stop,
+		configurationStopAllowed(desired.Spec, a.options.AllowPower), defaults.Local)
 	if err != nil {
 		return err
 	}
@@ -303,8 +316,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 	}
 
-	rendered := renderLaunch(desired, devices, command)
-	if err := a.instance(ctx, rendered, rev, true); err != nil {
+	if err := a.instanceWithImage(ctx, rendered, rev, true, nil, defaults.Local); err != nil {
 		return err
 	}
 	if desired.Spec.PowerState == "Unmanaged" {
@@ -374,35 +386,6 @@ func OwnedOCIInstance(live *api.Instance) bool {
 		(live.Config["image.type"] == "oci" || util.IsTrue(live.ExpandedConfig["volatile.container.oci"]))
 }
 
-// A local value written by Incus itself on OCI import can be replaced by the
-// wrapper. A different, unmanaged local entrypoint remains protected.
-func (a *Applier) canReserveEntrypoint(ctx context.Context, live *api.Instance, entry journal.Entry) bool {
-	current := live.Config["oci.entrypoint"]
-	if current == "" || slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
-		return true
-	}
-	process, err := a.native.OCIImageProcess(ctx, live.Config["volatile.base_image"])
-	return err == nil && process.Defaults()["oci.entrypoint"] == current
-}
-
-func (a *Applier) planWrappedEntrypoint(ctx context.Context, live resourceState, entry journal.Entry) (resourceState, error) {
-	if slices.Contains(entry.Applied.OwnedFields, ownership.Field{Kind: ownership.Config, Name: "oci.entrypoint"}) {
-		return live, nil
-	}
-	if !a.canReserveEntrypoint(ctx, live.instance, entry) {
-		return live, ErrLaunch
-	}
-	// The wrapper can replace an Incus-supplied entrypoint without taking
-	// ownership of an unrelated local override.
-	planning := *live.instance
-	planning.Config = maps.Clone(planning.Config)
-	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
-	delete(planning.Config, "oci.entrypoint")
-	delete(planning.ExpandedConfig, "oci.entrypoint")
-	live.instance = &planning
-	return live, nil
-}
-
 func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry journal.Entry, volumes *LaunchVolumes) bool {
 	owned := entry.Applied.OwnedFields
 	reserved := volumes.devices(journal.Launch{})
@@ -425,12 +408,12 @@ func safeLaunchFields(spec manifest.InstanceFields, live *api.Instance, entry jo
 // StatusLaunchInstance renders the same desired launch fields using the
 // existing journal binding. It never publishes or reads a launch contract.
 func StatusLaunchInstance(desired manifest.Instance, live *api.Instance, volumes *LaunchVolumes, entry journal.Entry,
-	hasSecretFiles bool, mountRoots ...string,
+	hasSecretFiles bool, defaults InstanceDefaults, mountRoots ...string,
 ) (manifest.Instance, bool, error) {
 	if volumes == nil || entry.Launch == nil || live == nil {
 		return manifest.Instance{}, false, ErrLaunch
 	}
-	devices, err := launchDevices(volumes, *entry.Launch, live, desired.Spec.Incus.Config, hasSecretFiles, mountRoots)
+	devices, err := launchDevices(volumes, *entry.Launch, live, defaults.withProcessIdentity(desired.Spec.Incus.Config), hasSecretFiles, mountRoots)
 	if err != nil {
 		return manifest.Instance{}, false, err
 	}
@@ -572,10 +555,7 @@ func (a *Applier) originalLaunch(ctx context.Context, spec manifest.InstanceFiel
 		entrypoint, override = (*spec.Config)["oci.entrypoint"]
 	}
 	if !override {
-		profiles := live.Profiles
-		if spec.Profiles != nil {
-			profiles = *spec.Profiles
-		}
+		profiles := ownership.InstanceProfiles(*live, spec)
 		// Profiles are expanded in order. An explicit local value, including
 		// an empty one, takes precedence over all profile values.
 		config, err := a.profileConfig(ctx, profiles)
@@ -662,10 +642,6 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 	}
 	spec.Config = &config
 	spec.Devices = &devices
-	live, err = a.planWrappedEntrypoint(ctx, live, entry)
-	if err != nil {
-		return err
-	}
 	desired, err := digest(spec)
 	if err != nil {
 		return err

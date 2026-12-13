@@ -48,7 +48,7 @@ type InstancePlan struct {
 // as reconciliation. The projected spec contains the native devices and
 // configuration the writer will use after an authorized stop.
 func PlanInstanceConfiguration(live api.Instance, desired manifest.InstanceSpec, projected manifest.InstanceFields,
-	last []ownership.Field, liveFiles []string, allowPower, launchChanged bool,
+	last []ownership.Field, liveFiles []string, allowPower, launchChanged bool, imageDefaults ...api.ConfigMap,
 ) (InstancePlan, bool, error) {
 	if err := checkNetworkChange(&live, desired, last, allowPower); err != nil {
 		return InstancePlan{}, false, err
@@ -58,11 +58,30 @@ func PlanInstanceConfiguration(live api.Instance, desired manifest.InstanceSpec,
 	if err != nil {
 		return InstancePlan{}, false, err
 	}
-	if stop {
-		live.StatusCode = api.Stopped
+	return planInstanceConfiguration(live, projected, last, stop, configurationStopAllowed(desired, allowPower), imageDefaults...)
+}
+
+func configurationStopAllowed(desired manifest.InstanceSpec, allowPower bool) bool {
+	return allowPower && (desired.PowerState == "Stopped" ||
+		(desired.PowerState == "Running" && desired.AllowRestart != nil && *desired.AllowRestart))
+}
+
+// planInstanceConfiguration checks the stopped-state payload before authorizing
+// a stop, then checks whether the same change can be applied live.
+func planInstanceConfiguration(live api.Instance, spec manifest.InstanceFields, last []ownership.Field,
+	stop, allowCold bool, imageDefaults ...api.ConfigMap,
+) (InstancePlan, bool, error) {
+	planned, err := planInstanceUpdate(live, spec, last, imageDefaults...)
+	if err != nil {
+		return InstancePlan{}, false, err
 	}
-	planned, err := PlanInstanceUpdate(live, projected, last)
-	return planned, stop, err
+	if planned.Changed && !safeInstanceUpdate(live, planned.Payload) {
+		if !stop && !allowCold {
+			return InstancePlan{}, false, ErrUnsupported
+		}
+		stop = true
+	}
+	return planned, stop, nil
 }
 
 // VolumePlan is the pure, COSI-independent create/update plan for a native
@@ -78,22 +97,33 @@ type VolumePlan struct {
 // PlanInstanceUpdate computes the owned-field diff and safety checks for an
 // existing native Incus instance without performing any I/O.
 func PlanInstanceUpdate(live api.Instance, spec manifest.InstanceFields, last []ownership.Field) (InstancePlan, error) {
-	payload, next, changed, err := ownership.PlanManagedInstance(live, spec, last)
+	planned, err := planInstanceUpdate(live, spec, last)
+	if err == nil && planned.Changed && !safeInstanceUpdate(live, planned.Payload) {
+		return InstancePlan{}, ErrUnsupported
+	}
+	return planned, err
+}
+
+func planInstanceUpdate(live api.Instance, spec manifest.InstanceFields, last []ownership.Field,
+	imageDefaults ...api.ConfigMap,
+) (InstancePlan, error) {
+	payload, next, changed, err := ownership.PlanManagedInstance(live, spec, last, imageDefaults...)
 	if err != nil {
 		return InstancePlan{}, err
 	}
-	if changed && (!safeInstanceUpdate(live, payload) || !sameRootPool(live, spec) || removesLocalRoot(live, payload)) {
+	if changed && (!sameRootPool(live, spec) || removesLocalRoot(live, payload)) {
 		return InstancePlan{}, ErrUnsupported
 	}
 	action := PlanNoop
 	if changed {
 		action = PlanUpdate
 	}
+	config := map[string]string(payload.Config)
 	return InstancePlan{
 		Action:  action,
 		Payload: payload,
 		Fields:  next,
-		Changes: ownership.InstanceLimitChanges(live.Config, spec.Config),
+		Changes: ownership.InstanceLimitChanges(live.Config, &config),
 		Changed: changed,
 	}, nil
 }
@@ -116,7 +146,7 @@ func PlanVolume(live *api.StorageVolume, name string, spec manifest.StorageVolum
 		return VolumePlan{}, err
 	}
 	if changed && (!safeVolumeSize(live.Config["size"], payload.Config["size"]) ||
-		!sameInitialOwnership(live.Config, payload.Config)) {
+		!sameVolumePersistentConfig(live.Config, payload.Config)) {
 		return VolumePlan{}, ErrUnsupported
 	}
 	action := PlanNoop
@@ -131,16 +161,25 @@ func PlanVolume(live *api.StorageVolume, name string, spec manifest.StorageVolum
 	}, nil
 }
 
-func sameInitialOwnership(before, after api.ConfigMap) bool {
-	return before["initial.uid"] == after["initial.uid"] &&
-		before["initial.gid"] == after["initial.gid"]
+func sameVolumePersistentConfig(before, after api.ConfigMap) bool {
+	for key, value := range before {
+		if ownership.VolumePersistentConfig(key) && value != after[key] {
+			return false
+		}
+	}
+	for key, value := range after {
+		if ownership.VolumePersistentConfig(key) && value != before[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func removesLocalRoot(live api.Instance, payload api.InstancePut) bool {
 	for name, device := range live.Devices {
 		if device["type"] == "disk" && device["path"] == "/" {
 			next := payload.Devices[name]
-			if next["type"] != "disk" || next["path"] != "/" || next["pool"] != device["pool"] {
+			if next["type"] != "disk" || next["path"] != "/" || next["pool"] != device["pool"] || next["source"] != device["source"] {
 				return true
 			}
 		}

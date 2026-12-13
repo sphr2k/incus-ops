@@ -89,7 +89,7 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 		t.Fatalf("unexpected volume create plan: %+v", createPlan)
 	}
 
-	// Volume update plan preserves foreign fields, updates owned fields, and rejects shrink.
+	// Volume update plan removes omitted fields, updates declared fields, and rejects shrink.
 	liveVol := &api.StorageVolume{
 		Name:        "data",
 		Type:        "custom",
@@ -112,7 +112,7 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if growPlan.Action != PlanUpdate || !growPlan.Changed || growPlan.Update.Config["size"] != larger || growPlan.Update.Config["user.foreign"] != "keep-me" {
+	if growPlan.Action != PlanUpdate || !growPlan.Changed || growPlan.Update.Config["size"] != larger || growPlan.Update.Config["user.foreign"] != "" {
 		t.Fatalf("unexpected volume grow plan: %+v", growPlan)
 	}
 
@@ -126,7 +126,8 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 	}
 
 	// Converged volume returns PlanNoop.
-	noopPlan, err := PlanVolume(liveVol, "data", volSpec, createPlan.Fields)
+	liveVol.StorageVolumePut = growPlan.Update
+	noopPlan, err := PlanVolume(liveVol, "data", growSpec, growPlan.Fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 		t.Fatalf("expected PlanNoop for converged volume, got %+v", noopPlan)
 	}
 
-	// Instance update plan preserves foreign config, updates owned config, and matches ownership.PlanManagedInstance.
+	// Instance update plan removes omitted config, updates declared config, and matches ownership.PlanManagedInstance.
 	liveInst := api.Instance{
 		Name:       "app",
 		Type:       "container",
@@ -185,7 +186,7 @@ func TestPurePlansMatchApplierAndRequireNoCOSI(t *testing.T) {
 	}
 	if removalPlan.Action != PlanUpdate || !removalPlan.Changed ||
 		!reflect.DeepEqual(removalPlan.Changes, wantRemoval) ||
-		removalPlan.Payload.Config["user.foreign"] != "untouched" {
+		removalPlan.Payload.Config["user.foreign"] != "" {
 		t.Fatalf("expected shared removal plan, got %+v", removalPlan)
 	}
 }
@@ -221,5 +222,40 @@ func TestApplierVolumeNoDuplicateWritesOnRetry(t *testing.T) {
 	native.mu.Unlock()
 	if changesAfterRetry != changesAfterFirst {
 		t.Fatalf("retry issued duplicate writes: %d -> %d", changesAfterFirst, changesAfterRetry)
+	}
+}
+
+func TestPlanInstanceConfigurationColdDriftHonorsStopPolicyAndKeepsLaunch(t *testing.T) {
+	launch := api.DevicesMap{
+		"ops-launch": {"type": "disk", "path": "/ops-launch", "source": "contracts"},
+	}
+	live := api.Instance{Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
+		Config: api.ConfigMap{"security.nesting": "true", "oci.entrypoint": "/ops-init"},
+		Devices: api.DevicesMap{
+			"ops-launch": launch["ops-launch"],
+			"extra":      {"type": "disk", "path": "/extra", "source": "data"},
+		},
+	}}
+	devices := map[string]map[string]string(launch)
+	projected := manifest.InstanceFields{
+		Config:  &map[string]string{"oci.entrypoint": "/ops-init"},
+		Devices: &devices,
+	}
+	spec := manifest.InstanceSpec{PowerState: "Running"}
+	if _, stop, err := PlanInstanceConfiguration(live, spec, projected, nil, nil, true, false); !errors.Is(err, ErrUnsupported) || stop {
+		t.Fatalf("unauthorized cold drift: stop=%t err=%v", stop, err)
+	}
+	spec.AllowRestart = new(bool)
+	*spec.AllowRestart = true
+	plan, stop, err := PlanInstanceConfiguration(live, spec, projected, nil, nil, true, false)
+	if err != nil || !stop || plan.Action != PlanUpdate || plan.Payload.Devices["extra"] != nil ||
+		!reflect.DeepEqual(plan.Payload.Devices["ops-launch"], launch["ops-launch"]) ||
+		plan.Payload.Config["oci.entrypoint"] != "/ops-init" || plan.Payload.Config["security.nesting"] != "" {
+		t.Fatalf("authorized cold drift: plan=%+v stop=%t err=%v", plan, stop, err)
+	}
+	live.InstancePut = plan.Payload
+	next, stop, err := PlanInstanceConfiguration(live, spec, projected, plan.Fields, nil, true, false)
+	if err != nil || stop || next.Action != PlanNoop || !reflect.DeepEqual(plan.Fields, next.Fields) {
+		t.Fatalf("second pass: plan=%+v stop=%t err=%v", next, stop, err)
 	}
 }

@@ -59,7 +59,7 @@ func TestStatusExportDirectoryAndSanitizedEffectiveFields(t *testing.T) {
 	}
 }
 
-func TestDeploymentDiffRespectsFieldOwnership(t *testing.T) {
+func TestDeploymentDiffReportsLocalFieldOwnership(t *testing.T) {
 	marker := journal.Marker{Controller: uuid.New(), Source: uuid.New(), Resource: uuid.New(), Desired: journal.Hash([]byte("fixture"))}
 	config := map[string]string{"limits.cpu": "1"}
 	target := node{instance: &manifest.Instance{Spec: manifest.InstanceSpec{
@@ -67,22 +67,22 @@ func TestDeploymentDiffRespectsFieldOwnership(t *testing.T) {
 	}}}
 	live := &api.Instance{Type: string(api.InstanceTypeContainer), StatusCode: api.Running}
 	live.Config = marker.Values()
-	live.Config["limits.cpu"], live.Config["environment.TOKEN"] = "1", "fixture-external-value"
+	live.Config["limits.cpu"], live.Config["volatile.test"] = "1", "fixture-native-value"
 	entry := journal.Entry{Applied: &journal.Applied{Marker: marker,
 		OwnedFields: []ownership.Field{{Kind: ownership.Config, Name: "limits.cpu"}}}}
 	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "InSync" {
-		t.Fatalf("unowned native field became drift: %+v", diff)
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "InSync" {
+		t.Fatalf("native runtime field became drift: %+v", diff)
 	}
-	live.Config["limits.cpu"] = "2"
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Drifted" ||
+	live.Config["user.local"] = "fixture-local-value"
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "Drifted" ||
 		len(diff.Fields) != 1 || diff.Fields[0] != "config" {
-		t.Fatalf("owned configuration drift was not reported: %+v", diff)
+		t.Fatalf("omitted local configuration drift was not reported: %+v", diff)
 	}
-	if diff := publisher.instanceDiff(target, entry, nil, false); diff.State != "Missing" {
+	if diff := publisher.instanceDiff(t.Context(), target, entry, nil, false); diff.State != "Missing" {
 		t.Fatalf("missing instance became drift: %+v", diff)
 	}
-	if diff := publisher.instanceDiff(target, journal.Entry{}, live, false); diff.State != "Blocked" ||
+	if diff := publisher.instanceDiff(t.Context(), target, journal.Entry{}, live, false); diff.State != "Blocked" ||
 		diff.Reason != "ownership_conflict" {
 		t.Fatalf("unknown ownership became writable drift: %+v", diff)
 	}
@@ -102,18 +102,18 @@ func TestDeploymentDiffUsesConfigurationStopPolicy(t *testing.T) {
 		Incus: manifest.InstanceFields{Type: api.InstanceTypeContainer, Devices: &devices}, PowerState: "Running",
 	}}}
 	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" ||
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "Blocked" ||
 		diff.Reason != "file_update_pending" || !slices.Equal(diff.Fields, []string{"devices"}) {
 		t.Fatalf("stop without authorization: %+v", diff)
 	}
 	allowRestart := true
 	target.instance.Spec.AllowRestart = &allowRestart
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Drifted" ||
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "Drifted" ||
 		diff.Reason != "authorized_configuration_stop" || !slices.Equal(diff.Fields, []string{"devices"}) {
 		t.Fatalf("authorized stop: %+v", diff)
 	}
 	publisher.runtime.allowPower = false
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" || diff.Reason != "file_update_pending" {
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "Blocked" || diff.Reason != "file_update_pending" {
 		t.Fatalf("stop with controller power disabled: %+v", diff)
 	}
 }
@@ -128,7 +128,7 @@ func TestDeploymentDiffBlocksAManualRootImageChange(t *testing.T) {
 		PowerState: "Running", UpdatePolicy: "Manual", RootLifecycle: "Persistent",
 	}}}
 	publisher := &statusPublisher{runtime: &Runtime{allowPower: true}}
-	if diff := publisher.instanceDiff(target, entry, live, false); diff.State != "Blocked" ||
+	if diff := publisher.instanceDiff(t.Context(), target, entry, live, false); diff.State != "Blocked" ||
 		diff.Reason != "image_update_pending" || !slices.Equal(diff.Fields, []string{"source"}) {
 		t.Fatalf("manual root image change: %+v", diff)
 	}
@@ -366,12 +366,12 @@ spec:
 			"boot.autostart":              "false",
 		}},
 	}
-	diff := publisher.instanceDiff(reconcilerNode, journal.Entry{}, live, true)
+	diff := publisher.instanceDiff(t.Context(), reconcilerNode, journal.Entry{}, live, true)
 	if diff.State != "Drifted" || !slices.Equal(diff.Fields, []string{"config.boot.autostart", "config.boot.autorestart"}) {
 		t.Fatalf("expected management drift on boot.autostart and boot.autorestart, got %+v", diff)
 	}
 	live.Config["boot.autostart"], live.Config["boot.autorestart"] = "true", "true"
-	diff = publisher.instanceDiff(reconcilerNode, journal.Entry{}, live, true)
+	diff = publisher.instanceDiff(t.Context(), reconcilerNode, journal.Entry{}, live, true)
 	if diff.State != "InSync" {
 		t.Fatalf("expected management InSync with derived boot keys, got %+v", diff)
 	}

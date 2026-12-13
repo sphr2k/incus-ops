@@ -72,7 +72,7 @@ func TestLogLevelStaysOutOfManagementIdentity(t *testing.T) {
 		t.Fatalf("debug log level made the role unobservable: %+v", role)
 	}
 	publisher := &statusPublisher{binding: journal.Binding{Controller: owner}, runtime: &Runtime{source: &sourceController{managementIdentity: identity}}}
-	if diff := publisher.instanceDiff(n, journal.Entry{}, live, true); diff.State != "InSync" {
+	if diff := publisher.instanceDiff(t.Context(), n, journal.Entry{}, live, true); diff.State != "InSync" {
 		t.Fatalf("debug log level reported management drift: %+v", diff)
 	}
 }

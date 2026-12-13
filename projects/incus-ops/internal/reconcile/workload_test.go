@@ -145,7 +145,7 @@ func TestDeclaredInstanceAdoptsUnambiguousIncarnation(t *testing.T) {
 	}
 	f.change(func(s *fixture) {
 		if s.workload.Config["volatile.uuid"] != incarnation || s.workload.Config["limits.cpu"] != "1" ||
-			s.workload.Config["user.foreign"] != "preserve" || s.changeCount != 2 {
+			s.workload.Config["user.foreign"] != "" || s.changeCount != 2 {
 			t.Fatalf("expected adoption and in-place configuration, got %d writes", s.changeCount)
 		}
 	})

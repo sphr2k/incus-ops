@@ -288,7 +288,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 			instance := reconcile.RevokedInstance(*n.instance, live, entry.Launch)
 			target.instance = &instance
 		}
-		item.Diff = p.instanceDiff(target, entry, live, active.graph.managementRole(n.key))
+		item.Diff = p.instanceDiff(ctx, target, entry, live, active.graph.managementRole(n.key))
 		// Native data may change ahead of the COSI invalidation stream.
 		// This fence prevents using an older successful action against it.
 		if live != nil && item.Observed.State == "Present" {
@@ -447,7 +447,7 @@ func sanitizedDesired(n node) *deploymentstatus.Desired {
 	return item
 }
 
-func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.Instance, managementRole bool) deploymentstatus.Diff {
+func (p *statusPublisher) instanceDiff(ctx context.Context, n node, entry journal.Entry, live *api.Instance, managementRole bool) deploymentstatus.Diff {
 	if live == nil {
 		return deploymentstatus.Diff{State: "Missing", Reason: "native_instance_missing"}
 	}
@@ -486,18 +486,23 @@ func (p *statusPublisher) instanceDiff(n node, entry journal.Entry, live *api.In
 	target := p.readOnlyFileDevices(n)
 	desired := *target.instance
 	launchChanged := false
+	launchIdentity := n.bound && n.binding != nil && (len(n.binding.Files) > 0 || len(n.binding.MountRoots) > 0)
+	defaults, err := reconcile.InstanceImageDefaults(ctx, p.runtime.client, live, desired.Spec.Incus, launchIdentity)
+	if err != nil {
+		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "image_defaults_unavailable"}
+	}
 	if n.bound {
 		if n.binding == nil {
 			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
 		}
 		var err error
-		desired, launchChanged, err = reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, len(n.binding.Files) > 0, n.binding.MountRoots...)
+		desired, launchChanged, err = reconcile.StatusLaunchInstance(desired, live, p.runtime.launch, entry, len(n.binding.Files) > 0, defaults, n.binding.MountRoots...)
 		if err != nil {
 			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "launch_projection_unavailable"}
 		}
 	}
 	planned, stop, err := reconcile.PlanInstanceConfiguration(*live, target.instance.Spec, desired.Spec.Incus,
-		entry.Applied.OwnedFields, n.liveFileDevices(), p.runtime.allowPower, launchChanged)
+		entry.Applied.OwnedFields, n.liveFileDevices(), p.runtime.allowPower, launchChanged, defaults.Local)
 	if err != nil {
 		return managedDiffError(err)
 	}

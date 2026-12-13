@@ -11,10 +11,10 @@ import (
 
 func TestInstanceLimitChangesReportRemovalsWithAbsentDesired(t *testing.T) {
 	live := api.ConfigMap{
-		"limits.memory":             "1536MiB",
+		"limits.memory":              "1536MiB",
 		"security.protection.delete": "true",
-		"boot.autostart":            "true",
-		"user.foreign":              "keep",
+		"boot.autostart":             "true",
+		"user.foreign":               "keep",
 	}
 	changes := InstanceLimitChanges(live, nil)
 	want := []LimitChange{
@@ -57,12 +57,13 @@ func TestPlanManagedInstanceRemovesBroaderAlwaysOwnedOverrides(t *testing.T) {
 	if _, found := planned.Config["boot.autostart"]; found {
 		t.Fatal("boot.autostart override survived")
 	}
-	if planned.Config["user.foreign"] != "keep" || planned.Config["volatile.test"] != "native" {
-		t.Fatalf("foreign or native config was disturbed: %+v", planned.Config)
+	if planned.Config["user.foreign"] != "" || planned.Config["volatile.test"] != "native" {
+		t.Fatalf("unexpected declarable and native config: %+v", planned.Config)
 	}
 	if !reflect.DeepEqual(next, []Field{
 		{Config, "boot.autostart"},
 		{Config, "security.protection.delete"},
+		{Config, "user.foreign"},
 	}) {
 		t.Fatalf("incorrect ownership after removal: %+v", next)
 	}
