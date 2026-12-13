@@ -491,11 +491,8 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	if err != nil {
 		return err
 	}
-	if live.volume != nil {
-		if err := a.checkVolumeInventory(ctx, key, live); err != nil {
-			return err
-		}
-	}
+	// The scoped read verifies the marker and recorded creation time. A
+	// no-op needs no pool scan. execute checks inventory before dispatch.
 	spec := volume.Spec.Incus
 	desired, err := digest(volume.Spec)
 	if err != nil {

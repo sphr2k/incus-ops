@@ -194,3 +194,43 @@ func TestVolumeRejectsReplacementAtItsDeclaredName(t *testing.T) {
 		}
 	})
 }
+
+func TestVolumeNoopDoesNotDependOnPoolInventory(t *testing.T) {
+	a, daemon, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	desired := manifest.StorageVolume{Metadata: manifest.Metadata{Project: project, Name: volumeName},
+		Spec: manifest.StorageVolumeSpec{Pool: pool, DeletionPolicy: "Retain",
+			Incus: manifest.StorageVolumeFields{ContentType: "filesystem"}}}
+	if err := a.Volume(ctx, desired, rev); err != nil {
+		t.Fatal(err)
+	}
+	var lists int
+	daemon.change(func(f *fixture) {
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet || r.URL.Path != volumePath {
+				return false
+			}
+			lists++
+			replyError(w, http.StatusServiceUnavailable)
+			return true
+		}
+	})
+	if err := a.Volume(ctx, desired, rev); err != nil {
+		t.Fatalf("unchanged volume required pool inventory: %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if lists != 0 || f.changeCount != 1 {
+			t.Fatalf("no-op listed the pool %d times or repeated a write", lists)
+		}
+	})
+	description := "updated"
+	desired.Spec.Incus.Description = &description
+	if err := a.Volume(ctx, desired, rev); !errors.Is(err, ErrRead) {
+		t.Fatalf("update without inventory returned %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		if lists == 0 || f.changeCount != 1 {
+			t.Fatalf("missing inventory did not fence the update: lists=%d writes=%d", lists, f.changeCount)
+		}
+	})
+}
