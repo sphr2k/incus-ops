@@ -306,7 +306,8 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 				rejection = ErrUnsupported
 			case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
 				rejection = journal.ErrStale
-			case r.Action == journal.Update && api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
+			case (r.Action == journal.Update || r.Action == journal.Power) &&
+				api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
 				rejection = ErrUnsupported
 			}
 			if rejection != nil {

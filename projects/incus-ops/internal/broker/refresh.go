@@ -349,12 +349,14 @@ func (b *Binding) refreshOutputs(f *bindingRefresh, startup uuid.UUID, confirmed
 	default:
 		current := b.scopeDigest(values)
 		f.observe(current)
-		result.Restart, result.Live = current.restart != f.baseline.restart, current.live != f.baseline.live
+		// Even if the provider reverted, an unacknowledged delivery
+		// may have overwritten the files since the last confirmed baseline.
+		result.Restart = current.restart != f.baseline.restart
+		result.Live = f.delivered != nil || current.live != f.baseline.live
 		if result.Restart || result.Live {
 			result.State, result.Event = policy.RefreshChanged, uuid.New()
 		}
 	}
-	f.delivered = nil
 	f.result = result
 }
 
@@ -371,7 +373,6 @@ func (b *Binding) hasLiveOutputs() bool {
 // identity and no startup confirmation. Only materialization can settle it.
 func (b *Binding) observeLiveRecovery(f *bindingRefresh, values policy.Resolution, available bool, now time.Time) {
 	if !available {
-		f.delivered = nil
 		if f.liveRecoveredAt.IsZero() {
 			f.result = policy.RefreshResult{State: policy.RefreshUnconfirmed}
 		} else {
@@ -381,12 +382,11 @@ func (b *Binding) observeLiveRecovery(f *bindingRefresh, values policy.Resolutio
 	}
 	live := b.scopeDigest(values).live
 	f.observe(scopeDigest{restart: f.observed.restart, live: live})
-	if f.applied.live != 0 && live == f.baseline.live && maps.Equal(f.appliedCertificates.Live, values.Certificates.Live) {
+	if f.delivered == nil && f.applied.live != 0 && live == f.baseline.live && maps.Equal(f.appliedCertificates.Live, values.Certificates.Live) {
 		// Keep the timestamp of the last successful materialization.
 		f.result = policy.RefreshResult{Startup: f.result.Startup, State: policy.RefreshUnchanged, CheckedAt: f.liveRecoveredAt}
 		return
 	}
-	f.delivered = nil
 	f.result = policy.RefreshResult{
 		Startup: uuid.New(), Event: uuid.New(), State: policy.RefreshChanged, Live: true, CheckedAt: now.UTC(),
 	}
