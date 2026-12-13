@@ -18,15 +18,24 @@ import (
 // rotate a certificate. Future restarts do not regenerate this snapshot.
 func seedInheritedCertificateRuns(ctx context.Context, source *sourceController, native *incusapi.Client, reader *certs.Manager) error {
 	view, err := source.store.Readback(ctx)
-	if err != nil || view.InheritedCertificates != nil {
-		return err
-	}
-	active, err := source.restore(ctx)
-	if err != nil {
+	if err != nil || view.InheritedCertificates.Captured() {
 		return err
 	}
 	legacy := journal.InheritedCertificateRuns{Runs: make(map[string]journal.CertificateRunEvidence)}
-	if active.graph == nil || len(active.graph.certificates) == 0 {
+	if len(view.Snapshot) == 0 {
+		return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
+	}
+	set, err := source.store.DecodeSnapshot(view.Snapshot)
+	if err != nil {
+		return err
+	}
+	// The accepted snapshot predates the management handoff. Its old
+	// management identity is expected here and confers no write authority.
+	historical, err := source.compileGraph(set)
+	if err != nil {
+		return err
+	}
+	if len(historical.certificates) == 0 {
 		return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -45,9 +54,9 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 	}
 	generations := make(map[string]issuance)
 	for _, entry := range view.Entries {
-		n := active.graph.nodes[nativeID(entry.Key)]
+		n := historical.nodes[nativeID(entry.Key)]
 		instance := byName[entry.Key.Name]
-		if len(n.certificates) == 0 || n.instance.Spec.PowerState != "Running" ||
+		if entry.CertificateApplication != nil || len(n.certificates) == 0 || n.instance.Spec.PowerState != "Running" ||
 			!currentBoundRun(n, entry, instance) || instance.LastUsedAt.IsZero() {
 			continue
 		}

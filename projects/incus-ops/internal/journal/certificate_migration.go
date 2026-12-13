@@ -12,7 +12,14 @@ import (
 // starts reconciling. It identifies existing starts whose application was not
 // observed. It does not record an application receipt.
 type InheritedCertificateRuns struct {
-	Runs map[string]CertificateRunEvidence
+	Version uint8 `json:",omitempty"`
+	Runs    map[string]CertificateRunEvidence
+}
+
+// Captured distinguishes a completed snapshot from an empty marker written by
+// the preview runtime before the handoff snapshot could be read.
+func (r *InheritedCertificateRuns) Captured() bool {
+	return r != nil && (r.Version != 0 || len(r.Runs) != 0)
 }
 
 // RecordCertificateApplication retains the opaque application evidence for
@@ -65,7 +72,7 @@ func (r *InheritedCertificateRuns) clone() *InheritedCertificateRuns {
 	if r == nil {
 		return nil
 	}
-	copy := &InheritedCertificateRuns{Runs: make(map[string]CertificateRunEvidence, len(r.Runs))}
+	copy := &InheritedCertificateRuns{Version: r.Version, Runs: make(map[string]CertificateRunEvidence, len(r.Runs))}
 	for binding, run := range r.Runs {
 		run.Generations = run.Generations.Clone()
 		copy.Runs[binding] = run
@@ -84,7 +91,8 @@ func (j *Journal) RecordInheritedCertificateRuns(ctx context.Context, expected R
 		if h == nil || h.Active != expected {
 			return ErrStale
 		}
-		if h.InheritedCertificates == nil {
+		if !h.InheritedCertificates.Captured() {
+			runs.Version = 1
 			h.InheritedCertificates = runs.clone()
 		}
 		return nil
