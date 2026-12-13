@@ -597,7 +597,7 @@ func TestClusterQueueDefersOnlyTheNodesOfAnUnavailableMember(t *testing.T) {
 		t.Fatalf("member A's create was not dispatched to it: %v", got)
 	}
 	entry, err := c.store.Get(t.Context(), instanceKey("app-b"))
-	if err != nil || entry.Pending != nil || entry.Applied != nil {
+	if err != nil || entry.Applied != nil {
 		t.Fatalf("deferred instance left a journal record: %+v, %v", entry, err)
 	}
 }
@@ -624,7 +624,7 @@ func TestClusterQueueHoldsBoundInstanceOnOtherMemberAndStagesTheOriginalMembersO
 	if err != nil || entry.Applied == nil || entry.Applied.Member != members[0].ID.String() {
 		t.Fatalf("staged instance not pinned to the original member: %+v, %v", entry.Applied, err)
 	}
-	if entry, err := c.store.Get(t.Context(), instanceKey("app-b")); err != nil || entry.Applied != nil || entry.Pending != nil {
+	if entry, err := c.store.Get(t.Context(), instanceKey("app-b")); err != nil || entry.Applied != nil {
 		t.Fatalf("held bound instance left a journal record: %+v, %v", entry, err)
 	}
 }
@@ -793,54 +793,37 @@ func TestClusterOriginalMemberRunsImageWorkersAndOthersStayHeld(t *testing.T) {
 	}
 }
 
-func TestClusterSettlesARetiredLostCreateWithEvidenceFromItsMember(t *testing.T) {
+func TestClusterObservesCreateAfterLostResponseOnItsMember(t *testing.T) {
 	f := newFakeMembers(t, true)
-	keep := ociInstanceDoc("app-a", "node-a")
-	c := newClusterQueue(t, f, nil, keep, ociInstanceDoc("app-b", "node-b"))
+	c := newClusterQueue(t, f, nil, ociInstanceDoc("app-b", "node-b"))
 	c.publish(t)
 	ctx := t.Context()
-	members := memberFixture()
+	member := memberFixture()[1].ID.String()
 	key := instanceKey("app-b")
-	applier, err := c.queue.on(ctx, c.queue.applier, members[1].ID.String())
+	applier, err := c.queue.on(ctx, c.queue.applier, member)
 	if err != nil {
 		t.Fatal(err)
 	}
+	desired := *c.active.graph.nodes[nativeID(key)].instance
 	f.mu.Lock()
-	f.lose["app-b"] = true
+	f.lose[key.Name] = true
 	f.mu.Unlock()
-	if err := applier.Instance(ctx, *c.active.graph.nodes[nativeID(key)].instance, c.active.Revision); err == nil {
+	if err := applier.Instance(ctx, desired, c.active.Revision); err == nil {
 		t.Fatal("lost create response reported success")
 	}
 	entry, err := c.store.Get(ctx, key)
-	if err != nil || entry.Pending == nil || entry.Pending.Member != members[1].ID.String() {
-		t.Fatalf("lost create not pending on member B: %+v, %v", entry.Pending, err)
+	if err != nil || entry.Applied != nil {
+		t.Fatalf("unobserved create recorded as applied: %+v, %v", entry, err)
 	}
-	// The instance is removed out of band and Git drops it.
-	f.mu.Lock()
-	delete(f.instances, "app-b")
-	f.mu.Unlock()
-	rev := c.advance(t, "b", keep)
-
-	f.mu.Lock()
-	f.operations = `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`
-	f.mu.Unlock()
-	if settled, err := c.queue.settleRetired(ctx, entry, rev); settled || err != nil {
-		t.Fatalf("settled while an operation was running: %v, %v", settled, err)
+	if err := applier.Instance(ctx, desired, c.active.Revision); err != nil {
+		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.operations = "{}"
-	f.mu.Unlock()
-	if settled, err := c.queue.settleRetired(ctx, entry, rev); !settled || err != nil {
-		t.Fatalf("retired lost create on a cluster member not settled: %v, %v", settled, err)
+	entry, err = c.store.Get(ctx, key)
+	if err != nil || entry.Applied == nil || entry.Applied.Member != member {
+		t.Fatalf("instance was not observed on its member: %+v, %v", entry, err)
 	}
-	after, err := c.store.Get(ctx, key)
-	if err != nil || after.Pending != nil || len(after.RetiredIntents) != 1 || after.RetiredIntents[0].Member != members[1].ID.String() {
-		t.Fatalf("settled record: %+v, %v", after, err)
-	}
-	for _, list := range f.served(func(r memberRequest) bool { return r.path == "/1.0/operations" }) {
-		if list.server != "node-a" || list.target != "" {
-			t.Fatalf("operation index not read project-wide at the endpoint: %v", list)
-		}
+	if posts := f.served(isPost("/1.0/instances")); len(posts) != 1 || posts[0].target != "node-b" {
+		t.Fatalf("create was dispatched again or on the wrong member: %v", posts)
 	}
 }
 
@@ -868,17 +851,12 @@ func TestClusterRecoversALostUpdateResponseOnItsMember(t *testing.T) {
 	if err := applier.Instance(ctx, desired, rev); err == nil {
 		t.Fatal("lost update response reported success")
 	}
-	if entry, err := c.store.Get(ctx, key); err != nil || entry.Pending == nil || entry.Pending.Action != journal.Update {
-		t.Fatalf("lost update not pending: %+v, %v", entry.Pending, err)
-	}
-	// The update never reached the instance and no operation is active, so
-	// recovery proves it unapplied instead of waiting forever.
-	recovered, err := applier.Recover(ctx, key, rev)
-	if err != nil || recovered.Pending != nil {
-		t.Fatalf("lost update on a cluster member not recovered: %+v, %v", recovered.Pending, err)
+	entry, err := c.store.Get(ctx, key)
+	if err != nil || entry.Applied == nil || entry.Applied.Revision == rev {
+		t.Fatalf("unobserved update replaced applied state: %+v, %v", entry, err)
 	}
 	if err := applier.Instance(ctx, desired, rev); err != nil {
-		t.Fatalf("update after recovery: %v", err)
+		t.Fatalf("ordinary update retry: %v", err)
 	}
 	f.mu.Lock()
 	cpu := f.instances["app-b"].Config["limits.cpu"]

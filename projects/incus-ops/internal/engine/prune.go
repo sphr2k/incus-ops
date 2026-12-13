@@ -30,19 +30,6 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 }
 
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
-	if entry.Pending != nil && entry.Pending.Action == journal.Delete {
-		phase := entry.Pending.Phase
-		retainer, err := q.on(ctx, q.retainer, entryMember(entry))
-		if err != nil {
-			return true, err
-		}
-		recovered, err := retainer.Recover(ctx, entry.Key, rev)
-		if phase != journal.Prepared || err != nil {
-			return true, err
-		}
-		// Prepared intents have not crossed the submission boundary.
-		entry = recovered
-	}
 	if q.pruner == nil || entry.Key.Kind != manifest.InstanceKind {
 		return false, nil
 	}

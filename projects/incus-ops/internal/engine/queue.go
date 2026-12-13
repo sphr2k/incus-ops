@@ -51,8 +51,8 @@ type actionStatus struct {
 	AdoptionApproval       journal.Digest
 	RebuildApproval        journal.Digest
 	RebuildFrom, RebuildTo string
-	Recovery               reconcile.RecoveryStatus
-	Collection             fileCollectionStatus
+
+	Collection fileCollectionStatus
 	// Configuration is the delivery evidence of a running bound instance.
 	// It is replaced as a whole and never mutated.
 	Configuration *deploymentstatus.ConfigurationDelivery
@@ -215,7 +215,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		}); publishErr != nil {
 			return publishErr
 		}
-		if err != nil || collection.Reason == "recovery_required" {
+		if err != nil {
 			return controller.NewRequeueInterval(10 * time.Second)
 		}
 		return nil
@@ -247,10 +247,6 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 			result.Reason = statusReason(err)
 		}
 		q.logImageCause(logger, id, err)
-		var recovery *reconcile.RecoveryError
-		if errors.As(err, &recovery) {
-			result.Recovery = recovery.Status()
-		}
 		var approval *reconcile.RebuildApprovalRequired
 		if errors.As(err, &approval) {
 			result.RebuildApproval = approval.Confirmation
@@ -282,7 +278,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		return nil
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil || q.brokers != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -310,29 +306,14 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 			if err != nil || active.Revision != rev || !active.mayRetire(entry.Key) {
 				return false, reconcile.ErrGuard
 			}
-			if finalized, err := q.finalizeRetiredInstance(ctx, entry, rev); finalized || err != nil {
+			if finalized, err := q.finalizeRetired(ctx, entry, rev); finalized || err != nil {
 				return false, err
-			}
-			if entry.Applied == nil && entry.Pending == nil {
-				return false, nil
 			}
 			if handled, err := q.prune(ctx, entry, rev); handled || err != nil {
 				return false, err
 			}
-			if entry.Applied != nil && entry.Applied.Retained && entry.Pending == nil {
+			if entry.Applied.Retained {
 				return true, nil
-			}
-			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
-				if err == nil && settled && entry.Key.Kind == manifest.InstanceKind {
-					current, readErr := q.store.Get(ctx, entry.Key)
-					if readErr != nil {
-						return false, readErr
-					}
-					if finalized, finalizeErr := q.finalizeRetiredInstance(ctx, current, rev); finalized || finalizeErr != nil {
-						return false, finalizeErr
-					}
-				}
-				return settled, err
 			}
 			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
 				return false, err
@@ -516,7 +497,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 }
 
 // observationOf resolves key's observation through the graph and, for an
-// instance outside it, the member its journal operation was pinned to.
+// instance outside it, the member recorded for it.
 func (q *workQueue) observationOf(ctx context.Context, g *graph, key manifest.Identity) (observer.Key, bool) {
 	return g.observationOf(key, func() string {
 		if q.store == nil {
@@ -589,10 +570,6 @@ func statusReason(err error) string {
 		return "adoption_unavailable"
 	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
 		return "secret_binding_restart_disabled"
-	case errors.Is(err, journal.ErrRestartDisabled):
-		return "crash_restart_disabled"
-	case errors.Is(err, journal.ErrRestartBackoff):
-		return "crash_restart_backoff"
 	case errors.Is(err, reconcile.ErrStartExited):
 		return "instance_exited_after_start"
 	case errors.Is(err, errPaused):
@@ -624,8 +601,8 @@ func statusReason(err error) string {
 		return "ownership_conflict"
 	case errors.Is(err, incusapi.ErrRebuildSnapshots):
 		return "image_rebuild_snapshots_present"
-	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):
-		return "recovery_required"
+	case errors.Is(err, reconcile.ErrOperation):
+		return "native_state_unverified"
 	case errors.Is(err, incusapi.ErrOCIImage), errors.Is(err, incusapi.ErrDiskImage):
 		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
@@ -635,7 +612,6 @@ func statusReason(err error) string {
 	}
 }
 
-// Empty instance entries can remain after a completed prune or recovery.
 func retirableEntry(entry journal.Entry) bool {
-	return entry.Pending != nil || entry.Applied != nil || entry.Key.Kind == manifest.InstanceKind
+	return entry.Applied != nil
 }

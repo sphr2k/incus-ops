@@ -54,34 +54,21 @@ func (b controlBackend) Trigger(ctx context.Context, wait bool) (controlapi.Trig
 }
 
 // journalRecords projects journal entries without markers, digests, native
-// UUIDs or launch material. Pending operations come first.
+// UUIDs or launch material.
 func journalRecords(entries []journal.Entry) []controlapi.JournalRecord {
-	var pending, history []controlapi.JournalRecord
+	var records []controlapi.JournalRecord
 	for _, entry := range entries {
-		base := controlapi.JournalRecord{Kind: string(entry.Key.Kind), Name: entry.Key.Name,
-			Project: entry.Key.Project, Pool: entry.Key.Pool, Member: entry.Key.Member}
-		if entry.Pending != nil {
-			record := base
-			record.State = controlapi.JournalPending
-			record.Action, record.Phase = string(entry.Pending.Action), string(entry.Pending.Phase)
-			record.Revision = entry.Pending.Revision.Commit
-			pending = append(pending, record)
+		if entry.Applied == nil {
+			continue
 		}
-		if entry.Applied != nil {
-			record := base
-			record.State = controlapi.JournalApplied
-			record.Revision, record.Retained = entry.Applied.Revision.Commit, entry.Applied.Retained
-			history = append(history, record)
-		}
-		for _, retired := range entry.RetiredIntents {
-			record := base
-			record.State = controlapi.JournalRetired
-			record.Action, record.Phase = string(retired.Action), string(retired.Phase)
-			record.Revision, record.SettledRevision = retired.Revision.Commit, retired.SettledAt.Commit
-			history = append(history, record)
-		}
+		records = append(records, controlapi.JournalRecord{
+			Kind: string(entry.Key.Kind), Name: entry.Key.Name, Project: entry.Key.Project,
+			Pool: entry.Key.Pool, Member: entryMember(entry),
+			State: controlapi.JournalApplied, Revision: entry.Applied.Revision.Commit,
+			Retained: entry.Applied.Retained,
+		})
 	}
-	return append(pending, history...)
+	return records
 }
 
 // lockedWriter serializes the runtime's sanitized event output.

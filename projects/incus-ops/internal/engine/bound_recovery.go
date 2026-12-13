@@ -16,7 +16,7 @@ import (
 // path can allocate a new resource ID. No root or custom volume is removed.
 func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLauncher, n node, rev journal.Revision, entry journal.Entry) (bool, error) {
 	member := n.memberID()
-	if entry.Applied.Member != member || (entry.Pending != nil && entry.Pending.Member != member) {
+	if entry.Applied.Member != member {
 		return false, journal.ErrOwnership
 	}
 	native, err := q.writerOn(ctx, member)
@@ -72,22 +72,17 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 	if err := guard(ctx); err != nil {
 		return false, err
 	}
-	if !reconcile.WorkloadQuiescent(ctx, native, entry.Pending) {
-		return false, reconcile.ErrRecovery
+	if !reconcile.WorkloadQuiescent(ctx, native) {
+		return false, reconcile.ErrGuard
 	}
 	absent := func(ctx context.Context) bool {
 		applied := entry.Applied
-		if !native.ProveProjectInstanceIdentityAbsent(ctx, n.key.Name, applied.NativeUUID, applied.Marker.Resource.String()) {
-			return false
-		}
-		pending := entry.Pending
-		return pending == nil || pending.NativeUUID == "" || pending.NativeUUID == applied.NativeUUID ||
-			native.ProveProjectInstanceIdentityAbsent(ctx, n.key.Name, pending.NativeUUID, pending.Marker.Resource.String())
+		return native.ProveProjectInstanceIdentityAbsent(ctx, n.key.Name, applied.NativeUUID, applied.Marker.Resource.String())
 	}
 	if !absent(ctx) {
 		// The identity path can repair a stopped, uniquely identified rename
-		// when there is no pending operation. It never submits a create.
-		if entry.Pending == nil && native.ProveProjectInstanceAbsent(ctx, n.key.Name) {
+		// before a create can be considered.
+		if native.ProveProjectInstanceAbsent(ctx, n.key.Name) {
 			applier, err := q.launchApplier(ctx, launcher, member, q.stageGuard)
 			if err != nil {
 				return false, err
@@ -109,16 +104,13 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 		return false, err
 	}
 	// Recheck after the RPC, which may have waited while native state changed.
-	if !reconcile.WorkloadQuiescent(ctx, native, entry.Pending) || !absent(ctx) {
-		return false, reconcile.ErrRecovery
+	if !reconcile.WorkloadQuiescent(ctx, native) || !absent(ctx) {
+		return false, reconcile.ErrGuard
 	}
 	if err := guard(ctx); err != nil {
 		return false, err
 	}
 	if err := q.store.ResetMissingBoundInstance(ctx, entry, rev, ack, brokerAckMaxAge); err != nil {
-		if errors.Is(err, journal.ErrPending) {
-			return false, errBinding
-		}
 		return false, err
 	}
 	return true, nil

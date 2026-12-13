@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ func TestReconcileBoundRecoversMissingInstanceAfterRevocation(t *testing.T) {
 	for _, launched := range []bool{false, true} {
 		name := "staged with grant"
 		if launched {
-			name = "launched with interrupted power"
+			name = "launched with grant"
 		}
 		t.Run(name, func(t *testing.T) {
 			testMissingBoundRecovery(t, launched)
@@ -79,7 +78,6 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	}
 	old, oldID := publish(grant)
 	ack(old, oldID)
-	var pending journal.Intent
 	if launched {
 		if err := store.RecordLaunch(ctx, key, rev, old.Revision, journal.Launch{
 			ResourceID: grant.ResourceID, BindingID: oldID, Generation: old.Revision.Generation,
@@ -87,20 +85,7 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		pending, err = store.Prepare(ctx, journal.Request{
-			Key: key, Member: before.Applied.Member, Revision: rev, Action: journal.Power, PowerTarget: "Running",
-			Lifecycle: before.Applied.Lifecycle, RootSource: before.Applied.RootSource, DesiredHash: before.Applied.Marker.Desired,
-			Live:          journal.Live{Present: true, Marker: before.Applied.Marker, NativeUUID: before.Applied.NativeUUID, Fingerprint: journal.Hash([]byte("fixture etag"))},
-			Postcondition: journal.Hash([]byte("fixture start")),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Submit(ctx, key, pending.ID, func(_ context.Context, _ journal.Intent) (uuid.UUID, error) {
-			return uuid.New(), nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+
 	}
 
 	held := func(want error) {
@@ -109,8 +94,8 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 			t.Fatalf("expected recovery to hold (%v), got %v", want, err)
 		}
 		entry, err := store.Get(ctx, key)
-		if err != nil || entry.Applied == nil || entry.Applied.ID != before.Applied.ID ||
-			(launched && (entry.Pending == nil || entry.Pending.ID != pending.ID || entry.Launch == nil)) {
+		if err != nil || entry.Applied == nil || entry.Applied.Marker != before.Applied.Marker || entry.Applied.NativeUUID != before.Applied.NativeUUID ||
+			(launched && entry.Launch == nil) {
 			t.Fatalf("lost journal ownership while held: %+v, %v", entry, err)
 		}
 		if posts := f.served(isPost("/1.0/instances")); len(posts) != 1 {
@@ -143,8 +128,8 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplanWorkload(ctx, incumbent, rev, true, "", ""); !errors.Is(err, journal.ErrOwnership) {
-		t.Fatalf("generic recovery bypassed the broker before revocation: %v", err)
+	if err := store.ForgetAbsent(ctx, key, rev, incumbent.Applied.Marker); !errors.Is(err, journal.ErrOwnership) {
+		t.Fatalf("unbound absence path bypassed broker revocation: %v", err)
 	}
 	held(errBinding)
 	revoked, _ := publish()
@@ -171,7 +156,7 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	f.mu.Lock()
 	f.operations = `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`
 	f.mu.Unlock()
-	held(reconcile.ErrRecovery)
+	held(reconcile.ErrGuard)
 	f.mu.Lock()
 	f.operations = "{}"
 	f.mu.Unlock()
@@ -209,11 +194,8 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	after, err := store.Get(ctx, key)
 	if err != nil || after.Applied == nil || after.Applied.Lifecycle != journal.Persistent ||
 		after.Applied.Marker.Resource == grant.ResourceID || after.Applied.NativeUUID == before.Applied.NativeUUID ||
-		after.Launch != nil || after.Pending != nil || after.Started || after.StartAttempts != 0 {
+		after.Launch != nil {
 		t.Fatalf("expected a new persistent incarnation, held without a stale launch: %+v, %v", after, err)
-	}
-	if launched && (len(after.RetiredIntents) != 1 || after.RetiredIntents[0].IntentID != pending.ID) {
-		t.Fatalf("interrupted operation was not archived: %+v", after.RetiredIntents)
 	}
 	if posts := f.served(isPost("/1.0/instances")); len(posts) != 2 || posts[1].target != "node-a" {
 		t.Fatalf("expected just one replacement on its own member: %v", posts)

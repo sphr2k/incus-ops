@@ -243,7 +243,7 @@ func (q *workQueue) recordMember(ctx context.Context, entry journal.Entry) strin
 }
 
 // entryMember is the member a journal record belongs to: the key's member for
-// a local volume, the pinned operation member for an instance.
+// a local volume, the member last observed for an instance.
 func entryMember(entry journal.Entry) string {
 	if entry.Key.Kind == manifest.StorageVolumeKind {
 		return entry.Key.Member

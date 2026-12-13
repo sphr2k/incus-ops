@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
@@ -37,8 +38,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clusterID, err := c.EnsureClusterID(t.Context(), uuid.New())
-	if err != nil {
+	if _, err := c.EnsureClusterID(t.Context(), uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
@@ -55,11 +55,10 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "journal")
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig, JournalPath: path}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := journalBinding(cfg)
+		binding, err := clusterJournalBinding(ctx, c, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		binding.Server = clusterID
 		store, err := journal.InitializeCluster(ctx, path, binding, members)
 		if err != nil {
 			t.Fatal(err)
@@ -93,17 +92,20 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 			if err != nil || plan.Action != reconcile.PlanCreate {
 				t.Fatalf("missing volume on %s: %v", member.Name, err)
 			}
-			if member.Name == "node-a" {
-				if err := dispatchClusterVolumeCreate(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, members); err != nil {
-					t.Fatal(err)
-				}
-			} else {
+			if member.Name == "node-b" {
+				// Simulate an interrupted create after Incus accepted it and before
+				// the reconciler recorded any observation.
 				projection, err := ownership.VolumeProjection(plan.Create.StorageVolumePut, plan.Fields)
 				if err != nil {
 					t.Fatal(err)
 				}
-				digest := journal.Hash(projection)
-				intent, err := store.Prepare(ctx, journal.Request{Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: digest, Postcondition: digest, OwnedFields: plan.Fields})
+				spec, err := json.Marshal(manifest.StorageVolumeFields{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := journal.Request{Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent,
+					DesiredHash: journal.Hash(spec), Postcondition: journal.Hash(projection), OwnedFields: plan.Fields}
+				marker, err := store.NextMarker(ctx, req)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -111,31 +113,18 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lost := false
-				err = store.Submit(ctx, key, intent.ID, func(ctx context.Context, pending journal.Intent) (uuid.UUID, error) {
-					post := plan.Create
-					post.Config = maps.Clone(post.Config)
-					if post.Config == nil {
-						post.Config = make(api.ConfigMap)
-					}
-					maps.Copy(post.Config, pending.Marker.Values())
-					if err := writer.Create(ctx, member.Name, member.ID, key.Pool, post); err != nil {
-						return uuid.Nil, err
-					}
-					lost = true
-					return uuid.Nil, errors.New("simulated lost volume create response")
-				})
-				if !lost || !errors.Is(err, journal.ErrUncertain) {
-					t.Fatalf("expected uncertain volume create: %v", err)
+				post := plan.Create
+				post.Config = maps.Clone(post.Config)
+				if post.Config == nil {
+					post.Config = make(api.ConfigMap)
 				}
-				canceled, cancel := context.WithCancel(ctx)
-				cancel()
-				if err := reconcile.RecoverClusterVolumeCreate(canceled, c, store, key); !errors.Is(err, context.Canceled) {
-					t.Fatalf("canceled volume recovery: %v", err)
+				maps.Copy(post.Config, marker.Values())
+				if err := writer.Create(ctx, member.Name, member.ID, key.Pool, post); err != nil {
+					t.Fatal(err)
 				}
-				outstanding, err := store.Get(ctx, key)
-				if err != nil || outstanding.Pending == nil || outstanding.Pending.ID != intent.ID || outstanding.Pending.Phase != journal.Uncertain || outstanding.Applied != nil {
-					t.Fatalf("canceled recovery changed the pending intent: %v", err)
+				entry, err := store.Get(ctx, key)
+				if err != nil || entry.Applied != nil {
+					t.Fatalf("unobserved volume recorded as applied: %+v, %v", entry, err)
 				}
 				if err := store.Close(); err != nil {
 					t.Fatal(err)
@@ -144,13 +133,13 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reconcile.RecoverClusterVolumeCreate(ctx, c, store, key); err != nil {
-					t.Fatal(err)
-				}
+			}
+			if err := dispatchClusterVolumeCreate(ctx, c, store, func(context.Context, manifest.Identity, journal.Revision) error { return nil }, rev, key, members); err != nil {
+				t.Fatal(err)
 			}
 
 			entry, err := store.Get(ctx, key)
-			if err != nil || entry.Applied == nil || entry.Pending != nil {
+			if err != nil || entry.Applied == nil {
 				t.Fatalf("create did not settle on %s: %v", member.Name, err)
 			}
 
@@ -162,7 +151,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		for _, member := range members {
 			key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: c.Project(), Pool: "local", Name: "sweep-fixture-volume", Member: member.ID.String()}
 			entry, err := store.Get(ctx, key)
-			if err != nil || entry.Applied == nil || entry.Pending != nil {
+			if err != nil || entry.Applied == nil {
 				t.Fatalf("volume sweep did not settle on %s: %v", member.Name, err)
 			}
 		}
@@ -171,119 +160,4 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		}
 
 	})
-
-	t.Run("recover create after lost reply", func(t *testing.T) {
-		ctx := t.Context()
-		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig}
-		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := journalBinding(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		binding.Server = clusterID
-		id, err := uuid.Parse(strings.TrimSpace(read("node-b.enrollment")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		members := []manifest.MemberEnrollment{{Name: "node-b", ID: id}}
-		path := filepath.Join(t.TempDir(), "journal")
-		j, err := journal.InitializeCluster(ctx, path, binding, members)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if j != nil {
-				_ = j.Close()
-			}
-		}()
-		set, err := manifest.DecodeCluster("cluster-fixture", []string{"node-b"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: recover-node-b}, spec: {incus: {type: container}, placement: {member: node-b}}}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rev, err := j.ActivateDesiredSnapshot(ctx, journal.Revision{}, strings.Repeat("a", 40), set, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		key := manifest.Identity{Kind: manifest.InstanceKind, Project: "cluster-fixture", Name: "recover-node-b"}
-		description := "recovery fixture"
-		fields := []ownership.Field{{Kind: ownership.Description}}
-		projection, err := ownership.InstanceProjection(api.InstancePut{Description: description}, fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		intent, err := j.Prepare(ctx, journal.Request{Key: key, Member: id.String(), Revision: rev, Action: journal.Create, Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte(description)), Postcondition: journal.Hash(projection), OwnedFields: fields})
-		if err != nil {
-			t.Fatal(err)
-		}
-		writer, err := incusapi.NewClusterInstanceWriter(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var native uuid.UUID
-		err = j.Submit(ctx, key, intent.ID, func(ctx context.Context, pending journal.Intent) (uuid.UUID, error) {
-			if pending.Member != id.String() {
-				return uuid.Nil, journal.ErrNotSubmitted
-			}
-			config := pending.Marker.Values()
-			op, err := writer.Create(ctx, "node-b", id, api.InstancesPost{Name: key.Name, Type: api.InstanceTypeContainer, Source: api.InstanceSource{Type: "image", Fingerprint: os.Getenv("INCUS_CLUSTER_FIXTURE_IMAGE")}, InstancePut: api.InstancePut{Description: description, Config: config, Architecture: os.Getenv("INCUS_CLUSTER_FIXTURE_ARCH"), Devices: map[string]map[string]string{"root": {"type": "disk", "pool": "local", "path": "/"}}}})
-			if err != nil {
-				return op, err
-			}
-			native = op
-			return uuid.Nil, errors.New("simulated lost create response")
-		})
-		if !errors.Is(err, journal.ErrUncertain) || native == uuid.Nil {
-			t.Fatalf("expected uncertain create: %v", err)
-		}
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
-		j, err = journal.OpenCluster(ctx, path, binding, members)
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry, err := j.Get(ctx, key)
-		if err != nil || entry.Pending == nil || entry.Pending.Member != id.String() || entry.Pending.Operation != uuid.Nil {
-			t.Fatalf("lost recovery provenance: %v", err)
-		}
-		// Wait only in the harness, not in recovery: the reopened journal does not know the native operation ID.
-		result, err := c.WaitOperationOnMember(ctx, "node-b", id, native)
-		if err != nil || result.StatusCode != api.Success {
-			t.Fatalf("fixture operation: %v", err)
-		}
-		setDescription := func(value string) {
-			t.Helper()
-			live, etag, err := c.GetEnrolledMemberInstance(ctx, "node-b", id, key.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			put := live.Writable()
-			put.Description = value
-			op, err := writer.Update(ctx, "node-b", id, key.Name, etag, put)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := c.WaitOperationOnMember(ctx, "node-b", id, op)
-			if err != nil || result.StatusCode != api.Success {
-				t.Fatalf("fixture drift update: %v", err)
-			}
-		}
-		setDescription("out-of-band drift")
-		if err := reconcile.RecoverRecordedClusterCreate(ctx, c, j, key); !errors.Is(err, reconcile.ErrRecovery) {
-			t.Fatalf("drift recovery: %v", err)
-		}
-		entry, err = j.Get(ctx, key)
-		if err != nil || entry.Pending == nil || entry.Pending.Phase != journal.Uncertain || entry.Applied != nil {
-			t.Fatalf("drift changed durable recovery state: %v", err)
-		}
-		setDescription(description)
-		if err := reconcile.RecoverRecordedClusterCreate(ctx, c, j, key); err != nil {
-			t.Fatal(err)
-		}
-		entry, err = j.Get(ctx, key)
-		if err != nil || entry.Pending != nil || entry.Applied == nil || entry.Applied.Member != id.String() {
-			t.Fatalf("create did not settle on original member: %v", err)
-		}
-	})
-
 }

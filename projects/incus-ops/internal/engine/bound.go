@@ -19,7 +19,7 @@ import (
 
 type bindingStager interface {
 	StageInstance(context.Context, manifest.Instance, journal.Revision) error
-	RecoverDeclaredWorkload(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error)
+	ObserveDeclared(context.Context, manifest.Identity, journal.Revision) (journal.Entry, error)
 }
 
 type boundLauncher struct {
@@ -102,16 +102,13 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			}
 		}
 	}
-	if entry.Pending != nil {
-		// Pending work on a live instance belongs to the old grant. Journal
-		// recovery verifies its result before the next grant fences writes.
-		entry, err = stager.RecoverDeclaredWorkload(ctx, n.key, rev)
-		if err != nil {
+	if entry.Launch == nil || (entry.Applied != nil && entry.Applied.Retained) {
+		if err := stager.StageInstance(ctx, *n.instance, rev); err != nil {
 			return err
 		}
 	}
-	if entry.Launch == nil || (entry.Applied != nil && entry.Applied.Retained) {
-		if err := stager.StageInstance(ctx, *n.instance, rev); err != nil {
+	if entry.Launch != nil && entry.Applied != nil && !entry.Applied.Retained {
+		if _, err := stager.ObserveDeclared(ctx, n.key, rev); err != nil {
 			return err
 		}
 	}

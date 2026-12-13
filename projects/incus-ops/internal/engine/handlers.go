@@ -153,7 +153,7 @@ func (q *workQueue) needsSlowSlot(ctx context.Context, target reconcileTarget) b
 				return false
 			}
 			entry, err := q.store.Get(ctx, target.node.key)
-			if err == nil && entry.Applied != nil && entry.Pending == nil {
+			if err == nil && entry.Applied != nil {
 				return false
 			}
 		}

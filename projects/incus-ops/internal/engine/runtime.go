@@ -683,17 +683,6 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 			<-finished
 		}()
 	}
-	if r.metrics != nil {
-		sampled := make(chan struct{})
-		go func() {
-			defer close(sampled)
-			r.samplePending(ctx)
-		}()
-		defer func() {
-			cancel()
-			<-sampled
-		}()
-	}
 	if output == nil {
 		return r.engine.Run(ctx)
 	}
@@ -746,30 +735,6 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	}
 }
 
-func (r *Runtime) samplePending(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		query, cancel := context.WithTimeout(ctx, time.Second)
-		entries, err := r.store.List(query)
-		cancel()
-		if err == nil {
-			count := 0
-			for _, entry := range entries {
-				if entry.Pending != nil {
-					count++
-				}
-			}
-			r.metrics.Pending(count)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	if event.Type == state.Errored {
 		return event.Error
@@ -808,14 +773,12 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			Ready            bool
 			Retained         bool
 			Reason           string
-			AdoptionApproval journal.Digest           `json:",omitempty"`
-			RebuildApproval  journal.Digest           `json:",omitempty"`
-			RebuildFrom      string                   `json:",omitempty"`
-			RebuildTo        string                   `json:",omitempty"`
-			Recovery         reconcile.RecoveryStatus `json:",omitzero"`
+			AdoptionApproval journal.Digest `json:",omitempty"`
+			RebuildApproval  journal.Digest `json:",omitempty"`
+			RebuildFrom      string         `json:",omitempty"`
+			RebuildTo        string         `json:",omitempty"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo,
-			current.Recovery})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
 	case *observer.Coverage:
 		return encoder.Encode(struct {
 			Kind     string

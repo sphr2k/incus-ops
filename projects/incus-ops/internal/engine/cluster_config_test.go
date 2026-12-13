@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -153,15 +152,19 @@ func TestParseClusterConfigRejectsMalformedFiles(t *testing.T) {
 	}
 }
 
-func TestNewAdmitsClusterApplyButRejectsUnroutedAdoption(t *testing.T) {
+func TestNewAdmitsClusterApplyButNotUnroutedAdoptionOrRecovery(t *testing.T) {
 	cfg := Config{Cluster: parsedClusterConfig(t), ControllerID: clusterDeployment, JournalPath: "unused", Apply: true}
 	if _, err := New(t.Context(), cfg); errors.Is(err, errClusterDispatcherUnavailable) {
 		t.Fatalf("cluster apply refused although the queue routes by member: %v", err)
 	}
-	planned := cfg
-	planned.Apply, planned.PlanAdoption = false, true
-	if runtime, err := New(t.Context(), planned); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
-		t.Fatalf("cluster adoption accepted although it does not route by member: %v", err)
+	for name, unrouted := range map[string]func(*Config){
+		"adoption": func(c *Config) { c.Apply, c.PlanAdoption = false, true },
+	} {
+		planned := cfg
+		unrouted(&planned)
+		if runtime, err := New(t.Context(), planned); runtime != nil || !errors.Is(err, errClusterDispatcherUnavailable) {
+			t.Fatalf("cluster %s accepted although it does not route by member: %v", name, err)
+		}
 	}
 	original := parsedClusterConfig(t)
 	original.StandaloneMember = ""
@@ -203,23 +206,10 @@ func populatedStandaloneJournal(t *testing.T) (string, journal.Binding, manifest
 		t.Fatal(err)
 	}
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "app"}
-	post := journal.Hash([]byte("post"))
-	intent, err := store.Prepare(ctx, journal.Request{Key: key, Revision: revision, Action: journal.Create,
-		Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte("desired")), Postcondition: post})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Submit(ctx, key, intent.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
-		return uuid.New(), nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.VerifyNative(ctx, key, intent.ID, intent.Marker, post, uuid.NewString()); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Commit(ctx, key, intent.ID); err != nil {
-		t.Fatal(err)
-	}
+	recordFixtureObservation(t, store, journal.Request{
+		Key: key, Revision: revision, Action: journal.Create, Lifecycle: journal.Persistent,
+		DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("post")),
+	}, uuid.NewString())
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}

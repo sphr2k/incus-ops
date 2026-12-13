@@ -135,7 +135,7 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	}
 }
 
-func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T) {
+func TestPolicyRefreshKeepsUnchangedBindingForSameNativeIncarnation(t *testing.T) {
 	ctx := t.Context()
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "workload"}
 	store := newPolicyJournal(t)
@@ -144,7 +144,8 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 		t.Fatal(err)
 	}
 	epoch := uuid.New()
-	grant := ownedPolicyGrant(t, store, revision, key)
+	nativeUUID := uuid.NewString()
+	grant := ownedPolicyGrantForUUID(t, store, revision, key, nativeUUID)
 	previous, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +159,6 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 		t.Fatalf("expected an applied workload: %v", err)
 	}
 	config := entry.Applied.Marker.Values()
-	nativeUUID := uuid.NewString()
 	config["volatile.uuid"] = nativeUUID
 	config["image.type"] = "oci"
 	config["boot.autostart"] = "false"
@@ -168,51 +168,14 @@ func TestPolicyRefreshKeepsUnchangedBindingDuringRebuildSubmission(t *testing.T)
 		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
 	}}}}
 	controller := &policyController{store: store, native: policyReaderFixture{live: live}}
-	request := journal.Request{
-		Key: key, Revision: revision, Action: journal.Rebuild, Lifecycle: journal.Disposable,
-		Live:        journal.Live{Present: true, Marker: entry.Applied.Marker, Fingerprint: journal.Hash([]byte("previous read")), NativeUUID: nativeUUID},
-		DesiredHash: entry.Applied.Marker.Desired, Postcondition: journal.Hash([]byte("replacement state")),
-		RebuildSubject: journal.Hash([]byte("previous root")), RootSource: journal.Hash([]byte("new root")),
+	grants, reason, err := controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+	if err != nil || reason != "" || len(grants) != 1 {
+		t.Errorf("refresh dropped the unchanged grant: %q, %v", reason, err)
 	}
-	request.ConfirmRebuild = journal.RebuildConfirmation(request)
-	intent, err := store.Prepare(ctx, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = store.Submit(ctx, key, intent.ID, func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
-		grants, reason, err := controller.grants(ctx, desired, snapshot.Bundle.Bindings)
-		if err != nil || reason != "" || len(grants) != 1 {
-			t.Errorf("refresh dropped the unchanged rebuild grant: %q, %v", reason, err)
-		}
-		config["volatile.uuid"] = uuid.NewString()
-		grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
-		if err != nil || len(grants) != 0 {
-			t.Errorf("refresh kept the grant for a foreign native incarnation: %v", err)
-		}
-		config["volatile.uuid"] = nativeUUID
-		node := desired.nodes[nativeID(key)]
-		node.binding.Env = map[string]string{"APP_KEY": "OTHER_KEY"}
-		grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
-		if err != nil || len(grants) != 0 {
-			t.Errorf("refresh kept a changed rebuild grant: %v", err)
-		}
-		// Check the journal independently of the engine filter.
-		current, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})
-		if err != nil || current.Revision != previous.Revision {
-			t.Errorf("rebuild changed the published policy: %v, %v", current.Revision, err)
-		}
-		changed := grant
-		changed.Env = map[string]string{"APP_KEY": "OTHER_KEY"}
-		current, err = store.PreparePolicy(ctx, revision, epoch, []policy.Binding{changed})
-		if err != nil {
-			t.Error(err)
-		} else if next, err := policy.DecodeBundle(current.Data); err != nil || len(next.Bundle.Bindings) != 0 {
-			t.Errorf("changed grant survived pending rebuild: %v", err)
-		}
-		return uuid.Nil, journal.ErrNotSubmitted
-	})
-	if !errors.Is(err, journal.ErrNotSubmitted) {
-		t.Fatalf("expected the synthetic submission to be canceled: %v", err)
+	config["volatile.uuid"] = uuid.NewString()
+	grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+	if err != nil || len(grants) != 0 {
+		t.Errorf("refresh kept the grant for a foreign native incarnation: %v", err)
 	}
 }
 
@@ -293,26 +256,30 @@ func ownedPolicyGrant(t *testing.T, store *journal.Journal, rev journal.Revision
 func ownedPolicyGrantForUUID(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity, nativeUUID string) policy.Binding {
 	t.Helper()
 	ctx := t.Context()
-	plan, err := store.Prepare(ctx, journal.Request{
+	req := journal.Request{
 		Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Disposable,
 		DesiredHash: journal.Hash([]byte("desired fixture")), Postcondition: journal.Hash([]byte("native fixture")),
-	})
+	}
+	marker := recordFixtureObservation(t, store, req, nativeUUID)
+	return policy.Binding{
+		Project: key.Project, Instance: key.Name, ResourceID: marker.Resource, Provider: policy.Doppler,
+		Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}
+}
+
+func recordFixtureObservation(t *testing.T, store *journal.Journal, req journal.Request, nativeUUID string) journal.Marker {
+	t.Helper()
+	ctx := t.Context()
+	marker, err := store.NextMarker(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Submit(ctx, key, plan.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
-		return uuid.New(), nil
-	}); err != nil {
+	observed := journal.Live{Present: true, Marker: marker, Fingerprint: req.Postcondition, NativeUUID: nativeUUID, Member: req.Member}
+	if req.Key.Member != "" {
+		observed.Member = req.Key.Member
+	}
+	if err := store.RecordObserved(ctx, req, marker, observed); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.VerifyNative(ctx, key, plan.ID, plan.Marker, plan.Postcondition, nativeUUID); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Commit(ctx, key, plan.ID); err != nil {
-		t.Fatal(err)
-	}
-	return policy.Binding{
-		Project: key.Project, Instance: key.Name, ResourceID: plan.Marker.Resource, Provider: policy.Doppler,
-		Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
-	}
+	return marker
 }

@@ -91,12 +91,10 @@ func TestJournalRecordsCarryNoNativeDigestsOrMarkers(t *testing.T) {
 	secretish := journal.Digest("sha256:" + strings.Repeat("d", 64))
 	entries := []journal.Entry{{
 		Key:     manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "web"},
-		Pending: &journal.Intent{ID: uuid.New(), Action: journal.Update, Phase: journal.Prepared, Marker: marker, Before: secretish, Postcondition: secretish, NativeUUID: "native-uuid"},
-		Applied: &journal.Applied{ID: uuid.New(), Marker: marker, Postcondition: secretish, NativeUUID: "native-uuid", Retained: true},
-		RetiredIntents: []journal.RetiredIntent{{IntentID: uuid.New(), Action: journal.Create, Marker: marker}},
+		Applied: &journal.Applied{Marker: marker, Postcondition: secretish, NativeUUID: "native-uuid", Retained: true},
 	}}
 	records := journalRecords(entries)
-	if len(records) != 3 || records[0].State != "Pending" {
+	if len(records) != 1 || records[0].State != "Applied" || !records[0].Retained {
 		t.Fatalf("records %+v", records)
 	}
 	data, err := json.Marshal(records)

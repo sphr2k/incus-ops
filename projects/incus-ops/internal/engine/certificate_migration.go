@@ -92,7 +92,7 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 
 func currentBoundRun(n node, entry journal.Entry, instance *api.Instance) bool {
 	return instance != nil && instance.StatusCode == api.Running && (n.member.Name == "" || n.member.Name == instance.Location) &&
-		entry.Launch != nil && entry.Pending == nil && markerMatches(instance.Config, entry) &&
+		entry.Launch != nil && markerMatches(instance.Config, entry) &&
 		entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID == instance.Config["volatile.uuid"]
 }
 

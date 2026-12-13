@@ -258,12 +258,6 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&
 			maps.Equal(old.Env, grant.Env) && maps.Equal(old.Files, grant.Files) && sameOutputSelectors(old.Outputs, grant.Outputs)
-		pending := entry.Pending
-		inPlace := pending != nil && pending.RetainsResource(grant.ResourceID)
-		if pending != nil && (!inPlace || !unchanged ||
-			pending.Action == journal.Rebuild && !old.SameGrant(grant)) {
-			continue
-		}
 		live, etag, err := native.GetInstance(ctx, n.key.Name)
 		if api.StatusErrorCheck(err, http.StatusNotFound) {
 			continue
@@ -284,12 +278,11 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 		}
 		// Copies can carry every marker of the original, including at the
 		// declared name. Never publish its grant for another incarnation.
-		if (entry.Applied.NativeUUID != "" && live.Config["volatile.uuid"] != entry.Applied.NativeUUID) ||
-			(pending != nil && pending.NativeUUID != "" && live.Config["volatile.uuid"] != pending.NativeUUID) {
+		if entry.Applied.NativeUUID != "" && live.Config["volatile.uuid"] != entry.Applied.NativeUUID {
 			continue
 		}
 		marker, err := journal.ReadMarker(live.Config)
-		if err != nil || (marker != entry.Applied.Marker && (!inPlace || marker != pending.Marker)) {
+		if err != nil || marker != entry.Applied.Marker {
 			continue
 		}
 		if entry.Launch == nil && !reconcile.HeldOCIInstance(live) || entry.Launch != nil && !reconcile.OwnedOCIInstance(live) {
