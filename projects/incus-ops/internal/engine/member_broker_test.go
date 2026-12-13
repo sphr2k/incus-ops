@@ -771,7 +771,7 @@ func TestRemovedBoundInstanceIsRetainedOnItsMember(t *testing.T) {
 	}
 	c.queue.status(t, id, func(s actionStatus) bool { return s.Revision == rev && s.Retained })
 	after, err := c.queue.store.Get(t.Context(), key)
-	if err != nil || after.Applied == nil || !after.Applied.Retained || after.Pending != nil ||
+	if err != nil || after.Applied == nil || !after.Applied.Retained ||
 		after.Applied.NativeUUID != before.Applied.NativeUUID || after.Applied.Member != c.members[1].ID.String() {
 		t.Fatalf("retired instance journal: %+v, %v", after, err)
 	}

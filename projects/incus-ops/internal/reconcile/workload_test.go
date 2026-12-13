@@ -121,7 +121,16 @@ func TestDeclaredVolumeRecoverOnlyAfterAuthoritativeAbsence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.change(func(s *fixture) { s.volume = nil })
+	f.change(func(s *fixture) {
+		s.volume = nil
+		s.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasPrefix(r.URL.Path, "/1.0/certificates/") {
+				replyError(w, http.StatusForbidden)
+				return true
+			}
+			return false
+		}
+	})
 	if err := a.Volume(ctx, volume, rev); !errors.Is(err, journal.ErrOwnership) {
 		t.Fatalf("restricted absence should not create a replacement: %v", err)
 	}

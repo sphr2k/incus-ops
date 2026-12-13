@@ -55,7 +55,10 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "journal")
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig, JournalPath: path}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := clusterJournalBinding(ctx, c, cfg)
+		binding, err := journalBinding(cfg)
+		if err == nil {
+			binding.Server, err = c.ClusterID(ctx)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

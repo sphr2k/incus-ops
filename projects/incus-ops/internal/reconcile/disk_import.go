@@ -120,9 +120,12 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 			if err := artifact.check(ctx); err != nil {
 				return err
 			}
-			var err error
-			op, err = artifact.submit(ctx, meta, root)
-			return err
+			var submitErr error
+			op, submitErr = artifact.submit(ctx, meta, root)
+			if submitErr != nil && artifact.verify(ctx, string(fingerprint)) != nil {
+				return ErrRecovery
+			}
+			return nil
 		})
 		if err != nil {
 			return "", err

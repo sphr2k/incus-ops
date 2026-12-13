@@ -255,7 +255,6 @@ func ownedPolicyGrant(t *testing.T, store *journal.Journal, rev journal.Revision
 
 func ownedPolicyGrantForUUID(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity, nativeUUID string) policy.Binding {
 	t.Helper()
-	ctx := t.Context()
 	req := journal.Request{
 		Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Disposable,
 		DesiredHash: journal.Hash([]byte("desired fixture")), Postcondition: journal.Hash([]byte("native fixture")),
