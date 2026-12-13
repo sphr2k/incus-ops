@@ -74,7 +74,7 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	ack := func(pub journal.PolicyPublication, ready ...string) {
 		now := time.Now()
 		hub.Publish(session, pub.Revision, policy.Ack{
-			Version: policy.Version, Revision: pub.Revision, Ready: ready, RefreshedAt: now,
+			Version: policy.Version, Revision: pub.Revision, Ready: append([]string{}, ready...), RefreshedAt: now,
 		}, policy.RefreshReport{}, nil, now)
 	}
 	old, oldID := publish(grant)
