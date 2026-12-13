@@ -25,32 +25,7 @@ const (
 	maxConcurrentUnary  = 16
 	maxConcurrentStream = 8
 	maxStreamDuration   = time.Hour
-	defaultJournalLimit = 256
-	maxJournalLimit     = 2048
 	triggerWaitTimeout  = 2 * time.Minute
-)
-
-// JournalRecord is the sanitized projection of one journal entry. It never
-// carries markers, digests of native state or launch material.
-type JournalRecord struct {
-	Kind            string `json:"kind"`
-	Name            string `json:"name"`
-	Project         string `json:"project,omitempty"`
-	Pool            string `json:"pool,omitempty"`
-	Member          string `json:"member,omitempty"`
-	State           string `json:"state"`
-	Action          string `json:"action,omitempty"`
-	Phase           string `json:"phase,omitempty"`
-	Revision        string `json:"revision,omitempty"`
-	SettledRevision string `json:"settledRevision,omitempty"`
-	Retained        bool   `json:"retained,omitempty"`
-}
-
-// Journal record states.
-const (
-	JournalPending = "Pending"
-	JournalApplied = "Applied"
-	JournalRetired = "Retired"
 )
 
 // TriggerResult reports a requested source poll.
@@ -72,7 +47,6 @@ type Backend interface {
 	// VerifyNative checks the exact rollout against the reconciler's own
 	// native readback of the management roles.
 	VerifyNative(ctx context.Context, status deploymentstatus.Deployment, revision, digest string) deploymentstatus.Condition
-	Journal(ctx context.Context) ([]JournalRecord, error)
 	Trigger(ctx context.Context, wait bool) (TriggerResult, error)
 }
 
@@ -90,7 +64,6 @@ var methodRoles = map[string]Role{
 	controlv1connect.ControlServiceGetStatusProcedure:        RoleReadonly,
 	controlv1connect.ControlServiceListResourcesProcedure:    RoleReadonly,
 	controlv1connect.ControlServiceGetResourceProcedure:      RoleReadonly,
-	controlv1connect.ControlServiceListJournalProcedure:      RoleReadonly,
 	controlv1connect.ControlServiceWatchEventsProcedure:      RoleReadonly,
 	controlv1connect.ControlServiceTriggerReconcileProcedure: RoleAdmin,
 }
@@ -225,41 +198,6 @@ func (s *Service) GetResource(ctx context.Context, req *controlv1.GetResourceReq
 		return nil, err
 	}
 	return &controlv1.GetResourceResponse{DeploymentJson: data}, nil
-}
-
-func (s *Service) ListJournal(ctx context.Context, req *controlv1.ListJournalRequest) (*controlv1.ListJournalResponse, error) {
-	if err := require(ctx, RoleReadonly); err != nil {
-		return nil, err
-	}
-	limit := int(req.GetLimit())
-	if limit <= 0 {
-		limit = defaultJournalLimit
-	}
-	limit = min(limit, maxJournalLimit)
-	records, err := s.backend.Journal(ctx)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeUnavailable, "journal is unavailable")
-	}
-	selected := make([]JournalRecord, 0)
-	var pending uint32
-	truncated := false
-	for _, record := range records {
-		if record.State == JournalPending {
-			pending++
-		} else if !req.GetIncludeHistory() {
-			continue
-		}
-		if len(selected) == limit {
-			truncated = true
-			continue
-		}
-		selected = append(selected, record)
-	}
-	data, err := json.Marshal(selected)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, "journal could not be encoded")
-	}
-	return &controlv1.ListJournalResponse{EntriesJson: data, Pending: pending, Truncated: truncated}, nil
 }
 
 func (s *Service) WatchEvents(ctx context.Context, req *controlv1.WatchEventsRequest, stream controlv1connect.ControlServiceWatchEventsServerStream) error {

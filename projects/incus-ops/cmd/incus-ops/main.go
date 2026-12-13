@@ -97,7 +97,6 @@ incus-ops status --expect-revision <sha> --expect-digest <sha256>
 incus-ops get instances
 incus-ops describe instance caddy
 incus-ops diff
-incus-ops journal --history
 incus-ops events -f
 incus-ops sync --wait
 incus-ops plan bootstrap --url <repo> --ref refs/heads/main
@@ -133,7 +132,6 @@ incus-ops plan api-access --ssh-host <host> --known-hosts <file> --endpoint <url
 		newDiffCommand(state),
 		newEventsCommand(state),
 		newGetCommand(state),
-		newJournalCommand(state),
 		newObserveCommand(state),
 		newPlanCommand(state),
 		newRemoteCommand(state),
