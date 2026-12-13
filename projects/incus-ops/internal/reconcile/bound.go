@@ -109,6 +109,8 @@ type BoundRefresh struct {
 	// (policy.ActivationRestart or policy.ActivationLive). It reports whether
 	// that activation must now be performed.
 	Consume func(ctx context.Context, activation string) (bool, error)
+	// ValidateLive verifies the already consumed claim immediately before exec.
+	ValidateLive func(context.Context) error
 	// LiveApplied confirms that the materializer applied the claimed Live
 	// change.
 	LiveApplied     func(context.Context) error
@@ -262,12 +264,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return err
 		}
 		if changed {
-			uid, uidErr := strconv.ParseUint(live.instance.ExpandedConfig["oci.uid"], 10, 32)
-			gid, gidErr := strconv.ParseUint(live.instance.ExpandedConfig["oci.gid"], 10, 32)
-			if uidErr != nil || gidErr != nil {
-				return ErrLaunchMount
-			}
-			if err := a.native.MaterializeInstance(ctx, key.Name, uint32(uid), uint32(gid), contractTarget+"/"+contractFile); err != nil {
+			if err := a.applyLiveConfiguration(ctx, key, rev, live, devices, command, refresh.ValidateLive); err != nil {
 				return err
 			}
 			if err := refresh.LiveApplied(ctx); err != nil {
@@ -334,6 +331,37 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
 	}, beforeStart, restart)
+}
+
+// A Live claim is retryable, but it does not authorize an exec against a
+// replacement or a workload whose launch changed while the claim was pending.
+func (a *Applier) applyLiveConfiguration(ctx context.Context, key manifest.Identity, rev journal.Revision,
+	prior resourceState, devices api.DevicesMap, command string, validateClaim func(context.Context) error,
+) error {
+	current, err := a.read(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !OwnedOCIInstance(current.instance) || current.instance.StatusCode != api.Running ||
+		current.marker != prior.marker || current.nativeUUID() == "" || current.nativeUUID() != prior.nativeUUID() ||
+		!current.instance.LastUsedAt.Equal(prior.instance.LastUsedAt) || !matchesLaunch(current.instance, devices, command) {
+		return journal.ErrStale
+	}
+	uid, uidErr := strconv.ParseUint(current.instance.ExpandedConfig["oci.uid"], 10, 32)
+	gid, gidErr := strconv.ParseUint(current.instance.ExpandedConfig["oci.gid"], 10, 32)
+	if uidErr != nil || gidErr != nil {
+		return ErrLaunchMount
+	}
+	if err := a.authorize(ctx, key, rev); err != nil {
+		return err
+	}
+	if validateClaim == nil {
+		return ErrGuard
+	}
+	if err := validateClaim(ctx); err != nil {
+		return err
+	}
+	return a.native.MaterializeInstance(ctx, key.Name, uint32(uid), uint32(gid), contractTarget+"/"+contractFile)
 }
 
 func OwnedOCIInstance(live *api.Instance) bool {

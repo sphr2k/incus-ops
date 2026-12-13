@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,16 +66,19 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	fixture := &refreshClaimFixture{
 		hub: brokercontrol.NewStatusHub(session), calls: make(chan string, 8),
 	}
-	publish := func(result policy.RefreshResult) {
-		fixture.hub.Publish(session, publication.Revision,
-			policy.Ack{Version: policy.Version, Revision: publication.Revision, Ready: []string{binding}, RefreshedAt: now},
-			policy.RefreshReport{Revision: publication.Revision, Session: session, RefreshedAt: now,
+	publishObserved := func(revision policy.Revision, session uuid.UUID, result policy.RefreshResult) {
+		fixture.hub.Publish(session, revision,
+			policy.Ack{Version: policy.Version, Revision: revision, Ready: []string{binding}, RefreshedAt: now},
+			policy.RefreshReport{Revision: revision, Session: session, RefreshedAt: now,
 				Results: map[string]policy.RefreshResult{binding: result}}, nil, now)
 	}
+	publish := func(result policy.RefreshResult) { publishObserved(publication.Revision, session, result) }
 	client := startTestBrokerControl(t, testControlDir(t), fixture)
 
-	control := func() secretRefreshControl {
-		return secretRefreshControl{binding: binding, revision: publication.Revision, rpc: client, store: store, source: source}
+	manager := secretRefreshControl{binding: binding, revision: publication.Revision, rpc: client, source: source}
+	control := func() *secretRefreshControl {
+		manager.store = store
+		return &manager
 	}
 	consume := func() (bool, error) { return control().consume(ctx, policy.ActivationRestart) }
 	for _, result := range []policy.RefreshResult{
@@ -151,6 +155,34 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	if ok, err := control().consume(ctx, policy.ActivationLive); !ok || err != nil || len(fixture.calls) != 0 {
 		t.Fatalf("unapplied live change is no longer due: %t, %v, claims %d", ok, err, len(fixture.calls))
 	}
+	liveResult := policy.RefreshResult{State: policy.RefreshChanged, Live: true, Startup: startup, Event: live, CheckedAt: now}
+	if err := control().liveCurrent(ctx); err != nil {
+		t.Fatalf("current consumed claim was refused: %v", err)
+	}
+	checkRefused := func(reason string) {
+		t.Helper()
+		if err := control().liveCurrent(ctx); !errors.Is(err, errBinding) {
+			t.Fatalf("superseded %s authorized exec: %v", reason, err)
+		}
+		if err := control().liveApplied(ctx); !errors.Is(err, errBinding) || len(fixture.calls) != 0 {
+			t.Fatalf("superseded %s acknowledged application: %v", reason, err)
+		}
+	}
+	newPolicy := publication.Revision
+	newPolicy.Generation++
+	publishObserved(newPolicy, session, liveResult)
+	checkRefused("policy")
+	publishObserved(publication.Revision, uuid.New(), liveResult)
+	checkRefused("session")
+	replaced := liveResult
+	replaced.Startup = uuid.New()
+	publish(replaced)
+	checkRefused("startup")
+	replaced = liveResult
+	replaced.Event = uuid.New()
+	publish(replaced)
+	checkRefused("event")
+	publish(liveResult)
 	// The same claim confirms the application to the broker.
 	if err := control().liveApplied(ctx); err != nil {
 		t.Fatal(err)
@@ -202,7 +234,7 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	if scopes := control().changed(ctx); scopes != (reconcile.ChangedScopes{Restart: true}) {
 		t.Fatalf("unnamed change on a mixed binding = %+v, want Restart", scopes)
 	}
-	onlyLive := control()
+	onlyLive := *control()
 	onlyLive.liveOnly = true
 	if scopes := onlyLive.changed(ctx); scopes != (reconcile.ChangedScopes{Live: true}) {
 		t.Fatalf("unnamed change on a Live-only binding = %+v, want Live", scopes)
