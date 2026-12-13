@@ -62,7 +62,7 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 	live := marked("instance")
 	live.NativeUUID = uuid.NewString()
 	if err := j.editEntry(ctx, testKey, func(entry *Entry) error {
-		entry.Applied = &Applied{ID: uuid.New(), Revision: active, Marker: live.Marker,
+		entry.Applied = &Applied{Revision: active, Marker: live.Marker,
 			NativeUUID: live.NativeUUID, Postcondition: Hash([]byte("post")), Lifecycle: Persistent}
 		return nil
 	}); err != nil {
@@ -99,7 +99,7 @@ func newStandaloneFixture(t *testing.T, extraVolumes ...manifest.Identity) stand
 	}
 	for _, key := range append([]manifest.Identity{migrationVolume}, extraVolumes...) {
 		if err := j.editEntry(ctx, key, func(entry *Entry) error {
-			entry.Applied = &Applied{ID: uuid.New(), Revision: active, Marker: marked(key.Name).Marker,
+			entry.Applied = &Applied{Revision: active, Marker: marked(key.Name).Marker,
 				Postcondition: Hash([]byte("post")), Lifecycle: Persistent}
 			return nil
 		}); err != nil {
