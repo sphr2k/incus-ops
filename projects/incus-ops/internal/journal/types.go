@@ -221,14 +221,15 @@ type RetiredIntent struct {
 }
 
 type Entry struct {
-	RetiredIntents []RetiredIntent `json:",omitempty"`
-	StartAttempts  uint8           `json:",omitempty"`
-	LastStart      time.Time       `json:",omitzero"`
-	Started        bool            `json:",omitempty"`
-	Key            manifest.Identity
-	Pending        *Intent  `json:",omitempty"`
-	Applied        *Applied `json:",omitempty"`
-	Launch         *Launch  `json:",omitempty"`
+	RetiredIntents         []RetiredIntent `json:",omitempty"`
+	StartAttempts          uint8           `json:",omitempty"`
+	LastStart              time.Time       `json:",omitzero"`
+	Started                bool            `json:",omitempty"`
+	Key                    manifest.Identity
+	Pending                *Intent                 `json:",omitempty"`
+	Applied                *Applied                `json:",omitempty"`
+	Launch                 *Launch                 `json:",omitempty"`
+	CertificateApplication *CertificateRunEvidence `json:",omitempty"`
 }
 
 var (

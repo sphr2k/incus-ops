@@ -188,8 +188,9 @@ func TestCertificateEvidenceFollowsAcknowledgedOutputs(t *testing.T) {
 	req.Header.Set(policy.StartupHeader, f.pending.receipt.String())
 	response := httptest.NewRecorder()
 	b.ServeHTTP(response, req)
-	started := f.reported().AppliedCertificates
-	if response.Code != http.StatusNoContent || started.Restart["gateway"] != "cert-first" || started.Live["gateway"] != "cert-first" {
+	started := f.reported()
+	if response.Code != http.StatusNoContent || started.AppliedCertificates.Restart["gateway"] != "cert-first" ||
+		started.AppliedCertificates.Live["gateway"] != "cert-first" || started.StartupConfirmedAt.IsZero() {
 		t.Fatalf("startup did not confirm the response generation: %d, %+v", response.Code, started)
 	}
 
@@ -205,8 +206,10 @@ func TestCertificateEvidenceFollowsAcknowledgedOutputs(t *testing.T) {
 	if !f.liveApplied(event, now) {
 		t.Fatal("could not confirm the delivered Live generation")
 	}
-	applied := f.reported().AppliedCertificates
-	if applied.Restart["gateway"] != "cert-first" || applied.Live["gateway"] != "cert-second" {
+	reported := f.reported()
+	applied := reported.AppliedCertificates
+	if applied.Restart["gateway"] != "cert-first" || applied.Live["gateway"] != "cert-second" ||
+		!reported.StartupConfirmedAt.Equal(started.StartupConfirmedAt) {
 		t.Fatalf("Live confirmation changed the wrong scope or generation: %+v", applied)
 	}
 }

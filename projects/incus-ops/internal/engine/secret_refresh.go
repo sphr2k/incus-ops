@@ -167,11 +167,12 @@ func (q *workQueue) refreshEvidence(ctx context.Context, n node, rev journal.Rev
 	var certificates *certificateObservation
 	if len(n.certificates) > 0 && launch.material != nil {
 		if issued, known := launch.material.issuedFor(publication, grant); known {
-			if readiness, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil {
+			if readiness, err := issued.observe(status, launch.rpc.Scope(), grant, time.Now()); err == nil &&
+				q.retainCertificateApplication(ctx, launch.native, n, rev, publication, result) == nil {
 				certificates = &certificateObservation{
 					resource: grant.ResourceID, session: report.Session, revision: report.Revision,
 					observedAt: report.RefreshedAt, freshUntil: readiness.FreshUntil,
-					delivered: readiness.Certificates, applied: result.AppliedCertificates,
+					delivered: readiness.Certificates,
 				}
 			}
 		}

@@ -37,6 +37,7 @@ type RefreshResult struct {
 	// AppliedCertificates identifies the certificate material in the confirmed outputs.
 	AppliedCertificates CertificateGenerations `json:"appliedCertificates,omitzero"`
 	CheckedAt           time.Time              `json:"checkedAt,omitempty"`
+	StartupConfirmedAt  time.Time              `json:"startupConfirmedAt,omitzero"`
 }
 
 // RefreshGenerations are per-scope counters of one broker session. A scope's

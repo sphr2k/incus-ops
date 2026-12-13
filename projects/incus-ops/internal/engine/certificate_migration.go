@@ -24,7 +24,7 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 	if err != nil {
 		return err
 	}
-	legacy := journal.InheritedCertificateRuns{Runs: make(map[string]journal.InheritedCertificateRun)}
+	legacy := journal.InheritedCertificateRuns{Runs: make(map[string]journal.CertificateRunEvidence)}
 	if active.graph == nil || len(active.graph.certificates) == 0 {
 		return source.store.RecordInheritedCertificateRuns(ctx, view.Revision, legacy)
 	}
@@ -50,7 +50,7 @@ func seedInheritedCertificateRuns(ctx context.Context, source *sourceController,
 			!currentBoundRun(n, entry, instance) || instance.LastUsedAt.IsZero() {
 			continue
 		}
-		run := journal.InheritedCertificateRun{
+		run := journal.CertificateRunEvidence{
 			Launch: *entry.Launch, NativeUUID: entry.Applied.NativeUUID, StartedAt: instance.LastUsedAt,
 			Generations: policy.CertificateGenerations{Restart: map[string]string{}, Live: map[string]string{}},
 		}
@@ -90,9 +90,42 @@ func inheritedGenerations(legacy *journal.InheritedCertificateRuns, n node, entr
 		return policy.CertificateGenerations{}
 	}
 	run, found := legacy.Runs[entry.Launch.BindingID]
-	if !found || run.Launch != *entry.Launch || run.NativeUUID != entry.Applied.NativeUUID ||
-		run.StartedAt.IsZero() || !run.StartedAt.Equal(instance.LastUsedAt) {
+	if !found || !matchesCertificateRun(run, entry, instance) {
 		return policy.CertificateGenerations{}
 	}
 	return run.Generations
+}
+
+func matchesCertificateRun(run journal.CertificateRunEvidence, entry journal.Entry, instance *api.Instance) bool {
+	return run.Launch == *entry.Launch && run.NativeUUID == entry.Applied.NativeUUID &&
+		!run.StartedAt.IsZero() && run.StartedAt.Equal(instance.LastUsedAt)
+}
+
+func (q *workQueue) retainCertificateApplication(ctx context.Context, native *incusapi.Writer, n node,
+	source journal.Revision, publication policy.Revision, result policy.RefreshResult,
+) error {
+	if result.StartupConfirmedAt.IsZero() || len(result.AppliedCertificates.Restart)+len(result.AppliedCertificates.Live) == 0 {
+		return nil
+	}
+	if native == nil {
+		return errBinding
+	}
+	entry, err := q.store.Get(ctx, n.key)
+	if err != nil {
+		return err
+	}
+	instance, _, err := native.GetInstance(ctx, n.key.Name)
+	if err != nil {
+		return err
+	}
+	if !currentBoundRun(n, entry, instance) || !receiptMatchesStart(instance, result.StartupConfirmedAt) {
+		return nil
+	}
+	run := journal.CertificateRunEvidence{Launch: *entry.Launch, NativeUUID: entry.Applied.NativeUUID,
+		StartedAt: instance.LastUsedAt, Generations: result.AppliedCertificates}
+	return q.store.RecordCertificateApplication(ctx, n.key, source, publication, run)
+}
+
+func receiptMatchesStart(instance *api.Instance, confirmedAt time.Time) bool {
+	return !instance.LastUsedAt.IsZero() && !confirmedAt.Before(instance.LastUsedAt)
 }

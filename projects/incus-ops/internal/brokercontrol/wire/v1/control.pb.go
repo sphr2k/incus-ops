@@ -304,6 +304,8 @@ type RefreshResult struct {
 	LiveAppliedGeneration      uint64                  `protobuf:"varint,10,opt,name=live_applied_generation,json=liveAppliedGeneration,proto3" json:"live_applied_generation,omitempty"`
 	LivePublishedGeneration    uint64                  `protobuf:"varint,11,opt,name=live_published_generation,json=livePublishedGeneration,proto3" json:"live_published_generation,omitempty"`
 	AppliedCertificates        *CertificateGenerations `protobuf:"bytes,12,opt,name=applied_certificates,json=appliedCertificates,proto3" json:"applied_certificates,omitempty"`
+	// When OCI Init confirmed startup for the applied outputs.
+	StartupConfirmedAtUnixNano int64 `protobuf:"varint,13,opt,name=startup_confirmed_at_unix_nano,json=startupConfirmedAtUnixNano,proto3" json:"startup_confirmed_at_unix_nano,omitempty"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -420,6 +422,13 @@ func (x *RefreshResult) GetAppliedCertificates() *CertificateGenerations {
 		return x.AppliedCertificates
 	}
 	return nil
+}
+
+func (x *RefreshResult) GetStartupConfirmedAtUnixNano() int64 {
+	if x != nil {
+		return x.StartupConfirmedAtUnixNano
+	}
+	return 0
 }
 
 // Metadata-only material readiness per binding. Never carries secret bytes.
@@ -1263,7 +1272,7 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a7\n" +
 	"\tLiveEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfa\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbe\x05\n" +
 	"\rRefreshResult\x12\x18\n" +
 	"\astartup\x18\x01 \x01(\tR\astartup\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12=\n" +
@@ -1277,7 +1286,8 @@ const file_wire_v1_control_proto_rawDesc = "" +
 	"\x17live_applied_generation\x18\n" +
 	" \x01(\x04R\x15liveAppliedGeneration\x12:\n" +
 	"\x19live_published_generation\x18\v \x01(\x04R\x17livePublishedGeneration\x12d\n" +
-	"\x14applied_certificates\x18\f \x01(\v21.incusops.brokercontrol.v1.CertificateGenerationsR\x13appliedCertificates\"\xdf\x02\n" +
+	"\x14applied_certificates\x18\f \x01(\v21.incusops.brokercontrol.v1.CertificateGenerationsR\x13appliedCertificates\x12B\n" +
+	"\x1estartup_confirmed_at_unix_nano\x18\r \x01(\x03R\x1astartupConfirmedAtUnixNano\"\xdf\x02\n" +
 	"\x0eMaterialStatus\x12 \n" +
 	"\vincarnation\x18\x01 \x01(\tR\vincarnation\x12+\n" +
 	"\x11material_revision\x18\x02 \x01(\x04R\x10materialRevision\x12/\n" +
