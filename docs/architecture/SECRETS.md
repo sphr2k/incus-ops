@@ -166,6 +166,8 @@ Ein Neustart setzt `restartOnChange: true`, einen erfolgreichen Online-Abruf, ei
 
 Status, Diff und strikte Prüfung verwenden denselben aktuellen Nachweis. Für laufende Verbraucher muss die ausgestellte Generation sowohl ausgeliefert als auch bestätigt sein. Bei `powerState: Stopped` und `Unmanaged` bleibt der Verbraucher sichtbar, hat aber keinen verwalteten Anwendungsnachweis. Für `Stopped` bleibt die Prüfung des nativen Power-Zustands erforderlich. Nach einem Sitzungs- oder Inkarnationswechsel braucht der laufende Verbraucher einen neuen Nachweis. Der Startnachweis funktioniert auch ohne periodischen Refresh. Die Ausgabe enthält nur opake Ausstellungs-IDs und Statusmetadaten.
 
+Beim ersten Start des Receipt-fähigen Reconcilers erfasst er vor der Reconciliation einmalig die bisher laufenden gebundenen Instanzen und die bereits ausgestellten Generationen. Für denselben nativen Start und unveränderten Launch-Contract kann die strikte Rollout-Prüfung konvergieren, sobald der aktuelle Broker die damals erfasste Generation wieder zustellt. Der Verbraucher bleibt mit `certificate_application_inherited_unobserved` sichtbar und erhält keine angewendete Generation. Neustart, Instanzersatz, geänderter Contract, Rotation oder fehlende aktuelle Auslieferung beenden diese Ausnahme.
+
 ### Registry-Auth für Image-Import (Entwurf)
 
 Der Broker löst [`Secret` mit `RegistryAuth`](MANIFESTS.md#registryauth-secret-entwurf) über dieselben `spec.keys` und `spec.extract` wie ein `Workload`-Secret auf. Er liest nur die für diese Ressource freigegebenen Schlüssel des deklarierten Providers. Die Registry-Projektion validiert genau zwei nicht leere Strings, `username` und `password`. Ungültiges JSON, fehlende Felder und überschrittene Größenlimits blockieren den Import.
