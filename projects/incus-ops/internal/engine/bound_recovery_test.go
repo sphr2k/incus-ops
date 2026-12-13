@@ -50,14 +50,15 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	epoch, session := uuid.New(), uuid.New()
 	hub := brokercontrol.NewStatusHub(session)
 	rpc := startTestBrokerControl(t, testControlDir(t), testBrokerControl{hub: hub})
-	q.launch = &boundLauncher{native: q.native, rpc: rpc, epoch: epoch}
+	member := uuid.MustParse(before.Applied.Member)
+	q.launch = &boundLauncher{member: member, native: q.native, rpc: rpc, epoch: epoch}
 	grant := policy.Binding{
 		Project: key.Project, Instance: key.Name, ResourceID: before.Applied.Marker.Resource, Provider: policy.Doppler,
 		Env: n.binding.Env,
 	}
 	publish := func(grants ...policy.Binding) (journal.PolicyPublication, string) {
 		t.Helper()
-		pub, err := store.PreparePolicy(ctx, rev, epoch, grants)
+		pub, err := store.PrepareMemberPolicy(ctx, rev, member, epoch, grants)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +218,7 @@ func testMissingBoundRecovery(t *testing.T, launched bool) {
 	if posts := f.served(isPost("/1.0/instances")); len(posts) != 2 || posts[1].target != "node-a" {
 		t.Fatalf("expected just one replacement on its own member: %v", posts)
 	}
-	replayed, err := store.PreparePolicy(ctx, rev, epoch, []policy.Binding{grant})
+	replayed, err := store.PrepareMemberPolicy(ctx, rev, member, epoch, []policy.Binding{grant})
 	if err != nil || replayed.Revision != revoked.Revision {
 		t.Fatalf("stale policy input changed the revoked publication: %v", err)
 	}
