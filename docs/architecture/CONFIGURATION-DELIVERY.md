@@ -86,6 +86,8 @@ The planned ManagementConfiguration in [#384](https://github.com/sphr2k/incus-op
 
 ## 3. Activation and ownership
 
+The [target activation rules](../adr/043-resource-lifecycle.md#wirksame-konfiguration-und-secrets) distinguish one planned restart for a batch of changes from a guarantee of exactly one execution after a lost response.
+
 Env always requires Restart, with no activation field. Files default Restart; Live is explicit opt-in per outer file/tree. Restart means a real Incus Instance restart (or materialization at its initial/next authorized start), not a process-local signal or root rebuild. ResourceReconciler alone owns Instance power/rebuild/mount mutations and executes restart requests. ConfigurationController owns effective projection planning, material dependencies, desired/observed generations, publication/activation intent and status. Bounded init/materializer executes delivery; it is not a second controller or persistent sidecar.
 
 | Change | Action |

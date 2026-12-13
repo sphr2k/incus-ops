@@ -2,6 +2,8 @@
 
 **Status:** Accepted-for-design.
 
+> [ADR-043](043-resource-lifecycle.md#unabhängige-konvergenz) ersetzt im Zielmodell die pauschale Ablehnung einer Revision bei Manifestfehlern. Eine unlesbare Ressourcenidentität setzt das Pruning im gesamten Verwaltungsbereich aus.
+
 **Entscheidung:** Ein Source, regelmäßig fetch, immutable Commit-Snapshot, all-or-nothing Validierung der Revision; COSI Controllers/QControllers mit einem verpflichtenden, dedizierten `IncusObserverController`: native Incus-Lifecycle-Events über die authentifizierte WebSocket-Verbindung des offiziellen Go Clients, gezielte REST-Reobservation und typisierte Observed Resources in COSI; periodischer vollständiger Resync als Sicherheitsnetz. Keine externe COSI API/Datenbank. Git push erzeugt keinen Webhook und benötigt keine inbound Verbindung. Read-only Plan/Status.
 
 **Alternativen:** simples cron + imperative CLI (keine hinreichende Drift-/Dependency-/Recovery-Semantik); Flux/Argo-Controller portieren (Kubernetes-API-Abhängigkeit, unnötig); Push-CI (ständige Erreichbarkeit/Credentials auf CI-Seite, kein unabhängiges Self-Healing).

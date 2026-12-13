@@ -187,7 +187,27 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
 
 Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-Client prüfen; für reproduzierbare Produktion Digest-Referenz statt Tag. `type` ist Incus `container` oder `virtual-machine`, nicht `oci`; OCI ergibt sich aus der Image-Quelle und dem beobachteten Image-Typ. Nicht `protocol: oci` für Systemcontainer verwenden. Für HAOS ist `source` entweder beim manuellen Import angelegt oder per vorab importiertem nativen Image adressiert; keine hypothetische HAOS-Registry erfinden.
 
-`powerState`: `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)). `boot.autostart`, `boot.autostart.*` und `boot.autorestart` sind in `incus.config` verboten; das Ressourcenmodell leitet sie für `Running` ab: Management-Rollen erhalten `boot.autostart` und `boot.autorestart` `"true"`, secret-gebundene Workloads beide `"false"` und werden nach Host-Start oder Prozessende durch den Reconciler nach frischem Broker-ACK gestartet, übrige Workloads erhalten `boot.autostart` `"true"` (bei `restartOnCrash: false` `"false"`). Den Neustart nach Prozessende übernimmt für Workloads `restartOnCrash`, nicht `boot.autorestart`. `Stopped` und `Unmanaged` setzen keine Boot-Werte. Wer eine Instanz nach dem Host-Start nicht laufen lassen will, setzt `Stopped`. Gespeicherte Journal-Snapshots mit früher erlaubten Werten werden beim Lesen neu abgeleitet. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+**Heutige Manifestversionen.** `powerState` akzeptiert `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)).
+
+#### Startoptionen im Zielmodell
+
+Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.md#betriebszustand). Der aktuelle Decoder unterstützt die beiden neuen Felder noch nicht.
+
+`spec.powerState` beschreibt den gewünschten Betriebszustand. `spec.autoStart` bezeichnet den automatischen Start beim Start des Hosts oder Incus-Daemons. `spec.autoRestart` bezeichnet den Wiederanlauf nach einem unerwarteten Prozessende. Beide Optionen sind boolesch. Bei einer Secret-Bindung führt incus-ops die angeforderten Starts nach bestätigter Bereitstellung aus. Beide nativen Incus-Schalter bleiben dabei deaktiviert.
+
+| `spec.powerState` | `spec.autoStart` | `spec.autoRestart` | Wenn die Instanz steht |
+| --- | --- | --- | --- |
+| `Running` | fest `true` | fest `true` | Start nach Erfüllung der Voraussetzungen, unabhängig vom Anlass |
+| `Stopped` | fest `false` | fest `false` | Gestoppt lassen |
+| `Unmanaged` | frei, Standard `false` | frei, Standard `false` | Nur bei einem passenden aktivierten Startanlass starten |
+
+Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart. `restartOnCrash` entfällt im Zielmodell.
+
+#### Native Startoptionen im Manifest
+
+In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
+
+**Heutige Umsetzung.** incus-ops leitet die nativen Einstellungen für `Running` selbst ab. Management-Rollen erhalten `boot.autostart` und `boot.autorestart` `"true"`, secret-gebundene Workloads beide `"false"` und werden nach Host-Start oder Prozessende durch den Reconciler nach frischem Broker-ACK gestartet, übrige Workloads erhalten `boot.autostart` `"true"` (bei `restartOnCrash: false` `"false"`). Den Neustart nach Prozessende übernimmt für Workloads `restartOnCrash`, nicht `boot.autorestart`. `Stopped` und `Unmanaged` setzen keine Boot-Werte. Wer eine Instanz nach dem Host-Start nicht laufen lassen will, setzt `Stopped`. Gespeicherte Journal-Snapshots mit früher erlaubten Werten werden beim Lesen neu abgeleitet. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige

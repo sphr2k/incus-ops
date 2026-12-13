@@ -1,5 +1,93 @@
 # GitOps und COSI Reconciliation
 
+## Fachliches Zielmodell
+
+Die [Prüfung ohne Operationsjournal](JOURNAL-FREE.md) trennt bestätigte Invarianten von offenen Garantien. Das [Architektur-Review](RECONCILIATION-REVIEW.md) vergleicht den heutigen Code mit diesem Modell und empfiehlt einen gemeinsamen Abgleich für Normalbetrieb und Wiederanlauf.
+
+Die folgenden Beispiele erläutern [ADR-043](../adr/043-resource-lifecycle.md) für deklarierte Instanzen und StorageVolumes. Die folgenden Abschnitte ab „Git-Source und Commit-Aktivierung“ dokumentieren den bisherigen Stand. Insbesondere gelten die neuen Löschregeln noch nicht im laufenden System. Begriffe stehen im [Glossar](../../GLOSSARY.md).
+
+Git bestimmt die deklarierbare Konfiguration. Incus zeigt, welche Ressourcen vorhanden sind und wie sie tatsächlich konfiguriert sind. Der deklarierte Name gehört zur Identität. Die Tracking-ID erlaubt die Zuordnung auch bei abweichendem Incus-Namen.
+
+| Situation | Erwartetes Ergebnis |
+| --- | --- |
+| Ein CPU-Limit entfällt in Git, ein Speicherlimit wurde nur in Incus gesetzt. | Beide lokalen Overrides entfallen. Von Incus geerbte Werte können weiterhin wirken. |
+| Eine bestehende Ressource wird übernommen. | Die Adoption erfordert keine separate manuelle Freigabe. |
+| In Git wird aus `plex` die Deklaration `plex-media`. | `plex-media` ist eine neue Instanz. Für `plex` gilt die bisherige Löschrichtlinie. Bei aktivem Pruning und Delete können die Daten der alten Rootdisk verloren gehen. |
+| In Incus wird `plex` in `plex-some` umbenannt. Die Tracking-ID bleibt erhalten und der Name `plex` ist frei. | incus-ops benennt dieselbe Instanz wieder in `plex` um. Ihre Daten bleiben erhalten. |
+| Eine deklarierte Instanz fehlt, ihre Datenvolumes sind vorhanden. | Die Instanz entsteht erneut mit derselben fachlichen Identität und den vorhandenen Volumes. |
+| Ein deklariertes StorageVolume ging verloren. | Es entsteht leer mit derselben fachlichen Identität. Eine Anwendung, die laufen soll, startet wieder. Die verlorenen Daten bleiben verloren. |
+
+### Namenskonflikt nach lokaler Umbenennung
+
+Die als `plex` deklarierte Instanz heißt in Incus jetzt `plex-old` und trägt weiterhin ihre Tracking-ID. Eine neu angelegte Instanz ohne Tracking-ID belegt `plex`. incus-ops meldet den Konflikt, verändert keine der beiden Instanzen und verwaltet unabhängige Ressourcen weiter. Gibt die neue Instanz den Namen frei, benennt incus-ops `plex-old` automatisch wieder in `plex` um.
+
+### Kopie oder Umbenennung
+
+| Beobachtung | Erwartetes Ergebnis |
+| --- | --- |
+| `plex` und die Kopie `plex-test` tragen dieselbe Tracking-ID. Das Original ist eindeutig erkennbar. | Nur das Original wird als `plex` verwaltet. Die Kopie erhält keine Secret-Berechtigungen des Originals. |
+| Das Original entfällt aus Git, Pruning und Delete sind wirksam. | Die Löschfreigabe für das Original gilt ausschließlich für dessen Inkarnation. Die Kopie bleibt erhalten. |
+| Nur die erkannte Kopie `plex-test` ist noch vorhanden. Git verlangt `plex`, der Name ist frei und der Verlust des Originals steht fest. | incus-ops erstellt `plex` neu. Es benennt die Kopie nicht um. |
+| Zwei Volumes tragen dieselbe Tracking-ID, das Original lässt sich nicht bestimmen. | Die Tracking-ID allein erlaubt weder die Auswahl eines Originals noch die Löschung eines Volumes. |
+
+### Erststart und Wiederanlauf
+
+Git verlangt Running mit aktiviertem autoStart und autoRestart. Eine neu erstellte Instanz steht, eine zweite ist nach einem Absturz gestoppt. Beide sollen laufen, sobald ihre Startvoraussetzungen erfüllt sind. Hat Incus eine Instanz ohne Secret-Bindung bereits wieder gestartet, ist ihr gewünschter Betriebszustand erreicht. Ein Neustart des Reconcilers darf die Wartezeit nach Fehlstarts zurücksetzen.
+
+Nach einem Host-Neustart läuft Incus vor dem Reconciler. Eine Instanz mit Secret-Bindung und denselben Startvorgaben bleibt zunächst gestoppt. Auch der laufende Reconciler allein genügt noch nicht. Sobald der Broker die Freigabe und Verfügbarkeit des benötigten Materials für diese Inkarnation bestätigt hat und die übrigen Startvoraussetzungen erfüllt sind, veranlasst der Reconciler den Start. Endet der Prozess während eines Broker-Ausfalls, gelten beim Wiederanlauf dieselben Voraussetzungen. Siehe [Secret-Bereitstellung](SECRETS.md).
+
+### Ereignis oder dauerhafter Laufwunsch
+
+Bei Unmanaged mit ausschließlich aktiviertem autoRestart bleibt eine manuell gestoppte Instanz nach einem Neustart des Reconcilers stehen. Ein beobachteter Absturz derselben Instanz erlaubt den Wiederanlauf. Bei Running ist diese Unterscheidung unerheblich. Ein Manifest mit Running und deaktiviertem autoRestart ist ungültig. Die zugehörige Instanz bleibt vor Pruning geschützt.
+
+### Anwendung antwortet nicht
+
+Incus meldet Running und sämtliche Sollvorgaben sind erfüllt. Die TCP-Prüfung schlägt fehl. Der Abgleich meldet Konvergenz und die Gesundheitsprüfung eine Störung. Andere Anwendungen erhalten weiterhin ihre Änderungen.
+
+### Rotation während einer Unterbrechung
+
+Der Provider ersetzt Fassung A durch B und anschließend C. Eine gestoppte Instanz bleibt gestoppt und erhält beim nächsten erlaubten Start C. Bei einer laufenden Instanz mit Restart genügt ein belegter Start mit C, auch wenn die Antwort darauf verloren ging. Ein nur vorbereiteter Wert belegt keine Aktivierung. Siehe [Wirksame Konfiguration und Secrets](../adr/043-resource-lifecycle.md#wirksame-konfiguration-und-secrets).
+
+### Neustart nach einem Erstellungsauftrag
+
+Incus akzeptiert den Auftrag, eine Instanz zu erstellen. Vor der Antwort stürzt incus-ops ab. Nach dem Neustart stimmen Tracking-ID, Konfiguration und gewünschter Betriebszustand mit dem aktuellen Soll überein. Die Instanz ist konvergiert. Die fehlende Antwort erfordert weder eine erneute Erstellung noch eine manuelle Bestätigung.
+
+Ist die Instanz beim ersten Abgleich noch nicht sichtbar, kann die Erstellung noch laufen. incus-ops prüft die Lage weiter. Erscheint die Instanz, zählt ihr aktueller Zustand. Steht fest, dass die Erstellung ausgeblieben ist und die Instanz weiterhin fehlt, veranlasst incus-ops die weiterhin gewünschte Erstellung selbstständig. Die verlorene Antwort allein rechtfertigt weder einen zweiten Auftrag noch eine dauerhafte Sperre.
+
+### Unabhängige Konvergenz
+
+Eine gültige Revision ändert zehn voneinander unabhängige Instanzen. Für eine davon ist das Image nicht verfügbar. Die übrigen neun übernehmen ihre Änderungen. Ändert die nächste Revision eine dieser neun Instanzen erneut, übernimmt sie auch diese Änderung, während das Image der zehnten weiterhin fehlt.
+
+Enthält stattdessen das Manifest der zehnten Instanz ein ungültiges Konfigurationsfeld, bleibt ihre Identität aber eindeutig lesbar, übernehmen die neun unabhängigen Instanzen ebenfalls ihre Änderungen. Die zehnte Instanz bleibt auch bei aktivem Pruning und Delete vor einer Löschung aufgrund dieses Fehlers geschützt.
+
+Ist die YAML-Datei so beschädigt, dass die Identität der zehnten Instanz unbekannt bleibt, setzt incus-ops Pruning für alle Ressourcen aus. Die neun gültigen Instanzen übernehmen weiter Änderungen und korrigieren auch manuelle Abweichungen. Nach der Korrektur der Datei bewertet incus-ops das Pruning automatisch anhand des dann aktuellen Sollzustands.
+
+### Entfernen aus Git
+
+Pruning setzt einen erreichbaren Git-Stand mit vollständig bekannten Ressourcenidentitäten voraus. Eine Ressource wird gelöscht, wenn ihre Inkarnation eindeutig dem eigenen Verwaltungsbereich zugeordnet ist, ihre Identität im aktuellen Sollzustand fehlt, die globale Freigabe aktiv ist und die zuletzt erfolgreich angewendete Löschrichtlinie Delete lautet. Standardmäßig ist Pruning aktiv und Delete gilt auch für persistente Volumes. Damit kann das Entfernen einer Deklaration Daten unwiderruflich löschen. Retain erhält die Ressource.
+
+Beispiel für Retain: Ein Volume entfällt in Git und wird anschließend in Incus umbenannt. incus-ops lässt den neuen Namen und die Tracking-ID unangetastet. Sobald Git das Volume im selben Bereich unter dem ursprünglichen Namen wieder deklariert, erkennt incus-ops die eindeutig zugeordnete Inkarnation und stellt den deklarierten Namen wieder her.
+
+Beispiel für einen Ausfall bei aktivem Pruning: Für ein Volume gilt Delete. Während incus-ops ausfällt, wird in Git zuerst Retain gesetzt und dann die Deklaration entfernt. Nach dem Neustart sieht incus-ops den aktuellen Git-Stand und das zugeordnete Volume. Es löscht das Volume, weil Retain nie angewendet wurde.
+
+Ist Pruning beim Entfernen von `plex` pausiert, bleibt die Instanz zunächst bestehen. Kehrt die Deklaration vor dem Ende der Pause zurück, entfällt der Löschgrund. Fehlt sie danach weiterhin, gelten die aktuellen Pruning-Bedingungen. Ein gelöschter oder unlesbarer Quellpfad belegt keinen absichtlich leeren Verwaltungsbereich.
+
+### Git-Ausfall
+
+Git ist unerreichbar, Incus bleibt erreichbar. Der zuletzt bekannte Sollzustand verlangt zwei laufende Instanzen. Eine ist gestoppt, die andere wurde gelöscht. incus-ops startet die erste und erstellt die zweite erneut. Pruning ruht auch dann, wenn der letzte bekannte Stand eine Löschung erlaubte. Sobald Git wieder erreichbar ist, gilt die Pruning-Regel für den aktuellen Stand.
+
+Startet während des Git-Ausfalls der gesamte Host neu, gilt derselbe Sollzustand wie vor dem Neustart. Hat Incus eine Instanz ohne Secret-Bindung bereits gestartet, ist ihr gewünschter Betriebszustand erreicht. Fehlt die zweite Instanz weiterhin, erstellt incus-ops sie ohne erneuten Git-Abruf, sofern die benötigten Images, Secrets und weiteren Abhängigkeiten verfügbar sind. Pruning bleibt pausiert.
+
+### Incus-Ausfall
+
+Ein unerreichbarer Incus-Server belegt keinen Ressourcenverlust. incus-ops ruft weiterhin Änderungen aus Git ab und aktualisiert den Git-Cache unabhängig davon, ob es die Änderungen bereits anwenden kann. Während der Unterbrechung ändert Git eine Instanz, entfernt sie und deklariert sie unter derselben Identität mit neuer Konfiguration erneut. Sobald Incus wieder erreichbar ist, beobachtet incus-ops die vorhandene Instanz und gleicht sie mit der aktuellen Deklaration ab. Die zwischenzeitliche Entfernung löst keine nachträgliche Löschung aus.
+
+### Incus kehrt vor Git zurück
+
+Revision A ist angewendet. Während Incus ausfällt, ermittelt incus-ops Revision B und speichert sie im Git-Cache. B erhöht das CPU-Limit einer Instanz und entfernt die Deklaration eines Volumes. Anschließend fällt Git aus. Sobald Incus zurückkehrt, setzt incus-ops das neue CPU-Limit, obwohl B zuvor nie angewendet wurde. Das Volume bleibt bis zur erneuten Prüfung des aktuellen Git-Stands unangetastet.
+
+Die fachlichen Regeln für [Eindeutigkeit und Pruning](../adr/043-resource-lifecycle.md#eindeutigkeit-und-pruning) gelten nach jeder Unterbrechung erneut. Die technische Zuordnung von StorageVolumes bleibt im Architektur-Review zu prüfen.
+
 **Configuration API:** [Configuration and material delivery](CONFIGURATION-DELIVERY.md) is the implemented authoring contract (#309): `Instance.spec.configurationRefs` is the only application configuration path and the earlier paths are removed. Native ResourceReconciler owns mounts and power; COSI contains no sensitive material. Restart is the default, Live is a per-file or per-tree opt-in. That document also states which parts of its runtime contract are still a target.
 
 The [lifecycle migration preview](LIFECYCLE-MIGRATION.md) compares old and proposed instance policies without advancing the accepted revision.

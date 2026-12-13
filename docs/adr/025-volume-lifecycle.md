@@ -1,5 +1,7 @@
 # ADR-025 — Volume retention, operation recovery and artifact collection
 
+> Für die Aufbewahrung deklarierter Datenvolumes gilt im Zielmodell [ADR-043](043-resource-lifecycle.md). Die folgende Entscheidung dokumentiert den bisherigen Stand.
+
 **Status:** Accepted.
 
 ## Context
