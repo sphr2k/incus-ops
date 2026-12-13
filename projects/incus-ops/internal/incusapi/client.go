@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -56,6 +57,9 @@ type Client struct {
 	// members, so inventory lists keep this member's entries only, and the
 	// Cluster owns the connections.
 	shared bool
+
+	defaultsMu    sync.Mutex
+	imageDefaults map[string]api.ConfigMap
 }
 
 // Connect verifies the pinned server and checks that Incus trusts the client.

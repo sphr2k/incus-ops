@@ -61,11 +61,10 @@ func InstanceImageDefaults(ctx context.Context, native *incusapi.Client, live *a
 		return InstanceDefaults{}, nil
 	}
 
-	process, err := native.OCIImageProcess(ctx, fingerprint)
+	image, err := native.OCIImageDefaults(ctx, fingerprint)
 	if err != nil {
 		return InstanceDefaults{}, errors.Join(ErrRead, err)
 	}
-	image := process.Defaults()
 	defaults := InstanceDefaults{Local: maps.Clone(image), effective: image}
 	for _, name := range ownership.InstanceProfiles(*live, desired) {
 		profile, _, err := native.GetProfile(ctx, name)

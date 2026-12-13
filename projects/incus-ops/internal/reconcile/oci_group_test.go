@@ -14,6 +14,7 @@ func TestInstanceImageDefaultsReadsProcessOnceForSeveralLocalOverrides(t *testin
 	a, daemon, _, _, _ := testApplier(t)
 	fingerprint := strings.Repeat("d", 64)
 	exports := 0
+	gid := "2000"
 	daemon.change(func(f *fixture) {
 		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
 			switch r.URL.Path {
@@ -22,7 +23,7 @@ func TestInstanceImageDefaultsReadsProcessOnceForSeveralLocalOverrides(t *testin
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/app"],"cwd":"/","user":{"uid":1000,"gid":1001}}}`)
 				return true
 			case "/1.0/profiles/default":
-				reply(w, http.StatusOK, api.Profile{ProfilePut: api.ProfilePut{Config: api.ConfigMap{"oci.gid": "2000"}}})
+				reply(w, http.StatusOK, api.Profile{ProfilePut: api.ProfilePut{Config: api.ConfigMap{"oci.gid": gid}}})
 				return true
 			default:
 				return false
@@ -44,6 +45,14 @@ func TestInstanceImageDefaultsReadsProcessOnceForSeveralLocalOverrides(t *testin
 	}
 	if config := defaults.withProcessIdentity(nil); (*config)["oci.uid"] != "1000" || (*config)["oci.gid"] != "2000" {
 		t.Fatalf("launch identity did not use effective defaults: %v", *config)
+	}
+	daemon.change(func(_ *fixture) {
+		gid = "3000"
+	})
+	defaults.Local["oci.uid"] = "modified"
+	defaults, err = InstanceImageDefaults(t.Context(), a.native.Client, live, spec, false)
+	if err != nil || defaults.Local["oci.uid"] != "1000" || defaults.effective["oci.gid"] != "3000" {
+		t.Fatalf("cached image defaults or fresh profile incorrect: %+v, %v", defaults, err)
 	}
 	daemon.change(func(_ *fixture) {
 		if exports != 1 {
