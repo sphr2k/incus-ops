@@ -399,7 +399,10 @@ spec:
 			if inst.Spec.Incus.Config != nil {
 				restart = (*inst.Spec.Incus.Config)["boot.autorestart"]
 			}
-			if wantRestart := map[string]string{"secret-bound": "false"}[inst.Metadata.Name]; restart != wantRestart {
+			if inst.Metadata.Name == "no-restart" && inst.Spec.PowerState != "Unmanaged" {
+				t.Fatalf("disabled automatic startup decoded as %s", inst.Spec.PowerState)
+			}
+			if wantRestart := map[string]string{"secret-bound": "false", "no-restart": "false"}[inst.Metadata.Name]; restart != wantRestart {
 				t.Fatalf("%s: boot.autorestart = %q, want %q", inst.Metadata.Name, restart, wantRestart)
 			}
 		}

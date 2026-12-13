@@ -320,10 +320,10 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 		switch {
 		case management[id]:
 			cfg["boot.autostart"], cfg["boot.autorestart"] = "true", "true"
-		case disabled:
-			inst.Spec.PowerState = "Unmanaged"
-			cfg["boot.autostart"], cfg["boot.autorestart"] = "false", "false"
-		case compiled[id].Binding != nil:
+		case disabled || compiled[id].Binding != nil:
+			if disabled {
+				inst.Spec.PowerState = "Unmanaged"
+			}
 			cfg["boot.autostart"], cfg["boot.autorestart"] = "false", "false"
 		default:
 			cfg["boot.autostart"] = "true"
