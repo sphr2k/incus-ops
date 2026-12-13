@@ -38,6 +38,9 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.EnsureClusterID(t.Context(), uuid.New()); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(c.Close)
 	t.Run("plan local volumes", func(t *testing.T) {
 		ctx := t.Context()
@@ -52,7 +55,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "journal")
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig, JournalPath: path}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := journalBinding(cfg)
+		binding, err := clusterJournalBinding(ctx, c, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +176,7 @@ func TestNativeClusterCreateRecovery(t *testing.T) {
 		ctx := t.Context()
 		cfg := Config{ControllerID: uuid.New(), Incus: incusConfig}
 		cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path = "https://example.invalid/fixture.git", "refs/heads/main", "resources"
-		binding, err := journalBinding(cfg)
+		binding, err := clusterJournalBinding(ctx, c, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

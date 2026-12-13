@@ -58,6 +58,7 @@ type planReader interface {
 	GetInstance(context.Context, string) (*api.Instance, string, error)
 	GetMemberEnrollment(context.Context, string) (uuid.UUID, error)
 	OCIImageProcess(context.Context, string) (incusapi.OCIProcess, error)
+	ObserveClusterID(context.Context) incusapi.BootstrapObservation
 	ObserveBootstrapProject(context.Context, string) incusapi.BootstrapObservation
 	ObserveBootstrapPool(context.Context, string) incusapi.BootstrapObservation
 	ObserveBootstrapNetwork(context.Context, string) incusapi.BootstrapObservation
@@ -80,6 +81,9 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 		})
 		observations = append(observations, observed.Live)
 	}
+	// The reconciler binds its journal to this ID. Bootstrap keeps a valid
+	// existing ID and creates it only when it is absent.
+	add("ClusterID", incusapi.ClusterIDKey, "server", r.ObserveClusterID(ctx))
 	scope := set.ProjectName()
 	add("Project", scope, "server", r.ObserveBootstrapProject(ctx, scope))
 	for _, pool := range plan.Pools {

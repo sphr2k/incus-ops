@@ -57,6 +57,10 @@ func (f *planFake) observed(call string) incusapi.BootstrapObservation {
 	return incusapi.BootstrapObservation{Action: "unchanged", Live: call}
 }
 
+func (f *planFake) ObserveClusterID(context.Context) incusapi.BootstrapObservation {
+	return f.observed("ObserveClusterID")
+}
+
 func (f *planFake) ObserveBootstrapProject(_ context.Context, name string) incusapi.BootstrapObservation {
 	return f.observed("ObserveBootstrapProject " + name)
 }

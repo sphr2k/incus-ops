@@ -29,11 +29,14 @@ type statusPublisher struct {
 	runtime *Runtime
 	queue   *workQueue
 	binding journal.Binding
-	project string
-	epoch   uuid.UUID
-	image   manifest.OCIImageSource
-	arch    string
-	mapping ocipull.PublicIdentity
+	// serverID identifies the pinned server key for readback clients that
+	// verify the status against their own pin.
+	serverID uuid.UUID
+	project  string
+	epoch    uuid.UUID
+	image    manifest.OCIImageSource
+	arch     string
+	mapping  ocipull.PublicIdentity
 	// latest is the last sampled document, served by the control API.
 	latest atomic.Pointer[deploymentstatus.Deployment]
 	logger *zap.Logger
@@ -160,7 +163,7 @@ func changedDuringRead(d deploymentstatus.Deployment) bool {
 func (p *statusPublisher) sampleOnce(ctx context.Context) deploymentstatus.Deployment {
 	d := deploymentstatus.Deployment{
 		SchemaVersion: deploymentstatus.SchemaVersion,
-		ServerID:      p.binding.Server,
+		ServerID:      p.serverID,
 		ControllerID:  p.binding.Controller,
 		Project:       p.project,
 		Source:        deploymentstatus.Source{Condition: condition(deploymentstatus.Unknown, "source_unverified")},

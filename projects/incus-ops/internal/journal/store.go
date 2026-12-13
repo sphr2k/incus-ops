@@ -665,3 +665,58 @@ func validNativeUUID(key manifest.Identity, value string) bool {
 	id, err := uuid.Parse(value)
 	return key.Kind == manifest.InstanceKind && err == nil && id != uuid.Nil && value == id.String()
 }
+
+// VerifyBinding validates the whole journal under binding and the member
+// enrollment it records, without changing it.
+func VerifyBinding(ctx context.Context, path string, binding Binding) error {
+	h, err := readRawHeader(ctx, path)
+	if err != nil {
+		return err
+	}
+	j, err := openJournal(ctx, path, binding, false, h.Enrollment)
+	if err != nil {
+		return err
+	}
+	return j.Close()
+}
+
+// MigrateServerBinding switches a journal from one server identity to
+// another. A journal already bound to the new identity is left unchanged.
+// Otherwise the whole journal must validate under the old binding first.
+// Entries, revisions, snapshots and the member enrollment are kept; only the
+// header binding changes.
+func MigrateServerBinding(ctx context.Context, path string, from, to Binding) error {
+	if from.Server == to.Server || from.Controller != to.Controller || from.Source != to.Source ||
+		to.Server == uuid.Nil {
+		return ErrUnsafe
+	}
+	h, err := readRawHeader(ctx, path)
+	if err != nil {
+		return err
+	}
+	if h.Binding == to {
+		return nil
+	}
+	j, err := openJournal(ctx, path, from, false, h.Enrollment)
+	if err != nil {
+		return err
+	}
+	j.fence.Lock()
+	j.mu.Lock()
+	err = j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		if doc.Header == nil || doc.Header.Binding != from {
+			return ErrWrongJournal
+		}
+		doc.Header.Binding = to
+		return nil
+	})
+	j.mu.Unlock()
+	j.fence.Unlock()
+	if closeErr := j.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return VerifyBinding(ctx, path, to)
+}
