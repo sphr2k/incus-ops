@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net/http"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -25,12 +23,11 @@ type bindingStager interface {
 }
 
 type boundLauncher struct {
-	native          *incusapi.Writer
-	volumes         *reconcile.LaunchVolumes
-	rpc             *brokercontrol.Client
-	epoch           uuid.UUID
-	options         reconcile.Options
-	instanceMissing func(context.Context, string) (bool, error)
+	native  *incusapi.Writer
+	volumes *reconcile.LaunchVolumes
+	rpc     *brokercontrol.Client
+	epoch   uuid.UUID
+	options reconcile.Options
 	// material is set when the reconciler delivers workload material itself;
 	// a start is then fenced on the broker holding the issued generation.
 	material *materialDelivery
@@ -93,29 +90,27 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 	if launch == nil && entry.Applied != nil && !entry.Applied.Retained {
 		return unlaunched()
 	}
-	missingBound := false
+	if entry.Applied != nil && launch != nil {
+		reset, err := q.recoverMissingBound(ctx, launch, n, rev, entry)
+		if err != nil {
+			return err
+		}
+		if reset {
+			entry, err = q.store.Get(ctx, n.key)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if entry.Pending != nil {
-		// Pending work belongs to the old grant. Journal recovery only
-		// verifies its result, while a new grant still fences all writes.
-		if _, err := stager.RecoverDeclaredWorkload(ctx, n.key, rev); err != nil {
-			return err
-		}
-		entry, err = q.store.Get(ctx, n.key)
+		// Pending work on a live instance belongs to the old grant. Journal
+		// recovery verifies its result before the next grant fences writes.
+		entry, err = stager.RecoverDeclaredWorkload(ctx, n.key, rev)
 		if err != nil {
 			return err
 		}
 	}
-	if entry.Launch != nil && entry.Applied != nil && !entry.Applied.Retained && entry.Pending == nil && launch != nil {
-		if err := q.recoverMissingBound(ctx, launch, n, rev, *entry.Applied, *entry.Launch); err != nil {
-			return err
-		}
-		entry, err = q.store.Get(ctx, n.key)
-		if err != nil {
-			return err
-		}
-		missingBound = entry.Applied == nil && entry.Launch == nil
-	}
-	if entry.Launch == nil || (entry.Applied != nil && entry.Applied.Retained) || missingBound {
+	if entry.Launch == nil || (entry.Applied != nil && entry.Applied.Retained) {
 		if err := stager.StageInstance(ctx, *n.instance, rev); err != nil {
 			return err
 		}
@@ -284,63 +279,4 @@ func (q *workQueue) launchApplier(ctx context.Context, launch *boundLauncher, me
 		return q.on(ctx, applier, member)
 	}
 	return reconcile.New(launch.native, q.store, guard, launch.options)
-}
-
-// recoverMissingBound detects a Doppler-bound instance that was deleted
-// out-of-band in Incus. It repairs proven name drift before considering
-// removal of the old association and checks broker revocation before reset.
-func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLauncher, n node, rev journal.Revision, applied journal.Applied, launch journal.Launch) error {
-	var missing bool
-	var err error
-	native := launcher.native
-	if q.members != nil {
-		// Read through the instance's own member, as every node's work does.
-		if native, err = q.writerOn(ctx, n.memberID()); err != nil {
-			return err
-		}
-	}
-	if launcher.instanceMissing != nil {
-		missing, err = launcher.instanceMissing(ctx, n.key.Name)
-	} else if native != nil {
-		_, _, getErr := native.GetInstance(ctx, n.key.Name)
-		if getErr != nil {
-			if api.StatusErrorCheck(getErr, http.StatusNotFound) {
-				missing = true
-			} else {
-				err = getErr
-			}
-		}
-	}
-	if err != nil || !missing {
-		return err
-	}
-	if native != nil {
-		stager, err := q.launchApplier(ctx, launcher, n.memberID(), q.stageGuard)
-		if err != nil {
-			return err
-		}
-		if err := stager.RestoreInstanceName(ctx, n.key, rev); err == nil {
-			return nil
-		} else if !errors.Is(err, journal.ErrOwnership) {
-			return err
-		}
-	}
-	prepared, err := launcher.policy(ctx, q.store)
-	if err != nil || prepared.Source != rev {
-		return errBinding
-	}
-	ack, err := readBrokerAck(ctx, launcher.rpc, prepared.Revision)
-	if err != nil {
-		return errBinding
-	}
-	if native != nil && !native.ProveProjectInstanceIdentityAbsent(ctx, n.key.Name, applied.NativeUUID, applied.Marker.Resource.String()) {
-		return journal.ErrOwnership
-	}
-	if err := q.store.ResetMissingBoundInstance(ctx, n.key, rev, applied, launch, ack, brokerAckMaxAge); err != nil {
-		if err == journal.ErrPending {
-			return errBinding
-		}
-		return err
-	}
-	return nil
 }
