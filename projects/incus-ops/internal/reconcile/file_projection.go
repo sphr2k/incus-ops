@@ -70,7 +70,7 @@ func (a *Applier) checkFileTargets(ctx context.Context, live *api.Instance, desi
 	if desired.Profiles != nil {
 		profiles = *desired.Profiles
 	} else if live != nil {
-		profiles = live.Profiles
+		profiles = ownership.InstanceProfiles(*live, desired)
 	}
 	for _, name := range profiles {
 		profile, _, err := a.native.GetProfile(ctx, name)

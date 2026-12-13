@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -26,6 +27,9 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		return ErrGuard
 	}
 	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: true}, rev)
+	}
 	if err != nil {
 		return err
 	}
@@ -58,8 +62,12 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		}
 	}
 	if live.instance != nil {
+		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
+		if err != nil {
+			return err
+		}
 		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
-			_, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
+			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
 			if err != nil {
 				return err
 			}
@@ -116,13 +124,16 @@ func (a *Applier) DiskInstance(ctx context.Context, instance manifest.Instance, 
 }
 
 func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool,
-	disk *manifest.ImageSpec,
+	disk *manifest.ImageSpec, imageDefaults ...api.ConfigMap,
 ) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 	if !a.placedHere(instance.Spec.Placement) {
 		return ErrGuard
 	}
 	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: wrapped, disk: disk}, rev)
+	}
 	if err != nil {
 		return err
 	}
@@ -198,6 +209,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
+		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
+		if err != nil {
+			return err
+		}
+		request.Live = live.live()
 		if request.RootSource != entry.Applied.RootSource {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
 			if err != nil {
@@ -208,43 +224,38 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
 			return ErrUnsupported
 		}
-		if wrapped {
-			live, err = a.planWrappedEntrypoint(ctx, live, entry)
+		var defaults api.ConfigMap
+		if len(imageDefaults) > 0 {
+			defaults = imageDefaults[0]
+		} else {
+			nativeDefaults, err := InstanceImageDefaults(ctx, a.native.Client, live.instance, spec, false)
 			if err != nil {
 				return err
 			}
-		}
-		live, err = a.planOCIIdentity(ctx, live, spec, entry)
-		if err != nil {
-			return err
+			defaults = nativeDefaults.Local
 		}
 		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
 		stop, err := planConfigurationStop(live.instance, instance.Spec, appliedFields(entry), a.liveFiles, a.options.AllowPower, netChanged, false)
 		if err != nil {
 			return err
 		}
+		_, stop, err = planInstanceConfiguration(*live.instance, spec, appliedFields(entry), stop,
+			configurationStopAllowed(instance.Spec, a.options.AllowPower), defaults)
+		if err != nil {
+			return err
+		}
 		if stop {
-			if _, _, _, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry)); err != nil {
-				return err
-			}
-			if !sameRootPool(*live.instance, spec) {
-				return ErrUnsupported
-			}
 			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 				return err
 			}
-			restart = nil // The explicit file or network update authorizes this restart.
+			restart = nil
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
 			}
 			request.Live = live.live()
-			live, err = a.planOCIIdentity(ctx, live, spec, entry)
-			if err != nil {
-				return err
-			}
 		}
-		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
+		updated, changed, err := instanceUpdate(request, live, spec, entry, a, defaults)
 		if err != nil {
 			return err
 		}
@@ -258,47 +269,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		return nil
 	}
 	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
-}
-
-// planOCIIdentity may replace only Incus-supplied image defaults for oci.uid
-// and oci.gid, never foreign overrides. Existing root or custom identities stay
-// until Git declares a change; live identity changes require an explicit stop.
-func (a *Applier) planOCIIdentity(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
-	if spec.Config == nil || live.instance == nil || !OwnedOCIInstance(live.instance) {
-		return live, nil
-	}
-	var defaults api.ConfigMap
-	for _, key := range []string{"oci.uid", "oci.gid"} {
-		wanted, requested := (*spec.Config)[key]
-		current := live.instance.Config[key]
-		if requested && live.instance.StatusCode == api.Running && live.instance.ExpandedConfig[key] != wanted {
-			return live, ErrUnsupported
-		}
-		if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: key}) {
-			continue
-		}
-		if defaults == nil {
-			process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
-			if err != nil {
-				return live, err
-			}
-			defaults = process.Defaults()
-		}
-		live.instance = planOCIIdentityDefault(live.instance, key, defaults[key])
-	}
-	return live, nil
-}
-
-func planOCIIdentityDefault(instance *api.Instance, key, imageDefault string) *api.Instance {
-	if imageDefault != instance.Config[key] {
-		return instance // The ownership planner rejects the foreign value.
-	}
-	planning := *instance
-	planning.Config = maps.Clone(planning.Config)
-	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
-	delete(planning.Config, key)
-	delete(planning.ExpandedConfig, key)
-	return &planning
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
@@ -350,6 +320,7 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			if err != nil {
 				return plan{}, err
 			}
+			request.BaseImage = journal.Digest(fingerprint)
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
@@ -359,8 +330,11 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 	}}, nil
 }
 
-func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier) (plan, bool, error) {
-	planned, err := PlanInstanceUpdate(*live.instance, spec, appliedFields(entry))
+func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier, imageDefaults ...api.ConfigMap) (plan, bool, error) {
+	planned, err := planInstanceUpdate(*live.instance, spec, appliedFields(entry), imageDefaults...)
+	if err == nil && planned.Changed && !safeInstanceUpdate(*live.instance, planned.Payload) {
+		return plan{}, false, ErrUnsupported
+	}
 	if err != nil {
 		return plan{}, false, err
 	}
@@ -457,6 +431,9 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 		return false
 	}
 	hot := func(key string) bool {
+		if strings.HasPrefix(key, "user.") {
+			return true
+		}
 		switch key {
 		case "boot.autostart", "boot.autostart.priority", "boot.autostart.delay", "boot.autorestart", "security.protection.delete":
 			return true
@@ -487,7 +464,10 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	if !a.placedHere(volume.Spec.Placement) {
 		return ErrGuard
 	}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	entry, live, err := a.workloadRead(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Volume: &volume}, rev)
+	}
 	if err != nil {
 		return err
 	}

@@ -5,13 +5,10 @@ import (
 	"slices"
 
 	"github.com/lxc/incus/v7/shared/api"
-	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
-// InstanceLimit reports always-owned managed config keys. Incus-Ops owns these
-// on its instances independently of whether Git declares a local override. An
-// absent desired value removes the live override; profile and native defaults
-// remain effective. OCI image-default keys stay on the declared-field path.
+// InstanceLimit reports the managed keys exposed in limit diffs and considered
+// for hot updates.
 func InstanceLimit(key string) bool {
 	return slices.Contains(instanceLimitKeys[:], key)
 }
@@ -64,40 +61,4 @@ func ApplyInstanceLimitChanges(live api.ConfigMap, changes []LimitChange) api.Co
 		}
 	}
 	return config
-}
-
-// PlanManagedInstance requires an already owned instance. Adoption uses
-// the declared-field planner and establishes ownership separately.
-func PlanManagedInstance(live api.Instance, desired manifest.InstanceFields, last []Field) (api.InstancePut, []Field, bool, error) {
-	scoped := desired
-	if desired.Config != nil {
-		config := maps.Clone(*desired.Config)
-		for key := range config {
-			if InstanceLimit(key) {
-				delete(config, key)
-			}
-		}
-		scoped.Config = &config
-	}
-	otherFields := slices.DeleteFunc(slices.Clone(last), func(field Field) bool {
-		return field.Kind == Config && InstanceLimit(field.Name)
-	})
-	payload, next, changed, err := PlanInstance(live, scoped, otherFields)
-	if err != nil {
-		return api.InstancePut{}, nil, false, err
-	}
-	limits := InstanceLimitChanges(live.Config, desired.Config)
-	if len(limits) != 0 {
-		payload.Config = ApplyInstanceLimitChanges(payload.Config, limits)
-	}
-	for _, key := range instanceLimitKeys {
-		field := Field{Config, key}
-		// Record a removal in the journal so interrupted writes can be
-		// recovered by verifying the absence of the override.
-		if live.Config[key] != "" || payload.Config[key] != "" || slices.Contains(last, field) {
-			next = append(next, field)
-		}
-	}
-	next, err = CanonicalFields(manifest.Identity{Kind: manifest.InstanceKind}, next)
-	return payload, next, changed || len(limits) != 0, err
 }

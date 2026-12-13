@@ -50,7 +50,7 @@ func (a *Applier) RestoreInstanceName(ctx context.Context, key manifest.Identity
 }
 
 func (a *Applier) readDeclaredInstance(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	entry, live, err := a.workloadRead(ctx, key, rev)
 	if !errors.Is(err, journal.ErrOwnership) || !a.options.AllowPower {
 		return entry, live, err
 	}

@@ -365,6 +365,14 @@ func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error
 			return pendingRecovery(pending, "native_operation_unavailable", err)
 		}
 	}
+	if pending.Action == journal.Rebuild && !confirmed {
+		if pending.BaseImage != "" && pending.BaseImage == pending.RebuildFrom {
+			return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
+		}
+		if !a.native.NoActiveProjectOperations(ctx) {
+			return pendingRecovery(pending, "native_operation_unavailable", ErrRecovery)
+		}
+	}
 	live, err := a.read(ctx, entry.Key)
 	if err != nil {
 		return pendingRecovery(pending, "native_read_failed", errors.Join(ErrRecovery, err))

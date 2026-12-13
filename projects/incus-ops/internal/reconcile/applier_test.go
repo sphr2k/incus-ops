@@ -389,8 +389,8 @@ func TestInstanceConvergesAndRecoversBeforeRetry(t *testing.T) {
 	}
 	check()
 	f.change(func(s *fixture) {
-		if s.workload.Config["limits.cpu"] != "1" || s.workload.Config["user.foreign"] != "changed-before-retry" {
-			t.Fatal("drift correction lost an external field")
+		if s.workload.Config["limits.cpu"] != "1" || s.workload.Config["user.foreign"] != "" {
+			t.Fatal("drift correction retained an omitted local field")
 		}
 		s.workload.Config["limits.cpu"] = "4"
 		s.etag++
@@ -529,8 +529,8 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 			}
 			f.change(func(s *fixture) {
 				if s.changeCount != 3 || s.workload.StatusCode != api.Running || s.workload.Config["limits.cpu"] != "1" ||
-					s.workload.Config["limits.memory"] != "256MiB" || s.workload.Config["user.foreign"] != "preserve" {
-					t.Fatal("hot drift should require one update while preserving power and the foreign key")
+					s.workload.Config["limits.memory"] != "256MiB" || s.workload.Config["user.foreign"] != "" {
+					t.Fatal("hot drift should remove local overrides in one update while preserving power")
 				}
 			})
 		})
@@ -669,8 +669,12 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 	}
 	f.change(func(s *fixture) {
 		s.volume.Config["user.external"] = "unchanged"
+		s.volume.Config["security.shifted"] = "true"
 		s.volumeETag++
 	})
+	if err := a.Volume(ctx, volume, rev); err != nil {
+		t.Fatal(err)
+	}
 	config["size"] = "1MiB"
 	if err := a.Volume(ctx, volume, rev); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("volume shrink returned %v", err)
@@ -687,7 +691,7 @@ func TestVolumeRetainsDataAndRejectsSharedProjectOrShrink(t *testing.T) {
 		t.Fatalf("retention state: %+v, %v", entry, err)
 	}
 	f.change(func(s *fixture) {
-		if s.changeCount != 2 || s.volume.Config["user.external"] != "unchanged" || s.volume.Config["size"] != "25MiB" {
+		if s.changeCount != 2 || s.volume.Config["user.external"] != "unchanged" || s.volume.Config["security.shifted"] != "true" || s.volume.Config["size"] != "25MiB" {
 			t.Fatal("retained volume lost state or caused an extra write")
 		}
 	})
@@ -770,8 +774,8 @@ func TestVolumeReplansAfterDescriptionOnlyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon.change(func(f *fixture) {
-		if f.changeCount != 2 || f.volume.Config["user.managed"] != "desired" || f.volume.Description != "new external description" {
-			t.Fatal("the retried plan did not correct drift and preserve the external description")
+		if f.changeCount != 2 || f.volume.Config["user.managed"] != "desired" || f.volume.Description != "" {
+			t.Fatal("the retried plan did not correct drift and remove the omitted description")
 		}
 	})
 }
@@ -871,8 +875,8 @@ func TestInstanceRemovesNeverDeclaredMemoryOverride(t *testing.T) {
 		if _, exists := s.workload.Config["limits.memory"]; exists {
 			t.Fatal("live-only memory override survived reconciliation")
 		}
-		if s.workload.Config["user.foreign"] != "keep" || s.workload.StatusCode != api.Running || s.changeCount != 3 {
-			t.Fatalf("expected one live update, a no-op retry and preserved foreign config; writes=%d", s.changeCount)
+		if s.workload.Config["user.foreign"] != "" || s.workload.StatusCode != api.Running || s.changeCount != 3 {
+			t.Fatalf("expected one live update removing both overrides and a no-op retry; writes=%d", s.changeCount)
 		}
 	})
 }
@@ -902,8 +906,8 @@ func TestInstanceRemovesNeverDeclaredProtectionOverride(t *testing.T) {
 		if _, exists := s.workload.Config["boot.autostart"]; exists {
 			t.Fatal("live-only boot.autostart override survived reconciliation")
 		}
-		if s.workload.Config["user.foreign"] != "keep" || s.workload.StatusCode != api.Running || s.changeCount != 3 {
-			t.Fatalf("expected one live update, a no-op retry and preserved foreign config; writes=%d", s.changeCount)
+		if s.workload.Config["user.foreign"] != "" || s.workload.StatusCode != api.Running || s.changeCount != 3 {
+			t.Fatalf("expected one live update removing both overrides and a no-op retry; writes=%d", s.changeCount)
 		}
 	})
 }
@@ -1076,5 +1080,33 @@ spec:
 				t.Fatalf("secret-bound staging did not enforce boot.autostart=false: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 		})
+	})
+}
+
+func TestInstanceRemovesColdLocalDriftWithAuthorizedRestart(t *testing.T) {
+	a, daemon, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+	allowRestart := true
+	instance.Spec.AllowRestart = &allowRestart
+	if err := a.Instance(ctx, instance, rev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.change(func(s *fixture) {
+		s.workload.Config["security.nesting"] = "true"
+		s.workload.Config["volatile.test"] = "native"
+		s.workload.Description = "local override"
+		s.etag++
+	})
+	for range 2 {
+		if err := a.Instance(ctx, instance, rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon.change(func(s *fixture) {
+		if s.workload.Config["security.nesting"] != "" || s.workload.Config["volatile.test"] != "native" ||
+			s.workload.Description != "" || s.workload.StatusCode != api.Running || s.changeCount != 5 {
+			t.Fatalf("expected stop, one cleanup update, restart and a no-op retry; writes=%d", s.changeCount)
+		}
 	})
 }

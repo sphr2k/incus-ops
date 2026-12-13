@@ -23,7 +23,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
 		(req.RevokeBinding && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
 			(req.Action != Power || req.PowerTarget != "Stopped")))) ||
-		(req.BaseImage != "" && (req.Action != Create || req.Key.Kind != manifest.InstanceKind || !req.BaseImage.valid())) {
+		!validImageEvidence(req.Key, req.Action, req.BaseImage, req.RebuildFrom) {
 		return Intent{}, ErrUnsafe
 	}
 	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
@@ -65,6 +65,9 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 		if entry.Pending != nil {
 			return ErrPending
 		}
+		if req.OCIConfigRepair && (req.Action != Update || entry.RebuildCleanup == (RebuildCleanup{}) || req.RevokeBinding) {
+			return ErrUnsafe
+		}
 		if entry.Applied != nil && entry.Applied.Member != req.Member {
 			return ErrOwnership
 		}
@@ -86,7 +89,7 @@ func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
 				Resource: resourceID, Desired: req.DesiredHash,
 			},
 			Before: req.Live.Fingerprint, Postcondition: req.Postcondition, RootSource: req.RootSource,
-			BaseImage: req.BaseImage, OwnedFields: fields, Lifecycle: req.Lifecycle,
+			BaseImage: req.BaseImage, RebuildFrom: req.RebuildFrom, OCIConfigRepair: req.OCIConfigRepair, OwnedFields: fields, Lifecycle: req.Lifecycle,
 		}
 		entry.Pending = &intent
 		return nil
@@ -390,15 +393,23 @@ func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUI
 			return err
 		}
 		if pending.Action == Rebuild {
+			entry.RebuildCleanup = RebuildCleanup{}
 			// A verified replacement may be started even if the old root opted out of crash recovery.
 			recordPower(entry, false)
 		} else if pending.PowerTarget != "" {
 			recordPower(entry, pending.PowerTarget == "Running")
 		}
+		fields := pending.OwnedFields
+		postcondition := pending.Postcondition
+		if pending.OCIConfigRepair {
+			// The additional fields verified this repair but remain native defaults.
+			fields = entry.Applied.OwnedFields
+			postcondition = entry.Applied.Postcondition
+		}
 		entry.Applied = &Applied{
 			Member: pending.Member, VolumeCreatedAt: pending.VolumeCreatedAt,
 			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
-			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
+			Postcondition: postcondition, RootSource: pending.RootSource, OwnedFields: fields,
 			Lifecycle: pending.Lifecycle,
 		}
 		entry.Pending = nil
@@ -446,54 +457,8 @@ func (j *Journal) SettleAbsent(ctx context.Context, expected Entry, rev Revision
 		if entry.Applied != nil {
 			entry.Applied.Retained = true
 		}
+		entry.RebuildCleanup = RebuildCleanup{}
 		entry.Pending = nil
-		return nil
-	})
-}
-
-// ResetMissingBoundInstance clears the applied and launch records of a
-// Doppler-bound instance that was deleted out-of-band in Incus (404 Not Found),
-// after verifying that its previous broker binding has been durably revoked.
-// This allows StageInstance to recreate the instance in the held state with a
-// fresh ResourceID and breaks the secret_binding_pending deadlock (#351).
-func (j *Journal) ResetMissingBoundInstance(
-	ctx context.Context,
-	key manifest.Identity,
-	rev Revision,
-	expectedApplied Applied,
-	expectedLaunch Launch,
-	ack policy.Ack,
-	maxAckAge time.Duration,
-) error {
-	if key.Kind != manifest.InstanceKind {
-		return ErrUnsafe
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.ready(ctx); err != nil {
-		return err
-	}
-	if err := j.checkActive(ctx, rev); err != nil {
-		return err
-	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if entry.Pending != nil {
-			return ErrPending
-		}
-		if entry.Applied == nil || entry.Applied.Retained || entry.Applied.Lifecycle != Disposable || entry.Launch == nil {
-			return ErrOwnership
-		}
-		if entry.Applied.Marker != expectedApplied.Marker || *entry.Launch != expectedLaunch {
-			return ErrOwnership
-		}
-		if err := j.checkRetiredLaunch(ctx, entry, rev, ack, maxAckAge); err != nil {
-			return err
-		}
-		entry.Applied = nil
-		entry.Launch = nil
-		entry.Started = false
-		entry.StartAttempts = 0
-		entry.LastStart = time.Time{}
 		return nil
 	})
 }

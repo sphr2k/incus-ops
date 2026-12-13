@@ -282,8 +282,10 @@ func bindingGrants(ctx context.Context, store *journal.Journal, native policyIns
 			blockedReason = "policy_ownership_unavailable"
 			continue
 		}
-		if pending != nil && pending.Action == journal.Rebuild && pending.NativeUUID != "" &&
-			live.Config["volatile.uuid"] != pending.NativeUUID {
+		// Copies can carry every marker of the original, including at the
+		// declared name. Never publish its grant for another incarnation.
+		if (entry.Applied.NativeUUID != "" && live.Config["volatile.uuid"] != entry.Applied.NativeUUID) ||
+			(pending != nil && pending.NativeUUID != "" && live.Config["volatile.uuid"] != pending.NativeUUID) {
 			continue
 		}
 		marker, err := journal.ReadMarker(live.Config)

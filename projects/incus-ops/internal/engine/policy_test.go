@@ -104,12 +104,14 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = ownedPolicyGrant(t, store, revision, key)
+	nativeUUID := uuid.NewString()
+	grant := ownedPolicyGrantForUUID(t, store, revision, key, nativeUUID)
 	entry, err := store.Get(ctx, key)
 	if err != nil || entry.Applied == nil {
 		t.Fatal("owned fixture was not journaled")
 	}
 	config := entry.Applied.Marker.Values()
+	config["volatile.uuid"] = nativeUUID
 	config["image.type"] = "oci"
 	config["boot.autostart"] = "false"
 	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
@@ -124,6 +126,12 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	c.native = policyReaderFixture{live: live}
 	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 1 || reason != "" {
 		t.Fatalf("valid OCI launch did not receive a grant: %v", err)
+	}
+	for _, other := range []string{uuid.NewString(), ""} {
+		config["volatile.uuid"] = other
+		if grants, _, err := c.grants(ctx, desired, []policy.Binding{grant}); err != nil || len(grants) != 0 || markerMatches(config, entry) {
+			t.Fatalf("a copied marker qualified for an old grant or in-sync status: %v", err)
+		}
 	}
 }
 
@@ -279,6 +287,11 @@ func newPolicyJournal(t *testing.T) *journal.Journal {
 
 func ownedPolicyGrant(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity) policy.Binding {
 	t.Helper()
+	return ownedPolicyGrantForUUID(t, store, rev, key, "")
+}
+
+func ownedPolicyGrantForUUID(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity, nativeUUID string) policy.Binding {
+	t.Helper()
 	ctx := t.Context()
 	plan, err := store.Prepare(ctx, journal.Request{
 		Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Disposable,
@@ -292,7 +305,7 @@ func ownedPolicyGrant(t *testing.T, store *journal.Journal, rev journal.Revision
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Verify(ctx, key, plan.ID, plan.Marker, plan.Postcondition); err != nil {
+	if err := store.VerifyNative(ctx, key, plan.ID, plan.Marker, plan.Postcondition, nativeUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Commit(ctx, key, plan.ID); err != nil {

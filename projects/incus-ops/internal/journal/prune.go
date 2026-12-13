@@ -116,6 +116,7 @@ func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, id uu
 			return ErrOwnership
 		}
 		entry.Pending, entry.Applied, entry.Launch = nil, nil, nil
+		entry.RebuildCleanup = RebuildCleanup{}
 		recordPower(entry, false)
 		return nil
 	})

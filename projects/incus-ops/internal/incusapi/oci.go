@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -31,10 +32,42 @@ const (
 )
 
 var (
-	ociFingerprint   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	ErrOCILaunch     = errors.New("OCI launch arguments are unavailable or invalid")
-	ErrOCINativeInit = errors.New("OCI application uses the native PID 1 path")
+	ociFingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrOCIImageMissing = errors.New("OCI image metadata is no longer available")
+	ErrOCILaunch       = errors.New("OCI launch arguments are unavailable or invalid")
+	ErrOCINativeInit   = errors.New("OCI application uses the native PID 1 path")
 )
+
+// OCIImageDefaults reuses successful reads of immutable image metadata
+// within this project client. Profiles, instance state and image availability
+// for a rebuild are always checked separately.
+func (c *Client) OCIImageDefaults(ctx context.Context, fingerprint string) (api.ConfigMap, error) {
+	c.defaultsMu.Lock()
+	cached := c.imageDefaults[fingerprint]
+	c.defaultsMu.Unlock()
+	if cached != nil {
+		return maps.Clone(cached), nil
+	}
+	process, err := c.OCIImageProcess(ctx, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	defaults := process.Defaults()
+	c.defaultsMu.Lock()
+	defer c.defaultsMu.Unlock()
+	if c.imageDefaults == nil {
+		c.imageDefaults = make(map[string]api.ConfigMap)
+	}
+	// Bound memory across successive rollouts of a long-lived client.
+	if len(c.imageDefaults) >= 64 {
+		for key := range c.imageDefaults {
+			delete(c.imageDefaults, key)
+			break
+		}
+	}
+	c.imageDefaults[fingerprint] = maps.Clone(defaults)
+	return defaults, nil
+}
 
 // OCIArgv reads the original launch arguments from an instance fetched before
 // attaching the wrapper. Incus overrides the image arguments with the expanded
@@ -130,6 +163,9 @@ func (c *Client) OCIImageProcess(ctx context.Context, fingerprint string) (OCIPr
 		return OCIProcess{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return OCIProcess{}, errors.Join(ErrOCILaunch, ErrOCIImageMissing)
+	}
 	if response.StatusCode != http.StatusOK || response.Header.Get("X-Incus-Type") != "oci" {
 		return OCIProcess{}, ErrOCILaunch
 	}
