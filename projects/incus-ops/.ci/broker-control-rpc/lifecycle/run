@@ -431,7 +431,9 @@ jq -e --arg broker "$broker" '
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
-  if incus_project exec "$reconciler" -- test -S /ops-broker-control/control.sock; then
+  local live
+  live=$(incus_project query "/1.0/instances/$reconciler")
+  if jq -e '.devices["ops-broker-control"] | .type=="disk" and .path=="/ops-broker-control" and .readonly=="true"' <<<"$live" >/dev/null; then
     incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
     return
   fi
