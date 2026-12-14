@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ import (
 const (
 	memberBrokerType  = "MemberBrokerStatuses.incus-ops.io"
 	memberBrokerRound = 6 * time.Minute
+	// slowRound is how long a round runs before its steps are logged.
+	slowRound = 5 * time.Second
 )
 
 // Member broker reasons. Policy and material reasons are shared with the
@@ -83,8 +86,16 @@ type memberBrokerController struct {
 	st      state.State
 	// lastCause suppresses duplicate logs for a retried round.
 	lastCause string
-	// timings of the last round's roll or start steps, if any.
+	// timings of the current round's steps, for the slow-round log.
 	timings string
+	last    time.Time
+}
+
+// mark records how long the step that just ended took.
+func (c *memberBrokerController) mark(step string) {
+	now := time.Now()
+	c.timings += fmt.Sprintf(" %s=%s", step, now.Sub(c.last).Round(100*time.Millisecond))
+	c.last = now
 }
 
 func (c *memberBrokerController) Name() string {
@@ -103,13 +114,13 @@ func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, 
 	defer ticker.Stop()
 	id := c.broker.member.ID.String()
 	for ctx.Err() == nil {
-		c.timings = ""
 		round := time.Now()
+		c.timings, c.last = "", round
 		status, cause := c.sync(ctx, c.broker)
 		status.ObservedAt = time.Now().UTC()
-		if c.timings != "" && logger != nil {
-			logger.Info("member broker provisioned", zap.String("member", status.Member),
-				zap.Duration("round", time.Since(round)), zap.String("steps", strings.TrimSpace(c.timings)))
+		if spent := time.Since(round); spent > slowRound && logger != nil {
+			logger.Info("slow member broker round", zap.String("member", status.Member), zap.String("reason", status.Reason),
+				zap.Duration("round", spent), zap.String("steps", strings.TrimSpace(c.timings)))
 		}
 		c.logCause(logger, status, cause)
 		empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
@@ -185,7 +196,9 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		status.Reason = statusReason(errManagementUnavailable)
 		return status, err
 	}
+	c.mark("source")
 	w, _, err := s.members.writer(ctx, b.member.ID.String())
+	c.mark("writer")
 	if err != nil {
 		// The last launcher stays: its fences read live broker state.
 		status.Reason = statusReason(err)
@@ -196,9 +209,8 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		status.Reason = memberBrokerUnavailable
 		return status, err
 	}
-	launch, observed, err := s.provision(ctx, b, w, release)
+	launch, observed, err := s.provision(ctx, b, w, release, c.mark)
 	status.Release, status.Architecture, status.Init, status.ReleaseHeld = observed.release, observed.architecture, observed.init, observed.held
-	c.timings = observed.timings
 	if err != nil {
 		status.Reason = memberBrokerUnavailable
 		if errors.Is(err, errMemberBrokerPin) {
@@ -208,6 +220,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	}
 	b.setLauncher(w, launch)
 	status.Launched = true
+	c.mark("provision")
 
 	prepared, err := s.store.MemberPolicy(ctx, b.member.ID)
 	if err != nil || (prepared.Revision.Valid() && prepared.Revision.Epoch != b.epoch) {
@@ -230,6 +243,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 			return status, err
 		}
 		blockedReason = pending
+		c.mark("grants")
 		if prepared, err = s.store.PrepareMemberPolicy(ctx, active.Revision, b.member.ID, b.epoch, grants); err != nil {
 			status.Reason = "policy_prepare_blocked"
 			return status, err
@@ -239,7 +253,9 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		return status, err
 	}
 	status.Revision = prepared.Revision
+	c.mark("prepare")
 	ack, err := publishMemberPolicy(ctx, s.store, s.clients, b.member.ID, prepared)
+	c.mark("publish")
 	if errors.Is(err, journal.ErrStale) {
 		status.Reason = "policy_publish_blocked"
 		return status, err
@@ -273,10 +289,12 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 			status.Session = session.String()
 		}
 	}
+	c.mark("status")
 	status.Reason = "policy_acknowledged"
 	if b.material != nil && prepared.Source == active.Revision {
 		status.Material, status.MaterialReason = b.material.deliver(ctx, b.rpc, active.graph.protected, prepared.Revision, snapshot.Bundle.Bindings)
 		delivered = true
+		c.mark("deliver")
 		if status.MaterialReason != materialDelivered {
 			return status, err
 		}

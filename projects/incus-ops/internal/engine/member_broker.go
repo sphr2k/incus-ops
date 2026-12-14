@@ -337,9 +337,6 @@ type memberBrokerState struct {
 	// held is set when the broker runs an earlier release than the pinned
 	// one and could not be rolled yet.
 	held bool
-	// timings names how long each step of a roll or start took, for the
-	// log; it is empty when the round changed nothing.
-	timings string
 }
 
 // provision creates the member's broker on first use and keeps it running:
@@ -357,19 +354,8 @@ type memberBrokerState struct {
 //
 // The reconciler pin file is rewritten whenever the reconciler's identity
 // changed, before the next connection to that broker.
-func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease) (*boundLauncher, memberBrokerState, error) {
+func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease, mark func(string)) (*boundLauncher, memberBrokerState, error) {
 	var observed memberBrokerState
-	last, changed := time.Now(), false
-	mark := func(step string) {
-		now := time.Now()
-		observed.timings += fmt.Sprintf(" %s=%s", step, now.Sub(last).Round(100*time.Millisecond))
-		last = now
-	}
-	defer func() {
-		if !changed {
-			observed.timings = ""
-		}
-	}()
 	owner, name := s.cfg.deployment, b.instanceName()
 	if !memberBrokerName.MatchString(name[len(memberBrokerPrefix):]) || len(name) > 63 {
 		return nil, observed, errors.New("member name cannot name a broker instance")
@@ -394,6 +380,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		live.Config[incusapi.BootstrapOwnerKey] != owner.String() || live.Config[incusapi.BootstrapIdentityKey] == "" {
 		return nil, observed, errors.New("member broker instance is not owned by this reconciler")
 	}
+	mark("instance")
 	fingerprint, err := s.importRelease(ctx, b, w, release)
 	if err != nil {
 		return nil, observed, err
@@ -407,7 +394,6 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		}
 		observed.release = live.Config["volatile.base_image"]
 		observed.held = observed.release != fingerprint
-		changed = true
 		mark("replace")
 	}
 	incarnation, err := uuid.Parse(live.Config["volatile.uuid"])
@@ -429,7 +415,6 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 			return nil, observed, err
 		}
 		prepared = preparedMember{writer: w, instance: incarnation.String(), init: digest, volumes: volumes}
-		changed = true
 		mark("init")
 	}
 	observed.init = digest
@@ -437,6 +422,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if err != nil {
 		return nil, observed, fmt.Errorf("member broker exchange volume: %w", err)
 	}
+	mark("exchange")
 	if prepared.reconciler != s.reconciler {
 		// Root-owned and read-only to the broker, so the broker cannot
 		// choose whom it trusts.
@@ -452,6 +438,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if live, etag, err = w.GetInstance(ctx, name); err != nil {
 		return nil, observed, err
 	}
+	mark("reread")
 	entrypoint := shellquote.Join(b.args(s.cfg.deployment, listen)...)
 	if live.Config["oci.entrypoint"] != entrypoint || logLevelDiffers(live.Config, release.logLevel) {
 		if live.StatusCode == api.Running {
@@ -502,7 +489,6 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 			return nil, observed, err
 		}
 		started = true
-		changed = true
 		mark("start")
 	}
 	if !known {
