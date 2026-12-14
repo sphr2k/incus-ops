@@ -40,7 +40,7 @@ Die [Startmatrix](../architecture/MANIFESTS.md#startoptionen-im-zielmodell) legt
 
 Unmanaged gibt keinen dauerhaften Laufzustand vor. Nur hier lassen sich Start beim Hochfahren und Wiederanlauf nach einem unerwarteten Ende einzeln wählen. Beide sind ohne Angabe aus. Ein gestoppter Zustand allein belegt keinen dieser Anlässe. Ohne belegten Anlass bleibt die Instanz unverändert. Damit kann ein während einer Unterbrechung verpasster Anlass bei Unmanaged ausfallen. Wer auch dann einen Start benötigt, wählt Running.
 
-Die [nativen Startoptionen](../architecture/MANIFESTS.md#native-startoptionen-im-manifest) bleiben incus-ops vorbehalten. Bei Instanzen mit Secret-Bindung bleiben beide nativen Schalter aus. Nur der Reconciler veranlasst automatische Starts, sobald Freigabe und Material für die aktuelle Inkarnation vorliegen. Das gilt auch bei aktivierten Startoptionen unter Unmanaged. Ohne Secret-Bindung kann Incus den Start übernehmen. Eine bereits laufende Instanz braucht keinen zweiten Start.
+Die [nativen Startoptionen](../architecture/MANIFESTS.md#native-startoptionen-im-manifest) bleiben incus-ops vorbehalten. Bei Instanzen mit Secret-Bindung bleiben beide nativen Schalter aus. Nur der Reconciler veranlasst automatische Starts, sobald Freigabe und Material für die aktuelle Inkarnation vorliegen. Unter Unmanaged sind Startoptionen bei Secret-Bindung nicht zulässig: Der Reconciler kann den Anlass (Hochfahren des Hosts, unerwartetes Ende) ohne gespeicherte Historie nicht belegen. Wer bei Secret-Bindung einen dauerhaften Start benötigt, wählt Running. Ohne Secret-Bindung kann Incus den Start übernehmen. Eine bereits laufende Instanz braucht keinen zweiten Start.
 
 ## Konvergenz und Gesundheit
 
