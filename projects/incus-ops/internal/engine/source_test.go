@@ -147,14 +147,6 @@ func TestClusterPlacementResolvesSameNameMountsLocally(t *testing.T) {
 	}
 }
 
-func TestRecoveryOnlyRejectsApplyAndInitialization(t *testing.T) {
-	for _, cfg := range []Config{{Apply: true, JournalPath: "unused"}, {InitializeJournal: true, JournalPath: "unused"}} {
-		if err := RecoverClusterJournal(t.Context(), cfg, nil); !errors.Is(err, reconcile.ErrGuard) {
-			t.Fatalf("unexpected result: %v", err)
-		}
-	}
-}
-
 func TestLegacyRuntimeRejectsMultiMemberSource(t *testing.T) {
 	for _, members := range [][]string{{}, {"node-a", "node-b"}} {
 		var cfg Config

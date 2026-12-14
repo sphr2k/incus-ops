@@ -12,7 +12,6 @@ service ControlService {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
   rpc GetResource(GetResourceRequest) returns (GetResourceResponse);
-  rpc ListJournal(ListJournalRequest) returns (ListJournalResponse);
   rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
   rpc TriggerReconcile(TriggerReconcileRequest) returns (TriggerReconcileResponse);
 }
@@ -61,19 +60,6 @@ message GetResourceRequest {
 message GetResourceResponse {
   // A deployment status document holding exactly the requested resource.
   bytes deployment_json = 1;
-}
-
-message ListJournalRequest {
-  // Include settled, retired and applied records in addition to pending ones.
-  bool include_history = 1;
-  uint32 limit = 2;
-}
-
-message ListJournalResponse {
-  // Sanitized journal records (JSON array).
-  bytes entries_json = 1;
-  uint32 pending = 2;
-  bool truncated = 3;
 }
 
 message WatchEventsRequest {

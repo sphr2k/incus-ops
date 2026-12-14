@@ -2,7 +2,6 @@ package journal
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -22,20 +21,9 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intent := prepare(t, j, request(source, Create))
-	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
-		return operationID, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Verify(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
-		t.Fatal(err)
-	}
+	marker := recordFixture(t, j, request(source, Create), "")
 	grant := policy.Binding{
-		Project: testKey.Project, Instance: testKey.Name, ResourceID: intent.Marker.Resource,
+		Project: testKey.Project, Instance: testKey.Name, ResourceID: marker.Resource,
 		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"},
 	}
 	prepare := func(j *Journal, source Revision, granted ...policy.Binding) PolicyPublication {
@@ -70,16 +58,11 @@ func TestPolicyPublicationSurvivesRestartAndRotatesBindingIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := request(source, Update)
-	update.Live = Live{Present: true, Marker: intent.Marker, Fingerprint: Hash([]byte("native etag"))}
-	pending, err := j.Prepare(ctx, update)
-	if err != nil {
-		t.Fatal(err)
-	}
+	update.Live = Live{Present: true, Marker: marker, Fingerprint: Hash([]byte("native etag"))}
+	update.DesiredHash = Hash([]byte("new desired state"))
+	recordFixture(t, j, update, "")
 	if during := prepare(j, source, grant); during.Revision != before.Revision || bindingID(during) != oldID {
-		t.Fatal("an in-place operation revoked an unchanged binding")
-	}
-	if err := j.AbandonPrepared(ctx, testKey, pending.ID); err != nil {
-		t.Fatal(err)
+		t.Fatal("an in-place application revoked an unchanged binding")
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
@@ -158,18 +141,9 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intent := prepare(t, j, request(source, Create))
-	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return operationID, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Verify(ctx, testKey, intent.ID, intent.Marker, intent.Postcondition); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Commit(ctx, testKey, intent.ID); err != nil {
-		t.Fatal(err)
-	}
+	marker := recordFixture(t, j, request(source, Create), "")
 	epoch := uuid.New()
-	pub, err := j.PreparePolicy(ctx, source, epoch, []policy.Binding{{Project: testKey.Project, Instance: testKey.Name, ResourceID: intent.Marker.Resource, Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"}, RefreshInterval: time.Minute}})
+	pub, err := j.PreparePolicy(ctx, source, epoch, []policy.Binding{{Project: testKey.Project, Instance: testKey.Name, ResourceID: marker.Resource, Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"}, RefreshInterval: time.Minute}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +188,7 @@ func TestRefreshClaimDurableSingleConsumption(t *testing.T) {
 	}
 }
 
-func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
+func TestResetMissingBoundInstanceRequiresCurrentRevocation(t *testing.T) {
 	ctx := t.Context()
 	j, path, old := newJournal(t)
 	epoch := uuid.New()
@@ -222,20 +196,9 @@ func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created := prepare(t, j, request(old, Create))
-	if err := j.Submit(ctx, testKey, created.ID, func(context.Context, Intent) (uuid.UUID, error) {
-		return operationID, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Verify(ctx, testKey, created.ID, created.Marker, created.Postcondition); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Commit(ctx, testKey, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	marker := recordFixture(t, j, request(old, Create), uuid.NewString())
 	grant := policy.Binding{
-		Project: testKey.Project, Instance: testKey.Name, ResourceID: created.Marker.Resource,
+		Project: testKey.Project, Instance: testKey.Name, ResourceID: marker.Resource,
 		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_ONE"},
 	}
 	publication := func(rev Revision, grants ...policy.Binding) PolicyPublication {
@@ -256,14 +219,6 @@ func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
 	if err := j.RecordLaunch(ctx, testKey, old, initial.Revision, launch); err != nil {
 		t.Fatal(err)
 	}
-	update := request(old, Update)
-	update.Live = Live{Present: true, Marker: created.Marker, Fingerprint: Hash([]byte("etag"))}
-	intent := prepare(t, j, update)
-	if err := j.Submit(ctx, testKey, intent.ID, func(context.Context, Intent) (uuid.UUID, error) {
-		return uuid.Nil, errors.New("fixture response lost")
-	}); !errors.Is(err, ErrUncertain) {
-		t.Fatalf("expected uncertain operation: %v", err)
-	}
 	active, err := j.Activate(ctx, old, strings.Repeat("b", 40))
 	if err != nil {
 		t.Fatal(err)
@@ -271,25 +226,25 @@ func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
 	expected := readEntry(t, j)
 	retainedGrant := publication(active, grant)
 	ack := policy.Ack{Version: policy.Version, Revision: retainedGrant.Revision, Ready: []string{}, RefreshedAt: time.Now()}
-	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
-		t.Fatalf("active grant allowed settlement: %v", err)
+	if err := j.ResetMissingBoundInstance(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("active grant allowed reset: %v", err)
 	}
 	revoked := publication(active)
-	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
-		t.Fatalf("old policy ACK allowed settlement: %v", err)
+	if err := j.ResetMissingBoundInstance(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("old policy ACK allowed reset: %v", err)
 	}
 	ack.Revision = revoked.Revision
 	ack.RefreshedAt = time.Now().Add(-2 * time.Minute)
-	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
-		t.Fatalf("stale broker ACK allowed settlement: %v", err)
+	if err := j.ResetMissingBoundInstance(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("stale broker ACK allowed reset: %v", err)
 	}
 	ack.RefreshedAt = time.Now()
 	ack.Ready = []string{launch.BindingID}
-	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
-		t.Fatalf("ready launch in broker ACK allowed settlement: %v", err)
+	if err := j.ResetMissingBoundInstance(ctx, expected, active, ack, time.Minute); !errors.Is(err, ErrPending) {
+		t.Fatalf("ready launch in broker ACK allowed reset: %v", err)
 	}
 	ack.Ready = []string{}
-	if err := j.SettleAbsent(ctx, expected, active, ack, time.Minute); err != nil {
+	if err := j.ResetMissingBoundInstance(ctx, expected, active, ack, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
@@ -301,8 +256,7 @@ func TestSettleAbsentBoundIntentRequiresCurrentRevocation(t *testing.T) {
 	}
 	defer func() { _ = reopened.Close() }()
 	entry := readEntry(t, reopened)
-	if entry.Pending != nil || entry.Launch == nil || *entry.Launch != launch || entry.Applied == nil ||
-		!entry.Applied.Retained || len(entry.RetiredIntents) != 1 || entry.RetiredIntents[0].IntentID != intent.ID {
-		t.Fatal("terminal history and launch identity did not survive reopen")
+	if entry.Applied != nil || entry.Launch != nil {
+		t.Fatal("reset did not durably release the absent incarnation")
 	}
 }

@@ -158,8 +158,7 @@ func TestNewAdmitsClusterApplyButNotUnroutedAdoptionOrRecovery(t *testing.T) {
 		t.Fatalf("cluster apply refused although the queue routes by member: %v", err)
 	}
 	for name, unrouted := range map[string]func(*Config){
-		"adoption":         func(c *Config) { c.Apply, c.PlanAdoption = false, true },
-		"journal recovery": func(c *Config) { c.Apply, c.PlanJournalRecovery = false, true },
+		"adoption": func(c *Config) { c.Apply, c.PlanAdoption = false, true },
 	} {
 		planned := cfg
 		unrouted(&planned)
@@ -207,11 +206,10 @@ func populatedStandaloneJournal(t *testing.T) (string, journal.Binding, manifest
 		t.Fatal(err)
 	}
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "lab", Name: "app"}
-	live := journal.Live{Present: true, NativeUUID: uuid.NewString(), Fingerprint: journal.Hash([]byte("etag")),
-		Marker: journal.Marker{Controller: binding.Controller, Source: binding.Source, Resource: uuid.New(), Desired: journal.Hash([]byte("desired"))}}
-	if err := store.RecoverApplied(ctx, key, revision, live, nil, journal.Hash([]byte("post")), "", journal.Persistent); err != nil {
-		t.Fatal(err)
-	}
+	recordFixtureObservation(t, store, journal.Request{
+		Key: key, Revision: revision, Action: journal.Create, Lifecycle: journal.Persistent,
+		DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("post")),
+	}, uuid.NewString())
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}

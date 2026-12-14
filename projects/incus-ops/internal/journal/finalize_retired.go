@@ -11,8 +11,8 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// FinalizeAbsentInstance forgets a settled retired instance after the caller
-// proves native absence. It cannot settle an operation or change Incus state.
+// FinalizeAbsentInstance forgets a retired instance after the caller
+// proves native absence. A recorded launch requires acknowledged broker revocation.
 func (j *Journal) FinalizeAbsentInstance(ctx context.Context, expected Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -55,25 +55,23 @@ func (j *Journal) FinalizeAbsentInstance(ctx context.Context, expected Entry, re
 	if entry == nil || !reflect.DeepEqual(*entry, expected) {
 		return ErrStale
 	}
-	if entry.Pending != nil {
-		return ErrPending
-	}
 	if entry.Applied == nil {
-		// An empty document or settled history may remain after a completed prune.
+		// An empty document may remain after a completed prune.
 		if entry.Launch != nil {
 			return ErrUnsafe
 		}
 	} else if entry.Applied.Revision.Generation >= rev.Generation || entry.Applied.Revision.Generation == 0 {
 		return ErrUnsafe
 	}
+	if granted, err := h.grantsKey(key); err != nil {
+		return err
+	} else if granted {
+		return ErrPending
+	}
 	if entry.Launch != nil {
 		if err := j.checkRetiredLaunch(ctx, entry, rev, ack, maxAckAge); err != nil {
 			return err
 		}
 	}
-	if err := j.state.Destroy(ctx, pointer); err != nil {
-		j.faulted = true
-		return ErrUnavailable
-	}
-	return nil
+	return j.destroyEntry(ctx, key)
 }

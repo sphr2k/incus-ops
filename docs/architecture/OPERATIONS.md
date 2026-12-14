@@ -186,7 +186,7 @@ GitHub Issues are the sole actionable backlog. See ../agents/issue-tracker.md an
 
 Unit: decoder strict, version dispatch, config maps/typed native serialization, dependency cycles, duplicate effective identities, key ownership cases, forbidden imperative fields, normalize/defaults, provider key filtering, launch argv/exec error, token redaction. Race/fuzz: malformed KYAML, path/UDS IDs, protocol, concurrent policy replace/revocation, environment strings. Fake Incus: async operations, 412/409, 404 vs 403, reconnect, event overflow, server normalization, write timeout before/after side effect, source force-push, missing repo, corrupt journal, concurrent newer revision. Integration real Incus/IncusOS: full matrix from SECRETS, native instance types, API extensions and permissions, profile inheritance, volume mount lifetime, reboot, R/W isolation, wrapper mount executable and ordering, lifecycle power/restart, resource ownership, unchanged Git drift correction, API no-op on identical state, unowned object conflict, delete-retain. OCI root rebuild with explicit disposable and volume preserved, snapshots blocking, image update on persistent VM blocked, reboot during transitional config. Backup restore and upgrade/downgrade test. Logs/config inspect known fake sentinel and assert not emitted by incus-ops; process environment intentionally holds values. All tests must name tested version, storage driver, kernel, architecture and auth configuration. Document actual failures and rejected alternatives; no "passed" until executed.
 
-Proposed acceptance thresholds: after valid commit eventually converge without manual intervention; after full relist heal safe managed drift without Git change; 100 unchanged reconcile cycles produce zero native update calls; any invalid/unavailable source yields zero deletion calls; kill after each journal phase yields eventual safe convergence or explicit RecoveryRequired; zero foreign mutations in ownership tests; app never execs on unavailable/missing/revoked binding. Resource consumption measurement on reference host (CPU/RAM/disk/boot timing), not estimate presented as result.
+Proposed acceptance thresholds: after valid commit eventually converge without manual intervention; after full relist heal safe managed drift without Git change; 100 unchanged reconcile cycles produce zero native update calls; any invalid/unavailable source yields zero deletion calls; interrupted native writes yield safe convergence or explicit RecoveryRequired after fresh readback; zero foreign mutations in ownership tests; app never execs on unavailable/missing/revoked binding. Resource consumption measurement on reference host (CPU/RAM/disk/boot timing), not estimate presented as result.
 
 Den End-to-End-Ablauf mit einer Git-Revision, nativem OCI-Start, Broker/Init und Drift-Korrektur auf dem Kairos-Zielhost in einem isolierten Testprojekt abnehmen. Die IncusOS-Kompatibilität separat auf einem tatsächlichen IncusOS-System nachweisen. Plattform, Revision und Storage Driver pro Lauf erfassen. Provider-Fixtures und echte Doppler-Requests im Nachweis kennzeichnen. [End-to-End-Abnahme](https://github.com/sphr2k/incus-ops/issues/15)
 
@@ -222,8 +222,7 @@ Enable the HTTP listener with `--metrics-listen IP:PORT` on either `reconcile ru
 | `reconcile_attempts_total`, `reconcile_duration_seconds` | Counter and histogram for reconcile passes. Outcomes are `success`, `error` and `skipped`. Unverified source or missing active work is skipped. |
 | `source_fresh`, `source_last_verified_timestamp_seconds` | Freshness flag and Unix time of the last successful Git verification. Time is zero until the first success. |
 | `observer_connected`, `observer_resyncs_total` | Incus event stream connection flag and full inventory resync count by `success` or `error`. |
-| `native_operation_duration_seconds` | Histogram of journaled native apply attempts through postcondition verification, by `success` or `error`. |
-| `pending_operations` | Journal entries with an unsettled operation, sampled at startup and every 15 seconds. The gauge retains its last reading on sample failure. |
+| `native_operation_duration_seconds` | Histogram of native apply attempts through postcondition verification, by `success` or `error`. |
 | `broker_requests_total`, `broker_request_duration_seconds` | Counter and histogram for broker resolution, using fixed `success`, `invalid_request`, `revoked`, `rate_limited`, `secret_missing`, `provider_unavailable` and `response_error` outcomes. |
 
 Outcome values are the only application labels. Samples carry no resource identities, endpoints, Git references, revisions, binding IDs, secret names, secret values or raw errors. The scraper can add its own target labels independently.
@@ -389,11 +388,11 @@ An operator with existing File API privileges can use `--reconciler NAME` and th
 
 Exit codes are 0 for a successful display or verified exact rollout, 1 for an unavailable or incompatible report or failed command, 2 for invalid usage, and 3 for unverified rollout evidence. Exact mode requires both expectations. Nonzero verification results include a reason code in the JSON when the report could be read. An ordinary status read can succeed while the deployment is pending or unhealthy.
 
-Retired Instance entries remain visible while the instance still exists, absence is unverified, or recovery has not settled. Once the reconcile queue confirms project-wide native absence and verifies that no unresolved operation or broker binding remains, it removes the operational journal entry; subsequent snapshots no longer list the instance. See [ADR-033](../adr/033-retired-instance-finalization.md).
+Retired Instance entries remain visible until the reconcile queue confirms project-wide native absence and, for a recorded launch, verifies that the member broker has acknowledged the current policy with its grant withdrawn. Finalization removes the stored entry from subsequent snapshots.
 
 ### Control API
 
-The reconciler serves this read model, the journal, a sanitized event stream and a reconcile trigger through the authenticated [operator control API](CONTROL-API.md) ([ADR-038](../adr/038-operator-control-api.md)) once the accepted revision declares `IncusOps.spec.controlAPI`. Operators add a remote (`incus-ops remote add <name> <url> --auth-type oidc|tls`); CI verifies rollouts with a GitHub Actions workload identity and a `readonly` rule (`incus-ops status --control-url … --server-pin … --oidc-github-actions --oidc-audience … --expect-revision … --expect-digest … -o json`) instead of a self-hosted status runner. The `status.json` file readback above, `statusConsumerRef`, `--status-file` and `--reconciler` are deprecated and will be removed after deployments and CI have cut over.
+The reconciler serves this read model, stored reconciliation facts, a sanitized event stream and a reconcile trigger through the authenticated [operator control API](CONTROL-API.md) ([ADR-038](../adr/038-operator-control-api.md)) once the accepted revision declares `IncusOps.spec.controlAPI`. Operators add a remote (`incus-ops remote add <name> <url> --auth-type oidc|tls`); CI verifies rollouts with a GitHub Actions workload identity and a `readonly` rule (`incus-ops status --control-url … --server-pin … --oidc-github-actions --oidc-audience … --expect-revision … --expect-digest … -o json`) instead of a self-hosted status runner. The `status.json` file readback above, `statusConsumerRef`, `--status-file` and `--reconciler` are deprecated and will be removed after deployments and CI have cut over.
 
 ## Product releases
 
@@ -425,20 +424,15 @@ for verification and recovery details.
 
 ### Volume maintenance and legacy management inventory
 
-The deployment status includes a bounded `volumeMaintenance` summary. Its
-pending recovery count includes intents that readback can exclude from rollout
-gates. A collection attempt reports protected, desired, referenced and
-snapshotted volumes, changed candidates, and successful native deletions.
-Retired intent history records the original operation and the revision that
-settled it as absent. This outcome leaves the original mutation's success
-undetermined. An absent instance with a recorded launch also requires a fresh
-broker acknowledgment of the current policy with its grant withdrawn. The
-journal retains the launch record and bound identity after settlement.
+The deployment status includes a bounded `volumeMaintenance` summary.
+A collection attempt reports protected, desired, referenced and snapshotted
+volumes, changed candidates, and successful native deletions.
 
 File projection collection requires an authoritative project inventory, a
-fresh accepted revision, settled management handoff, and no pending journal
-intents. Incus 7.7 has no conditional custom-volume DELETE. The controller's
-reserved projection namespace requires a single writer. Stop collection before
+fresh accepted revision, settled management handoff, and confirmation that no
+native project operations are active. Incus 7.7 has no conditional custom-volume
+DELETE. The controller's reserved projection namespace requires a single writer.
+Stop collection before
 performing administrative changes to that namespace. If the inventory is
 filtered by authorization, the controller retains the volumes.
 

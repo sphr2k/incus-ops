@@ -241,12 +241,6 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 	}
 	resources, absent := p.resources(ctx, active, set, byKey, fences, journalView.InheritedCertificates, p.certificateReader())
 	d.Resources = resources
-	pending := journalView.Pending
-	for _, entry := range absent {
-		if entry.Pending != nil {
-			pending--
-		}
-	}
 	maintenance := deploymentstatus.VolumeMaintenance{
 		Condition: condition(deploymentstatus.Unknown, "collection_unobserved"),
 	}
@@ -260,17 +254,9 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 			}
 		}
 	}
-	maintenance.PendingRecovery = journalView.Pending
-	for _, entry := range journalView.Entries {
-		maintenance.RetiredIntents += len(entry.RetiredIntents)
-	}
 	d.VolumeMaintenance = &maintenance
-	d.PendingOps = &pending
 	d.Journal = condition(deploymentstatus.Verified, "journal_available")
-	if pending != 0 {
-		d.Journal.Reason = "journal_operations_pending"
-	}
-	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision || current.Pending != journalView.Pending ||
+	if current, err := r.store.Readback(ctx); err != nil || current.Revision != active.Revision ||
 		!absentEntriesUnchanged(current.Entries, absent) {
 		d.Journal = condition(deploymentstatus.Unknown, "journal_changed_during_read")
 	}
@@ -285,7 +271,8 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Source.Condition = condition(deploymentstatus.Unknown, "source_changed_during_read")
 		d.Source.Detail = ""
 	}
-	if d.Resources != nil && p.resourcesApplied(d.Resources) {
+	if d.Source.Condition.State == deploymentstatus.Verified && d.Journal.State == deploymentstatus.Verified &&
+		d.Resources != nil && p.resourcesApplied(d.Resources) {
 		d.AppliedRevision = active.Revision.Commit
 	}
 	if d.Resources == nil {

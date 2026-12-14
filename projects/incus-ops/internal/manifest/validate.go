@@ -296,8 +296,7 @@ func (spec *InstanceSpec) takeDerivedBootConfig(journal bool) error {
 // applyBootDefaults derives native boot keys for Running instances (ADR-037).
 // Management roles restart through Incus because no controller supervises
 // them. Secret-bound workloads start only through the reconciler after a
-// fresh broker ACK. Other workloads start on host start unless restartOnCrash
-// is disabled; crash recovery stays with the reconciler's restartOnCrash.
+// fresh broker ACK. A one-shot start cannot be inferred from a stopped instance.
 func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	management := make(map[Identity]bool, 2)
 	if plan, err := set.managementInstances(); err == nil {
@@ -307,10 +306,11 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	}
 	for i := range set.Instances {
 		inst := &set.Instances[i]
-		if inst.Spec.PowerState != "Running" {
+		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
+		disabled := inst.Spec.RestartOnCrash != nil && !*inst.Spec.RestartOnCrash && !management[id]
+		if inst.Spec.PowerState != "Running" && !(disabled && inst.Spec.PowerState == "Unmanaged") {
 			continue
 		}
-		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
 		var cfg map[string]string
 		if inst.Spec.Incus.Config != nil {
 			cfg = maps.Clone(*inst.Spec.Incus.Config)
@@ -320,10 +320,11 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 		switch {
 		case management[id]:
 			cfg["boot.autostart"], cfg["boot.autorestart"] = "true", "true"
-		case compiled[id].Binding != nil:
+		case disabled || compiled[id].Binding != nil:
+			if disabled {
+				inst.Spec.PowerState = "Unmanaged"
+			}
 			cfg["boot.autostart"], cfg["boot.autorestart"] = "false", "false"
-		case inst.Spec.RestartOnCrash != nil && !*inst.Spec.RestartOnCrash:
-			cfg["boot.autostart"] = "false"
 		default:
 			cfg["boot.autostart"] = "true"
 		}

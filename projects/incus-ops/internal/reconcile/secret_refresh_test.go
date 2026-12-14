@@ -84,7 +84,6 @@ func TestLiveConfigurationExecRequiresCurrentSourceAndInstance(t *testing.T) {
 	var calls int
 	opID := uuid.NewString()
 	f.change(func(s *fixture) {
-		s.beforeMutation = nil // The materializer uses its durable refresh claim.
 		s.workload.Config["volatile.uuid"] = uuid.NewString()
 		s.workload.Config["image.type"] = "oci"
 		s.workload.ExpandedConfig = api.ConfigMap{

@@ -1,11 +1,8 @@
 package journal
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"maps"
 	"os"
 	"slices"
@@ -53,7 +50,6 @@ type header struct {
 	Policy                *PolicyPublication        `json:",omitempty"`
 	Bound                 []manifest.Identity       `json:",omitempty"`
 	Images                map[Digest]Digest         `json:",omitempty"`
-	DiskImports           map[Digest]DiskImport     `json:",omitempty"`
 	InheritedCertificates *InheritedCertificateRuns `json:",omitempty"`
 }
 
@@ -98,7 +94,6 @@ func (d document) DeepCopy() document {
 		c.PruneTargets = slices.Clone(c.PruneTargets)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
-		c.DiskImports = maps.Clone(c.DiskImports)
 		c.RefreshClaims = maps.Clone(c.RefreshClaims)
 		c.InheritedCertificates = c.InheritedCertificates.clone()
 		if c.Policy != nil {
@@ -110,12 +105,6 @@ func (d document) DeepCopy() document {
 	}
 	if d.Entry != nil {
 		c := *d.Entry
-		c.RetiredIntents = slices.Clone(c.RetiredIntents)
-		if c.Pending != nil {
-			op := *c.Pending
-			op.OwnedFields = slices.Clone(op.OwnedFields)
-			c.Pending = &op
-		}
 		if c.Applied != nil {
 			r := *c.Applied
 			r.OwnedFields = slices.Clone(r.OwnedFields)
@@ -148,13 +137,10 @@ func (d *document) UnmarshalProto(data []byte) error {
 	if err := protobuf.ProtoUnmarshal(data, &payload); err != nil {
 		return err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload.Value))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(d); err != nil {
+	// Decode current facts only. Obsolete operation fields carry no authority.
+	*d = document{}
+	if err := json.Unmarshal(payload.Value, d); err != nil {
 		return err
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return ErrWrongJournal
 	}
 	if (d.Header == nil) == (d.Entry == nil) {
 		return ErrWrongJournal
@@ -163,7 +149,7 @@ func (d *document) UnmarshalProto(data []byte) error {
 }
 
 // Journal uses a private COSI state so observed runtime objects stay ephemeral.
-// The revision fence spans durable intent admission and the API submission.
+// The revision fence prevents activation during native mutations.
 type Journal struct {
 	memberPolicyLocks sync.Map // uuid.UUID -> *sync.Mutex, only enrolled members
 	enrollment        map[string]uuid.UUID
@@ -174,7 +160,6 @@ type Journal struct {
 	mu                sync.Mutex
 	closed            bool
 	faulted           bool
-	inFlight          map[uuid.UUID]bool
 }
 
 // Initialize explicitly creates a new journal. A missing file on normal open
@@ -201,7 +186,7 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool,
 	if err != nil {
 		return nil, err
 	}
-	j := &Journal{enrollment: enrollment, state: st, store: backing, binding: binding, inFlight: make(map[uuid.UUID]bool)}
+	j := &Journal{enrollment: enrollment, state: st, store: backing, binding: binding}
 	if create {
 		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding, Enrollment: enrollment}})
 		if err := st.Create(ctx, initial); err != nil {
@@ -270,13 +255,13 @@ func (j *Journal) validate(ctx context.Context) error {
 			meta.Active.Generation != uint64(len(meta.Retired))+1)) {
 		return ErrWrongJournal
 	}
-	for source, native := range meta.Images {
-		if !source.valid() || !native.valid() {
+	for member, pin := range meta.BrokerPins {
+		if _, enrolled := j.EnrolledMember(member); !enrolled || !pin.valid() {
 			return ErrWrongJournal
 		}
 	}
-	for source, pending := range meta.DiskImports {
-		if !source.valid() || !pending.Fingerprint.valid() {
+	for source, native := range meta.Images {
+		if !source.valid() || !native.valid() {
 			return ErrWrongJournal
 		}
 	}
@@ -307,30 +292,8 @@ func (j *Journal) validate(ctx context.Context) error {
 		if entry.Launch != nil && !entry.Launch.valid(entry.Key, entry.Applied) {
 			return ErrWrongJournal
 		}
-		for _, retired := range entry.RetiredIntents {
-			if !j.validOperationMember(entry.Key, retired.Member) {
-				return ErrWrongJournal
-			}
-		}
-		if entry.RebuildCleanup != (RebuildCleanup{}) && ((!entry.RebuildCleanup.Previous.valid() || !entry.RebuildCleanup.Current.valid()) || entry.Key.Kind != manifest.InstanceKind || entry.Applied == nil) {
-			return ErrWrongJournal
-		}
-		if pending := entry.Pending; pending != nil {
-			if pending.OCIConfigRepair && (pending.Action != Update || entry.RebuildCleanup == (RebuildCleanup{}) || pending.RevokeBinding) {
-				return ErrWrongJournal
-			}
-			switch pending.Phase {
-			case Prepared, Submitting, Submitted, Uncertain, Verified:
-			default:
-				return ErrWrongJournal
-			}
-			if !j.validOperationMember(entry.Key, pending.Member) || pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) ||
-				!validVolumeCreatedAt(entry.Key, pending.VolumeCreatedAt) || !validImageEvidence(entry.Key, pending.Action, pending.BaseImage, pending.RebuildFrom) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
-				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
-				return ErrWrongJournal
-			}
-		}
-		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
+		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || !validInstanceDigest(entry.Key, applied.BaseImage) ||
+			!validInstanceDigest(entry.Key, applied.RootSource) || !validNativeUUID(entry.Key, applied.NativeUUID) ||
 			!validVolumeCreatedAt(entry.Key, applied.VolumeCreatedAt) || !j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
 			applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal
@@ -355,8 +318,7 @@ func (j *Journal) validRecord(meta *header, key manifest.Identity, revision Revi
 	return revision.Commit == commit && err == nil
 }
 
-// List includes pending and retained records even after the corresponding
-// manifest disappears. Recovery is driven by the journal as well as Git.
+// List includes retained ownership when its declaration disappears.
 func (j *Journal) List(ctx context.Context) ([]Entry, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -639,6 +601,19 @@ func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, 
 		return Entry{}, ErrUnavailable
 	}
 	return *doc.(*entryResource).TypedSpec().Entry, nil
+}
+
+// destroyEntry requires the caller to validate current ownership under mu.
+func (j *Journal) destroyEntry(ctx context.Context, key manifest.Identity) error {
+	id, err := j.entryKeyID(key)
+	if err != nil {
+		return err
+	}
+	if err := j.state.Destroy(ctx, entryPointer(id)); err != nil {
+		j.faulted = true
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func (j *Journal) checkActive(ctx context.Context, expected Revision) error {

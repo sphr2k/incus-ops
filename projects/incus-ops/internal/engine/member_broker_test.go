@@ -771,7 +771,7 @@ func TestRemovedBoundInstanceIsRetainedOnItsMember(t *testing.T) {
 	}
 	c.queue.status(t, id, func(s actionStatus) bool { return s.Revision == rev && s.Retained })
 	after, err := c.queue.store.Get(t.Context(), key)
-	if err != nil || after.Applied == nil || !after.Applied.Retained || after.Pending != nil ||
+	if err != nil || after.Applied == nil || !after.Applied.Retained ||
 		after.Applied.NativeUUID != before.Applied.NativeUUID || after.Applied.Member != c.members[1].ID.String() {
 		t.Fatalf("retired instance journal: %+v, %v", after, err)
 	}
@@ -1203,5 +1203,42 @@ func TestMemberBrokerControllerPublishesWhileAnotherMemberIsStalled(t *testing.T
 	}
 	if _, err := st.Get(ctx, metadata(memberBrokerType, blockedID.String())); !state.IsNotFoundError(err) {
 		t.Fatalf("stalled member unexpectedly completed a round: %v", err)
+	}
+}
+
+// A member over a WAN link answers each read in seconds. In steady state a
+// round only exchanges policy; the broker instance and its volumes are
+// verified again only after verifyEvery or when the exchange fails.
+func TestSteadyMemberBrokerRoundsDoNotReverifyTheMember(t *testing.T) {
+	c := newBrokerCluster(t, []string{"app-b"}, boundDoc("app-b", "node-b"))
+	c.controller.verifyEvery = time.Hour
+	c.queue.run(t)
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("first round: %+v", status)
+	}
+	c.fake.Requests() // Requests returns what came since the last call.
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("steady round: %+v", status)
+	}
+	for _, request := range c.fake.Requests() {
+		if request.Server == "node-b" && (strings.Contains(request.Path, "/storage-pools/") ||
+			strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName())) {
+			t.Fatalf("steady round re-verified the member broker: %+v", request)
+		}
+	}
+
+	// A failed exchange verifies the member again on the next round.
+	c.broker.restart()
+	c.controller.verified = time.Time{}
+	c.fake.Requests()
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("round after the cache was dropped: %+v", status)
+	}
+	reverified := false
+	for _, request := range c.fake.Requests() {
+		reverified = reverified || (request.Server == "node-b" && strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName()))
+	}
+	if !reverified {
+		t.Fatal("a dropped cache did not verify the member broker again")
 	}
 }

@@ -2,15 +2,9 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/sphr2k/incus-ops/internal/journal"
-	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
 // pollLoop drives the trigger like sourceController.Run: a poll per wake.
@@ -83,29 +77,5 @@ func TestTriggerWaitHonoursTheDeadline(t *testing.T) {
 	defer cancel()
 	if _, err := trigger.Trigger(ctx, true); err == nil {
 		t.Fatal("wait without a poll returned success")
-	}
-}
-
-func TestJournalRecordsCarryNoNativeDigestsOrMarkers(t *testing.T) {
-	marker := journal.Marker{Controller: uuid.New(), Source: uuid.New(), Resource: uuid.New(), Desired: journal.Digest("sha256:" + strings.Repeat("c", 64))}
-	secretish := journal.Digest("sha256:" + strings.Repeat("d", 64))
-	entries := []journal.Entry{{
-		Key:     manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "web"},
-		Pending: &journal.Intent{ID: uuid.New(), Action: journal.Update, Phase: journal.Prepared, Marker: marker, Before: secretish, Postcondition: secretish, NativeUUID: "native-uuid"},
-		Applied: &journal.Applied{ID: uuid.New(), Marker: marker, Postcondition: secretish, NativeUUID: "native-uuid", Retained: true},
-		RetiredIntents: []journal.RetiredIntent{{IntentID: uuid.New(), Action: journal.Create, Marker: marker}},
-	}}
-	records := journalRecords(entries)
-	if len(records) != 3 || records[0].State != "Pending" {
-		t.Fatalf("records %+v", records)
-	}
-	data, err := json.Marshal(records)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, forbidden := range []string{marker.Controller.String(), marker.Resource.String(), string(secretish), "native-uuid", "sha256:"} {
-		if strings.Contains(string(data), forbidden) {
-			t.Fatalf("journal projection leaks %q: %s", forbidden, data)
-		}
 	}
 }

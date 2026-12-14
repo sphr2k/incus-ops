@@ -44,9 +44,8 @@ func TestOCIImportFailureLeavesCreateAvailableForCorrectedRevision(t *testing.T)
 							replyError(w, http.StatusBadRequest)
 							return true
 						}
-						entry, err := store.Get(ctx, instanceKey)
-						if err != nil || entry.Pending != nil || entry.Applied != nil {
-							t.Errorf("the instance intent already existed during image import: %+v, %v", entry, err)
+						if f.workload != nil || f.changeCount != 0 {
+							t.Error("image import ran after instance creation")
 						}
 						id := uuid.NewString()
 						result := api.Operation{ID: id, StatusCode: api.Failure, Err: "fixture registry failure"}
@@ -77,8 +76,8 @@ func TestOCIImportFailureLeavesCreateAvailableForCorrectedRevision(t *testing.T)
 				t.Fatalf("import failure should be retryable before instance creation: %v", err)
 			}
 			entry, err := store.Get(ctx, instanceKey)
-			if err != nil || entry.Pending != nil || entry.Applied != nil {
-				t.Fatalf("image failure left an instance intent: %+v, %v", entry, err)
+			if err != nil || entry.Applied != nil {
+				t.Fatalf("image failure recorded instance ownership: %+v, %v", entry, err)
 			}
 			next, err := store.Activate(ctx, rev, strings.Repeat("b", 40))
 			if err != nil {
@@ -92,8 +91,8 @@ func TestOCIImportFailureLeavesCreateAvailableForCorrectedRevision(t *testing.T)
 			}
 			entry, err = store.Get(ctx, instanceKey)
 			source, _ := digest(desired.Spec.Incus.Source)
-			if err != nil || entry.Pending != nil || entry.Applied == nil || entry.Applied.RootSource != source {
-				t.Fatalf("corrected revision did not settle the registry intent: %+v, %v", entry, err)
+			if err != nil || entry.Applied == nil || entry.Applied.RootSource != source {
+				t.Fatalf("corrected revision did not record the imported root: %+v, %v", entry, err)
 			}
 			daemon.change(func(f *fixture) {
 				if len(imports) != 2 || !reflect.DeepEqual(f.createdFrom, api.InstanceSource{Type: "image", Fingerprint: have}) ||

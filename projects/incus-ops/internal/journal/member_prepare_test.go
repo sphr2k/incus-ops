@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -47,19 +46,7 @@ func newMemberPolicyFixture(t *testing.T) memberPolicyFixture {
 	for i, key := range keys {
 		req := Request{Key: key, Revision: rev, Action: Create, Lifecycle: Persistent, Member: members[i].ID.String(),
 			DesiredHash: Hash([]byte("desired " + key.Name)), Postcondition: Hash([]byte("native " + key.Name))}
-		intent, err := j.Prepare(ctx, req)
-		if err != nil {
-			t.Fatalf("prepare: %v", err)
-		}
-		if err := j.Submit(ctx, key, intent.ID, func(context.Context, Intent) (uuid.UUID, error) { return uuid.New(), nil }); err != nil {
-			t.Fatalf("submit: %v", err)
-		}
-		if err := j.VerifyNativeOnMember(ctx, key, intent.ID, intent.Marker, intent.Postcondition, uuid.NewString(), members[i].ID.String()); err != nil {
-			t.Fatalf("verify: %v", err)
-		}
-		if err := j.Commit(ctx, key, intent.ID); err != nil {
-			t.Fatalf("commit: %v", err)
-		}
+		recordFixture(t, j, req, uuid.NewString())
 		entry, err := j.Get(ctx, key)
 		if err != nil || entry.Applied == nil || entry.Applied.Member != members[i].ID.String() {
 			t.Fatalf("%s not applied on its member: %+v, %v", key.Name, entry.Applied, err)

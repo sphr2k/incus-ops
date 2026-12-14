@@ -929,9 +929,6 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			details = append(details, render.Detail{Key: "Source detail", Value: report.Source.Detail})
 		}
 	}
-	if report.PendingOps != nil {
-		details = append(details, render.Detail{Key: "Pending ops", Value: fmt.Sprintf("%d", *report.PendingOps)})
-	}
 	if report.Broker.State != "" {
 		brokerVal := string(report.Broker.State)
 		if report.Broker.PolicyGeneration > 0 {
@@ -1124,13 +1121,6 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	}
 	if res.Certificate != nil && !res.Certificate.NotAfter.IsZero() {
 		details = append(details, render.Detail{Key: "Certificate valid until", Value: res.Certificate.NotAfter.UTC().Format(time.RFC3339)})
-	}
-	if res.LastAction != nil {
-		actionSummary := strings.TrimSpace(fmt.Sprintf("%s (%s) %s", res.LastAction.Name, res.LastAction.Phase, res.LastAction.Revision))
-		if res.LastAction.Reason != "" {
-			actionSummary += " · " + res.LastAction.Reason
-		}
-		details = append(details, render.Detail{Key: "Last action", Value: actionSummary})
 	}
 	for _, line := range r.DetailGridForWidth(details, width) {
 		_, _ = fmt.Fprintln(w, line)

@@ -50,9 +50,6 @@ func (j *Journal) ResumeBound(ctx context.Context, key manifest.Identity, revisi
 		return ErrStale
 	}
 	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if entry.Pending != nil {
-			return ErrPending
-		}
 		if entry.Applied == nil || !entry.Applied.Retained || entry.Applied.Marker != marker {
 			return ErrOwnership
 		}
@@ -94,9 +91,6 @@ func (j *Journal) RecordLaunch(ctx context.Context, key manifest.Identity, revis
 			continue
 		}
 		return j.editEntry(ctx, key, func(entry *Entry) error {
-			if entry.Pending != nil {
-				return ErrPending
-			}
 			if !launch.valid(key, entry.Applied) || entry.Applied.Retained {
 				return ErrOwnership
 			}

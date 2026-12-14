@@ -44,7 +44,7 @@ func (j *Journal) RecordCertificateApplication(ctx context.Context, key manifest
 	if h.Active != source || prepared == nil || prepared.Source != source || prepared.Revision != publication {
 		return ErrStale
 	}
-	if entry.Pending != nil || entry.Applied == nil || entry.Applied.Retained || entry.Launch == nil ||
+	if entry.Applied == nil || entry.Applied.Retained || entry.Launch == nil ||
 		*entry.Launch != application.Launch || entry.Applied.NativeUUID == "" ||
 		entry.Applied.NativeUUID != application.NativeUUID || application.StartedAt.IsZero() {
 		return ErrOwnership

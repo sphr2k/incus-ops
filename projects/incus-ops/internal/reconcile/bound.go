@@ -39,12 +39,9 @@ func (a *Applier) holdForBinding(ctx context.Context, spec manifest.InstanceSpec
 	if !running {
 		return nil
 	}
-	// A journaled stop re-arms a one-shot workload even if the controller
-	// loses the stop response before the broker grants the binding.
-	restart := false
-	return a.powerWithPolicy(ctx, key, rev, "Stopped", func(current resourceState) bool {
+	return a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
 		return OwnedOCIInstance(current.instance) && nativeBootDisabled(current.instance)
-	}, nil, &restart)
+	})
 }
 
 // nativeBootDisabled reports that neither a daemon start nor an unexpected exit
@@ -54,7 +51,7 @@ func nativeBootDisabled(live *api.Instance) bool {
 		!util.IsTrue(live.ExpandedConfig["boot.autorestart"])
 }
 
-// disableNativeBoot journals an owned boot.autostart/boot.autorestart=false
+// disableNativeBoot applies an owned boot.autostart/boot.autorestart=false
 // override before a guarded launch, root replacement or prune. The normal
 // update path restores the derived values afterwards.
 func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, rev journal.Revision,
@@ -86,8 +83,8 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 		Lifecycle: entry.Applied.Lifecycle, RootSource: entry.Applied.RootSource, DesiredHash: live.marker.Desired,
 		OwnedFields: fields, Postcondition: journal.Hash(postcondition),
 	}
-	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker)
 		return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 	}})
 }
@@ -199,12 +196,8 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err != nil {
 		return err
 	}
-	entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, source)
-	if err != nil {
-		return err
-	}
 	if desired.Spec.Incus.Source != nil {
-		if source != entry.Applied.RootSource {
+		if source != entry.Applied.RootSource || changedRoot(entry, live) {
 			entry, live, err = a.rebuild(ctx, desired, key, rev, entry, live, source, true)
 			if err != nil {
 				return err
@@ -256,7 +249,6 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	}
 	netChanged := networkChanged(live.instance, desired.Spec, appliedFields(entry))
 	isRunning := live.instance.StatusCode == api.Running
-	wasRunning := isRunning
 	stop, err := planConfigurationStop(live.instance, desired.Spec, appliedFields(entry), a.liveFiles,
 		a.options.AllowPower, netChanged, !matchesLaunch(live.instance, devices, command))
 	if err != nil {
@@ -326,7 +318,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		return ErrUnsupported
 	}
 	if desired.Spec.PowerState == "Stopped" {
-		return a.powerWithPolicy(ctx, key, rev, "Stopped", nil, nil, desired.Spec.RestartOnCrash)
+		return a.power(ctx, key, rev, "Stopped", nil)
 	}
 	if _, err := volumes.read(ctx, a.native, launch); err != nil {
 		return ErrLaunchFile
@@ -338,15 +330,10 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if refresh != nil {
 		beforeStart = refresh.BeforeStart
 	}
-	restart := desired.Spec.RestartOnCrash
-	if wasRunning && !isRunning {
-		// This is an explicitly allowed configuration restart, not a crash.
-		restart = nil
-	}
-	return a.powerWithPolicy(ctx, key, rev, "Running", func(current resourceState) bool {
+	return a.applyPower(ctx, key, rev, "Running", func(current resourceState) bool {
 		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
-	}, beforeStart, restart)
+	}, beforeStart, false)
 }
 
 // A Live claim is retryable, but it does not authorize an exec against a
@@ -612,8 +599,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 		if !a.options.AllowPower {
 			return ErrUnsupported
 		}
-		restart := false
-		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, &restart, true); err != nil {
+		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, true); err != nil {
 			return err
 		}
 		entry, live, err = a.entryAndRead(ctx, key, rev)

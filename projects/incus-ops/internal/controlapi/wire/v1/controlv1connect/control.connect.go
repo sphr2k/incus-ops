@@ -31,8 +31,6 @@ const (
 	ControlServiceListResourcesProcedure = "/incusops.control.v1.ControlService/ListResources"
 	// ControlServiceGetResourceProcedure is the procedure name of the ControlService's GetResource RPC.
 	ControlServiceGetResourceProcedure = "/incusops.control.v1.ControlService/GetResource"
-	// ControlServiceListJournalProcedure is the procedure name of the ControlService's ListJournal RPC.
-	ControlServiceListJournalProcedure = "/incusops.control.v1.ControlService/ListJournal"
 	// ControlServiceWatchEventsProcedure is the procedure name of the ControlService's WatchEvents RPC.
 	ControlServiceWatchEventsProcedure = "/incusops.control.v1.ControlService/WatchEvents"
 	// ControlServiceTriggerReconcileProcedure is the procedure name of the ControlService's
@@ -62,13 +60,6 @@ var (
 			Procedure:  ControlServiceGetResourceProcedure,
 		}
 	})
-	controlServiceListJournalSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_controlapi_wire_v1_control_proto.Services().ByName("ControlService").Methods().ByName("ListJournal"),
-			Procedure:  ControlServiceListJournalProcedure,
-		}
-	})
 	controlServiceWatchEventsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeServer,
@@ -90,7 +81,6 @@ type ControlServiceClient interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	ListResources(context.Context, *v1.ListResourcesRequest) (*v1.ListResourcesResponse, error)
 	GetResource(context.Context, *v1.GetResourceRequest) (*v1.GetResourceResponse, error)
-	ListJournal(context.Context, *v1.ListJournalRequest) (*v1.ListJournalResponse, error)
 	WatchEvents(context.Context, *v1.WatchEventsRequest) (ControlServiceWatchEventsClientStream, error)
 	TriggerReconcile(context.Context, *v1.TriggerReconcileRequest) (*v1.TriggerReconcileResponse, error)
 }
@@ -127,7 +117,6 @@ type ControlServiceHandler interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	ListResources(context.Context, *v1.ListResourcesRequest) (*v1.ListResourcesResponse, error)
 	GetResource(context.Context, *v1.GetResourceRequest) (*v1.GetResourceResponse, error)
-	ListJournal(context.Context, *v1.ListJournalRequest) (*v1.ListJournalResponse, error)
 	WatchEvents(context.Context, *v1.WatchEventsRequest, ControlServiceWatchEventsServerStream) error
 	TriggerReconcile(context.Context, *v1.TriggerReconcileRequest) (*v1.TriggerReconcileResponse, error)
 }
@@ -140,7 +129,6 @@ func RegisterControlServiceHandler(server *connect.Server, svc ControlServiceHan
 		connect.Method{Spec: controlServiceGetStatusSpec(), Handler: adapter.getStatus},
 		connect.Method{Spec: controlServiceListResourcesSpec(), Handler: adapter.listResources},
 		connect.Method{Spec: controlServiceGetResourceSpec(), Handler: adapter.getResource},
-		connect.Method{Spec: controlServiceListJournalSpec(), Handler: adapter.listJournal},
 		connect.Method{Spec: controlServiceWatchEventsSpec(), Handler: adapter.watchEvents},
 		connect.Method{Spec: controlServiceTriggerReconcileSpec(), Handler: adapter.triggerReconcile},
 	)
@@ -177,10 +165,6 @@ func (UnimplementedControlServiceHandler) GetResource(context.Context, *v1.GetRe
 	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.control.v1.ControlService.GetResource is not implemented")
 }
 
-func (UnimplementedControlServiceHandler) ListJournal(context.Context, *v1.ListJournalRequest) (*v1.ListJournalResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "incusops.control.v1.ControlService.ListJournal is not implemented")
-}
-
 func (UnimplementedControlServiceHandler) WatchEvents(context.Context, *v1.WatchEventsRequest, ControlServiceWatchEventsServerStream) error {
 	return connect.NewError(connect.CodeUnimplemented, "incusops.control.v1.ControlService.WatchEvents is not implemented")
 }
@@ -212,14 +196,6 @@ func (c *controlServiceClient) ListResources(ctx context.Context, req *v1.ListRe
 func (c *controlServiceClient) GetResource(ctx context.Context, req *v1.GetResourceRequest) (*v1.GetResourceResponse, error) {
 	var res v1.GetResourceResponse
 	if err := c.client.CallUnary(ctx, controlServiceGetResourceSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *controlServiceClient) ListJournal(ctx context.Context, req *v1.ListJournalRequest) (*v1.ListJournalResponse, error) {
-	var res v1.ListJournalResponse
-	if err := c.client.CallUnary(ctx, controlServiceListJournalSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -273,18 +249,6 @@ func (h controlServiceHandler) getResource(ctx context.Context, _ connect.Spec, 
 		return err
 	}
 	res, err := h.svc.GetResource(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h controlServiceHandler) listJournal(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListJournalRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ListJournal(ctx, &req)
 	if err != nil {
 		return err
 	}

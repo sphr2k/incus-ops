@@ -52,19 +52,17 @@ type Config struct {
 	ControllerID       uuid.UUID
 	// Cluster enrolls members for cluster mode. Nil keeps the standalone
 	// journal and runtime unchanged.
-	Cluster                  *ClusterConfig
-	PollInterval             time.Duration
-	InitializeJournal        bool
-	Apply                    bool
-	AllowPower               bool
-	DiskWorker               incusapi.DiskWorkerConfig
-	PrivateRegistry          PrivateRegistryConfig
-	RebuildApprovals         []journal.Digest
-	PlanAdoption             bool
-	AdoptionApprovals        []journal.Digest
-	PlanJournalRecovery      bool
-	JournalRecoveryApprovals []journal.Digest
-	Metrics                  *telemetry.Reconcile
+	Cluster           *ClusterConfig
+	PollInterval      time.Duration
+	InitializeJournal bool
+	Apply             bool
+	AllowPower        bool
+	DiskWorker        incusapi.DiskWorkerConfig
+	PrivateRegistry   PrivateRegistryConfig
+	RebuildApprovals  []journal.Digest
+	PlanAdoption      bool
+	AdoptionApprovals []journal.Digest
+	Metrics           *telemetry.Reconcile
 	// Logger receives controller warnings and errors. It is a process
 	// setting and never part of the management identity; nil discards.
 	Logger *zap.Logger
@@ -123,9 +121,8 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, errors.New("standalone member's broker epoch differs from the policy epoch")
 		}
 		cfg.Git.ClusterMembers = cfg.Cluster.MemberNames()
-		// Adoption and journal recovery plan across the whole graph with one
-		// writer; they do not route by member yet.
-		if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 || cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
+		// Adoption plans across the whole graph with one writer.
+		if cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0 {
 			return nil, errClusterDispatcherUnavailable
 		}
 		// The broker client, launch volumes, image workers, certificates and
@@ -145,9 +142,6 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		(cfg.Git.Project != "" && cfg.Git.Project != cfg.Incus.Project) || (cfg.AllowPower && !cfg.Apply) ||
 		(len(cfg.RebuildApprovals) > 0 && !cfg.AllowPower) ||
 		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) && cfg.Apply) ||
-		((cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0) && cfg.Apply) ||
-		((cfg.PlanAdoption || len(cfg.AdoptionApprovals) > 0) &&
-			(cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0)) ||
 		(cfg.BrokerPolicy.enabled() && !cfg.BrokerPolicy.valid()) ||
 		(cfg.BrokerPolicy.enabled() && cfg.Apply && !filepath.IsAbs(cfg.CredentialsDir)) ||
 		(cfg.PrivateRegistry.enabled() && (!cfg.Apply || !cfg.PrivateRegistry.valid() || !cfg.BrokerPolicy.enabled() ||
@@ -526,7 +520,7 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 	}
 	r.brokers, q.brokers = brokers, brokers
 	for _, id := range brokers.ids() {
-		if err := r.engine.RegisterController(&memberBrokerController{brokers: brokers, broker: brokers.byID[id], st: r.st}); err != nil {
+		if err := r.engine.RegisterController(&memberBrokerController{brokers: brokers, broker: brokers.byID[id], st: r.st, verifyEvery: memberBrokerVerify}); err != nil {
 			return err
 		}
 	}
@@ -661,12 +655,6 @@ func (q *workQueue) buildAppliers(cfg Config, options reconcile.Options) error {
 		}
 		q.adoptionApprovals = slices.Clone(cfg.AdoptionApprovals)
 	}
-	if cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) > 0 {
-		if q.recoverer, err = q.newApplier(q.recoverGuard, reconcile.Options{Metrics: cfg.Metrics}); err != nil {
-			return err
-		}
-		q.journalRecoveryApprovals = slices.Clone(cfg.JournalRecoveryApprovals)
-	}
 	return nil
 }
 
@@ -693,17 +681,6 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 		defer func() {
 			cancel()
 			<-finished
-		}()
-	}
-	if r.metrics != nil {
-		sampled := make(chan struct{})
-		go func() {
-			defer close(sampled)
-			r.samplePending(ctx)
-		}()
-		defer func() {
-			cancel()
-			<-sampled
 		}()
 	}
 	if output == nil {
@@ -758,30 +735,6 @@ func (r *Runtime) Run(ctx context.Context, output io.Writer) error {
 	}
 }
 
-func (r *Runtime) samplePending(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		query, cancel := context.WithTimeout(ctx, time.Second)
-		entries, err := r.store.List(query)
-		cancel()
-		if err == nil {
-			count := 0
-			for _, entry := range entries {
-				if entry.Pending != nil {
-					count++
-				}
-			}
-			r.metrics.Pending(count)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	if event.Type == state.Errored {
 		return event.Error
@@ -814,22 +767,18 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 	case *statusResource:
 		current := value.TypedSpec()
 		return encoder.Encode(struct {
-			Kind                    string
-			ID                      string
-			Revision                string
-			Ready                   bool
-			Retained                bool
-			Reason                  string
-			AdoptionApproval        journal.Digest           `json:",omitempty"`
-			RebuildApproval         journal.Digest           `json:",omitempty"`
-			RebuildFrom             string                   `json:",omitempty"`
-			RebuildTo               string                   `json:",omitempty"`
-			JournalRecoveryApproval journal.Digest           `json:",omitempty"`
-			JournalRecoverable      int                      `json:",omitempty"`
-			Recovery                reconcile.RecoveryStatus `json:",omitzero"`
+			Kind             string
+			ID               string
+			Revision         string
+			Ready            bool
+			Retained         bool
+			Reason           string
+			AdoptionApproval journal.Digest `json:",omitempty"`
+			RebuildApproval  journal.Digest `json:",omitempty"`
+			RebuildFrom      string         `json:",omitempty"`
+			RebuildTo        string         `json:",omitempty"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo,
-			current.JournalRecoveryApproval, current.JournalRecoverable, current.Recovery})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
 	case *observer.Coverage:
 		return encoder.Encode(struct {
 			Kind     string

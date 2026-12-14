@@ -16,7 +16,6 @@ func TestStrictRolloutEvidence(t *testing.T) {
 	child := "sha256:" + strings.Repeat("c", 64)
 	healthy := func() Deployment {
 		verified := Condition{Verified, "test_verified"}
-		pending := 0
 		fingerprint := strings.Repeat("d", 64)
 		role := func(kind, name string) Role {
 			return Role{Role: kind, Name: name, State: "Running", Architecture: "x86_64", Fingerprint: fingerprint,
@@ -30,7 +29,7 @@ func TestStrictRolloutEvidence(t *testing.T) {
 			SchemaVersion: SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(), Project: "example",
 			PublishedAt: now, ActiveRevision: revision, AppliedRevision: revision,
 			Source:      Source{Condition: verified, CandidateRevision: revision, VerifiedAt: now, ValidUntil: now.Add(time.Minute)},
-			Observation: verified, Journal: verified, PendingOps: &pending, Handoff: verified,
+			Observation: verified, Journal: verified, Handoff: verified,
 			Release: Release{Condition: verified, ManagementIdentity: strings.Repeat("e", 64), PinnedDigest: digest,
 				Version: "v0.1.0", SourceRevision: strings.Repeat("f", 40),
 				Roles: []Role{role("reconciler", "reconcile"), role("broker", "broker")}},
@@ -86,7 +85,6 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		}},
 		{"incomplete inventory", "observation_incomplete", func(d *Deployment) { d.Observation.State = Unknown }},
 		{"journal read failure", "journal_unavailable", func(d *Deployment) { d.Journal.State = Unknown }},
-		{"pending operation", "pending_operations", func(d *Deployment) { *d.PendingOps = 1 }},
 		{"unfinished handoff", "handoff_unverified", func(d *Deployment) { d.Handoff.State = Pending }},
 		{"stopped role", "role_not_running", func(d *Deployment) { d.Release.Roles[1].State = "Stopped" }},
 		{"missing image mapping", "roles_unverified", func(d *Deployment) { d.Release.Roles[1].PlatformDigest = "" }},

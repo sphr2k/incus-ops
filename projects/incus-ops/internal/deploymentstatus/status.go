@@ -65,14 +65,12 @@ type VolumeMaintenance struct {
 	ManagementReferenced   int `json:"managementReferenced"`
 	ManagementUnreferenced int `json:"managementUnreferenced"`
 	Condition
-	Protected       int `json:"protected"`
-	Desired         int `json:"desired"`
-	Referenced      int `json:"referenced"`
-	Snapshots       int `json:"snapshots"`
-	Changed         int `json:"changed"`
-	Collected       int `json:"collected"`
-	RetiredIntents  int `json:"retiredIntents"`
-	PendingRecovery int `json:"pendingRecovery"`
+	Protected  int `json:"protected"`
+	Desired    int `json:"desired"`
+	Referenced int `json:"referenced"`
+	Snapshots  int `json:"snapshots"`
+	Changed    int `json:"changed"`
+	Collected  int `json:"collected"`
 }
 
 type Deployment struct {
@@ -87,7 +85,6 @@ type Deployment struct {
 	Source            Source             `json:"source"`
 	Observation       Condition          `json:"observation"`
 	Journal           Condition          `json:"journal"`
-	PendingOps        *int               `json:"pendingOperations"`
 	Handoff           Condition          `json:"handoff"`
 	Release           Release            `json:"release"`
 	Broker            Broker             `json:"broker"`
@@ -166,7 +163,6 @@ type Resource struct {
 	Reconciliation   Condition `json:"reconciliation"`
 	Health           Condition `json:"health"`
 	Diff             Diff      `json:"diff"`
-	LastAction       *Action   `json:"lastAction,omitempty"`
 	// Configuration is the delivery evidence of a running Instance whose
 	// configuration comes through the broker.
 	Configuration *ConfigurationDelivery `json:"configuration,omitempty"`
@@ -333,14 +329,6 @@ type Diff struct {
 	Fields []string `json:"fields,omitempty"`
 }
 
-type Action struct {
-	Name      string `json:"name"`
-	Phase     string `json:"phase"`
-	Revision  string `json:"revision"`
-	Reason    string `json:"reason,omitempty"`
-	Operation string `json:"operation,omitempty"`
-}
-
 func Decode(reader io.Reader) (Deployment, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, MaxBytes+1))
 	if err != nil || len(data) > MaxBytes {
@@ -439,10 +427,8 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		return Condition{Unknown, "source_unverified"}
 	case d.Observation.State != Verified:
 		return Condition{Unknown, "observation_incomplete"}
-	case d.Journal.State != Verified || d.PendingOps == nil:
+	case d.Journal.State != Verified:
 		return Condition{Unknown, "journal_unavailable"}
-	case *d.PendingOps != 0:
-		return Condition{Pending, "pending_operations"}
 	case d.Handoff.State != Verified:
 		return Condition{Pending, "handoff_unverified"}
 	case d.Release.State != Verified || !ValidVersion(d.Release.Version) ||

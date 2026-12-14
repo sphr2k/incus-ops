@@ -14,12 +14,10 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/cosi-project/runtime/pkg/state/impl/inmem"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
-	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type coverageWatchState struct {
@@ -100,40 +98,23 @@ func TestRuntimeReportsObserverCoverage(t *testing.T) {
 	report(lost)
 }
 
-func TestActionStatusEncodesRecoveryAndOmitsUnknownOperation(t *testing.T) {
+func TestActionStatusEncodesUnverifiedNativeState(t *testing.T) {
 	var output bytes.Buffer
-	encoder := json.NewEncoder(&output)
-	info := reconcile.RecoveryStatus{
-		Action: journal.Update, Phase: journal.Submitting,
-		Intent: uuid.New(), Revision: strings.Repeat("a", 40), Reason: "native_postcondition_mismatch",
-	}
 	active := strings.Repeat("b", 40)
 	status := typed.NewResource[actionStatus, statusExtension](metadata(statusType, "fixture"), actionStatus{
-		Revision: journal.Revision{Commit: active, Generation: 2}, Reason: "recovery_required", Recovery: info,
+		Revision: journal.Revision{Commit: active, Generation: 2}, Reason: "native_state_unverified",
 	})
-	if err := encodeStatus(encoder, state.Event{Type: state.Updated, Resource: status}); err != nil {
+	if err := encodeStatus(json.NewEncoder(&output), state.Event{Type: state.Updated, Resource: status}); err != nil {
 		t.Fatal(err)
 	}
 	var record struct {
 		Kind, Reason, Revision string
-		Recovery               reconcile.RecoveryStatus
+		Ready                  bool
 	}
 	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 		t.Fatal(err)
 	}
-	if record.Kind != "action" || record.Reason != "recovery_required" || record.Revision != active || record.Recovery != info ||
-		bytes.Contains(output.Bytes(), []byte(`"Operation"`)) {
-		t.Fatalf("unexpected recovery JSON: %s", output.Bytes())
-	}
-
-	output.Reset()
-	status.TypedSpec().Recovery = reconcile.RecoveryStatus{}
-	status.TypedSpec().Reason = ""
-	status.TypedSpec().Ready = true
-	if err := encodeStatus(encoder, state.Event{Type: state.Updated, Resource: status}); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(output.Bytes(), []byte(`"Recovery"`)) {
-		t.Fatalf("settled action included recovery JSON: %s", output.Bytes())
+	if record.Kind != "action" || record.Reason != "native_state_unverified" || record.Revision != active || record.Ready {
+		t.Fatalf("unexpected action JSON: %s", output.Bytes())
 	}
 }

@@ -10,7 +10,7 @@ import (
 
 func TestMigrateServerBindingKeepsEntries(t *testing.T) {
 	j, path, rev := newJournal(t)
-	prepare(t, j, request(rev, Create))
+	recordFixture(t, j, request(rev, Create), uuid.NewString())
 	before, err := j.List(t.Context())
 	if err != nil || len(before) != 1 {
 		t.Fatalf("fixture entries: %v %v", before, err)
@@ -43,7 +43,7 @@ func TestMigrateServerBindingKeepsEntries(t *testing.T) {
 	active, err := migrated.Active(t.Context())
 	after, listErr := migrated.List(t.Context())
 	if err != nil || listErr != nil || active != rev || len(after) != 1 || after[0].Key != before[0].Key ||
-		after[0].Pending == nil || after[0].Pending.ID != before[0].Pending.ID {
+		after[0].Applied == nil || after[0].Applied.Marker != before[0].Applied.Marker {
 		t.Fatalf("migration lost journal state: %v %v %+v", err, listErr, after)
 	}
 	if migrated.Binding() != cluster {

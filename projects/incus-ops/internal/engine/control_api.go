@@ -9,7 +9,6 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/controlapi"
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
-	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
@@ -19,7 +18,7 @@ const (
 	controlAPIRetry    = 30 * time.Second
 )
 
-// controlBackend exposes the reconciler's existing read model, journal and
+// controlBackend exposes the reconciler's existing read model and
 // source trigger to the control API. It reads; it never plans or applies.
 type controlBackend struct{ r *Runtime }
 
@@ -36,52 +35,11 @@ func (b controlBackend) VerifyNative(ctx context.Context, status deploymentstatu
 	return management.VerifyNativeStatus(ctx, b.r.client, status, revision, digest)
 }
 
-func (b controlBackend) Journal(ctx context.Context) ([]controlapi.JournalRecord, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	entries, err := b.r.store.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return journalRecords(entries), nil
-}
-
 func (b controlBackend) Trigger(ctx context.Context, wait bool) (controlapi.TriggerResult, error) {
 	if b.r.trigger == nil {
 		return controlapi.TriggerResult{}, errors.New("source trigger is unavailable")
 	}
 	return b.r.trigger.Trigger(ctx, wait)
-}
-
-// journalRecords projects journal entries without markers, digests, native
-// UUIDs or launch material. Pending operations come first.
-func journalRecords(entries []journal.Entry) []controlapi.JournalRecord {
-	var pending, history []controlapi.JournalRecord
-	for _, entry := range entries {
-		base := controlapi.JournalRecord{Kind: string(entry.Key.Kind), Name: entry.Key.Name,
-			Project: entry.Key.Project, Pool: entry.Key.Pool, Member: entry.Key.Member}
-		if entry.Pending != nil {
-			record := base
-			record.State = controlapi.JournalPending
-			record.Action, record.Phase = string(entry.Pending.Action), string(entry.Pending.Phase)
-			record.Revision = entry.Pending.Revision.Commit
-			pending = append(pending, record)
-		}
-		if entry.Applied != nil {
-			record := base
-			record.State = controlapi.JournalApplied
-			record.Revision, record.Retained = entry.Applied.Revision.Commit, entry.Applied.Retained
-			history = append(history, record)
-		}
-		for _, retired := range entry.RetiredIntents {
-			record := base
-			record.State = controlapi.JournalRetired
-			record.Action, record.Phase = string(retired.Action), string(retired.Phase)
-			record.Revision, record.SettledRevision = retired.Revision.Commit, retired.SettledAt.Commit
-			history = append(history, record)
-		}
-	}
-	return append(pending, history...)
 }
 
 // lockedWriter serializes the runtime's sanitized event output.

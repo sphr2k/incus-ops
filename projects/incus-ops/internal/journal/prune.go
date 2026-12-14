@@ -98,28 +98,42 @@ func (h *header) pruneTarget(key manifest.Identity) (PruneTarget, bool) {
 	return PruneTarget{}, false
 }
 
-// CommitPruned removes applied ownership only after the reconciler proves native
-// absence and the operation is terminal. A later create gets a fresh marker.
-func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
+// CommitPruned removes ownership after the caller verifies native absence.
+// The active prune target must still identify the same disposable incarnation.
+func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, rev Revision, marker Marker) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.inFlight[id] {
+	if err := j.ready(ctx); err != nil {
+		return err
+	}
+	if err := j.checkActive(ctx, rev); err != nil {
+		return err
+	}
+	h, err := j.readHeader(ctx)
+	if err != nil {
+		return err
+	}
+	target, authorized := h.pruneTarget(key)
+	if !authorized {
+		return ErrUnsafe
+	}
+	granted, err := h.grantsKey(key)
+	if err != nil {
+		return err
+	}
+	if granted {
 		return ErrPending
 	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain)
-		if err != nil {
-			return err
-		}
-		if pending.Action != Delete || entry.Applied == nil ||
-			entry.Applied.NativeUUID != pending.NativeUUID || entry.Applied.Marker != pending.Marker {
-			return ErrOwnership
-		}
-		entry.Pending, entry.Applied, entry.Launch = nil, nil, nil
-		entry.RebuildCleanup = RebuildCleanup{}
-		recordPower(entry, false)
-		return nil
-	})
+	entry, err := j.readEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	if entry.Applied == nil || entry.Applied.Marker != marker ||
+		entry.Applied.Lifecycle != Disposable || target.Resource != marker.Resource ||
+		target.NativeUUID != entry.Applied.NativeUUID {
+		return ErrOwnership
+	}
+	return j.destroyEntry(ctx, key)
 }
 
 // AdoptLifecycle records an explicitly versioned policy for an existing
@@ -143,7 +157,7 @@ func (j *Journal) AdoptLifecycle(ctx context.Context, key manifest.Identity, rev
 			continue
 		}
 		return j.editEntry(ctx, key, func(entry *Entry) error {
-			if entry.Pending != nil || entry.Applied == nil || !live.Present || live.Marker != entry.Applied.Marker ||
+			if entry.Applied == nil || !live.Present || live.Marker != entry.Applied.Marker ||
 				live.NativeUUID == "" || (entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.NativeUUID) {
 				return ErrOwnership
 			}

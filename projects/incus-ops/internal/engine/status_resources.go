@@ -12,10 +12,10 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/state"
-	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/deploymentstatus"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
@@ -74,18 +74,18 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 	evidence := orphanEvidence{ctx: ctx, native: p.runtime.client, project: p.project, source: active}
 	for key, entry := range entries {
 		if _, exists := g.nodes[nativeID(key)]; exists || key.Project != p.project ||
-			(entry.Applied == nil && entry.Pending == nil) {
+			entry.Applied == nil {
 			continue
 		}
 		item := resourceStatus(key.Kind, key.Name, key.Project, key.Pool, false)
 		item.Member = key.Member
 		target, known := g.observationOf(key, func() string { return recordedMember(entry) })
 		item.Observed, _ = p.observed(ctx, target, known)
-		p.journalResource(&item, entry, actionStatus{})
-		if item.Retained && entry.Pending == nil {
+		item.Retained = entry.Applied != nil && entry.Applied.Retained
+		if item.Retained && item.Observed.State == "Present" && p.retainedPresent(ctx, entry) {
 			item.Reconciliation = condition(deploymentstatus.Verified, "resource_retained")
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: "resource_retained"}
-		} else if orphanObservedMissing(key, err, live, item.Observed.State) && p.orphanAbsent(ctx, &evidence, entry) {
+		} else if entry.Launch == nil && orphanObservedMissing(key, err, live, item.Observed.State) && p.orphanAbsent(ctx, &evidence, entry) {
 			reason := deploymentstatus.AbsentOrphanReason
 			if key.Kind == manifest.StorageVolumeKind {
 				reason = deploymentstatus.AbsentVolumeReason
@@ -93,8 +93,8 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			item.Reconciliation = condition(deploymentstatus.Verified, reason)
 			item.Diff = deploymentstatus.Diff{State: deploymentstatus.NotApplicable, Reason: reason}
 			absent[key] = entry
-		} else if entry.Pending != nil {
-			item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
+		} else {
+			item.Reconciliation = condition(deploymentstatus.Pending, "retirement_unverified")
 		}
 		result = append(result, item)
 	}
@@ -138,6 +138,41 @@ func (p *statusPublisher) resources(ctx context.Context, active sourceSpec, set 
 			cmp.Compare(a.Member, b.Member))
 	})
 	return result, absent
+}
+
+func (p *statusPublisher) retainedPresent(ctx context.Context, entry journal.Entry) bool {
+	var native orphanInventory = p.runtime.client
+	if p.queue != nil && p.queue.clustered() {
+		writer, err := p.queue.writerOn(ctx, entryMember(entry))
+		if err != nil {
+			return false
+		}
+		native = writer
+	}
+	applied := entry.Applied
+	key := entry.Key
+	var config api.ConfigMap
+	switch key.Kind {
+	case manifest.InstanceKind:
+		live, etag, err := native.GetInstance(ctx, key.Name)
+		if err != nil || live == nil || !incusapi.ExactETag(etag) ||
+			live.Name != key.Name || (live.Project != "" && live.Project != key.Project) ||
+			(applied.NativeUUID != "" && live.Config["volatile.uuid"] != applied.NativeUUID) {
+			return false
+		}
+		config = live.Config
+	case manifest.StorageVolumeKind:
+		live, etag, err := native.GetCustomVolume(ctx, key.Pool, key.Name)
+		if err != nil || live == nil || !incusapi.ExactETag(etag) || live.Name != key.Name ||
+			(applied.VolumeCreatedAt != "" && live.CreatedAt.UTC().Format(time.RFC3339Nano) != applied.VolumeCreatedAt) {
+			return false
+		}
+		config = live.Config
+	default:
+		return false
+	}
+	marker, err := journal.ReadMarker(config)
+	return err == nil && marker == applied.Marker
 }
 
 func orphanObservedMissing(key manifest.Identity, listErr error, live map[string]*api.Instance, state string) bool {
@@ -277,7 +312,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	var observedVersion uint64
 	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
-	p.journalResource(&item, entry, action)
+	item.Retained = entry.Applied != nil && entry.Applied.Retained
 	// Delivery evidence belongs to the action that observed it; an action of
 	// another revision carries none.
 	item.Configuration = action.Configuration
@@ -299,10 +334,6 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 		}
 	} else if n.volume != nil {
 		item.Diff = p.volumeDiff(ctx, n, entry, &item.Observed)
-	}
-	if entry.Pending != nil {
-		item.Reconciliation = condition(deploymentstatus.Pending, "recovery_required")
-		return item
 	}
 	if !postconditionVerified(active.Fresh, action, item.Observed.State, observedVersion, item.Diff.State) {
 		if action.Ready {
@@ -391,24 +422,6 @@ func (p *statusPublisher) health(ctx context.Context, active sourceSpec, id reso
 		return condition(deploymentstatus.Unhealthy, "application_probe_failed")
 	default:
 		return condition(deploymentstatus.Unknown, "application_probe_unavailable")
-	}
-}
-
-func (*statusPublisher) journalResource(item *deploymentstatus.Resource, entry journal.Entry, action actionStatus) {
-	if entry.Applied != nil {
-		item.Retained = entry.Applied.Retained
-		item.AppliedRevision = entry.Applied.Revision.Commit
-		item.LastAction = &deploymentstatus.Action{Name: "apply", Phase: "committed", Revision: entry.Applied.Revision.Commit}
-	}
-	if entry.Pending != nil {
-		op := ""
-		if entry.Pending.Operation != uuid.Nil {
-			op = entry.Pending.Operation.String()
-		}
-		item.LastAction = &deploymentstatus.Action{
-			Name: string(entry.Pending.Action), Phase: string(entry.Pending.Phase), Revision: entry.Pending.Revision.Commit,
-			Reason: action.Recovery.Reason, Operation: op,
-		}
 	}
 }
 
@@ -526,11 +539,22 @@ func (p *statusPublisher) instanceDiff(ctx context.Context, n node, entry journa
 }
 
 func (p *statusPublisher) volumeDiff(ctx context.Context, n node, entry journal.Entry, observed *deploymentstatus.Observed) deploymentstatus.Diff {
-	live, _, err := p.runtime.client.GetCustomVolume(ctx, n.key.Pool, n.key.Name)
+	var native orphanInventory = p.runtime.client
+	if n.key.Member != "" {
+		if p.queue == nil || !p.queue.clustered() {
+			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_volume_unavailable"}
+		}
+		writer, err := p.queue.writerOn(ctx, n.key.Member)
+		if err != nil {
+			return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_volume_unavailable"}
+		}
+		native = writer
+	}
+	live, etag, err := native.GetCustomVolume(ctx, n.key.Pool, n.key.Name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		return deploymentstatus.Diff{State: "Missing", Reason: "native_volume_missing"}
 	}
-	if err != nil || live == nil {
+	if err != nil || live == nil || !incusapi.ExactETag(etag) || live.Name != n.key.Name {
 		return deploymentstatus.Diff{State: deploymentstatus.Unknown, Reason: "native_volume_unavailable"}
 	}
 	if observed.State == "Present" {
@@ -539,7 +563,8 @@ func (p *statusPublisher) volumeDiff(ctx context.Context, n node, entry journal.
 			*observed = deploymentstatus.Observed{State: "Stale"}
 		}
 	}
-	if !markerMatches(live.Config, entry) {
+	if !markerMatches(live.Config, entry) ||
+		(entry.Applied.VolumeCreatedAt != "" && entry.Applied.VolumeCreatedAt != live.CreatedAt.UTC().Format(time.RFC3339Nano)) {
 		return deploymentstatus.Diff{State: "Blocked", Reason: "ownership_conflict"}
 	}
 	planned, err := reconcile.PlanVolume(live, n.key.Name, n.volume.Spec.Incus, entry.Applied.OwnedFields)

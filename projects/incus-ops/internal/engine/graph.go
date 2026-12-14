@@ -129,11 +129,8 @@ func (g *graph) instanceScopes(project string) []observer.Scope {
 	return scopes
 }
 
-// recordedMember is the member a cluster instance operation was pinned to.
+// recordedMember is the member of the last verified observation.
 func recordedMember(entry journal.Entry) string {
-	if entry.Pending != nil && entry.Pending.Member != "" {
-		return entry.Pending.Member
-	}
 	if entry.Applied != nil {
 		return entry.Applied.Member
 	}

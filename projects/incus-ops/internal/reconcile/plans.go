@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -62,11 +61,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		}
 	}
 	if live.instance != nil {
-		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
-		if err != nil {
-			return err
-		}
-		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
+		if request.RootSource != "" && (entry.Applied.RootSource != request.RootSource || changedRoot(entry, live)) {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
 			if err != nil {
 				return err
@@ -77,13 +72,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if spec.Source == nil {
 		return ErrUnsupported
 	}
-	config := make(map[string]string)
-	if spec.Config != nil {
-		maps.Copy(config, *spec.Config)
-	}
-	config["boot.autostart"] = "false"
-	config["boot.autorestart"] = "false"
-	instance.Spec.Incus.Config = &config
+	instance.Spec.Incus = heldFields(spec)
 	request.DesiredHash, err = digest(instance.Spec)
 	if err != nil {
 		return err
@@ -93,6 +82,17 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		return err
 	}
 	return a.execute(ctx, created)
+}
+
+func heldFields(spec manifest.InstanceFields) manifest.InstanceFields {
+	config := make(map[string]string)
+	if spec.Config != nil {
+		maps.Copy(config, *spec.Config)
+	}
+	config["boot.autostart"] = "false"
+	config["boot.autorestart"] = "false"
+	spec.Config = &config
+	return spec
 }
 
 // HeldOCIInstance identifies the safe pre-launch state for a policy grant.
@@ -184,7 +184,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			request.BaseImage = journal.Digest(fingerprint)
 		}
 	}
-	restart := instance.Spec.RestartOnCrash
 	if live.instance == nil {
 		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
 		if err != nil {
@@ -209,12 +208,8 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
-		entry, live, err = a.finishRebuildConfig(ctx, key, rev, entry, live, request.RootSource)
-		if err != nil {
-			return err
-		}
 		request.Live = live.live()
-		if request.RootSource != entry.Applied.RootSource {
+		if request.RootSource != entry.Applied.RootSource || changedRoot(entry, live) {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
 			if err != nil {
 				return err
@@ -248,7 +243,6 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
 				return err
 			}
-			restart = nil
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
@@ -268,7 +262,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
+	return a.power(ctx, key, rev, state, nil)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
@@ -324,8 +318,8 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
-	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker)
 		return a.native.CreateInstance(ctx, payload)
 	}}, nil
 }
@@ -351,24 +345,18 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 		return plan{}, false, nil
 	}
 	payload := planned.Payload
-	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	return plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker)
 		return a.native.UpdateInstance(ctx, request.Key.Name, live.etag, payload)
 	}}, true, nil
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
-	return a.powerWithPolicy(ctx, key, rev, desired, check, nil, nil)
-}
-
-func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool,
-) error {
-	return a.applyPower(ctx, key, rev, desired, check, before, restart, false)
+	return a.applyPower(ctx, key, rev, desired, check, nil, false)
 }
 
 func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool, revokeBinding bool,
+	check func(resourceState) bool, before func(context.Context) error, revokeBinding bool,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -386,9 +374,6 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 	}
 	current := live.instance.StatusCode
 	if current == target {
-		if restart != nil && (entry.Started != (target == api.Running) || (target == api.Stopped && !entry.LastStart.IsZero())) {
-			return a.journal.RecordPower(ctx, key, rev, live.marker, target == api.Running)
-		}
 		return nil
 	}
 	if current != api.Running && current != api.Stopped {
@@ -404,21 +389,8 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
-	if restart != nil {
-		request.PowerTarget = desired
-		if target == api.Running {
-			request.RestartOnCrash, request.StartAt = restart, time.Now()
-		}
-	}
-	if before != nil {
-		if err := a.authorize(ctx, key, rev); err != nil {
-			return err
-		}
-		if err := before(ctx); err != nil {
-			return err
-		}
-	}
-	return a.execute(ctx, plan{request: request, priorPower: current, check: check, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
+	request.PowerTarget = desired
+	return a.execute(ctx, plan{request: request, priorPower: current, preflight: before, check: check, submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)
 	}})
 }
@@ -492,8 +464,8 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 			return err
 		}
 		req.Postcondition = journal.Hash(raw)
-		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker)
 			return a.native.CreateVolume(ctx, key.Pool, payload)
 		}})
 	}
@@ -511,8 +483,11 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return err
 	}
 	req.Postcondition = journal.Hash(raw)
-	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	if !planned.Changed && live.marker.Desired == req.DesiredHash && !entry.Applied.Retained {
+		return a.recordObserved(ctx, req, live, req.Postcondition)
+	}
+	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker)
 		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 	}})
 }

@@ -78,7 +78,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Git.TokenFile, "token-file", "", "Read-only HTTPS token file")
 	flags.StringVar(&cfg.Git.CAFile, "ca-file", "", "PEM CA bundle for the Git server")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 0, "Git polling interval")
-	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the persistent operation journal")
+	flags.StringVar(&cfg.JournalPath, "journal", "", "Path to the Git snapshot, resource ownership and trust state")
 	legacyControlDir := flags.String("control-dir", "", "Legacy broker control during a fenced transport handoff")
 	flags.StringVar(&cfg.CredentialsDir, "credentials-dir", "", "Reconciler-private read-only credential root for every provider credential; required with a broker")
 	flags.StringVar(&cfg.Certificates.StorageDir, "cert-storage-dir", "", "Private retained ACME certificate storage directory")
@@ -105,15 +105,6 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		cfg.AdoptionApprovals = append(cfg.AdoptionApprovals, digest)
-		return nil
-	})
-	flags.BoolVar(&cfg.PlanJournalRecovery, "plan-journal-recovery", false, "Review journal ownership recovery with regular apply paused")
-	flags.Func("approve-journal-recovery", "Approve the exact JournalRecoveryApproval digest from status (repeatable)", func(value string) error {
-		digest, err := journal.ParseDigest(value)
-		if err != nil {
-			return err
-		}
-		cfg.JournalRecoveryApprovals = append(cfg.JournalRecoveryApprovals, digest)
 		return nil
 	})
 	flags.Func("approve-rebuild", "Approve the exact RebuildApproval digest from status (repeatable)", func(value string) error {
@@ -143,15 +134,6 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = cfg.Logger.Sync() }()
 	if cfg.Apply && (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) {
 		_, _ = fmt.Fprintln(stderr, "adoption requires regular apply to be paused")
-		return 2
-	}
-	if cfg.Apply && (cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) != 0) {
-		_, _ = fmt.Fprintln(stderr, "journal recovery requires regular apply to be paused")
-		return 2
-	}
-	if (cfg.PlanAdoption || len(cfg.AdoptionApprovals) != 0) &&
-		(cfg.PlanJournalRecovery || len(cfg.JournalRecoveryApprovals) != 0) {
-		_, _ = fmt.Fprintln(stderr, "journal recovery and adoption are mutually exclusive")
 		return 2
 	}
 	id, err := uuid.Parse(*controllerID)

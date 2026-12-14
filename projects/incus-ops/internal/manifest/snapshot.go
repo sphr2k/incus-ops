@@ -24,7 +24,7 @@ type snapshotEnvelope struct {
 }
 
 // EncodeSnapshot serializes desired resources and any bounded referenced
-// gitPath assets for the private operation journal.
+// gitPath assets for the cached Git snapshot.
 func EncodeSnapshot(set Set) (json.RawMessage, error) {
 	return encodeSnapshot(set, nil)
 }

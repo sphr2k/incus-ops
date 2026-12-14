@@ -22,7 +22,7 @@ import (
 
 var (
 	ErrPreflightFailed              = errors.New("cutover preflight failed")
-	ErrWriterNotFenced              = errors.New("old writer must be paused with zero pending operations before cutover")
+	ErrWriterNotFenced              = errors.New("old writer must be paused before cutover")
 	ErrLegacyMountPresent           = errors.New("target broker configuration still references retired legacy mounts or transport")
 	ErrCheckpointCorrupt            = errors.New("cutover checkpoint failed integrity verification")
 	ErrClonedBrokerState            = errors.New("added member broker cannot clone the original broker state")
@@ -81,15 +81,14 @@ type TargetTopology struct {
 // PreflightInput captures the observed pre-cutover state required to authorize
 // a transition.
 type PreflightInput struct {
-	DeploymentID      uuid.UUID
-	OriginalMemberID  uuid.UUID
-	AcceptedRevision  string
-	OldWriterPaused   bool
-	PendingOperations int
-	JournalPath       string
-	BrokerStatePath   string
-	CertStorageDir    string
-	Target            TargetTopology
+	DeploymentID     uuid.UUID
+	OriginalMemberID uuid.UUID
+	AcceptedRevision string
+	OldWriterPaused  bool
+	JournalPath      string
+	BrokerStatePath  string
+	CertStorageDir   string
+	Target           TargetTopology
 }
 
 // PreflightReport summarizes verified pre-cutover facts (metadata only).
@@ -110,7 +109,7 @@ func Preflight(in PreflightInput) (PreflightReport, error) {
 	if in.DeploymentID == uuid.Nil || in.OriginalMemberID == uuid.Nil || in.AcceptedRevision == "" {
 		return PreflightReport{}, ErrPreflightFailed
 	}
-	if !in.OldWriterPaused || in.PendingOperations != 0 {
+	if !in.OldWriterPaused {
 		return PreflightReport{}, ErrWriterNotFenced
 	}
 	if in.Target.ReleaseDigest == "" || in.Target.ReconcilerRole == "" || in.Target.BrokerRole == "" ||

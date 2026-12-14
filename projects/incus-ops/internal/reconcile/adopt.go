@@ -35,15 +35,6 @@ func (a *Applier) Adopt(ctx context.Context, target Adoption, rev journal.Revisi
 	if err != nil {
 		return "", err
 	}
-	if entry.Pending != nil {
-		if len(approvals) == 0 || entry.Pending.Action != journal.Adopt {
-			return "", journal.ErrPending
-		}
-		entry, err = a.Recover(ctx, key, rev)
-		if err != nil {
-			return "", err
-		}
-	}
 	live, err := a.read(ctx, key)
 	if err != nil {
 		return "", err
@@ -125,8 +116,8 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		}
 		req.OwnedFields = append(req.OwnedFields, createFields(nil, devices, fields.Description != nil, fields.Profiles != nil)...)
 		req.DesiredHash, err = digest(spec)
-		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker)
 			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 		}
 	case target.Volume != nil && live.volume != nil:
@@ -141,8 +132,8 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		req.OwnedFields = createFields(config, nil, spec.Incus.Description != nil, false)
 		req.DesiredHash, err = digest(spec)
 		payload := live.volume.Writable()
-		p.submit = func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker)
 			return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 		}
 	default:
@@ -214,23 +205,41 @@ func adoptionSubject(live resourceState) journal.Digest {
 	return value
 }
 
-// adoptDeclared binds an unmarked incarnation at the declared name. It
-// shares the compatibility adoption plan and its native write fences.
+// An unrecorded creation and a sole copy can be indistinguishable.
+// Adopt by declared name with a new ID, never with inherited authority.
 func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journal.Revision) (journal.Entry, resourceState, error) {
 	key := target.Key
 	entry, err := a.journal.Get(ctx, key)
 	if err != nil {
 		return entry, resourceState{}, err
 	}
-	if entry.Applied != nil || entry.Pending != nil || entry.Launch != nil {
+	if entry.Applied != nil || entry.Launch != nil {
 		return entry, resourceState{}, journal.ErrOwnership
 	}
 	live, err := a.read(ctx, key)
 	if err != nil {
 		return entry, live, err
 	}
-	if !live.present() || live.marker != (journal.Marker{}) {
+	if !live.present() {
 		return entry, live, journal.ErrOwnership
+	}
+	if live.marker != (journal.Marker{}) {
+		binding := a.journal.Binding()
+		if live.marker.Controller != binding.Controller || live.marker.Source != binding.Source {
+			return entry, live, journal.ErrOwnership
+		}
+		if !WorkloadQuiescent(ctx, a.native) {
+			return entry, live, ErrRecovery
+		}
+		entries, err := a.journal.List(ctx)
+		if err != nil {
+			return entry, live, err
+		}
+		for _, other := range entries {
+			if other.Applied != nil && other.Applied.Marker.Resource == live.marker.Resource {
+				return entry, live, journal.ErrOwnership
+			}
+		}
 	}
 	p, err := a.adoptionPlan(ctx, target, rev, live, true)
 	if err != nil {
@@ -241,7 +250,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 			return journal.ErrOwnership
 		}
 		if live.instance != nil {
-			return a.checkInstanceAdoption(ctx, key, live.nativeUUID())
+			return a.checkInstanceAdoption(ctx, key, live.nativeUUID(), live.marker)
 		}
 		if volumeCreatedAt(live.volume) == "" {
 			return journal.ErrOwnership
@@ -255,7 +264,7 @@ func (a *Applier) adoptDeclared(ctx context.Context, target Adoption, rev journa
 	return a.entryAndRead(ctx, key, rev)
 }
 
-func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string) error {
+func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identity, incarnation string, expected journal.Marker) error {
 	if incarnation == "" {
 		return journal.ErrOwnership
 	}
@@ -269,8 +278,7 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 		if entry.Key == key || entry.Key.Kind != manifest.InstanceKind {
 			continue
 		}
-		if (entry.Applied != nil && entry.Applied.NativeUUID == incarnation) ||
-			(entry.Pending != nil && entry.Pending.NativeUUID == incarnation) {
+		if entry.Applied != nil && entry.Applied.NativeUUID == incarnation {
 			return journal.ErrOwnership
 		}
 	}
@@ -282,10 +290,13 @@ func (a *Applier) checkInstanceAdoption(ctx context.Context, key manifest.Identi
 	for i := range items {
 		item := &items[i]
 		if (resourceState{instance: item}).nativeUUID() != incarnation {
+			if expected.Resource != uuid.Nil && item.Config["user.incus-ops.resource-id"] == expected.Resource.String() {
+				return journal.ErrOwnership
+			}
 			continue
 		}
 		marker, err := journal.ReadMarker(item.Config)
-		if found || item.Name != key.Name || err != nil || marker != (journal.Marker{}) {
+		if found || item.Name != key.Name || err != nil || marker != expected {
 			return journal.ErrOwnership
 		}
 		found = true

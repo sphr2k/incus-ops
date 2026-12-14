@@ -410,120 +410,6 @@ func (x *GetResourceResponse) GetDeploymentJson() []byte {
 	return nil
 }
 
-type ListJournalRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Include settled, retired and applied records in addition to pending ones.
-	IncludeHistory bool   `protobuf:"varint,1,opt,name=include_history,json=includeHistory,proto3" json:"include_history,omitempty"`
-	Limit          uint32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *ListJournalRequest) Reset() {
-	*x = ListJournalRequest{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListJournalRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListJournalRequest) ProtoMessage() {}
-
-func (x *ListJournalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListJournalRequest.ProtoReflect.Descriptor instead.
-func (*ListJournalRequest) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *ListJournalRequest) GetIncludeHistory() bool {
-	if x != nil {
-		return x.IncludeHistory
-	}
-	return false
-}
-
-func (x *ListJournalRequest) GetLimit() uint32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-type ListJournalResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Sanitized journal records (JSON array).
-	EntriesJson   []byte `protobuf:"bytes,1,opt,name=entries_json,json=entriesJson,proto3" json:"entries_json,omitempty"`
-	Pending       uint32 `protobuf:"varint,2,opt,name=pending,proto3" json:"pending,omitempty"`
-	Truncated     bool   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListJournalResponse) Reset() {
-	*x = ListJournalResponse{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListJournalResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListJournalResponse) ProtoMessage() {}
-
-func (x *ListJournalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListJournalResponse.ProtoReflect.Descriptor instead.
-func (*ListJournalResponse) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *ListJournalResponse) GetEntriesJson() []byte {
-	if x != nil {
-		return x.EntriesJson
-	}
-	return nil
-}
-
-func (x *ListJournalResponse) GetPending() uint32 {
-	if x != nil {
-		return x.Pending
-	}
-	return 0
-}
-
-func (x *ListJournalResponse) GetTruncated() bool {
-	if x != nil {
-		return x.Truncated
-	}
-	return false
-}
-
 type WatchEventsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Replay up to this many buffered events before following new ones.
@@ -536,7 +422,7 @@ type WatchEventsRequest struct {
 
 func (x *WatchEventsRequest) Reset() {
 	*x = WatchEventsRequest{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[9]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -548,7 +434,7 @@ func (x *WatchEventsRequest) String() string {
 func (*WatchEventsRequest) ProtoMessage() {}
 
 func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[9]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -561,7 +447,7 @@ func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEventsRequest.ProtoReflect.Descriptor instead.
 func (*WatchEventsRequest) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{9}
+	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *WatchEventsRequest) GetTail() uint32 {
@@ -592,7 +478,7 @@ type WatchEventsResponse struct {
 
 func (x *WatchEventsResponse) Reset() {
 	*x = WatchEventsResponse{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[10]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -604,7 +490,7 @@ func (x *WatchEventsResponse) String() string {
 func (*WatchEventsResponse) ProtoMessage() {}
 
 func (x *WatchEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[10]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -617,7 +503,7 @@ func (x *WatchEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEventsResponse.ProtoReflect.Descriptor instead.
 func (*WatchEventsResponse) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{10}
+	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *WatchEventsResponse) GetSequence() uint64 {
@@ -658,7 +544,7 @@ type TriggerReconcileRequest struct {
 
 func (x *TriggerReconcileRequest) Reset() {
 	*x = TriggerReconcileRequest{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[11]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -670,7 +556,7 @@ func (x *TriggerReconcileRequest) String() string {
 func (*TriggerReconcileRequest) ProtoMessage() {}
 
 func (x *TriggerReconcileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[11]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -683,7 +569,7 @@ func (x *TriggerReconcileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerReconcileRequest.ProtoReflect.Descriptor instead.
 func (*TriggerReconcileRequest) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{11}
+	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TriggerReconcileRequest) GetWait() bool {
@@ -709,7 +595,7 @@ type TriggerReconcileResponse struct {
 
 func (x *TriggerReconcileResponse) Reset() {
 	*x = TriggerReconcileResponse{}
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[12]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -721,7 +607,7 @@ func (x *TriggerReconcileResponse) String() string {
 func (*TriggerReconcileResponse) ProtoMessage() {}
 
 func (x *TriggerReconcileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_controlapi_wire_v1_control_proto_msgTypes[12]
+	mi := &file_controlapi_wire_v1_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -734,7 +620,7 @@ func (x *TriggerReconcileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerReconcileResponse.ProtoReflect.Descriptor instead.
 func (*TriggerReconcileResponse) Descriptor() ([]byte, []int) {
-	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{12}
+	return file_controlapi_wire_v1_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *TriggerReconcileResponse) GetRunId() uint64 {
@@ -813,14 +699,7 @@ const file_controlapi_wire_v1_control_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04pool\x18\x03 \x01(\tR\x04pool\">\n" +
 	"\x13GetResourceResponse\x12'\n" +
-	"\x0fdeployment_json\x18\x01 \x01(\fR\x0edeploymentJson\"S\n" +
-	"\x12ListJournalRequest\x12'\n" +
-	"\x0finclude_history\x18\x01 \x01(\bR\x0eincludeHistory\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\rR\x05limit\"p\n" +
-	"\x13ListJournalResponse\x12!\n" +
-	"\fentries_json\x18\x01 \x01(\fR\ventriesJson\x12\x18\n" +
-	"\apending\x18\x02 \x01(\rR\apending\x12\x1c\n" +
-	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"E\n" +
+	"\x0fdeployment_json\x18\x01 \x01(\fR\x0edeploymentJson\"E\n" +
 	"\x12WatchEventsRequest\x12\x12\n" +
 	"\x04tail\x18\x01 \x01(\rR\x04tail\x12\x1b\n" +
 	"\tno_follow\x18\x02 \x01(\bR\bnoFollow\"\x90\x01\n" +
@@ -839,12 +718,11 @@ const file_controlapi_wire_v1_control_proto_rawDesc = "" +
 	"\fsource_fresh\x18\x04 \x01(\bR\vsourceFresh\x12'\n" +
 	"\x0factive_revision\x18\x05 \x01(\tR\x0eactiveRevision\x12-\n" +
 	"\x12candidate_revision\x18\x06 \x01(\tR\x11candidateRevision\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason2\xed\x04\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason2\x8b\x04\n" +
 	"\x0eControlService\x12Z\n" +
 	"\tGetStatus\x12%.incusops.control.v1.GetStatusRequest\x1a&.incusops.control.v1.GetStatusResponse\x12f\n" +
 	"\rListResources\x12).incusops.control.v1.ListResourcesRequest\x1a*.incusops.control.v1.ListResourcesResponse\x12`\n" +
-	"\vGetResource\x12'.incusops.control.v1.GetResourceRequest\x1a(.incusops.control.v1.GetResourceResponse\x12`\n" +
-	"\vListJournal\x12'.incusops.control.v1.ListJournalRequest\x1a(.incusops.control.v1.ListJournalResponse\x12b\n" +
+	"\vGetResource\x12'.incusops.control.v1.GetResourceRequest\x1a(.incusops.control.v1.GetResourceResponse\x12b\n" +
 	"\vWatchEvents\x12'.incusops.control.v1.WatchEventsRequest\x1a(.incusops.control.v1.WatchEventsResponse0\x01\x12o\n" +
 	"\x10TriggerReconcile\x12,.incusops.control.v1.TriggerReconcileRequest\x1a-.incusops.control.v1.TriggerReconcileResponseBCZAgithub.com/sphr2k/incus-ops/internal/controlapi/wire/v1;controlv1b\x06proto3"
 
@@ -860,7 +738,7 @@ func file_controlapi_wire_v1_control_proto_rawDescGZIP() []byte {
 	return file_controlapi_wire_v1_control_proto_rawDescData
 }
 
-var file_controlapi_wire_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_controlapi_wire_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_controlapi_wire_v1_control_proto_goTypes = []any{
 	(*Condition)(nil),                // 0: incusops.control.v1.Condition
 	(*GetStatusRequest)(nil),         // 1: incusops.control.v1.GetStatusRequest
@@ -869,29 +747,25 @@ var file_controlapi_wire_v1_control_proto_goTypes = []any{
 	(*ListResourcesResponse)(nil),    // 4: incusops.control.v1.ListResourcesResponse
 	(*GetResourceRequest)(nil),       // 5: incusops.control.v1.GetResourceRequest
 	(*GetResourceResponse)(nil),      // 6: incusops.control.v1.GetResourceResponse
-	(*ListJournalRequest)(nil),       // 7: incusops.control.v1.ListJournalRequest
-	(*ListJournalResponse)(nil),      // 8: incusops.control.v1.ListJournalResponse
-	(*WatchEventsRequest)(nil),       // 9: incusops.control.v1.WatchEventsRequest
-	(*WatchEventsResponse)(nil),      // 10: incusops.control.v1.WatchEventsResponse
-	(*TriggerReconcileRequest)(nil),  // 11: incusops.control.v1.TriggerReconcileRequest
-	(*TriggerReconcileResponse)(nil), // 12: incusops.control.v1.TriggerReconcileResponse
+	(*WatchEventsRequest)(nil),       // 7: incusops.control.v1.WatchEventsRequest
+	(*WatchEventsResponse)(nil),      // 8: incusops.control.v1.WatchEventsResponse
+	(*TriggerReconcileRequest)(nil),  // 9: incusops.control.v1.TriggerReconcileRequest
+	(*TriggerReconcileResponse)(nil), // 10: incusops.control.v1.TriggerReconcileResponse
 }
 var file_controlapi_wire_v1_control_proto_depIdxs = []int32{
 	0,  // 0: incusops.control.v1.GetStatusResponse.native_verification:type_name -> incusops.control.v1.Condition
 	1,  // 1: incusops.control.v1.ControlService.GetStatus:input_type -> incusops.control.v1.GetStatusRequest
 	3,  // 2: incusops.control.v1.ControlService.ListResources:input_type -> incusops.control.v1.ListResourcesRequest
 	5,  // 3: incusops.control.v1.ControlService.GetResource:input_type -> incusops.control.v1.GetResourceRequest
-	7,  // 4: incusops.control.v1.ControlService.ListJournal:input_type -> incusops.control.v1.ListJournalRequest
-	9,  // 5: incusops.control.v1.ControlService.WatchEvents:input_type -> incusops.control.v1.WatchEventsRequest
-	11, // 6: incusops.control.v1.ControlService.TriggerReconcile:input_type -> incusops.control.v1.TriggerReconcileRequest
-	2,  // 7: incusops.control.v1.ControlService.GetStatus:output_type -> incusops.control.v1.GetStatusResponse
-	4,  // 8: incusops.control.v1.ControlService.ListResources:output_type -> incusops.control.v1.ListResourcesResponse
-	6,  // 9: incusops.control.v1.ControlService.GetResource:output_type -> incusops.control.v1.GetResourceResponse
-	8,  // 10: incusops.control.v1.ControlService.ListJournal:output_type -> incusops.control.v1.ListJournalResponse
-	10, // 11: incusops.control.v1.ControlService.WatchEvents:output_type -> incusops.control.v1.WatchEventsResponse
-	12, // 12: incusops.control.v1.ControlService.TriggerReconcile:output_type -> incusops.control.v1.TriggerReconcileResponse
-	7,  // [7:13] is the sub-list for method output_type
-	1,  // [1:7] is the sub-list for method input_type
+	7,  // 4: incusops.control.v1.ControlService.WatchEvents:input_type -> incusops.control.v1.WatchEventsRequest
+	9,  // 5: incusops.control.v1.ControlService.TriggerReconcile:input_type -> incusops.control.v1.TriggerReconcileRequest
+	2,  // 6: incusops.control.v1.ControlService.GetStatus:output_type -> incusops.control.v1.GetStatusResponse
+	4,  // 7: incusops.control.v1.ControlService.ListResources:output_type -> incusops.control.v1.ListResourcesResponse
+	6,  // 8: incusops.control.v1.ControlService.GetResource:output_type -> incusops.control.v1.GetResourceResponse
+	8,  // 9: incusops.control.v1.ControlService.WatchEvents:output_type -> incusops.control.v1.WatchEventsResponse
+	10, // 10: incusops.control.v1.ControlService.TriggerReconcile:output_type -> incusops.control.v1.TriggerReconcileResponse
+	6,  // [6:11] is the sub-list for method output_type
+	1,  // [1:6] is the sub-list for method input_type
 	1,  // [1:1] is the sub-list for extension type_name
 	1,  // [1:1] is the sub-list for extension extendee
 	0,  // [0:1] is the sub-list for field type_name
@@ -908,7 +782,7 @@ func file_controlapi_wire_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_controlapi_wire_v1_control_proto_rawDesc), len(file_controlapi_wire_v1_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

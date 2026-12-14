@@ -41,17 +41,16 @@ func (c powerCrashConfig) claim(ctx context.Context, store *journal.Journal) (jo
 func TestRefreshPowerCrashRecovery(t *testing.T) {
 	for _, test := range []struct {
 		target, boundary string
-		phase            journal.Phase
 		applied          bool
 	}{
 		{target: "Stopped", boundary: "claim reserved"},
 		{target: "Stopped", boundary: "claim consumed"},
-		{target: "Stopped", boundary: "before dispatch", phase: journal.Submitting},
-		{target: "Stopped", boundary: "response lost", phase: journal.Submitting, applied: true},
-		{target: "Stopped", boundary: "operation recorded", phase: journal.Submitted, applied: true},
-		{target: "Running", boundary: "before dispatch", phase: journal.Submitting},
-		{target: "Running", boundary: "response lost", phase: journal.Submitting, applied: true},
-		{target: "Running", boundary: "operation recorded", phase: journal.Submitted, applied: true},
+		{target: "Stopped", boundary: "before dispatch"},
+		{target: "Stopped", boundary: "response lost", applied: true},
+		{target: "Stopped", boundary: "before readback", applied: true},
+		{target: "Running", boundary: "before dispatch"},
+		{target: "Running", boundary: "response lost", applied: true},
+		{target: "Running", boundary: "before readback", applied: true},
 	} {
 		t.Run(test.target+"/"+test.boundary, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -122,7 +121,7 @@ func TestRefreshPowerCrashRecovery(t *testing.T) {
 				switch test.boundary {
 				case "response lost":
 					s.afterPower = pause
-				case "operation recorded":
+				case "before readback":
 					s.extraRoute = func(_ http.ResponseWriter, r *http.Request) bool {
 						if !strings.HasPrefix(r.URL.Path, "/1.0/operations/") {
 							return false
@@ -146,49 +145,54 @@ func TestRefreshPowerCrashRecovery(t *testing.T) {
 			if err != nil || claim.Consumed != (test.boundary != "claim reserved") {
 				t.Fatalf("incorrect replay admission after crash: consumed=%t, err=%v", claim.Consumed, err)
 			}
-			entry, err = reopened.Get(ctx, instanceKey)
-			if err != nil {
-				t.Fatal(err)
+			crashState, crashWrites := initial, baseline
+			if test.applied {
+				crashState, crashWrites = target, baseline+1
 			}
-			if test.phase == "" {
-				if entry.Pending != nil {
-					t.Fatal("a native operation was prepared before the claim boundary")
+			f.change(func(s *fixture) {
+				if s.changeCount != crashWrites || s.workload.StatusCode != crashState {
+					t.Fatalf("unexpected state at crash: status %v, writes %d", s.workload.StatusCode, s.changeCount)
 				}
-			} else if entry.Pending == nil || entry.Pending.Action != journal.Power || entry.Pending.Phase != test.phase ||
-				(entry.Pending.Operation != uuid.Nil) != (test.phase == journal.Submitted) {
-				t.Fatalf("incorrect durable power intent at %s: %+v", test.boundary, entry.Pending)
-			}
+			})
+			serveAuthoritativeOperations(f, "{}")
 			recovery, err := New(writer, reopened, allow, Options{AllowPower: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			settled, err := recovery.Recover(ctx, instanceKey, c.Source)
-			switch {
-			case test.phase == journal.Submitting && !test.applied:
-				var failure *RecoveryError
-				if !errors.As(err, &failure) || failure.Status().Reason != "native_postcondition_mismatch" {
-					t.Fatalf("ambiguous request settled without evidence: %v", err)
+			// A consumed refresh claim cannot be replayed. Reconcile only the current
+			// declaration, which still wants the original power on claim-only crashes.
+			if test.boundary != "claim reserved" && test.boundary != "claim consumed" {
+				desired.Spec.PowerState = test.target
+				// Updating the power declaration may also update its ownership marker.
+				// Count only power requests and confirm no declarations are replayed.
+				expectedPower := 0
+				if !test.applied {
+					expectedPower++
 				}
-				if err := recovery.power(ctx, instanceKey, c.Source, c.Target, nil); !errors.Is(err, ErrRecovery) {
-					t.Fatalf("ambiguous power request allowed resubmission: %v", err)
+				powerWrites := 0
+				f.change(func(s *fixture) {
+					s.afterPower = func(*http.Request) { powerWrites++ }
+				})
+				if err := recovery.Instance(ctx, desired, c.Source); err != nil {
+					t.Fatal(err)
 				}
-			case test.applied:
-				if err != nil || settled.Pending != nil || settled.Applied == nil || settled.Applied.ID != entry.Pending.ID {
-					t.Fatalf("submitted power request did not settle by native evidence: %v", err)
-				}
-				if err := recovery.power(ctx, instanceKey, c.Source, c.Target, nil); err != nil {
-					t.Fatalf("reconciling the observed target failed: %v", err)
-				}
-				baseline++
-				initial = target
-			default:
-				if err != nil || settled.Pending != nil {
-					t.Fatalf("claim-only crash acquired a native operation: %v", err)
+				f.change(func(s *fixture) {
+					if powerWrites != expectedPower || s.changeCount > crashWrites+expectedPower+1 ||
+						s.workload.Config["limits.cpu"] != "1" {
+						t.Fatalf("unexpected writes for current declaration: power=%d, total=%d", powerWrites, s.changeCount)
+					}
+					crashWrites = s.changeCount
+				})
+				crashState = target
+			}
+			for range 2 {
+				if err := recovery.Instance(ctx, desired, c.Source); err != nil {
+					t.Fatalf("reconcile current desired power: %v", err)
 				}
 			}
 			f.change(func(s *fixture) {
-				if s.changeCount != baseline || s.workload.StatusCode != initial {
-					t.Fatalf("recovery issued an unexpected mutation: status %v, writes %d, want %d", s.workload.StatusCode, s.changeCount, baseline)
+				if s.changeCount != crashWrites || s.workload.StatusCode != crashState {
+					t.Fatalf("unexpected reconciliation after crash: status %v, writes %d, want %d", s.workload.StatusCode, s.changeCount, crashWrites)
 				}
 			})
 		})
@@ -276,15 +280,9 @@ func TestRefreshPowerCrashProcess(t *testing.T) {
 		os.Exit(powerCrashExit)
 	}
 	writer := testNativeWriter(t, c.Native)
-	applier, err := New(writer, store, func(ctx context.Context, key manifest.Identity, _ journal.Revision) error {
+	applier, err := New(writer, store, func(context.Context, manifest.Identity, journal.Revision) error {
 		if c.Boundary == "before dispatch" {
-			entry, err := store.Get(ctx, key)
-			if err != nil {
-				return err
-			}
-			if entry.Pending != nil && entry.Pending.Phase == journal.Submitting {
-				os.Exit(powerCrashExit)
-			}
+			os.Exit(powerCrashExit)
 		}
 		return nil
 	}, Options{AllowPower: true})

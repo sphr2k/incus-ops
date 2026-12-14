@@ -97,14 +97,12 @@ type fakeBackend struct {
 	mu       sync.Mutex
 	status   deploymentstatus.Deployment
 	triggers int
-	journal  []JournalRecord
 }
 
 func (f *fakeBackend) Status() (deploymentstatus.Deployment, bool) { return f.status, true }
 func (f *fakeBackend) VerifyNative(_ context.Context, status deploymentstatus.Deployment, rev, digest string) deploymentstatus.Condition {
 	return status.Evaluate(time.Now(), rev, digest)
 }
-func (f *fakeBackend) Journal(context.Context) ([]JournalRecord, error) { return f.journal, nil }
 func (f *fakeBackend) Trigger(context.Context, bool) (TriggerResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -169,10 +167,7 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &fakeBackend{status: testDocument(), journal: []JournalRecord{
-		{Kind: "Instance", Name: "web", State: JournalPending, Action: "update"},
-		{Kind: "Instance", Name: "gone", State: JournalRetired, Action: "create"},
-	}}
+	backend := &fakeBackend{status: testDocument()}
 	var (
 		audits []map[string]any
 		mu     sync.Mutex
@@ -355,14 +350,6 @@ func TestStatusQuoAndHistorySeparation(t *testing.T) {
 	}
 	if _, err := client.GetResource(ctx, &controlv1.GetResourceRequest{Kind: "Instance", Name: "absent"}); code(err) != connect.CodeNotFound {
 		t.Fatalf("GetResource missing: %v", err)
-	}
-	pending, err := client.ListJournal(ctx, &controlv1.ListJournalRequest{})
-	if err != nil || pending.GetPending() != 1 || strings.Contains(string(pending.GetEntriesJson()), JournalRetired) {
-		t.Fatalf("ListJournal default: %v %s", err, pending.GetEntriesJson())
-	}
-	history, err := client.ListJournal(ctx, &controlv1.ListJournalRequest{IncludeHistory: true})
-	if err != nil || !strings.Contains(string(history.GetEntriesJson()), JournalRetired) {
-		t.Fatalf("ListJournal history: %v", err)
 	}
 }
 

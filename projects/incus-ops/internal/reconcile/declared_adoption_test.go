@@ -83,7 +83,7 @@ func TestDeclaredOCIAdoptionRequiresMatchingNativeImage(t *testing.T) {
 					delete(f.workload.Config, key)
 				}
 			})
-			if err := a.checkInstanceAdoption(ctx, other, incarnation); !errors.Is(err, journal.ErrOwnership) {
+			if err := a.checkInstanceAdoption(ctx, other, incarnation, journal.Marker{}); !errors.Is(err, journal.ErrOwnership) {
 				t.Fatalf("already assigned incarnation was eligible for another declaration: %v", err)
 			}
 		})

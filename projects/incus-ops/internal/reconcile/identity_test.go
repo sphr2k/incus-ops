@@ -77,7 +77,9 @@ func TestDeclaredInstanceRenameRecovery(t *testing.T) {
 		beforeMutation := f.beforeMutation
 		f.beforeMutation = func(r *http.Request) {
 			if r.URL.Path != "/1.0/instances/"+renamed {
-				beforeMutation(r)
+				if beforeMutation != nil {
+					beforeMutation(r)
+				}
 			}
 		}
 	})
@@ -122,7 +124,7 @@ func TestDeclaredInstanceRenameRecovery(t *testing.T) {
 		})
 	}
 	after, err := store.Get(ctx, instanceKey)
-	if err != nil || after.Applied == nil || after.Applied.ID != before.Applied.ID || after.Applied.Marker != before.Applied.Marker {
+	if err != nil || after.Applied == nil || after.Applied.Marker != before.Applied.Marker {
 		t.Fatalf("rename changed durable ownership: %+v, %v", after.Applied, err)
 	}
 }

@@ -180,8 +180,8 @@ func testWorkloadRebuildRecovery(t *testing.T, newerRoot bool) {
 	wantRoot := stage(revB, imageB)
 	configB := map[string]string{"limits.cpu": "2"}
 	declared.Spec.Incus.Config = &configB
-	if err := a.Instance(ctx, declared, revB); !errors.Is(err, journal.ErrUncertain) {
-		t.Fatalf("B should leave a durable uncertain rebuild: %v", err)
+	if err := a.Instance(ctx, declared, revB); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("B response loss should interrupt the rebuild: %v", err)
 	}
 
 	reopen()
@@ -197,20 +197,43 @@ func testWorkloadRebuildRecovery(t *testing.T, newerRoot bool) {
 	declared.Spec.Incus.Config = &configC
 	// Incus retains the data volume through rebuild. C moves the mount.
 	devices["data"] = map[string]string{"type": "disk", "path": "/new-data", "pool": pool, "source": volumeName}
-	if err := a.Instance(ctx, declared, revC); !errors.Is(err, ErrRecovery) {
-		t.Fatalf("the old fingerprint cannot settle an uncertain destructive write: %v", err)
+	const inFlight = `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`
+	serveAuthoritativeOperations(f, inFlight)
+	var blockedAt int
+	f.change(func(s *fixture) { blockedAt = s.changeCount })
+	assertBlocked := func() {
+		t.Helper()
+		if err := a.Instance(ctx, declared, revC); !errors.Is(err, ErrRecovery) {
+			t.Fatalf("active replacement must block reconciliation: %v", err)
+		}
+		f.change(func(s *fixture) {
+			if s.changeCount != blockedAt || len(replacements) != 1 || starts != 0 {
+				t.Fatal("reconciler mutated the instance while replacement was active")
+			}
+		})
 	}
+	assertBlocked()
 	f.change(func(s *fixture) {
 		// Incus now proves the root was replaced, while the separate local
 		// config write still has the OCI defaults from A.
 		s.workload.Config["volatile.base_image"] = imageB
 		s.etag++
 	})
-	serveAuthoritativeOperations(f, `{"running":[{"id":"00000000-0000-4000-8000-000000000001","status_code":103}]}`)
-	if err := a.Instance(ctx, declared, revC); !errors.Is(err, ErrRecovery) {
-		t.Fatalf("an active native operation must block further writes: %v", err)
-	}
+	assertBlocked()
 	serveAuthoritativeOperations(f, "{}")
+	if newerRoot {
+		manual := declared
+		manual.APIVersion = manifest.InstanceVersion
+		var required *RebuildApprovalRequired
+		if err := a.Instance(ctx, manual, revC); !errors.As(err, &required) {
+			t.Fatalf("superseding root requires current authorization: %v", err)
+		}
+		f.change(func(s *fixture) {
+			if s.changeCount != blockedAt || s.workload.Config["oci.entrypoint"] != "/bin/a" {
+				t.Fatal("unapproved replacement changed the existing root configuration")
+			}
+		})
+	}
 	f.change(func(s *fixture) {
 		s.afterPower = func(_ *http.Request) {
 			starts++
@@ -220,13 +243,22 @@ func testWorkloadRebuildRecovery(t *testing.T, newerRoot bool) {
 				t.Error("power changed before C image, mounts and configuration were ready")
 			}
 			s.loseResponse = true
+			previous := s.intercept
+			s.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/1.0/operations" {
+					reply(w, http.StatusOK, map[string][]api.Operation{"running": {{ID: "00000000-0000-4000-8000-000000000002", StatusCode: api.Running}}})
+					return true
+				}
+				return previous(w, r)
+			}
 			s.afterPower = nil
 		}
 	})
-	if err := a.Instance(ctx, declared, revC); !errors.Is(err, journal.ErrUncertain) {
-		t.Fatalf("expected the lost start response to leave a durable intent: %v", err)
+	if err := a.Instance(ctx, declared, revC); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("expected the lost start response to interrupt reconciliation: %v", err)
 	}
 	reopen()
+	serveAuthoritativeOperations(f, "{}")
 	if err := a.Instance(ctx, declared, revC); err != nil {
 		t.Fatalf("recover C after start response loss: %v", err)
 	}
@@ -243,8 +275,7 @@ func testWorkloadRebuildRecovery(t *testing.T, newerRoot bool) {
 		}
 	})
 	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending != nil || entry.Applied == nil || entry.Applied.RootSource != wantRoot ||
-		entry.RebuildCleanup != (journal.RebuildCleanup{}) {
+	if err != nil || entry.Applied == nil || entry.Applied.RootSource != wantRoot {
 		t.Fatalf("C did not settle on the observed root: %+v, %v", entry, err)
 	}
 }

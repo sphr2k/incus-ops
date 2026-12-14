@@ -45,9 +45,7 @@ type ClusterMigrationReport struct {
 	Generation          uint64
 	Instances           int
 	Volumes             int
-	PendingIntents      int
 	AppliedRecords      int
-	RetiredIntents      int
 	Launches            int
 	SnapshotInstances   int
 	SnapshotVolumes     int
@@ -57,7 +55,6 @@ type ClusterMigrationReport struct {
 	RefreshClaims       int
 	Bound               int
 	Images              int
-	DiskImports         int
 	Problems            []string
 }
 
@@ -250,8 +247,7 @@ func planClusterMigration(h *header, entries []Entry, migration ClusterMigration
 	for _, target := range h.PruneTargets {
 		outstanding := false
 		for _, entry := range entries {
-			if entry.Key == target.Key && (entry.Pending != nil && entry.Pending.Marker.Resource == target.Resource ||
-				entry.Applied != nil && entry.Applied.Marker.Resource == target.Resource) {
+			if entry.Key == target.Key && entry.Applied != nil && entry.Applied.Marker.Resource == target.Resource {
 				outstanding = true
 			}
 		}
@@ -282,7 +278,7 @@ func planClusterMigration(h *header, entries []Entry, migration ClusterMigration
 	}
 	h.OriginalMember = original
 	h.Enrollment = enrollment
-	report.RefreshClaims, report.Bound, report.Images, report.DiskImports = len(h.RefreshClaims), len(h.Bound), len(h.Images), len(h.DiskImports)
+	report.RefreshClaims, report.Bound, report.Images = len(h.RefreshClaims), len(h.Bound), len(h.Images)
 
 	for i := range entries {
 		entry := &entries[i]
@@ -296,16 +292,12 @@ func planClusterMigration(h *header, entries []Entry, migration ClusterMigration
 		case manifest.StorageVolumeKind:
 			report.Volumes++
 		}
-		if entry.Pending != nil {
-			report.PendingIntents++
-		}
 		if entry.Applied != nil {
 			report.AppliedRecords++
 		}
 		if entry.Launch != nil {
 			report.Launches++
 		}
-		report.RetiredIntents += len(entry.RetiredIntents)
 	}
 	return result()
 }
@@ -348,28 +340,18 @@ func migrateSnapshot(h *header, report *ClusterMigrationReport, migration Cluste
 }
 
 // migrateEntry assigns a standalone record to the original enrollment.
-// Instance keys stay project-wide and their operations carry the member;
+// Instance keys stay project-wide and their applied records carry the member;
 // local volume keys carry the member themselves.
 func migrateEntry(entry *Entry, original uuid.UUID, pools []string) error {
-	unassigned := entry.Key.Member == "" && (entry.Pending == nil || entry.Pending.Member == "") &&
-		(entry.Applied == nil || entry.Applied.Member == "")
-	for _, retired := range entry.RetiredIntents {
-		unassigned = unassigned && retired.Member == ""
-	}
+	unassigned := entry.Key.Member == "" && (entry.Applied == nil || entry.Applied.Member == "")
 	if !unassigned {
 		return fmt.Errorf("%s %s/%s already names a member", entry.Key.Kind, entry.Key.Project, entry.Key.Name)
 	}
 	member := original.String()
 	switch entry.Key.Kind {
 	case manifest.InstanceKind:
-		if entry.Pending != nil {
-			entry.Pending.Member = member
-		}
 		if entry.Applied != nil {
 			entry.Applied.Member = member
-		}
-		for i := range entry.RetiredIntents {
-			entry.RetiredIntents[i].Member = member
 		}
 	case manifest.StorageVolumeKind:
 		if !slices.Contains(pools, entry.Key.Pool) {

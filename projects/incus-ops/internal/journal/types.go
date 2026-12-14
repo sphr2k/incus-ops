@@ -1,4 +1,4 @@
-// Package journal stores the facts required to recover native Incus operations.
+// Package journal stores the current reconciler facts.
 // The store is private to the reconciler and contains no native API payloads.
 package journal
 
@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -59,16 +58,6 @@ const (
 	Power   Action = "power"
 	Rebuild Action = "rebuild"
 	Delete  Action = "delete"
-)
-
-type Phase string
-
-const (
-	Prepared   Phase = "prepared"
-	Submitting Phase = "submitting"
-	Submitted  Phase = "submitted"
-	Uncertain  Phase = "uncertain"
-	Verified   Phase = "verified"
 )
 
 type Lifecycle string
@@ -121,8 +110,10 @@ func (m Marker) Values() map[string]string {
 }
 
 // Live must come from an authoritative read in the effective project. The
-// fingerprint covers the native identity and concurrency preconditions.
+// fingerprint covers native preconditions in Request.Live and the owned
+// projection in a readback passed to RecordObserved.
 type Live struct {
+	Member          string
 	VolumeCreatedAt string
 	NativeUUID      string
 	Present         bool
@@ -135,8 +126,6 @@ type Request struct {
 	// member of a removed instance, while its launch record still exists.
 	RevokeBinding   bool
 	Member          string `json:",omitempty"`
-	RestartOnCrash  *bool
-	StartAt         time.Time
 	PowerTarget     string
 	Key             manifest.Identity
 	Revision        Revision
@@ -150,8 +139,6 @@ type Request struct {
 	Postcondition   Digest
 	RootSource      Digest
 	BaseImage       Digest
-	RebuildFrom     Digest
-	OCIConfigRepair bool
 	OwnedFields     []ownership.Field
 	Lifecycle       Lifecycle
 }
@@ -173,42 +160,11 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 		req.Revision.Commit, req.Revision.Generation, req.Live.Fingerprint, req.AdoptionSubject, req.DesiredHash, req.Postcondition)))
 }
 
-// Intent identifies the persisted operation and its expected result. The
-// fingerprint and postcondition are digests, never full native API payloads.
-type Intent struct {
-	VolumeCreatedAt string `json:",omitempty"`
-	RevokeBinding   bool   `json:",omitempty"`
-	Member          string `json:",omitempty"`
-	NativeUUID      string `json:",omitempty"`
-	PowerTarget     string `json:",omitempty"`
-	ID              uuid.UUID
-	Revision        Revision
-	Action          Action
-	Phase           Phase
-	Operation       uuid.UUID
-	Marker          Marker
-	Before          Digest
-	Postcondition   Digest
-	RootSource      Digest
-	BaseImage       Digest `json:",omitempty"`
-	RebuildFrom     Digest `json:",omitempty"`
-	OCIConfigRepair bool   `json:",omitempty"`
-	OwnedFields     []ownership.Field
-	Lifecycle       Lifecycle
-}
-
-// RetainsResource reports whether an in-place operation keeps the same
-// managed resource. Its caller still has to verify live ownership.
-func (intent Intent) RetainsResource(resource uuid.UUID) bool {
-	return resource != uuid.Nil && intent.Marker.Resource == resource &&
-		(intent.Action == Update || intent.Action == Power || intent.Action == Rebuild)
-}
-
 type Applied struct {
+	BaseImage       Digest `json:",omitempty"`
 	VolumeCreatedAt string `json:",omitempty"`
 	Member          string `json:",omitempty"`
 	NativeUUID      string `json:",omitempty"`
-	ID              uuid.UUID
 	Revision        Revision
 	Marker          Marker
 	Postcondition   Digest
@@ -218,54 +174,22 @@ type Applied struct {
 	Retained        bool
 }
 
-// RetiredIntent records that the resource was absent after the operation
-// became inactive, without asserting whether the original mutation succeeded.
-type RetiredIntent struct {
-	Member    string `json:",omitempty"`
-	IntentID  uuid.UUID
-	Operation uuid.UUID
-	Revision  Revision
-	SettledAt Revision
-	Action    Action
-	Phase     Phase
-	Marker    Marker
-}
-
-// RebuildCleanup identifies a replaced root whose OCI defaults still need readback.
-type RebuildCleanup struct {
-	Previous Digest
-	Current  Digest
-}
-
 type Entry struct {
-	RebuildCleanup         RebuildCleanup  `json:",omitzero"`
-	RetiredIntents         []RetiredIntent `json:",omitempty"`
-	StartAttempts          uint8           `json:",omitempty"`
-	LastStart              time.Time       `json:",omitzero"`
-	Started                bool            `json:",omitempty"`
 	Key                    manifest.Identity
-	Pending                *Intent                 `json:",omitempty"`
 	Applied                *Applied                `json:",omitempty"`
 	Launch                 *Launch                 `json:",omitempty"`
 	CertificateApplication *CertificateRunEvidence `json:",omitempty"`
 }
 
 var (
-	ErrRestartBackoff  = errors.New("instance start is in backoff")
-	ErrRestartDisabled = errors.New("instance crash restart is disabled")
-	ErrUnavailable     = errors.New("operation journal is unavailable")
-	ErrWrongJournal    = errors.New("journal schema or identity does not match")
-	ErrStale           = errors.New("revision is no longer active")
-	ErrSnapshotShrink  = errors.New("candidate removes more than half of the accepted resources")
-	ErrRegression      = errors.New("revision was already retired")
-	ErrPending         = errors.New("an operation is pending recovery for this object")
-	ErrOwnership       = errors.New("native ownership or adoption precondition does not match")
-	ErrUnsafe          = errors.New("operation violates the object lifecycle or preconditions")
-	ErrTransition      = errors.New("invalid or stale operation transition")
-	ErrUncertain       = errors.New("native operation outcome is uncertain")
-	// ErrNotSubmitted reports that the callback proved Incus never accepted
-	// the mutation. Timeouts and other ambiguous failures use ordinary errors.
-	ErrNotSubmitted = errors.New("native mutation was not submitted")
+	ErrUnavailable    = errors.New("reconciler state is unavailable")
+	ErrWrongJournal   = errors.New("journal schema or identity does not match")
+	ErrStale          = errors.New("revision is no longer active")
+	ErrSnapshotShrink = errors.New("candidate removes more than half of the accepted resources")
+	ErrRegression     = errors.New("revision was already retired")
+	ErrPending        = errors.New("broker revocation has not been confirmed")
+	ErrOwnership      = errors.New("native ownership or adoption precondition does not match")
+	ErrUnsafe         = errors.New("operation violates the object lifecycle or preconditions")
 )
 
 func keyID(key manifest.Identity) (string, error) {

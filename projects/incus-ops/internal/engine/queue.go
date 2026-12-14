@@ -43,18 +43,16 @@ var (
 )
 
 type actionStatus struct {
-	Revision                journal.Revision
-	Ready                   bool
-	Retained                bool
-	Reason                  string
-	Observed                uint64
-	AdoptionApproval        journal.Digest
-	RebuildApproval         journal.Digest
-	RebuildFrom, RebuildTo  string
-	JournalRecoveryApproval journal.Digest
-	JournalRecoverable      int
-	Recovery                reconcile.RecoveryStatus
-	Collection              fileCollectionStatus
+	Revision               journal.Revision
+	Ready                  bool
+	Retained               bool
+	Reason                 string
+	Observed               uint64
+	AdoptionApproval       journal.Digest
+	RebuildApproval        journal.Digest
+	RebuildFrom, RebuildTo string
+
+	Collection fileCollectionStatus
 	// Configuration is the delivery evidence of a running bound instance.
 	// It is replaced as a whole and never mutated.
 	Configuration *deploymentstatus.ConfigurationDelivery
@@ -97,18 +95,18 @@ type workQueue struct {
 	stager             bindingStager
 	launch             *boundLauncher
 	// brokers are the member brokers of a cluster with the internal issuer.
-	brokers                  *memberBrokers
-	retainer                 *reconcile.Applier
-	pruner                   *reconcile.Applier
-	adopter                  *reconcile.Applier
-	adoptionApprovals        []journal.Digest
-	recoverer                *reconcile.Applier
-	journalRecoveryApprovals []journal.Digest
-	recoveryMu               sync.Mutex
-	apply                    bool
-	project                  string
-	metrics                  *telemetry.Reconcile
+	brokers           *memberBrokers
+	retainer          *reconcile.Applier
+	pruner            *reconcile.Applier
+	adopter           *reconcile.Applier
+	adoptionApprovals []journal.Digest
+	apply             bool
+	project           string
+	metrics           *telemetry.Reconcile
 }
+
+// slowPass is how long a handler runs before its pass is logged.
+const slowPass = 10 * time.Second
 
 func (q *workQueue) Name() string { return "ResourceReconciler" }
 
@@ -209,8 +207,6 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 
 	target := classifyTarget(id, active)
 	if target.kind == targetFileCollection {
-		q.fileOperations.Lock()
-		defer q.fileOperations.Unlock()
 		collection, err := q.collectFiles(ctx, active)
 		attempted, ready = true, err == nil
 		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
@@ -220,7 +216,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		}); publishErr != nil {
 			return publishErr
 		}
-		if err != nil || collection.Reason == "recovery_required" {
+		if err != nil {
 			return controller.NewRequeueInterval(10 * time.Second)
 		}
 		return nil
@@ -236,6 +232,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		defer releaseSlow()
 	}
 
+	waited := time.Now()
 	q.fileOperations.RLock()
 	defer q.fileOperations.RUnlock()
 
@@ -243,7 +240,13 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	if handler == nil {
 		return nil
 	}
+	handled := time.Now()
 	outcome := handler(ctx, target, active)
+	if spent := time.Since(handled); spent > slowPass && logger != nil {
+		logger.Info("slow reconcile pass", zap.String("id", id), zap.Duration("handler", spent),
+			zap.Duration("waitedForFiles", handled.Sub(waited)), zap.Duration("waitedForKey", waited.Sub(started)),
+			zap.String("reason", outcome.status.Reason), zap.Error(outcome.err))
+	}
 	attempted = outcome.attempted
 	result := outcome.status
 	err = outcome.err
@@ -252,10 +255,6 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 			result.Reason = statusReason(err)
 		}
 		q.logImageCause(logger, id, err)
-		var recovery *reconcile.RecoveryError
-		if errors.As(err, &recovery) {
-			result.Recovery = recovery.Status()
-		}
 		var approval *reconcile.RebuildApprovalRequired
 		if errors.As(err, &approval) {
 			result.RebuildApproval = approval.Confirmation
@@ -287,8 +286,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		return nil
 	}
 	if err != nil && (!errors.Is(err, errBinding) || q.launch != nil || q.brokers != nil) && !errors.Is(err, errPaused) &&
-		!errors.Is(err, errRevoked) && !errors.Is(err, journal.ErrRestartDisabled) && !errors.Is(err, reconcile.ErrAdoptionApproval) &&
-		!errors.Is(err, reconcile.ErrJournalRecoveryApproval) {
+		!errors.Is(err, errRevoked) && !errors.Is(err, reconcile.ErrAdoptionApproval) {
 		return controller.NewRequeueInterval(3 * time.Second)
 	}
 	return nil
@@ -316,29 +314,14 @@ func (q *workQueue) retain(ctx context.Context, id resource.ID, rev journal.Revi
 			if err != nil || active.Revision != rev || !active.mayRetire(entry.Key) {
 				return false, reconcile.ErrGuard
 			}
-			if finalized, err := q.finalizeRetiredInstance(ctx, entry, rev); finalized || err != nil {
+			if finalized, err := q.finalizeRetired(ctx, entry, rev); finalized || err != nil {
 				return false, err
-			}
-			if entry.Applied == nil && entry.Pending == nil {
-				return false, nil
 			}
 			if handled, err := q.prune(ctx, entry, rev); handled || err != nil {
 				return false, err
 			}
-			if entry.Applied != nil && entry.Applied.Retained && entry.Pending == nil {
+			if entry.Applied.Retained {
 				return true, nil
-			}
-			if settled, err := q.settleRetired(ctx, entry, rev); settled || err != nil {
-				if err == nil && settled && entry.Key.Kind == manifest.InstanceKind {
-					current, readErr := q.store.Get(ctx, entry.Key)
-					if readErr != nil {
-						return false, readErr
-					}
-					if finalized, finalizeErr := q.finalizeRetiredInstance(ctx, current, rev); finalized || finalizeErr != nil {
-						return false, finalizeErr
-					}
-				}
-				return settled, err
 			}
 			if _, err := q.revokeBound(ctx, entry.Key, rev, false); err != nil {
 				return false, err
@@ -370,10 +353,6 @@ func (q *workQueue) adoptGuard(ctx context.Context, key manifest.Identity, rev j
 	return q.authorize(ctx, key, rev, adoptResource)
 }
 
-func (q *workQueue) recoverGuard(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	return q.authorize(ctx, key, rev, recoverResource)
-}
-
 type admission uint8
 
 const (
@@ -381,12 +360,11 @@ const (
 	stageInstance
 	retainResource
 	adoptResource
-	recoverResource
 	updateManagementLimits
 )
 
 func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision, intended admission) error {
-	if !q.apply && intended != adoptResource && intended != recoverResource {
+	if !q.apply && intended != adoptResource {
 		return errPaused
 	}
 	if manifest.ManagementName(key.Name) && intended != updateManagementLimits {
@@ -456,7 +434,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return incusapi.ErrManagedNetwork
 		}
 	}
-	if intended == adoptResource || intended == recoverResource {
+	if intended == adoptResource {
 		return nil
 	}
 	if n.config != nil && len(n.config.IngressNetworks) > 0 {
@@ -527,7 +505,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 }
 
 // observationOf resolves key's observation through the graph and, for an
-// instance outside it, the member its journal operation was pinned to.
+// instance outside it, the member recorded for it.
 func (q *workQueue) observationOf(ctx context.Context, g *graph, key manifest.Identity) (observer.Key, bool) {
 	return g.observationOf(key, func() string {
 		if q.store == nil {
@@ -598,16 +576,8 @@ func statusReason(err error) string {
 		return "adoption_approval_required"
 	case errors.Is(err, reconcile.ErrAdoptionUnavailable):
 		return "adoption_unavailable"
-	case errors.Is(err, reconcile.ErrJournalRecoveryApproval):
-		return "journal_recovery_approval_required"
-	case errors.Is(err, reconcile.ErrJournalRecoveryUnavailable):
-		return "journal_recovery_unavailable"
 	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
 		return "secret_binding_restart_disabled"
-	case errors.Is(err, journal.ErrRestartDisabled):
-		return "crash_restart_disabled"
-	case errors.Is(err, journal.ErrRestartBackoff):
-		return "crash_restart_backoff"
 	case errors.Is(err, reconcile.ErrStartExited):
 		return "instance_exited_after_start"
 	case errors.Is(err, errPaused):
@@ -639,8 +609,8 @@ func statusReason(err error) string {
 		return "ownership_conflict"
 	case errors.Is(err, incusapi.ErrRebuildSnapshots):
 		return "image_rebuild_snapshots_present"
-	case errors.Is(err, journal.ErrPending), errors.Is(err, reconcile.ErrRecovery), errors.Is(err, journal.ErrUncertain), errors.Is(err, reconcile.ErrOperation):
-		return "recovery_required"
+	case errors.Is(err, reconcile.ErrOperation):
+		return "native_state_unverified"
 	case errors.Is(err, incusapi.ErrOCIImage), errors.Is(err, incusapi.ErrDiskImage):
 		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
@@ -650,7 +620,6 @@ func statusReason(err error) string {
 	}
 }
 
-// Empty instance entries can remain after a completed prune or recovery.
 func retirableEntry(entry journal.Entry) bool {
-	return entry.Pending != nil || entry.Applied != nil || entry.Key.Kind == manifest.InstanceKind
+	return entry.Applied != nil
 }

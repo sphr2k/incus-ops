@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/kballard/go-shellquote"
@@ -28,7 +27,9 @@ import (
 const (
 	maxImageMetadataBytes = 1 << 20
 	maxOCIConfigBytes     = 256 << 10
-	ociMetadataTimeout    = 5 * time.Second
+	// The first part of an export from a member across a WAN link can take
+	// longer than a LAN read; a short limit made each pass fail and retry.
+	ociMetadataTimeout = requestTimeout
 )
 
 var (

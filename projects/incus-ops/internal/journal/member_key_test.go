@@ -65,7 +65,7 @@ func TestJournalRejectsVolumeKeysOutsideEnrollment(t *testing.T) {
 	}
 }
 
-func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
+func TestClusterOwnershipRetainsVerifiedMemberAfterReopen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "cluster.db")
 	members := []manifest.MemberEnrollment{{Name: "node-a", ID: uuid.New()}, {Name: "node-b", ID: uuid.New()}}
@@ -75,11 +75,11 @@ func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	req := request(Revision{}, Create)
-	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+	if _, err := j.NextMarker(ctx, req); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("missing member: %v", err)
 	}
 	req.Member = uuid.NewString()
-	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+	if _, err := j.NextMarker(ctx, req); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("foreign member: %v", err)
 	}
 	set, err := manifest.DecodeCluster("sandbox", []string{"node-a"}, strings.NewReader(`{apiVersion: "incus-ops.io/v1alpha1", kind: Instance, metadata: {name: demo-app}, spec: {incus: {type: container}, placement: {member: node-a}}}`))
@@ -91,12 +91,17 @@ func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Member = members[1].ID.String()
-	if _, err := j.Prepare(ctx, req); !errors.Is(err, ErrUnsafe) {
+	if _, err := j.NextMarker(ctx, req); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("registered but wrong member: %v", err)
 	}
 	req.Member = members[0].ID.String()
-	intent, err := j.Prepare(ctx, req)
-	if err != nil {
+	marker := nextMarker(t, j, req)
+	observed := Live{Present: true, Marker: marker, Fingerprint: req.Postcondition, NativeUUID: uuid.NewString(), Member: members[1].ID.String()}
+	if err := j.RecordObserved(ctx, req, marker, observed); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("wrong-member readback: %v", err)
+	}
+	observed.Member = req.Member
+	if err := j.RecordObserved(ctx, req, marker, observed); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
@@ -108,22 +113,40 @@ func TestClusterIntentRetainsMemberAfterReopen(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
 	entry, err := reopened.Get(ctx, req.Key)
-	if err != nil || entry.Pending == nil || entry.Pending.ID != intent.ID || entry.Pending.Member != req.Member {
-		t.Fatalf("operation lost member on reopen: %+v, %v", entry.Pending, err)
+	if err != nil || entry.Applied == nil || entry.Applied.Marker != marker || entry.Applied.Member != req.Member {
+		t.Fatalf("applied ownership lost member on reopen: %+v, %v", entry.Applied, err)
 	}
-	// Simulate an inconsistent persisted intent that still names an enrolled member.
-	if err := reopened.editEntry(ctx, req.Key, func(entry *Entry) error {
-		entry.Pending.Member = members[1].ID.String()
-		return nil
-	}); err != nil {
+}
+
+func TestBrokerPinSurvivesReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "cluster.db")
+	member := manifest.MemberEnrollment{Name: "node-a", ID: uuid.New()}
+	members := []manifest.MemberEnrollment{member}
+	j, err := InitializeCluster(ctx, path, testBinding, members)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.Submit(ctx, req.Key, intent.ID, noCall(t)); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("wrong-member dispatch: %v", err)
+	t.Cleanup(func() { _ = j.Close() })
+	pin := BrokerPin{Incarnation: uuid.New(), Certificate: Hash([]byte("fixture certificate"))}
+	if err := j.RecordBrokerPin(ctx, member.ID, pin); err != nil {
+		t.Fatal(err)
 	}
-	entry, err = reopened.Get(ctx, req.Key)
-	if err != nil || entry.Pending == nil || entry.Pending.Phase != Prepared {
-		t.Fatalf("refusal changed operation state: %v", err)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
 	}
-
+	reopened, err := OpenCluster(ctx, path, testBinding, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	pins, err := reopened.BrokerPins(ctx)
+	if err != nil || len(pins) != 1 || pins[member.ID] != pin {
+		t.Fatalf("broker pin did not survive reopen: %+v, %v", pins, err)
+	}
+	changed := pin
+	changed.Certificate = Hash([]byte("different fixture certificate"))
+	if err := reopened.RecordBrokerPin(ctx, member.ID, changed); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("reopened store accepted a different certificate for the same broker incarnation: %v", err)
+	}
 }

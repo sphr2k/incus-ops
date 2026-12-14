@@ -72,7 +72,7 @@ func (p *statusPublisher) certificateReader() certificateReader {
 }
 
 func (observation *certificateObservation) current(entry journal.Entry, fence certificateFence, now time.Time) bool {
-	return observation != nil && entry.Launch != nil && entry.Pending == nil &&
+	return observation != nil && entry.Launch != nil &&
 		entry.Launch.ResourceID == observation.resource &&
 		fence.session != uuid.Nil && fence.session == observation.session && fence.revision == observation.revision &&
 		!observation.observedAt.IsZero() && !observation.observedAt.After(now) &&

@@ -197,22 +197,8 @@ spec: {incus: {
 	if err := applier.Prune(ctx, replacement, active, volumes, revoke); !errors.Is(err, reconcile.ErrGuard) {
 		t.Fatalf("different native UUID returned %v", err)
 	}
-	if err := applier.Prune(ctx, target, active, volumes, revoke); err != nil && !errors.Is(err, reconcile.ErrRecovery) {
+	if err := applier.Prune(ctx, target, active, volumes, revoke); err != nil {
 		t.Fatal(err)
-	}
-	for {
-		_, err := applier.Recover(ctx, key, active)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, reconcile.ErrRecovery) {
-			t.Fatal(err)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
 	}
 	if instance, _, err := native.GetInstance(ctx, name); instance != nil || !api.StatusErrorCheck(err, http.StatusNotFound) {
 		t.Fatalf("deleted instance was still present: %v", err)

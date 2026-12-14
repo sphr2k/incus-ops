@@ -21,15 +21,15 @@ func TestClusterVolumeIdentityUsesEnrolledMemberScope(t *testing.T) {
 	fake := clusterfake.New(t, project,
 		clusterfake.MemberSpec{Name: "node-a", Architecture: "x86_64"},
 		clusterfake.MemberSpec{Name: "node-b", Architecture: "x86_64"})
-	client, err := incusapi.Connect(ctx, incusapi.Config{Project: project,
-		Endpoint: fake.Endpoint, ServerCertPEM: fake.CertPEM, ClientCertPEM: fake.CertPEM, ClientKeyPEM: fake.KeyPEM})
+	memberA := manifest.MemberEnrollment{Name: "node-a", ID: fake.Enrollment("node-a")}
+	memberB := manifest.MemberEnrollment{Name: "node-b", ID: fake.Enrollment("node-b")}
+	client, err := incusapi.ConnectCluster(ctx, incusapi.Config{Project: project,
+		Endpoint: fake.Endpoint, ServerCertPEM: fake.CertPEM, ClientCertPEM: fake.CertPEM, ClientKeyPEM: fake.KeyPEM}, []manifest.MemberEnrollment{memberA, memberB})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
 
-	memberA := manifest.MemberEnrollment{Name: "node-a", ID: fake.Enrollment("node-a")}
-	memberB := manifest.MemberEnrollment{Name: "node-b", ID: fake.Enrollment("node-b")}
 	store, err := journal.InitializeCluster(ctx, filepath.Join(t.TempDir(), "journal"),
 		journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}, []manifest.MemberEnrollment{memberA, memberB})
 	if err != nil {
@@ -53,25 +53,27 @@ func TestClusterVolumeIdentityUsesEnrolledMemberScope(t *testing.T) {
 
 	key := volumeKey
 	key.Member = memberB.ID.String()
-	spec := set.StorageVolumes[0].Spec.Incus
+	volume := set.StorageVolumes[0]
 	guard := func(context.Context, manifest.Identity, journal.Revision) error { return nil }
-
+	a, err := NewForMembers(store, guard, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := client.ForMember(ctx, memberB.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = a.OnMember(writer, memberB)
 	fake.AddVolume(memberA.Name, pool, key.Name, map[string]string{"user.member": "a"}, clusterfake.File{})
 	fake.SetOffline(memberB.Name, true)
-	if err := CreateClusterVolume(ctx, client, store, guard, rev, key, spec); !errors.Is(err, ErrRead) {
+	if err := a.Volume(ctx, volume, rev); !errors.Is(err, ErrRead) {
 		t.Fatalf("offline member returned %v, want read failure", err)
 	}
 	fake.SetOffline(memberB.Name, false)
-	plan, err := PlanClusterVolume(ctx, client, store, key, spec)
-	if err != nil || plan.Action != PlanCreate {
-		t.Fatalf("another member's same name prevented a local create: %+v, %v", plan, err)
-	}
-	if err := CreateClusterVolume(ctx, client, store, guard, rev, key, spec); err != nil {
-		t.Fatal(err)
-	}
-	plan, err = PlanClusterVolume(ctx, client, store, key, spec)
-	if err != nil || plan.Action != PlanNoop {
-		t.Fatalf("local volume was not recognized: %+v, %v", plan, err)
+	for range 2 {
+		if err := a.Volume(ctx, volume, rev); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	config, ok := fake.Volume(memberB.Name, pool, key.Name)
@@ -79,7 +81,9 @@ func TestClusterVolumeIdentityUsesEnrolledMemberScope(t *testing.T) {
 		t.Fatal("local create omitted the requested member")
 	}
 	fake.AddVolume(memberB.Name, pool, "copied-data", config, clusterfake.File{})
-	if _, err := PlanClusterVolume(ctx, client, store, key, spec); !errors.Is(err, journal.ErrOwnership) {
+	description := "changed"
+	volume.Spec.Incus.Description = &description
+	if err := a.Volume(ctx, volume, rev); !errors.Is(err, journal.ErrOwnership) {
 		t.Fatalf("duplicate marker with missing timestamp returned %v, want ownership conflict", err)
 	}
 

@@ -103,9 +103,7 @@ func (b cliBackend) Status() (deploymentstatus.Deployment, bool) {
 func (cliBackend) VerifyNative(_ context.Context, status deploymentstatus.Deployment, rev, digest string) deploymentstatus.Condition {
 	return status.Evaluate(time.Now(), rev, digest)
 }
-func (cliBackend) Journal(context.Context) ([]controlapi.JournalRecord, error) {
-	return []controlapi.JournalRecord{{Kind: "Instance", Name: "web", State: controlapi.JournalPending, Action: "update"}}, nil
-}
+
 func (cliBackend) Trigger(context.Context, bool) (controlapi.TriggerResult, error) {
 	return controlapi.TriggerResult{RunID: 7, Completed: true, SourceFresh: true}, nil
 }
@@ -263,7 +261,6 @@ func TestRemoteStoreAndMTLSReadback(t *testing.T) {
 	for _, args := range [][]string{
 		{"get", "instances", "-o", "json"},
 		{"describe", "instance", "broker", "-o", "json"},
-		{"journal", "-o", "json"},
 		{"sync", "-o", "json"},
 	} {
 		if code, out, stderr := runCLI(t, args...); code != 0 || out == "" {
