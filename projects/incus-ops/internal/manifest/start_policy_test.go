@@ -72,6 +72,9 @@ func TestStartPolicyRejections(t *testing.T) {
 		{"autoStart on v1alpha1", startPolicyManifest(Version, "  autoStart: true\n")},
 		{"restartOnCrash removed on v1alpha2", startPolicyManifest(InstanceVersion, "  restartOnCrash: false\n")},
 		{"restartOnCrash removed on v1alpha3", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  restartOnCrash: true\n")},
+		{"secret-bound unmanaged with autoStart true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoStart: true\n  configurationRefs: [{name: cfg}]\n")},
+		{"secret-bound unmanaged with autoRestart true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoRestart: true\n  configurationRefs: [{name: cfg}]\n")},
+		{"secret-bound unmanaged with both true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoStart: true\n  autoRestart: true\n  configurationRefs: [{name: cfg}]\n")},
 		{"raw boot.autostart false", fmt.Sprintf("apiVersion: %s\nkind: Instance\nmetadata: {name: app, project: example}\nspec:\n  powerState: Unmanaged\n  incus: {type: container, config: {boot.autostart: 'false'}, %s}\n", LifecycleVersion, startPolicyOCI)},
 		{"raw boot.autorestart false on v1alpha2", fmt.Sprintf("apiVersion: %s\nkind: Instance\nmetadata: {name: app, project: example}\nspec:\n  powerState: Stopped\n  incus: {type: container, config: {boot.autorestart: 'false'}, %s}\n", InstanceVersion, startPolicyOCI)},
 	} {

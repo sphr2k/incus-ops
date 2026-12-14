@@ -304,6 +304,10 @@ func (spec InstanceSpec) validateStartPolicy() error {
 		if spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart {
 			return errors.New("Stopped fixes autoStart and autoRestart to false")
 		}
+	case "Unmanaged":
+		if len(spec.ConfigurationRefs) > 0 && (spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart) {
+			return errors.New("secret-bound Unmanaged cannot set autoStart or autoRestart true: the reconciler cannot yet prove a boot or crash occasion for it")
+		}
 	}
 	return nil
 }

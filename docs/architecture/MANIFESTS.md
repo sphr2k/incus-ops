@@ -201,7 +201,7 @@ Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.
 | `Stopped` | fest `false` | fest `false` | Gestoppt lassen |
 | `Unmanaged` | frei, Standard `false` | frei, Standard `false` | Nur bei einem passenden aktivierten Startanlass starten |
 
-Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart.
+Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Bei einer Secret-Bindung lehnt die Deklaration `autoStart: true` und `autoRestart: true` ab, weil der Reconciler für solche Instanzen noch keinen Start- oder Absturzanlass belegen kann. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart.
 
 #### Native Startoptionen im Manifest
 

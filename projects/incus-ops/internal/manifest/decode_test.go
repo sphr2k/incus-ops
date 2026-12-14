@@ -369,8 +369,6 @@ kind: Instance
 metadata: {name: secret-unmanaged-v3}
 spec:
   powerState: Unmanaged
-  autoStart: true
-  autoRestart: true
   configurationRefs: [{name: bound-cfg}]
   incus:
     type: container
