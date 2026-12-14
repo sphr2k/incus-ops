@@ -140,6 +140,8 @@ func TestRemoveMemberRefusesEachRecordKindAndLeavesTheJournalUnchanged(t *testin
 		}
 		if err := j.modify(t.Context(), newDocument(headerID, document{}), func(d *document) error {
 			d.Header.MemberPolicies = map[uuid.UUID]PolicyPublication{migrationAdded.ID: {Source: rev, Revision: policyRev, Data: data}}
+			// A grant of an instance is valid only while that instance is bound.
+			d.Header.Bound = []manifest.Identity{testKey}
 			return nil
 		}); err != nil {
 			t.Fatal(err)

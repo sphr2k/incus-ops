@@ -267,9 +267,11 @@ func TestClusterMemberRemovalIsAManagementTransition(t *testing.T) {
 	if _, err := three.ManagementTransition(two); err == nil {
 		t.Fatal("an added member passed as a removal")
 	}
+	// The standalone member is never removed.
+	if _, ok := two.Cluster().RemovedMembers(&ClusterSpec{StandaloneMember: "oci", Members: []ClusterMemberSpec{{Name: "oci", Pools: []string{"local"}}}}); ok {
+		t.Fatal("the standalone member passed as a removal")
+	}
 	refused := []string{
-		// The standalone member is removed.
-		clusterYAML("  cluster:\n    standaloneMember: oci\n    members:\n      - name: oci\n        pools: [local]\n", "oci", "overlay"),
 		// The pools of a remaining member change.
 		clusterYAML(strings.Replace(clusterBlock, "- name: oci\n        pools: [local]\n", "- name: oci\n        pools: [local, fast]\n", 1), "xps", "overlay"),
 		// The broker of a remaining member changes.
