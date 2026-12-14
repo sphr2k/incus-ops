@@ -1,8 +1,0 @@
-{
-  "name": "incus-ops-dev-build",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@run-cloud/sdk": "0.84.1"
-  }
-}

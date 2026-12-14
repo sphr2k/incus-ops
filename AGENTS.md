@@ -10,7 +10,7 @@ Own the [GitHub issue](docs/agents/issue-tracker.md) before editing. Check its d
 
 Coordinate concurrent agents working on this repository through T3 thread messages. GitHub Issues remain the actionable task and acceptance tracker.
 
-Before starting a dev build, testing Go on Run Cloud or changing the dev image pin, follow the [shared dev loop](docs/architecture/OPERATIONS.md#dev-loop) for build and rollout claims, snapshot reuse and live acceptance.
+Before starting a dev build, testing Go on Run Cloud or changing the dev image pin, follow the [shared dev loop](docs/architecture/OPERATIONS.md#dev-loop) for build and rollout claims, snapshot reuse and live acceptance. Run Go tests only with `~/scripts/dev-queue test`, never in an ad hoc sandbox or on the workstation: the queue records the exact commit, the outcome and the log.
 
 When your change depends on another thread's Dev rollout, use the queue to find its rollout ID and run `~/scripts/dev-queue rollout-wait` for that ID. Verify the relevant live outcome before continuing. Use T3 messages to coordinate changes to the deployment.
 
