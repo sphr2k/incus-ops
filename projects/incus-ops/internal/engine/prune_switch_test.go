@@ -206,11 +206,15 @@ spec: {pool: local, deletionPolicy: Retain, placement: {member: node-a}}
 		}
 		stage(t, source(t, revD, true, withoutVolume, true))
 		handled, err := q.prune(ctx, entry, revD)
-		if !handled || err == nil || errors.Is(err, reconcile.ErrGuard) || errors.Is(err, reconcile.ErrUnsupported) {
+		// Clusterfake does not serve the snapshot listing, so the preflight
+		// fails and PruneVolume reports ErrUnsupported. That is accepted only
+		// when the listing was requested: a gate that refused earlier sends
+		// no preflight request.
+		if !handled || err == nil || errors.Is(err, reconcile.ErrGuard) {
 			t.Fatalf("prune with the switch on: handled=%t err=%v, want the volume's own deletion preflight", handled, err)
 		}
 		if deletes, preflights := attempts(); deletes != 0 || preflights == 0 {
-			t.Fatalf("preflight not reached: %d DELETE, %d preflight", deletes, preflights)
+			t.Fatalf("preflight not reached: %d DELETE, %d preflight, err=%v", deletes, preflights, err)
 		}
 		if _, found := cluster.Volume(member.Name, "local", "cached-data"); !found {
 			t.Fatal("clusterfake volume vanished before its deletion was served")
