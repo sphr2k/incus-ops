@@ -436,7 +436,7 @@ func (a *Applier) planRebuildConfig(ctx context.Context, key manifest.Identity, 
 		}
 		// Track native defaults for readback, but keep ownership with Incus.
 		p := plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, marker)
+			payload.Config = withMarker(payload.Config, marker, live.instance.Config[deletionPolicyKey])
 			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 		}}
 		projected := *live.instance

@@ -74,6 +74,7 @@ type eventKey struct {
 
 type graph struct {
 	inclusion     manifest.Inclusion
+	prune         bool
 	scrapeTargets []manifest.ScrapeTarget
 	dns           map[string]policy.DNSGrant
 	dnsPlans      map[string]dnsPlan
@@ -215,7 +216,7 @@ func compileMemberGraph(set manifest.Set, project string, pools []string, launch
 			return nil, errors.Join(errSnapshotScope, err)
 		}
 	}
-	g := &graph{inclusion: set.Inclusion, nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
+	g := &graph{inclusion: set.Inclusion, prune: set.PruneEnabled(), nodes: make(map[resource.ID]node), routes: make(map[eventKey][]resource.ID), launch: launch,
 		incusOps:  set.IncusOps,
 		protected: material.BuildProtectedIndex(set), dopplerProviders: set.DopplerSources(), members: members}
 	compiledConfigs, err := set.CompileInstanceConfigurations()

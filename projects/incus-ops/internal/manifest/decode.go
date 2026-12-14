@@ -192,7 +192,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		return fmt.Errorf("invalid manifest envelope: %w", err)
 	}
 	lifecyclePreview := env.APIVersion == LifecycleVersion &&
-		(env.Kind == InstanceKind || env.Kind == IncusOpsKind)
+		(env.Kind == InstanceKind || env.Kind == IncusOpsKind || env.Kind == StorageVolumeKind)
 	previewImage := env.Kind == "Image" && env.APIVersion == Version
 	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) && !lifecyclePreview {
 		return errors.New("unsupported apiVersion")
@@ -286,7 +286,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		if err := decodeStrict(env.Spec, &spec); err != nil {
 			return fmt.Errorf("invalid StorageVolume spec: %w", err)
 		}
-		if err := spec.normalize(); err != nil {
+		if err := spec.normalize(lifecyclePreview); err != nil {
 			return err
 		}
 		set.StorageVolumes = append(set.StorageVolumes, StorageVolume{env.APIVersion, env.Kind, env.Metadata, spec})

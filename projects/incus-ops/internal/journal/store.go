@@ -476,14 +476,11 @@ func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, c
 	if err != nil {
 		return err
 	}
-	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data, false)
+	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data)
 }
 
 func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
-	if count == 0 && !set.Inclusion.Partial() {
-		return nil, 0, ErrUnsafe
-	}
 	var data json.RawMessage
 	var err error
 	if j.enrollment != nil {
@@ -500,7 +497,7 @@ func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error
 	return data, count, nil
 }
 
-func checkActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, snapshot json.RawMessage, included bool) error {
+func checkActivation(h *header, previous Revision, commit string, count int, bindings []manifest.Identity, snapshot json.RawMessage) error {
 	if !commitPattern.MatchString(commit) {
 		return ErrUnsafe
 	}
@@ -522,9 +519,6 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 		}
 		return nil
 	}
-	if !included && count > 0 && count < h.SnapshotSize-count {
-		return ErrSnapshotShrink
-	}
 	if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
 		return ErrRegression
 	}
@@ -544,7 +538,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 	var revision Revision
 	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
 		h := doc.Header
-		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot, included); err != nil {
+		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot); err != nil {
 			return err
 		}
 		for _, key := range bindings {
@@ -564,11 +558,6 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		}
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
-		}
-		if j.enrollment == nil {
-			if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
-				return err
-			}
 		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count

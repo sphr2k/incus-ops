@@ -185,7 +185,6 @@ var (
 	ErrUnavailable    = errors.New("reconciler state is unavailable")
 	ErrWrongJournal   = errors.New("journal schema or identity does not match")
 	ErrStale          = errors.New("revision is no longer active")
-	ErrSnapshotShrink = errors.New("candidate removes more than half of the accepted resources")
 	ErrRegression     = errors.New("revision was already retired")
 	ErrPending        = errors.New("broker revocation has not been confirmed")
 	ErrOwnership      = errors.New("native ownership or adoption precondition does not match")

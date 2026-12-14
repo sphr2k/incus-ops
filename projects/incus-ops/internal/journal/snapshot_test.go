@@ -49,14 +49,11 @@ func TestActiveSnapshotReopensAndRejectedCandidatesPreserveIt(t *testing.T) {
 	if err != nil || revision != active || len(before) == 0 {
 		t.Fatalf("snapshot did not survive reopen: %+v, %v", revision, err)
 	}
-	if err := reopened.CheckDesiredSnapshot(ctx, active, revisionTwo, volumeSnapshot(t, "one"), nil); !errors.Is(err, ErrSnapshotShrink) {
+	if err := reopened.CheckDesiredSnapshot(ctx, active, revisionTwo, volumeSnapshot(t, "one"), nil); err != nil {
 		t.Fatalf("snapshot shrink preflight returned %v", err)
 	}
 	if err := reopened.CheckDesiredSnapshot(ctx, active, revisionTwo, set, nil); err != nil {
 		t.Fatalf("valid candidate preflight returned %v", err)
-	}
-	if _, err := reopened.ActivateDesiredSnapshot(ctx, active, revisionTwo, volumeSnapshot(t, "one"), nil); !errors.Is(err, ErrSnapshotShrink) {
-		t.Fatalf("snapshot shrink returned %v", err)
 	}
 	if _, err := reopened.ActivateDesiredSnapshot(ctx, active, active.Commit, volumeSnapshot(t, "one", "two", "changed"), nil); !errors.Is(err, ErrWrongJournal) {
 		t.Fatalf("changed snapshot for the same commit returned %v", err)

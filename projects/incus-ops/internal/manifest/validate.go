@@ -223,14 +223,23 @@ func (source ImageSource) valid() bool {
 		source.Alias != "" && !strings.ContainsAny(source.Alias, " \t\r\n\x00?#")
 }
 
-func (spec *StorageVolumeSpec) normalize() error {
+// normalize applies the version gate of the deletion policy. Under v1alpha3 a
+// declared volume defaults to Delete and may set Retain or Delete. Older
+// versions keep the Retain default, so an existing manifest keeps its meaning,
+// and reject an explicit Delete.
+func (spec *StorageVolumeSpec) normalize(lifecyclePreview bool) error {
 	if !validName(spec.Pool) {
 		return errors.New("storage volume requires a valid pool")
 	}
 	spec.Incus.ContentType = defaultString(spec.Incus.ContentType, "filesystem")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.Incus.ContentType != "filesystem" || spec.DeletionPolicy != "Retain" {
-		return errors.New("storage volumes must be filesystem volumes with Retain policy")
+	fallback := "Retain"
+	if lifecyclePreview {
+		fallback = "Delete"
+	}
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, fallback)
+	if spec.Incus.ContentType != "filesystem" || (spec.DeletionPolicy != "Retain" &&
+		(!lifecyclePreview || spec.DeletionPolicy != "Delete")) {
+		return errors.New("storage volumes must be filesystem volumes; deletionPolicy Delete requires v1alpha3, otherwise Retain")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {

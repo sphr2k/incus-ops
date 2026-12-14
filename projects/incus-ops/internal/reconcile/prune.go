@@ -18,31 +18,59 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
-// Prune deletes an absent Git declaration only after
-// confirming its previously accepted native incarnation. Retained identifies
-// separately managed custom volumes; none are deleted by this path.
-func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev journal.Revision,
+// deletionPolicyKey records the deletion policy last applied to an object. It
+// is written with the ownership marker and decides pruning (ADR-043).
+const deletionPolicyKey = "user.incus-ops.deletion-policy"
+
+// observedPolicy returns the deletion policy recorded on the observed object.
+// It is empty when the object carries no key.
+func observedPolicy(live resourceState) string {
+	switch {
+	case live.instance != nil:
+		return live.instance.Config[deletionPolicyKey]
+	case live.volume != nil:
+		return live.volume.Config[deletionPolicyKey]
+	}
+	return ""
+}
+
+// deletable reports whether the observed incarnation carries the Delete policy
+// last applied to it. A missing, unknown or unreadable value grants nothing,
+// which includes legacy objects written before the key existed.
+func deletable(entry journal.Entry, live resourceState) bool {
+	return entry.Applied != nil && live.present() && observedPolicy(live) == "Delete"
+}
+
+// Deletable reports whether the observed instance or custom volume may be
+// pruned once its declaration is absent. The caller still applies the global
+// and removal gates.
+func (a *Applier) Deletable(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return false, err
+	}
+	return deletable(entry, live), nil
+}
+
+// Prune deletes an absent declaration only after confirming the Delete policy
+// and the native incarnation last applied to it. Retained identifies separately
+// managed custom volumes; none are deleted by this path.
+func (a *Applier) Prune(ctx context.Context, key manifest.Identity, rev journal.Revision,
 	retained map[manifest.Identity]bool, revoke func() error,
 ) error {
 	if !a.options.AllowPower {
-		return ErrGuard
-	}
-	key := target.Key
-	accepted, allowed, err := a.journal.PruneTarget(ctx, rev, key)
-	if err != nil {
-		return err
-	}
-	if !allowed || accepted != target {
 		return ErrGuard
 	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
 	}
+	if !deletable(entry, live) {
+		return ErrUnsupported
+	}
 	// Running workloads carry the derived boot.autostart=true. Disable native
 	// boot first so a daemon start cannot revive the instance being removed.
-	if OwnedOCIInstance(live.instance) && entry.Applied != nil && !nativeBootDisabled(live.instance) &&
-		live.nativeUUID() == target.NativeUUID && live.marker.Resource == target.Resource {
+	if OwnedOCIInstance(live.instance) && !nativeBootDisabled(live.instance) {
 		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
 			return err
 		}
@@ -50,7 +78,7 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			return err
 		}
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := a.checkPrune(ctx, live, entry, retained); err != nil {
 		return err
 	}
 	if err := revoke(); err != nil {
@@ -60,12 +88,12 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if err != nil {
 		return err
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := a.checkPrune(ctx, live, entry, retained); err != nil {
 		return err
 	}
 	if live.instance.StatusCode == api.Running {
 		if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
-			return current.nativeUUID() == target.NativeUUID && current.marker.Resource == target.Resource
+			return current.nativeUUID() == entry.Applied.NativeUUID && current.marker.Resource == entry.Applied.Marker.Resource
 		}); err != nil {
 			return err
 		}
@@ -87,7 +115,7 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			if err != nil || current.instance == nil || current.live() != live.live() || current.instance.StatusCode != api.Stopped {
 				return uuid.Nil, incusapi.ErrNotDispatched
 			}
-			if err := a.checkPrune(ctx, current, entry, target, retained); err != nil {
+			if err := a.checkPrune(ctx, current, entry, retained); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
 			}
 			if err := a.guard(ctx, key, rev); err != nil {
@@ -104,12 +132,54 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	})
 }
 
-func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget,
-	retained map[manifest.Identity]bool,
-) error {
+// PruneVolume deletes a custom volume whose observed incarnation carries the
+// Delete policy last applied to it. Native users of the volume block the
+// deletion until they are gone, so instances are removed first. The name-based
+// DELETE is preceded by a fresh read of the marker and creation time.
+func (a *Applier) PruneVolume(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	if !a.options.AllowPower {
+		return ErrGuard
+	}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if !deletable(entry, live) || !prunableVolume(live.volume) {
+		return ErrUnsupported
+	}
+	if err := a.native.CheckVolumePruneInventory(ctx, key.Pool, key.Name); err != nil {
+		return ErrUnsupported
+	}
+	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Action: journal.Delete,
+		Lifecycle: journal.Persistent, DesiredHash: entry.Applied.Marker.Desired,
+		Postcondition: journal.Hash([]byte("absent"))}
+	return a.execute(ctx, plan{
+		request: request,
+		submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
+			current, err := a.read(ctx, key)
+			if err != nil || current.volume == nil || current.live() != live.live() || !prunableVolume(current.volume) {
+				return uuid.Nil, incusapi.ErrNotDispatched
+			}
+			if err := a.native.CheckVolumePruneInventory(ctx, key.Pool, key.Name); err != nil {
+				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
+			}
+			return a.native.DeleteVolume(ctx, key.Pool, key.Name)
+		},
+	})
+}
+
+// prunableVolume rejects volumes that Incus refuses to delete or that native
+// users still reference. Protection stays with the operator.
+func prunableVolume(volume *api.StorageVolume) bool {
+	return volume != nil && volume.Type == "custom" && len(volume.UsedBy) == 0 &&
+		!util.IsTrue(volume.Config["security.protection.delete"])
+}
+
+func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, retained map[manifest.Identity]bool) error {
 	instance := live.instance
-	if !OwnedOCIInstance(instance) || instance.Stateful || entry.Applied == nil ||
-		live.nativeUUID() != target.NativeUUID || live.marker.Resource != target.Resource ||
+	if !OwnedOCIInstance(instance) || instance.Stateful || !deletable(entry, live) ||
+		entry.Applied.NativeUUID == "" || entry.Applied.Lifecycle != journal.Disposable ||
+		live.nativeUUID() != entry.Applied.NativeUUID || live.marker.Resource != entry.Applied.Marker.Resource ||
 		util.IsTrue(instance.ExpandedConfig["security.protection.delete"]) ||
 		util.IsTrue(instance.ExpandedConfig["boot.autostart"]) {
 		return ErrUnsupported

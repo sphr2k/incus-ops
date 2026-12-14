@@ -58,7 +58,7 @@ Beim regulären Kopieren einer Instanz mit Incus 7.7.0 bleiben [Benutzerfelder e
 
 ## Einordnung des heutigen Codes
 
-- [Pruning](../../projects/incus-ops/internal/journal/prune.go) verwendet den früheren Snapshot und eine konkrete Instanzzuordnung. Eine frühere Deklaration allein beweist keine erfolgreiche Anwendung ihrer Löschrichtlinie.
+- [Pruning](../../projects/incus-ops/internal/reconcile/prune.go) leitet die Löschung aus dem beobachteten Incus-Objekt ab. Der Schlüssel `user.incus-ops.deletion-policy` muss `Delete` lauten. Ein früherer Snapshot erteilt keine Löschberechtigung.
 - [Startentscheidung](../../projects/incus-ops/internal/journal/operation.go) berücksichtigt Starts und Wiederholungen. Die separate Wiederanlaufentscheidung aus [ADR-037](../adr/037-power-policy-host-start.md) entfällt im [Zielmodell](../adr/043-resource-lifecycle.md#betriebszustand).
 - [Refresh](../../projects/incus-ops/internal/journal/refresh.go) nimmt heute einen verpassten Neustart in Kauf, um eine Wiederholung zu vermeiden. Im [Zielmodell](../adr/043-resource-lifecycle.md#wirksame-konfiguration-und-secrets) zählt die wirksame Fassung. Ein zusätzlicher zulässiger Neustart ist bei unklarem Ausgang möglich.
 - [Rebuild](../../projects/incus-ops/internal/reconcile/rebuild.go) vergleicht unter anderem das Basisimage. Ob nach jeder Unterbrechung der tatsächliche Zustand einschließlich der Rootdisk feststellbar ist, ist damit nicht bewiesen.

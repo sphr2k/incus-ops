@@ -35,7 +35,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 ### Gemeinsame Spec-Felder
 
 - `dependsOn`: explizite Objektref-Liste; `kind`, `name`, optional `project`, `pool`; harte Existenz-/Konvergenzabhängigkeit, keine implizite App-Readiness.
-- `deletionPolicy`: Legacy- und persistente Ressourcen bleiben bei `Retain`. Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`; die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Für VMs, StorageVolumes und andere persistente Ressourcen ist Retain fest; Rootdisk-Delete nur manuell. Kein Delete durch Auslassen einer Datei.
+- `deletionPolicy`: Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`. Deklarierte StorageVolumes defaulten unter `incus-ops.io/v1alpha3` auf `Delete`; `Retain` muss ausdrücklich gesetzt werden, bevor die Deklaration entfällt. Ältere API-Versionen behalten den Default `Retain`, und ein ausdrückliches `Delete` wird dort abgelehnt. Legacy-Instanzen und andere persistente Ressourcen bleiben bei `Retain`, VMs und Systemcontainer sind fest Retain. Rootdisk-Delete nur manuell. Die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Die wirksame Richtlinie steht als Schlüssel `user.incus-ops.deletion-policy` am Objekt; eine Änderung wirkt erst nach erfolgreicher Anwendung. Fehlt der Schlüssel, gilt kein Delete.
 - `incus`: typisierter nativer payload, pro Kind erlaubte Felder. Bei Erweiterung neue Felder erst durch Schema-Review hinzufügen.
 - `allowRestart` (nur Instance): explizite Erlaubnis für Cold-Updates; Default false für persistent, true für ausdrücklich disposable OCI. `RecreateRoot` erfordert Disposable und erlaubt den hierfür nötigen geplanten Stop/Start.
 
@@ -44,7 +44,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | Kind | Incus-API-Typen als Basis | MVP-Scope |
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
-| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Retain |
+| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); unter v1alpha3 Delete standardmäßig, Retain ausdrücklich; unter älteren Versionen Retain standardmäßig, Delete abgelehnt |
 | IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
@@ -132,7 +132,7 @@ spec:
 
 `incus-ops.io/v1alpha3` ist für Instance und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
 
-IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine zuvor akzeptierte Instance v1alpha3 mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
+IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine Instance oder ein StorageVolume mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Maßgeblich ist der zuletzt angewendete, am Objekt gespeicherte Schlüssel `user.incus-ops.deletion-policy`, nicht der aktuelle Git-Stand. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
 
 ## 3. Instance API
 
@@ -357,7 +357,7 @@ Der Snapshot validiert die Referenz auf das `RegistryAuth`-Secret im Projekt der
 }
 ```
 
-Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Keine automatische Löschung, kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
+Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Löschung nur durch Pruning: der zuletzt angewendete Schlüssel `user.incus-ops.deletion-policy` muss `Delete` sein, das Volume darf keine nativen Nutzer (`used_by`) und keinen Löschschutz haben, und Marker sowie Erstellungszeit müssen unverändert sein. Snapshots blockieren die Löschung. Kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
 
 ## 5. Secret API
 
