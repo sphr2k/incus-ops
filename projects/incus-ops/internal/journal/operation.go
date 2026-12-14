@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
@@ -131,26 +132,28 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 	switch req.Action {
 	case Create:
 		if live.Present || applied != nil || req.ConfirmAdopt != "" {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: create over present=%t recorded=%t", ErrOwnership, live.Present, applied != nil)
 		}
 	case Adopt:
 		if !live.Present || applied != nil ||
 			(live.Marker != (Marker{}) && (live.Marker.Controller != j.binding.Controller || live.Marker.Source != j.binding.Source)) ||
 			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: adoption of present=%t recorded=%t is not confirmed", ErrOwnership, live.Present, applied != nil)
 		}
 	case Delete:
 		if !live.Present || applied == nil || live.Marker != applied.Marker ||
 			req.DesiredHash != applied.Marker.Desired || !deletableIncarnation(req.Key, applied, live) ||
 			req.Lifecycle != applied.Lifecycle || applied.RootSource != req.RootSource {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: delete does not match the recorded incarnation", ErrOwnership)
 		}
 		return applied.Marker.Resource, nil
 	case Update, Power, Rebuild:
 		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" ||
 			(applied.NativeUUID != "" && applied.NativeUUID != live.NativeUUID) ||
 			(applied.VolumeCreatedAt != "" && applied.VolumeCreatedAt != live.VolumeCreatedAt) {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: %s of present=%t recorded=%t markerEqual=%t uuidEqual=%t", ErrOwnership, req.Action,
+				live.Present, applied != nil, applied != nil && live.Marker == applied.Marker,
+				applied != nil && (applied.NativeUUID == "" || applied.NativeUUID == live.NativeUUID))
 		}
 		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
 			(req.Action == Rebuild && (applied.Lifecycle != Disposable || !req.RebuildSubject.valid() || req.ConfirmRebuild != RebuildConfirmation(req))) ||

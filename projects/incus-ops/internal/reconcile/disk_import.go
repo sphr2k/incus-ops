@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -81,7 +82,7 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	if artifact.prepare == nil {
-		return "", incusapi.ErrDiskImage
+		return "", fmt.Errorf("%w: no disk worker is configured", incusapi.ErrDiskImage)
 	}
 	directory, release, err := artifact.prepare(ctx, func(ctx context.Context) error {
 		return a.authorize(ctx, key, rev)
@@ -90,16 +91,16 @@ func (a *Applier) stageArtifact(ctx context.Context, key manifest.Identity, rev 
 		defer release()
 	}
 	if err != nil {
-		return "", incusapi.ErrDiskImage
+		return "", fmt.Errorf("%w: preparing the artifact: %w", incusapi.ErrDiskImage, err)
 	}
 	meta, err := os.Open(filepath.Join(directory, "metadata.tar.gz"))
 	if err != nil {
-		return "", incusapi.ErrDiskImage
+		return "", fmt.Errorf("%w: opening the metadata: %w", incusapi.ErrDiskImage, err)
 	}
 	defer func() { _ = meta.Close() }()
 	root, err := os.Open(filepath.Join(directory, artifact.root))
 	if err != nil {
-		return "", incusapi.ErrDiskImage
+		return "", fmt.Errorf("%w: opening the root file: %w", incusapi.ErrDiskImage, err)
 	}
 	defer func() { _ = root.Close() }()
 	fingerprint, err := artifactFingerprint(meta, root)
@@ -159,10 +160,10 @@ func artifactFingerprint(meta, root io.ReadSeeker) (journal.Digest, error) {
 		}
 		size, err := io.Copy(hash, io.LimitReader(file, limit+1))
 		if err != nil || size == 0 || size > limit {
-			return "", incusapi.ErrDiskImage
+			return "", fmt.Errorf("%w: artifact file %d has size %d (limit %d): %w", incusapi.ErrDiskImage, index, size, limit, err)
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return "", incusapi.ErrDiskImage
+			return "", fmt.Errorf("%w: rewinding artifact file %d: %w", incusapi.ErrDiskImage, index, err)
 		}
 	}
 	return journal.Digest(hex.EncodeToString(hash.Sum(nil))), nil

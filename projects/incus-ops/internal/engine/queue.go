@@ -532,14 +532,14 @@ func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
 // carries one reason code for a wrong architecture, a registry failure and a
 // timeout alike. The error holds registry names and architectures, no secret.
 func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error) {
-	if logger == nil || (!errors.Is(err, incusapi.ErrOCIImage) && !errors.Is(err, incusapi.ErrDiskImage)) {
+	if logger == nil || (!errors.Is(err, incusapi.ErrOCIImage) && !errors.Is(err, incusapi.ErrDiskImage) && !errors.Is(err, journal.ErrOwnership)) {
 		return
 	}
 	cause := err.Error()
 	if previous, logged := q.imageCauses.Swap(id, cause); logged && previous == cause {
 		return
 	}
-	logger.Warn("image import failed", zap.String("resource", id), zap.Error(err))
+	logger.Warn("reconcile refused with its cause", zap.String("resource", id), zap.Error(err))
 }
 
 func statusReason(err error) string {

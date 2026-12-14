@@ -63,19 +63,19 @@ func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, ow
 	authorize func(context.Context) error,
 ) (string, func(), error) {
 	if !cfg.Valid() || owner == uuid.Nil || authorize == nil || image.Source.Disk == nil {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker configuration valid=%t owner set=%t", ErrDiskImage, cfg.Valid(), owner != uuid.Nil)
 	}
 	disk := image.Source.Disk
 	source, err := url.Parse(disk.URL)
 	if err != nil || source.Scheme != "https" || !slices.Contains(cfg.Origins, "https://"+strings.ToLower(source.Host)) {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: download origin %q is not allowed", ErrDiskImage, "https://"+strings.ToLower(source.Host))
 	}
 	if err := w.LocalOCIImage(ctx, cfg.Fingerprint, "", false); err != nil {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker image: %w", ErrDiskImage, err)
 	}
 	network, _, err := w.GetNetwork(ctx, cfg.Network)
 	if err != nil || network == nil || !network.Managed || (network.Type != "bridge" && network.Type != "ovn") {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker network %q is not a managed bridge or ovn network (%v)", ErrDiskImage, cfg.Network, err)
 	}
 
 	name, put, err := w.diskWorkerPlan(cfg, owner, image)
@@ -277,13 +277,13 @@ func (w *Writer) waitDiskWorker(ctx context.Context, name, fingerprint string, p
 	for {
 		live, _, err := w.GetInstance(ctx, name)
 		if err != nil || !diskWorkerMatches(live, name, fingerprint, put) {
-			return ErrDiskImage
+			return fmt.Errorf("%w: the worker instance changed or disappeared (%v)", ErrDiskImage, err)
 		}
 		if live.StatusCode == api.Stopped {
 			return nil
 		}
 		if live.StatusCode != api.Running {
-			return ErrDiskImage
+			return fmt.Errorf("%w: worker status %s", ErrDiskImage, live.Status)
 		}
 		select {
 		case <-ctx.Done():
