@@ -80,7 +80,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", "\"fixture-config\"")
 		reply(w, http.StatusOK, map[string]any{
 			"auth": "trusted", "auth_user_method": "tls", "auth_user_name": strings.Repeat("a", 64), "config": map[string]string{},
-			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd", "container_backup"},
+			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd", "container_backup", "storage_api_volume_snapshots"},
 			"environment":    map[string]any{"architectures": []string{"x86_64"}},
 		})
 	case "/1.0/projects/" + project:
