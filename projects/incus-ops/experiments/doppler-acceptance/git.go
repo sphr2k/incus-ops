@@ -86,7 +86,7 @@ incus: {
 		manifest = strings.Replace(manifest, `apiVersion: "incus-ops.io/v1alpha1",kind: "Instance"`, `apiVersion: "incus-ops.io/v1alpha2",kind: "Instance"`, 1)
 		policy := ""
 		if recovery == "opt-out" {
-			policy = "restartOnCrash: false,"
+			policy = "powerState: \"Unmanaged\","
 		}
 		manifest = strings.Replace(manifest, `powerState: "Running",`, policy, 1)
 	}
