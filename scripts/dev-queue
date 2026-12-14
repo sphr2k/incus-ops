@@ -230,6 +230,25 @@ COLD_BUILD_SECONDS = 40
 SANDBOX_BOOT_SECONDS = 11 * 60
 RETRY_DELAYS = (15, 30, 60)
 REMOTE = "/opt/bench/dev-remote.sh"
+# Runs go test in the snapshot's toolchain and caches. It belongs to the
+# queue, not to the commit under test, so any commit can be tested. The log
+# keeps failures and package lines; stdout keeps only the package lines.
+TEST_SCRIPT = r"""
+set -euo pipefail
+id=$1; shift
+bench=/opt/bench out=/opt/bench/build-$id
+export PATH="$bench/go/bin:$bench/bin:$PATH" GOCACHE="$bench/cache/build" GOMODCACHE="$bench/cache/mod"
+rm -rf "$out"; mkdir -p "$out/src" "$out/tmp"
+tar -xzf "$bench/dev-source-$id.tar.gz" -C "$out/src"; rm -f "$bench/dev-source-$id.tar.gz"
+export GOTMPDIR="$out/tmp" TMPDIR="$out/tmp" GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false
+cd "$out/src/projects/incus-ops"
+echo "nproc=$(nproc): go test $*" >&2
+start=$(date +%s)
+go test "$@" > "$out/test.log" 2>&1 || true
+grep -vE '^(=== (RUN|PAUSE|CONT|NAME)|--- PASS|PASS$|go: downloading)|^\s+--- PASS' "$out/test.log" >&2 || true
+echo "go test finished in $(($(date +%s) - start))s" >&2
+grep -E '^(ok|FAIL|\?)[[:space:]]' "$out/test.log" || true
+"""
 # What a sandbox step can fail with: the API, the stream, the remote script,
 # a local command or an unexpected answer.
 FAILURES = (
@@ -873,7 +892,7 @@ class Queue:
         name = f"{self.project}-test-{run.id}"
         with self.sandbox(name, 2400, log, source, checkout) as box:
             outcome = test_summary(
-                box.run(["bash", REMOTE, "test", run.revision, name, *run.args])
+                box.run(["bash", "-c", TEST_SCRIPT, "test", name, *run.args])
             )
         log(
             f"{'passed' if outcome.passed else 'failed'}: {outcome.packages} packages"

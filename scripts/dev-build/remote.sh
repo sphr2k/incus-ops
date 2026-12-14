@@ -3,7 +3,6 @@
 #
 #   remote.sh build <revision> <build-id> <version> <cli-os> <cli-arch>
 #   remote.sh push  <revision> <build-id> <version>
-#   remote.sh test  <revision> <test-id> [go test arguments...]
 #
 # The snapshot provides Go, crane and the Go caches under /opt/bench. The push
 # phase reads the registry token from DEV_BUILD_REGISTRY_TOKEN and prints one
@@ -17,27 +16,6 @@ registry=ghcr.io/sphr2k/incus-ops
 tag="dev-${rev:0:7}"
 base=cgr.dev/chainguard/static@sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
 export PATH="$bench/go/bin:$bench/bin:$PATH"
-
-if [[ "$phase" == test ]]; then
-    shift 3
-    rm -rf "$out"
-    mkdir -p "$out/src" "$out/tmp"
-    tar -xzf "$bench/dev-source-$id.tar.gz" -C "$out/src"
-    rm -f "$bench/dev-source-$id.tar.gz"
-    export GOCACHE="$bench/cache/build" GOMODCACHE="$bench/cache/mod"
-    export GOTMPDIR="$out/tmp" TMPDIR="$out/tmp" GOTOOLCHAIN=auto GOFLAGS="-buildvcs=false"
-    cd "$out/src/projects/incus-ops"
-    (( $# )) || set -- -short ./...
-    echo "revision=$rev nproc=$(nproc): go test $*" >&2
-    start=$(date +%s)
-    # The log keeps failures and package lines, not passing tests.
-    go test "$@" > "$out/test.log" 2>&1 || true
-    grep -vE '^(=== (RUN|PAUSE|CONT|NAME)|--- PASS|PASS$|go: downloading)' "$out/test.log" | grep -vE '^\s+--- PASS' >&2 || true
-    echo "go test finished in $(($(date +%s) - start))s" >&2
-    # Package lines on stdout: the runner decides the outcome from them.
-    grep -E '^(ok|FAIL|\?)[[:space:]]' "$out/test.log" || true
-    exit 0
-fi
 
 if [[ "$phase" == build ]]; then
     cli_os=$5 cli_arch=$6
