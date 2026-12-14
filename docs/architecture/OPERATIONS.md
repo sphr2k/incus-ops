@@ -256,6 +256,15 @@ Install or update the workstation CLI from the repository root with
 `install -m 755 scripts/dev-queue ~/scripts/dev-queue`. The queue keeps its
 configuration and state separately from the executable.
 
+**Test.** Run the Go tests of an exact commit with `~/scripts/dev-queue test
+incus-ops --owner <thread-id> --issue <number> --ref HEAD`. Pass `go test`
+arguments after `--`, for example `-- -count=1 ./internal/engine/`; the default
+is `-short ./...`. The command records the run in the queue, prints the outcome
+with the package count and the failed packages, and exits 1 on failure. Each
+run has its own sandbox and needs no build slot, so tests run beside builds and
+beside each other. `logs`, `status` and `wait` take the test ID. Run it in the
+background for the full suite.
+
 1. **Register and build.** From the product topic worktree, register the
    test-ready revision with `~/scripts/dev-queue add incus-ops --repo incus-ops
    --ref HEAD --owner <thread-id> --issue <number>`. Use your full T3 thread ID.
@@ -294,13 +303,25 @@ configuration and state separately from the executable.
    rollout PR and its live outcome or concrete blocker. Keep the product PRs
    and their acceptance records separate.
 
-The workstation configuration `~/.config/dev-queue/incus-ops.json` names the
-builder with `"command": ["scripts/dev-build-run-cloud"]`. The queue runs it
-from the prepared checkout, so the builder comes from the base and the queued
-topics. It needs Node.js 24 or later, `gh` with `write:packages` and the Run
-Cloud key from `keyring get runcloud api` or `RUN_CLOUD_API_KEY`.
+The queue builds and tests in Run Cloud itself, with the
+[Python SDK](https://pypi.org/project/runcloud-sdk/). The workstation
+configuration `~/.config/dev-queue/incus-ops.json` enables it:
 
-The builder restores the cache snapshot named in
+```json
+"run_cloud": {
+  "registry": "ghcr.io/sphr2k/incus-ops",
+  "build_paths": ["docs", "projects/incus-ops"],
+  "cli": "incus-ops"
+}
+```
+
+The sandbox side is `scripts/dev-build/remote.sh` from the prepared checkout,
+so it comes from the base and the queued topics. The queue needs `uv`, `gh`
+with `write:packages` and the Run Cloud key from `RUN_CLOUD_API_KEY` or
+`keyring get runcloud api`. A project can replace Run Cloud with its own
+`command` or `test_command`.
+
+The queue restores the cache snapshot named in
 `~/.config/dev-queue/incus-ops-run-cloud.json` (`snapshotId`) into a
 [Run Cloud Linux sandbox](https://docs.run.cloud/sandboxes/run-sandbox) with
 4 vCPU, 8 GiB RAM and Go package parallelism `-p=1`. If the file is absent,
