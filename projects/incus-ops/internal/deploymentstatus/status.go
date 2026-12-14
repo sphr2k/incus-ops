@@ -163,7 +163,6 @@ type Resource struct {
 	Reconciliation   Condition `json:"reconciliation"`
 	Health           Condition `json:"health"`
 	Diff             Diff      `json:"diff"`
-	LastAction       *Action   `json:"lastAction,omitempty"`
 	// Configuration is the delivery evidence of a running Instance whose
 	// configuration comes through the broker.
 	Configuration *ConfigurationDelivery `json:"configuration,omitempty"`
@@ -328,14 +327,6 @@ type Diff struct {
 	State  string   `json:"state"`
 	Reason string   `json:"reason"`
 	Fields []string `json:"fields,omitempty"`
-}
-
-type Action struct {
-	Name      string `json:"name"`
-	Phase     string `json:"phase"`
-	Revision  string `json:"revision"`
-	Reason    string `json:"reason,omitempty"`
-	Operation string `json:"operation,omitempty"`
 }
 
 func Decode(reader io.Reader) (Deployment, error) {
