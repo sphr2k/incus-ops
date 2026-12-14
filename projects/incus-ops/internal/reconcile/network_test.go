@@ -92,8 +92,6 @@ func TestInstanceNetworkChangeTriggersStopUpdateStart(t *testing.T) {
 	})
 
 	desired := desiredInstance()
-	restartOnCrash := false
-	desired.Spec.RestartOnCrash = &restartOnCrash
 	desired.Spec.NetworkRef = &manifest.NetworkReference{Kind: manifest.NetworkKind, Name: "services"}
 	desired.Spec.IPv4Address = "10.1.2.3"
 	desired.Spec.IPv6Address = "fd00::3"

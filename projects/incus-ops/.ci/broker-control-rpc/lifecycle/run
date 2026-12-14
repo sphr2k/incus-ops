@@ -210,7 +210,7 @@ verify_split_init() {
 verify_first_binding_rollout() {
   local app=first-binding original_pid original_uuid revision
   workload_manifest "$app"
-  sed -i '/^  secretEnv:/d; s@/v1alpha1$@/v1alpha2@; /^  powerState:/a\  restartOnCrash: false\n  allowRestart: false' "$app.yaml"
+  sed -i '/^  secretEnv:/d; s@/v1alpha1$@/v1alpha2@; /^  powerState:/a\  allowRestart: false' "$app.yaml"
   cat >> "$app.yaml" <<'YAML'
     config:
       oci.entrypoint: /fixture-workload allow-unbound
@@ -301,7 +301,6 @@ spec:
     oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
   storagePool: rpc-lifecycle-pool
   powerState: Running
-  restartOnCrash: false
   allowRestart: true
   secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
   incus:
@@ -320,7 +319,6 @@ spec:
     oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
   storagePool: rpc-lifecycle-pool
   powerState: Running
-  restartOnCrash: false
   allowRestart: true
   secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
   dependsOn: [{kind: StorageVolume, name: nonroot-data, pool: rpc-lifecycle-pool}]

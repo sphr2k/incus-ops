@@ -435,7 +435,7 @@ func sanitizedDesired(n node) *deploymentstatus.Desired {
 		s := n.instance.Spec
 		item.InstanceType, item.PowerState, item.RootLifecycle = string(s.Incus.Type), s.PowerState, s.RootLifecycle
 		item.UpdatePolicy, item.DeletionPolicy = s.UpdatePolicy, s.DeletionPolicy
-		item.RestartOnCrash, item.AllowRestart = s.RestartOnCrash, s.AllowRestart
+		item.AllowRestart = s.AllowRestart
 		if s.Incus.Architecture != nil {
 			item.Architecture = *s.Incus.Architecture
 		}

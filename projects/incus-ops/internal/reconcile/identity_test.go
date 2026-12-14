@@ -39,10 +39,11 @@ func TestDeclaredInstanceRenameRecovery(t *testing.T) {
 					replyError(w, http.StatusNotFound)
 				}
 			case r.URL.Path == "/1.0/instances/"+renamed && f.workload != nil && f.workload.Name == renamed:
-				if r.Method == http.MethodGet {
+				switch r.Method {
+				case http.MethodGet:
 					w.Header().Set("ETag", f.instanceTag())
 					reply(w, http.StatusOK, f.workload)
-				} else if r.Method == http.MethodPost {
+				case http.MethodPost:
 					post := decode[api.InstancePost](t, r)
 					if post.Name != name || collision || duplicate || originalLost {
 						t.Error("unsafe rename was dispatched")
@@ -50,7 +51,7 @@ func TestDeclaredInstanceRenameRecovery(t *testing.T) {
 					f.workload.Name = post.Name
 					renamedWrites++
 					f.accept(w)
-				} else {
+				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 					replyError(w, http.StatusBadRequest)
 				}

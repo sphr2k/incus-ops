@@ -34,7 +34,7 @@ func PlanManagedInstance(live api.Instance, desired manifest.InstanceFields, las
 	}
 	profilesChanged := !slices.Equal(live.Profiles, payload.Profiles)
 	payload.Config, last = planLocalConfig(live.Config, wantedConfig, last, func(key string) bool {
-		return !(OCIProcessKey(key) && isOCI(live) && (defaults == nil || defaults[key] == live.Config[key]))
+		return !OCIProcessKey(key) || !isOCI(live) || (defaults != nil && defaults[key] != live.Config[key])
 	}, func(key, value string) bool {
 		return !profilesChanged && (live.ExpandedConfig[key] == value || (live.ExpandedConfig[key] == "" && defaults[key] == value))
 	})

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/journal"
+	"github.com/sphr2k/incus-ops/internal/management"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -295,6 +297,40 @@ func openJournal(ctx context.Context, cfg Config, binding journal.Binding) (*jou
 	if cfg.InitializeJournal {
 		return journal.InitializeCluster(ctx, cfg.JournalPath, binding, members)
 	}
+	if err := removeAwaitedMember(ctx, cfg, binding); err != nil {
+		return nil, err
+	}
 	store, _, err := journal.OpenOrMigrateCluster(ctx, cfg.JournalPath, binding, cfg.Cluster.Migration())
 	return store, err
+}
+
+// removeAwaitedMember applies the member removal that the management handoff
+// which started this successor staged. It runs before the journal opens under
+// the shorter enrollment. Without such a plan a changed enrollment fails to
+// open, as before.
+func removeAwaitedMember(ctx context.Context, cfg Config, binding journal.Binding) error {
+	if cfg.ManagementDir == "" || cfg.ManagementIdentity == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(cfg.ManagementDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	p, err := management.ReadPlan(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !p.AwaitingSuccessor(cfg.ManagementIdentity) {
+		return nil
+	}
+	next, err := p.Desired()
+	if err != nil {
+		return err
+	}
+	_, err = journal.RemoveMember(ctx, cfg.JournalPath, binding, cfg.Cluster.Enrollments(), next)
+	return err
 }

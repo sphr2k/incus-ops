@@ -29,18 +29,17 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
+	if version != LifecycleVersion && (spec.AutoStart != nil || spec.AutoRestart != nil) {
+		return errors.New("autoStart and autoRestart require v1alpha3")
+	}
 	if version == Version {
-		if spec.Health != nil || spec.RestartOnCrash != nil {
-			return errors.New("instance health and crash policy require v1alpha2")
+		if spec.Health != nil {
+			return errors.New("instance health requires v1alpha2")
 		}
 		return nil
 	}
 	if version == InstanceVersion {
 		spec.PowerState = defaultString(spec.PowerState, "Running")
-	}
-	if spec.RestartOnCrash == nil {
-		enabled := true
-		spec.RestartOnCrash = &enabled
 	}
 	if spec.Health == nil {
 		spec.Health = &InstanceHealth{Mode: "Instance"}
@@ -302,10 +301,44 @@ func (spec *InstanceSpec) takeDerivedBootConfig(journal bool) error {
 	return nil
 }
 
-// applyBootDefaults derives native boot keys for Running instances (ADR-037).
-// Management roles restart through Incus because no controller supervises
-// them. Secret-bound workloads start only through the reconciler after a
-// fresh broker ACK. A one-shot start cannot be inferred from a stopped instance.
+// validateStartPolicy rejects authored start options that contradict the fixed
+// values of Running and Stopped (ADR-043).
+func (spec InstanceSpec) validateStartPolicy() error {
+	switch spec.PowerState {
+	case "Running":
+		if spec.AutoStart != nil && !*spec.AutoStart || spec.AutoRestart != nil && !*spec.AutoRestart {
+			return errors.New("powerState Running fixes autoStart and autoRestart to true")
+		}
+	case "Stopped":
+		if spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart {
+			return errors.New("powerState Stopped fixes autoStart and autoRestart to false")
+		}
+	case "Unmanaged":
+		if len(spec.ConfigurationRefs) > 0 && (spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart) {
+			return errors.New("secret-bound Unmanaged cannot set autoStart or autoRestart true: the reconciler cannot yet prove a boot or crash occasion for it")
+		}
+	}
+	return nil
+}
+
+// StartPolicy returns the native start options for the powerState matrix of
+// ADR-043. Unmanaged takes the authored options and defaults both off.
+func (spec InstanceSpec) StartPolicy() (autoStart, autoRestart bool) {
+	switch spec.PowerState {
+	case "Running":
+		return true, true
+	case "Stopped":
+		return false, false
+	default:
+		return spec.AutoStart != nil && *spec.AutoStart, spec.AutoRestart != nil && *spec.AutoRestart
+	}
+}
+
+// applyBootDefaults derives the native start options from the power matrix
+// (ADR-043). Management roles always start through Incus. Secret-bound
+// workloads keep both switches off, because only the reconciler starts them
+// after a fresh broker ACK. An unmanaged instance without start options gets
+// no derived keys and keeps the native defaults.
 func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	management := make(map[Identity]bool, 2)
 	if plan, err := set.managementInstances(); err == nil {
@@ -316,8 +349,13 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 	for i := range set.Instances {
 		inst := &set.Instances[i]
 		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
-		disabled := inst.Spec.RestartOnCrash != nil && !*inst.Spec.RestartOnCrash && !management[id]
-		if inst.Spec.PowerState != "Running" && !(disabled && inst.Spec.PowerState == "Unmanaged") {
+		autoStart, autoRestart := inst.Spec.StartPolicy()
+		switch {
+		case management[id]:
+			autoStart, autoRestart = true, true
+		case compiled[id].Binding != nil:
+			autoStart, autoRestart = false, false
+		case !autoStart && !autoRestart && inst.Spec.PowerState != "Running" && inst.Spec.PowerState != "Stopped":
 			continue
 		}
 		var cfg map[string]string
@@ -326,17 +364,7 @@ func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
 		} else {
 			cfg = make(map[string]string, 2)
 		}
-		switch {
-		case management[id]:
-			cfg["boot.autostart"], cfg["boot.autorestart"] = "true", "true"
-		case disabled || compiled[id].Binding != nil:
-			if disabled {
-				inst.Spec.PowerState = "Unmanaged"
-			}
-			cfg["boot.autostart"], cfg["boot.autorestart"] = "false", "false"
-		default:
-			cfg["boot.autostart"] = "true"
-		}
+		cfg["boot.autostart"], cfg["boot.autorestart"] = strconv.FormatBool(autoStart), strconv.FormatBool(autoRestart)
 		inst.Spec.Incus.Config = &cfg
 	}
 }
