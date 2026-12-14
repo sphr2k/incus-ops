@@ -868,11 +868,11 @@ spec:
 			t.Fatal(err)
 		}
 		daemon.change(func(s *fixture) {
-			if s.workload.Config["boot.autostart"] != "true" {
-				t.Fatalf("boot.autostart drift was not repaired to true: %+v", s.workload.Config)
+			if s.workload.Config["boot.autostart"] != "true" || s.workload.Config["boot.autorestart"] != "true" {
+				t.Fatalf("Running start options were not repaired to true: %+v", s.workload.Config)
 			}
 			// Running is reconciled from native power state.
-			for _, key := range []string{"boot.autorestart", "boot.autostart.priority"} {
+			for _, key := range []string{"boot.autostart.priority"} {
 				if _, exists := s.workload.Config[key]; exists {
 					t.Fatalf("live %s override survived: %+v", key, s.workload.Config)
 				}
@@ -897,18 +897,19 @@ spec:
 			t.Fatal(err)
 		}
 		daemon.change(func(s *fixture) {
-			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Stopped || instance.Spec.PowerState != "Unmanaged" {
+			if s.workload.Config["boot.autostart"] == "true" || s.workload.Config["boot.autorestart"] == "true" ||
+				s.workload.StatusCode != api.Stopped || instance.Spec.PowerState != "Unmanaged" {
 				t.Fatalf("unmanaged defaults did not disable host start: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 		})
 	})
 
 	for _, tc := range []struct {
-		name string
-		yaml string
+		name, yaml, want string
 	}{
 		{
-			name: "stopped keeps autostart unset",
+			name: "stopped fixes autostart off",
+			want: "false",
 			yaml: `
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
@@ -941,8 +942,8 @@ spec:
 				t.Fatal(err)
 			}
 			daemon.change(func(s *fixture) {
-				if _, exists := s.workload.Config["boot.autostart"]; exists {
-					t.Fatalf("unexpected boot.autostart on %s: %+v", tc.name, s.workload.Config)
+				if got := s.workload.Config["boot.autostart"]; got != tc.want {
+					t.Fatalf("boot.autostart on %s = %q, want %q: %+v", tc.name, got, tc.want, s.workload.Config)
 				}
 				s.workload.Config["boot.autostart"] = "true"
 				s.etag++
@@ -951,8 +952,8 @@ spec:
 				t.Fatal(err)
 			}
 			daemon.change(func(s *fixture) {
-				if _, exists := s.workload.Config["boot.autostart"]; exists {
-					t.Fatalf("live boot.autostart override survived on %s: %+v", tc.name, s.workload.Config)
+				if got := s.workload.Config["boot.autostart"]; got != tc.want {
+					t.Fatalf("boot.autostart override on %s = %q, want %q: %+v", tc.name, got, tc.want, s.workload.Config)
 				}
 			})
 		})
