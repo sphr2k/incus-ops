@@ -520,7 +520,7 @@ func (r *Runtime) startMemberBrokers(ctx context.Context, cfg Config, q *workQue
 	}
 	r.brokers, q.brokers = brokers, brokers
 	for _, id := range brokers.ids() {
-		if err := r.engine.RegisterController(&memberBrokerController{brokers: brokers, broker: brokers.byID[id], st: r.st}); err != nil {
+		if err := r.engine.RegisterController(&memberBrokerController{brokers: brokers, broker: brokers.byID[id], st: r.st, verifyEvery: memberBrokerVerify}); err != nil {
 			return err
 		}
 	}

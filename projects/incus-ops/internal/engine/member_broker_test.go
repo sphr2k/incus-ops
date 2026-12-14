@@ -1205,3 +1205,40 @@ func TestMemberBrokerControllerPublishesWhileAnotherMemberIsStalled(t *testing.T
 		t.Fatalf("stalled member unexpectedly completed a round: %v", err)
 	}
 }
+
+// A member over a WAN link answers each read in seconds. In steady state a
+// round only exchanges policy; the broker instance and its volumes are
+// verified again only after verifyEvery or when the exchange fails.
+func TestSteadyMemberBrokerRoundsDoNotReverifyTheMember(t *testing.T) {
+	c := newBrokerCluster(t, []string{"app-b"}, boundDoc("app-b", "node-b"))
+	c.controller.verifyEvery = time.Hour
+	c.queue.run(t)
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("first round: %+v", status)
+	}
+	before := len(c.fake.Requests())
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("steady round: %+v", status)
+	}
+	for _, request := range c.fake.Requests()[before:] {
+		if request.Server == "node-b" && (strings.Contains(request.Path, "/storage-pools/") ||
+			strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName())) {
+			t.Fatalf("steady round re-verified the member broker: %+v", request)
+		}
+	}
+
+	// A failed exchange verifies the member again on the next round.
+	c.broker.restart()
+	c.controller.verified = time.Time{}
+	before = len(c.fake.Requests())
+	if status := c.sync(t); !status.Ready {
+		t.Fatalf("round after the cache was dropped: %+v", status)
+	}
+	reverified := false
+	for _, request := range c.fake.Requests()[before:] {
+		reverified = reverified || (request.Server == "node-b" && strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName()))
+	}
+	if !reverified {
+		t.Fatal("a dropped cache did not verify the member broker again")
+	}
+}

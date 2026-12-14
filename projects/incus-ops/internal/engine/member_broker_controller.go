@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -29,6 +31,10 @@ const (
 	memberBrokerRound = 6 * time.Minute
 	// slowRound is how long a round runs before its steps are logged.
 	slowRound = 5 * time.Second
+	// memberBrokerVerify is how long a verified member broker is reused.
+	// A round then only exchanges policy and material, which keeps the
+	// acknowledgment fresh when each member read takes seconds.
+	memberBrokerVerify = time.Minute
 )
 
 // Member broker reasons. Policy and material reasons are shared with the
@@ -89,6 +95,21 @@ type memberBrokerController struct {
 	// timings of the current round's steps, for the slow-round log.
 	timings string
 	last    time.Time
+	// verifyEvery bounds how long a verified broker instance, its volumes
+	// and its launcher are reused without reading the member again. Zero
+	// verifies every round. A failed policy exchange drops the reuse.
+	verifyEvery time.Duration
+	verified    time.Time
+	cache       verifiedBroker
+}
+
+// verifiedBroker is what the last full verification of a member broker
+// established, for the writer and release it was made with.
+type verifiedBroker struct {
+	writer   *incusapi.Writer
+	release  memberRelease
+	observed memberBrokerState
+	launch   *boundLauncher
 }
 
 // mark records how long the step that just ended took.
@@ -209,7 +230,18 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 		status.Reason = memberBrokerUnavailable
 		return status, err
 	}
-	launch, observed, err := s.provision(ctx, b, w, release, c.mark)
+	var launch *boundLauncher
+	var observed memberBrokerState
+	if cached := c.cache; c.verifyEvery > 0 && !c.verified.IsZero() && time.Since(c.verified) < c.verifyEvery &&
+		cached.launch != nil && cached.writer == w && reflect.DeepEqual(cached.release, release) && b.launcher() == cached.launch {
+		launch, observed = cached.launch, cached.observed
+	} else {
+		c.verified = time.Time{}
+		launch, observed, err = s.provision(ctx, b, w, release, c.mark)
+		if err == nil {
+			c.cache, c.verified = verifiedBroker{writer: w, release: release, observed: observed, launch: launch}, time.Now()
+		}
+	}
 	status.Release, status.Architecture, status.Init, status.ReleaseHeld = observed.release, observed.architecture, observed.init, observed.held
 	if err != nil {
 		status.Reason = memberBrokerUnavailable
@@ -262,6 +294,8 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	}
 	snapshot, decodeErr := policy.DecodeBundle(prepared.Data)
 	if err != nil {
+		// The broker may be gone: verify it again next round.
+		c.verified = time.Time{}
 		status.Reason = "policy_waiting_for_ack"
 		status.AckFailure = "policy_exchange_failed"
 		var rejection brokercontrol.AckRejection
