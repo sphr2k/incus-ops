@@ -81,16 +81,24 @@ func (m *managementLifecycle) Schedule(ctx context.Context, candidate handoffCan
 	if err != nil {
 		return fmt.Errorf("decode active snapshot: %w", err)
 	}
-	if err := m.store.CheckDesiredSnapshot(ctx, revision, candidate.Commit, candidate.Desired, candidate.BindingTargets); err != nil {
-		return fmt.Errorf("check candidate snapshot: %w", err)
-	}
-	if cluster := candidate.Desired.Cluster(); cluster != nil {
-		// The successor migrates this journal on its first start. Plan the
-		// migration now, before the handoff stops both roles.
-		migration := journal.ClusterMigration{Members: cluster.CompileEnrollments(), Original: cluster.StandaloneMember,
-			Pools: slices.Clone(cluster.Member(cluster.StandaloneMember).Pools)}
-		if _, err := m.store.CheckClusterMigration(ctx, migration, candidate.Desired); err != nil {
-			return fmt.Errorf("cluster switch: %w", err)
+	if removed, ok := before.Cluster().RemovedMembers(candidate.Desired.Cluster()); ok {
+		// The successor drops the members on its first start. Prove that
+		// they are empty before the roles stop.
+		if err := m.store.CheckRemoveMember(ctx, revision, removed, candidate.Desired); err != nil {
+			return fmt.Errorf("remove cluster member: %w", err)
+		}
+	} else {
+		if err := m.store.CheckDesiredSnapshot(ctx, revision, candidate.Commit, candidate.Desired, candidate.BindingTargets); err != nil {
+			return fmt.Errorf("check candidate snapshot: %w", err)
+		}
+		if cluster := candidate.Desired.Cluster(); cluster != nil {
+			// The successor migrates this journal on its first start. Plan the
+			// migration now, before the handoff stops both roles.
+			migration := journal.ClusterMigration{Members: cluster.CompileEnrollments(), Original: cluster.StandaloneMember,
+				Pools: slices.Clone(cluster.Member(cluster.StandaloneMember).Pools)}
+			if _, err := m.store.CheckClusterMigration(ctx, migration, candidate.Desired); err != nil {
+				return fmt.Errorf("cluster switch: %w", err)
+			}
 		}
 	}
 	if err := m.coordinator.Schedule(ctx, revision.Commit, candidate.Commit, before, candidate.Desired); err != nil {
