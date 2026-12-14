@@ -59,6 +59,15 @@ func configurationDelivery(result policy.RefreshResult, declared declaredScopes,
 		restart = deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeUnconfirmed, Reason: reason}
 		live = restart
 	}
+	if result.LiveRecovery() {
+		// A Live recovery names no startup. It proves the Live files only.
+		restart = deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeUnconfirmed, Reason: policy.RefreshUnconfirmed}
+		if result.State == policy.RefreshChanged {
+			// A pending recovery can show the published generation. Only a
+			// settled recovery carries a delivery timestamp for this run.
+			live.AppliedGeneration = 0
+		}
+	}
 	undeclared := deploymentstatus.ScopeDelivery{State: deploymentstatus.ScopeNotDeclared, Reason: "scope_not_declared"}
 	if !declared.restart {
 		restart = undeclared

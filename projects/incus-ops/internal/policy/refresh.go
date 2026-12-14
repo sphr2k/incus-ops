@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	StartupHeader = "X-Incus-Ops-Startup"
-	ConfirmPath   = "/v1/startup/confirm"
-	StartupWindow = 2 * time.Minute
+	StartupHeader     = "X-Incus-Ops-Startup"
+	ConfirmPath       = "/v1/startup/confirm"
+	StartupFailedPath = "/v1/startup/failed"
+	StartupWindow     = 2 * time.Minute
 )
 
 type StartupIntent struct {
@@ -24,6 +25,8 @@ func (intent StartupIntent) Active(session uuid.UUID, now time.Time) bool {
 }
 
 type RefreshResult struct {
+	// Startup identifies the refresh claim domain. A Live recovery has a
+	// broker-issued claim identity and a zero StartupConfirmedAt.
 	Startup uuid.UUID `json:"startup"`
 	Event   uuid.UUID `json:"event,omitempty"`
 	State   string    `json:"state"`
@@ -49,6 +52,14 @@ type RefreshGenerations struct {
 	RestartPublished uint64 `json:"restartPublished,omitempty"`
 	LiveApplied      uint64 `json:"liveApplied,omitempty"`
 	LivePublished    uint64 `json:"livePublished,omitempty"`
+}
+
+// LiveRecovery identifies Live evidence from materialization without a
+// startup receipt. A settled recovery's CheckedAt is its delivery time.
+func (result RefreshResult) LiveRecovery() bool {
+	return result.Startup != uuid.Nil && result.StartupConfirmedAt.IsZero() && !result.Restart &&
+		result.Generations.RestartPublished == 0 && result.Generations.LivePublished > 0 &&
+		(result.Live || result.Generations.LiveApplied > 0)
 }
 
 func (result RefreshResult) Fresh(now time.Time) bool {
