@@ -337,6 +337,9 @@ type memberBrokerState struct {
 	// held is set when the broker runs an earlier release than the pinned
 	// one and could not be rolled yet.
 	held bool
+	// timings names how long each step of a roll or start took, for the
+	// log; it is empty when the round changed nothing.
+	timings string
 }
 
 // provision creates the member's broker on first use and keeps it running:
@@ -356,6 +359,17 @@ type memberBrokerState struct {
 // changed, before the next connection to that broker.
 func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incusapi.Writer, release memberRelease) (*boundLauncher, memberBrokerState, error) {
 	var observed memberBrokerState
+	last, changed := time.Now(), false
+	mark := func(step string) {
+		now := time.Now()
+		observed.timings += fmt.Sprintf(" %s=%s", step, now.Sub(last).Round(100*time.Millisecond))
+		last = now
+	}
+	defer func() {
+		if !changed {
+			observed.timings = ""
+		}
+	}()
 	owner, name := s.cfg.deployment, b.instanceName()
 	if !memberBrokerName.MatchString(name[len(memberBrokerPrefix):]) || len(name) > 63 {
 		return nil, observed, errors.New("member name cannot name a broker instance")
@@ -384,6 +398,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 	if err != nil {
 		return nil, observed, err
 	}
+	mark("import")
 	observed.release, observed.architecture = live.Config["volatile.base_image"], w.Architecture()
 	observed.held = observed.release != fingerprint
 	if observed.held {
@@ -392,6 +407,8 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		}
 		observed.release = live.Config["volatile.base_image"]
 		observed.held = observed.release != fingerprint
+		changed = true
+		mark("replace")
 	}
 	incarnation, err := uuid.Parse(live.Config["volatile.uuid"])
 	if err != nil || incarnation == uuid.Nil {
@@ -412,6 +429,8 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 			return nil, observed, err
 		}
 		prepared = preparedMember{writer: w, instance: incarnation.String(), init: digest, volumes: volumes}
+		changed = true
+		mark("init")
 	}
 	observed.init = digest
 	exchange, err := w.RetainedBootstrapVolume(ctx, s.cfg.launch.Pool, incusapi.BrokerExchangeVolume, owner)
@@ -478,10 +497,13 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 				return nil, observed, err
 			}
 		}
+		mark("prepare")
 		if err := settled(ctx, w)(w.ChangePower(ctx, name, "start")); err != nil {
 			return nil, observed, err
 		}
 		started = true
+		changed = true
+		mark("start")
 	}
 	if !known {
 		pin, err := s.readBrokerPin(ctx, b, exchange, uint32(uid), uint32(gid), started)
@@ -495,6 +517,7 @@ func (s *memberBrokers) provision(ctx context.Context, b *memberBroker, w *incus
 		if err := s.acceptPin(b, record); err != nil {
 			return nil, observed, err
 		}
+		mark("pin")
 	}
 	return &boundLauncher{native: w, volumes: volumes, rpc: b.rpc, epoch: b.epoch, options: s.cfg.options,
 		material: b.material, member: b.member.ID}, observed, nil

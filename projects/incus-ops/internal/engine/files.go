@@ -147,6 +147,11 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		result.Reason = "management_handoff_unavailable"
 		return result, nil
 	}
+	// Removal is exclusive to every pass that may mount a projection.
+	// Taking the lock only here keeps a collection with nothing to do
+	// from queueing behind a slow pass and stalling all later passes.
+	q.fileOperations.Lock()
+	defer q.fileOperations.Unlock()
 	if !q.native.NoActiveProjectOperations(ctx) {
 		result.Reason = "native_operations_unverified"
 		return result, reconcile.ErrRead

@@ -277,3 +277,24 @@ func TestExistingObservedDiskInstanceBypassesSlowSlot(t *testing.T) {
 		t.Fatal("unobserved disk instance did not reserve a slow import slot")
 	}
 }
+
+// A collection that has nothing to collect must not wait for running passes:
+// a pending writer lock would stop every new pass behind one slow pass.
+func TestFileCollectionWithoutWorkDoesNotWaitForPasses(t *testing.T) {
+	q := &workQueue{}
+	q.fileOperations.RLock()
+	defer q.fileOperations.RUnlock()
+	done := make(chan fileCollectionStatus, 1)
+	go func() {
+		status, _ := q.collectFiles(t.Context(), sourceSpec{})
+		done <- status
+	}()
+	select {
+	case status := <-done:
+		if status.Reason != "apply_paused" {
+			t.Fatalf("collection reason = %q", status.Reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("collection without work waited for a running pass")
+	}
+}

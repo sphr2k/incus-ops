@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
@@ -82,6 +83,8 @@ type memberBrokerController struct {
 	st      state.State
 	// lastCause suppresses duplicate logs for a retried round.
 	lastCause string
+	// timings of the last round's roll or start steps, if any.
+	timings string
 }
 
 func (c *memberBrokerController) Name() string {
@@ -100,8 +103,14 @@ func (c *memberBrokerController) Run(ctx context.Context, r controller.Runtime, 
 	defer ticker.Stop()
 	id := c.broker.member.ID.String()
 	for ctx.Err() == nil {
+		c.timings = ""
+		round := time.Now()
 		status, cause := c.sync(ctx, c.broker)
 		status.ObservedAt = time.Now().UTC()
+		if c.timings != "" && logger != nil {
+			logger.Info("member broker provisioned", zap.String("member", status.Member),
+				zap.Duration("round", time.Since(round)), zap.String("steps", strings.TrimSpace(c.timings)))
+		}
 		c.logCause(logger, status, cause)
 		empty := typed.NewResource[memberBrokerStatus, memberBrokerExtension](metadata(memberBrokerType, id), memberBrokerStatus{})
 		if err := r.Modify(ctx, empty, func(value resource.Resource) error {
@@ -189,6 +198,7 @@ func (c *memberBrokerController) sync(ctx context.Context, b *memberBroker) (sta
 	}
 	launch, observed, err := s.provision(ctx, b, w, release)
 	status.Release, status.Architecture, status.Init, status.ReleaseHeld = observed.release, observed.architecture, observed.init, observed.held
+	c.timings = observed.timings
 	if err != nil {
 		status.Reason = memberBrokerUnavailable
 		if errors.Is(err, errMemberBrokerPin) {

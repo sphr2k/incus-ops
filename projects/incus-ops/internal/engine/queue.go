@@ -105,6 +105,9 @@ type workQueue struct {
 	metrics           *telemetry.Reconcile
 }
 
+// slowPass is how long a handler runs before its pass is logged.
+const slowPass = 10 * time.Second
+
 func (q *workQueue) Name() string { return "ResourceReconciler" }
 
 func (q *workQueue) Settings() controller.QSettings {
@@ -204,8 +207,6 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 
 	target := classifyTarget(id, active)
 	if target.kind == targetFileCollection {
-		q.fileOperations.Lock()
-		defer q.fileOperations.Unlock()
 		collection, err := q.collectFiles(ctx, active)
 		attempted, ready = true, err == nil
 		item := typed.NewResource[actionStatus, statusExtension](metadata(statusType, id), actionStatus{})
@@ -231,6 +232,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 		defer releaseSlow()
 	}
 
+	waited := time.Now()
 	q.fileOperations.RLock()
 	defer q.fileOperations.RUnlock()
 
@@ -238,7 +240,13 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	if handler == nil {
 		return nil
 	}
+	handled := time.Now()
 	outcome := handler(ctx, target, active)
+	if spent := time.Since(handled); spent > slowPass && logger != nil {
+		logger.Info("slow reconcile pass", zap.String("id", id), zap.Duration("handler", spent),
+			zap.Duration("waitedForFiles", handled.Sub(waited)), zap.Duration("waitedForKey", waited.Sub(started)),
+			zap.String("reason", outcome.status.Reason), zap.Error(outcome.err))
+	}
 	attempted = outcome.attempted
 	result := outcome.status
 	err = outcome.err
