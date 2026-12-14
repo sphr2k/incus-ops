@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 func Run(ctx context.Context, path string) error {
@@ -23,6 +25,19 @@ func Run(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+	err = execPrepared(ctx, contract, program, values)
+	// Any failure after resolve, including one after the confirmation, leaves
+	// the process unreplaced. Withdraw this preparation only; a newer one
+	// is not affected.
+	if err != nil {
+		failStartup(ctx, contract, values.StartupReceipt)
+	}
+	return err
+}
+
+// execPrepared materializes and execs the workload from resolved values. A
+// receipt is confirmed once preparation is complete, just before the exec.
+func execPrepared(ctx context.Context, contract Contract, program string, values policy.Resolution) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
@@ -39,6 +54,9 @@ func Run(ctx context.Context, path string) error {
 		if err := runPreStart(ctx, contract.PreStart, inherited, env); err != nil {
 			return err
 		}
+	}
+	if ctx.Err() != nil {
+		return ErrUnavailable
 	}
 	confirmStartup(ctx, contract, values.StartupReceipt)
 	if ctx.Err() != nil {

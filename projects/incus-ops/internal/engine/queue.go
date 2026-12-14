@@ -72,6 +72,7 @@ type workQueue struct {
 	// imageCauses holds the last logged image import failure per resource,
 	// so a retried import logs its cause once and again only when it changes.
 	imageCauses         sync.Map
+	startPacers         sync.Map
 	fileOperations      sync.RWMutex
 	keyLocks            keyLocker
 	slowOnce            sync.Once
@@ -578,6 +579,8 @@ func statusReason(err error) string {
 		return "adoption_unavailable"
 	case errors.Is(err, reconcile.ErrBindingRestartDisabled):
 		return "secret_binding_restart_disabled"
+	case errors.Is(err, reconcile.ErrStartPaced):
+		return "secret_start_paced"
 	case errors.Is(err, reconcile.ErrStartExited):
 		return "instance_exited_after_start"
 	case errors.Is(err, errPaused):

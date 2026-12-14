@@ -92,13 +92,22 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 // ChangedScopes names the activation scopes whose configuration changed.
 type ChangedScopes struct {
 	Restart, Live bool
+	// Recover: the current run of a Restart-scoped binding has no confirmed
+	// startup, so one authorized restart may bring it to the current outputs.
+	Recover bool
 }
 
 // BoundRefresh supplies broker-side startup authorization and the activation
 // of changed configuration. Native writes still run through the journal and
 // guard.
 type BoundRefresh struct {
-	BeforeStart func(context.Context) error
+	// Pacer paces the starts of this instance. Without it nothing is paced.
+	Pacer *StartPacer
+	// RecoverStartup rechecks the recovery of the current run right before
+	// its stop. It returns the start of that run, which the stop must still
+	// observe, and whether the recovery is due.
+	RecoverStartup func(context.Context) (time.Time, bool)
+	BeforeStart    func(context.Context) error
 	// Changed reports the scopes of a fresh configuration change without
 	// claiming it.
 	Changed func(context.Context) ChangedScopes
@@ -146,6 +155,9 @@ type activation struct {
 	// restart: a Restart scope changed and one restart is authorized. It
 	// delivers every scope, so nothing is materialized separately.
 	restart bool
+	// recover: the current run of a Restart-scoped binding is unconfirmed and
+	// one authorized restart brings it to the current outputs.
+	recover bool
 	// live: Live scopes changed and are materialized without restart, also
 	// while a changed Restart scope waits for authorization.
 	live bool
@@ -160,8 +172,13 @@ func (refresh *BoundRefresh) plan(ctx context.Context, spec manifest.InstanceSpe
 		return activation{}
 	}
 	changed := refresh.Changed(ctx)
-	if changed.Restart && RestartAuthorized(spec, allowPower) {
-		return activation{restart: true}
+	if RestartAuthorized(spec, allowPower) {
+		if changed.Restart {
+			return activation{restart: true}
+		}
+		if changed.Recover && refresh.RecoverStartup != nil && refresh.Pacer != nil {
+			return activation{recover: true}
+		}
 	}
 	return activation{live: changed.Live}
 }
@@ -266,6 +283,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		}
 		isRunning = false
 	}
+	// recovering: this pass stops the unconfirmed run itself. Its start is the
+	// same authorized restart, paced once by the recovery.
+	recovering := false
 	switch act := refresh.plan(ctx, desired.Spec, isRunning, a.options.AllowPower); {
 	case act.live:
 		changed, err := refresh.Consume(ctx, policy.ActivationLive)
@@ -296,6 +316,29 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			}
 			isRunning = false
 		}
+	case act.recover:
+		if err := a.authorize(ctx, key, rev); err != nil {
+			return err
+		}
+		if !refresh.Pacer.Admit(time.Now()) {
+			return nil
+		}
+		startedAt, due := refresh.RecoverStartup(ctx)
+		if !due {
+			return nil
+		}
+		refresh.Pacer.Arm(time.Now())
+		recovering = true
+		// The stop observes the run that was judged unconfirmed. A run
+		// replaced in between is not stopped.
+		if err := a.applyPower(ctx, key, rev, "Stopped", func(current resourceState) bool {
+			return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
+				current.marker == live.marker && current.nativeUUID() == live.nativeUUID() &&
+				current.instance.LastUsedAt.Equal(startedAt)
+		}, nil, false); err != nil {
+			return err
+		}
+		isRunning = false
 	}
 	if !isRunning {
 		for _, target := range []string{wrapperTarget, contractTarget, socketTarget} {
@@ -326,9 +369,22 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err := volumes.verifyWrapper(ctx, a.native, launch); err != nil {
 		return err
 	}
-	var beforeStart func(context.Context) error
-	if refresh != nil {
-		beforeStart = refresh.BeforeStart
+	// Admission and the pacing wait are checked at dispatch, after the
+	// fenced grant. A recovery has paced its restart already.
+	beforeStart := func(ctx context.Context) error {
+		paced := refresh != nil && refresh.Pacer != nil && !recovering
+		if paced && !refresh.Pacer.Admit(time.Now()) {
+			return ErrStartPaced
+		}
+		if refresh != nil && refresh.BeforeStart != nil {
+			if err := refresh.BeforeStart(ctx); err != nil {
+				return err
+			}
+		}
+		if paced {
+			refresh.Pacer.Arm(time.Now())
+		}
+		return nil
 	}
 	return a.applyPower(ctx, key, rev, "Running", func(current resourceState) bool {
 		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&

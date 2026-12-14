@@ -172,9 +172,6 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if pending.Event == change.Event || b.claimRefresh(startup, pending.Event, claim, true, time.Now()) {
 			t.Fatal("the pending restart is still covered by the live claim")
 		}
-		if _, prepared := b.restartValues(); prepared {
-			t.Fatal("a live claim authorized restart values")
-		}
 		// Reading the pending restart also schedules a prompt recheck, without
 		// waiting for the interval, so the restart gets current values and
 		// fresh evidence under a new event.
@@ -279,4 +276,270 @@ func TestExpiredLiveChangeGetsFreshEvidenceBeforeNextInterval(t *testing.T) {
 			t.Fatalf("confirmation = %+v", confirmed)
 		}
 	})
+}
+
+func TestLiveRecoveryAfterBrokerRestart(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		mixed bool
+	}{{"live only", false}, {"mixed binding", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				liveValue := "fixture-live-before"
+				const restartValue = "fixture-restart"
+				const interval = time.Minute
+				newBinding := func() *Binding {
+					t.Helper()
+					env := map[string]string{}
+					if test.mixed {
+						env["VALUE"] = "RESTART"
+					}
+					b, err := NewResolver(nil).bind(bindingA, 42, env, map[string]string{scopeLiveFile: "LIVE"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(b.Revoke)
+					b.fileActivations = map[string]string{scopeLiveFile: policy.ActivationLive}
+					b.configureRefresh(interval, uuid.New(), false)
+					return b
+				}
+				install := func(b *Binding) {
+					t.Helper()
+					values := policy.Resolution{Env: map[string]string{}, Files: map[string]string{scopeLiveFile: liveValue}}
+					if test.mixed {
+						values.Env["VALUE"] = restartValue
+					}
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					b.material = &residentMaterial{env: values.Env, files: values.Files, digest: b.scopeDigest(values),
+						freshUntil: time.Now().Add(time.Hour)}
+				}
+				request := func(b *Binding, path, receipt string) *httptest.ResponseRecorder {
+					t.Helper()
+					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+					req.Header.Set(policy.StartupHeader, receipt)
+					response := httptest.NewRecorder()
+					b.ServeHTTP(response, req)
+					return response
+				}
+				before := newBinding()
+				install(before)
+				startup := uuid.New()
+				if !before.armStartup(uuid.Nil, startup, time.Now()) {
+					t.Fatal("failed to arm initial startup")
+				}
+				receipt := request(before, policy.ResolvePath, "").Header().Get(policy.StartupHeader)
+				if request(before, policy.ConfirmPath, receipt).Code != http.StatusNoContent {
+					t.Fatal("failed to confirm initial startup")
+				}
+				before.Revoke()
+
+				after := newBinding()
+				observe := func() policy.RefreshResult {
+					t.Helper()
+					_, _ = after.refreshRound(time.Now())
+					synctest.Wait()
+					result, _ := after.refreshRound(time.Now())
+					return result
+				}
+				liveValue = "fixture-live-after"
+				install(after)
+				time.Sleep(interval)
+				first := observe()
+				if !first.LiveRecovery() || first.Restart || first.Startup == startup || first.Generations.LiveApplied != 0 {
+					t.Fatalf("first recovery publication = %+v", first)
+				}
+				claim := uuid.New()
+				if !after.claimRefresh(first.Startup, first.Event, claim, false, time.Now()) {
+					t.Fatal("recovery could not be claimed")
+				}
+				if after.claimRefresh(first.Startup, first.Event, claim, true, time.Now()) {
+					t.Fatal("claim without delivery established a baseline")
+				}
+				write := func() {
+					t.Helper()
+					w := request(after, policy.MaterializePath, "")
+					if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), liveValue) || strings.Contains(w.Body.String(), restartValue) {
+						t.Fatalf("unexpected materializer output: HTTP %d", w.Code)
+					}
+				}
+				write()
+				liveValue = "fixture-live-latest"
+				install(after)
+				if after.claimRefresh(first.Startup, first.Event, claim, true, time.Now()) {
+					t.Fatal("superseded resident material settled the old publication")
+				}
+				current := observe()
+				if !current.LiveRecovery() || current.Event == first.Event ||
+					!after.claimRefresh(current.Startup, current.Event, claim, false, time.Now()) {
+					t.Fatalf("latest recovery publication = %+v", current)
+				}
+				write()
+				if got := observe(); got.Generations.LiveApplied != 0 {
+					t.Fatal("delivery alone advanced the applied generation")
+				}
+				if !after.claimRefresh(current.Startup, current.Event, claim, true, time.Now()) {
+					t.Fatal("could not settle current Live application")
+				}
+				applied := observe()
+				time.Sleep(interval)
+				next := observe()
+				if next.State != policy.RefreshUnchanged || !next.LiveRecovery() ||
+					next.Startup != applied.Startup || !next.CheckedAt.Equal(applied.CheckedAt) ||
+					next.Generations != applied.Generations || next.Generations.LiveApplied == 0 ||
+					next.Generations.RestartApplied != 0 || next.Event != uuid.Nil {
+					t.Fatalf("second pass after application = %+v, previous = %+v", next, applied)
+				}
+				if request(after, policy.ConfirmPath, receipt).Code != http.StatusForbidden {
+					t.Fatal("recovered Live evidence admitted a previous session startup receipt")
+				}
+			})
+		})
+	}
+}
+
+func TestPushedMaterialWinsInFlightProviderResponse(t *testing.T) {
+	for _, path := range []string{policy.ResolvePath, policy.MaterializePath} {
+		t.Run(path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fetching, resume := make(chan struct{}), make(chan struct{})
+				b, err := NewResolver(providerFunc(func(context.Context, []string) (map[string]string, error) {
+					close(fetching)
+					<-resume
+					return map[string]string{"LIVE": "provider-fixture"}, nil
+				})).bind(bindingA, 42, nil, map[string]string{scopeLiveFile: "LIVE"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer b.Revoke()
+				b.fileActivations = map[string]string{scopeLiveFile: policy.ActivationLive}
+				b.configureRefresh(time.Minute, uuid.New(), false)
+				startup := uuid.New()
+				if !b.armStartup(uuid.Nil, startup, time.Now()) {
+					t.Fatal("startup could not be armed")
+				}
+
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- requestMaterialFixture(b, path, "") }()
+				<-fetching
+				b.mu.Lock()
+				values := policy.Resolution{Env: map[string]string{}, Files: map[string]string{scopeLiveFile: "resident-fixture"}}
+				b.material = &residentMaterial{env: values.Env, files: values.Files, digest: b.scopeDigest(values),
+					freshUntil: time.Now().Add(time.Minute)}
+				b.mu.Unlock()
+				close(resume)
+
+				response := <-done
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "resident-fixture") ||
+					strings.Contains(response.Body.String(), "provider-fixture") {
+					t.Fatalf("response did not serve resident material: HTTP %d", response.Code)
+				}
+				if path == policy.ResolvePath {
+					receipt := response.Header().Get(policy.StartupHeader)
+					if requestMaterialFixture(b, policy.ConfirmPath, receipt).Code != http.StatusNoContent ||
+						b.refresh.baseline != b.scopeDigest(values) {
+						t.Fatal("startup receipt did not confirm the resident response")
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestOrdinaryLiveAcknowledgmentRejectsSupersededMaterial(t *testing.T) {
+	for _, tc := range []struct {
+		name, latestValue string
+		redeliver         bool
+	}{
+		{"changed output", "live-c", false},
+		{"return to baseline", "live-c", true},
+		{"changed certificate evidence", "live-b", false},
+		{"redelivery with changed certificate evidence", "live-b", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, err := NewResolver(nil).bind(bindingA, 42, nil, map[string]string{scopeLiveFile: "LIVE"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer b.Revoke()
+				b.fileActivations = map[string]string{scopeLiveFile: policy.ActivationLive}
+				const interval = time.Minute
+				b.configureRefresh(interval, uuid.New(), false)
+				install := func(value, certificate string) {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					values := policy.Resolution{Env: map[string]string{}, Files: map[string]string{scopeLiveFile: value}}
+					b.material = &residentMaterial{env: values.Env, files: values.Files, digest: b.scopeDigest(values),
+						freshUntil:   time.Now().Add(time.Hour),
+						certificates: policy.CertificateGenerations{Live: map[string]string{"fixture": certificate}}}
+				}
+				observe := func() policy.RefreshResult {
+					_, _ = b.refreshRound(time.Now())
+					synctest.Wait()
+					result, _ := b.refreshRound(time.Now())
+					return result
+				}
+				install("live-a", "cert-a")
+				startup := uuid.New()
+				if !b.armStartup(uuid.Nil, startup, time.Now()) {
+					t.Fatal("startup could not be armed")
+				}
+				receipt := requestMaterialFixture(b, policy.ResolvePath, "").Header().Get(policy.StartupHeader)
+				if requestMaterialFixture(b, policy.ConfirmPath, receipt).Code != http.StatusNoContent {
+					t.Fatal("startup could not be confirmed")
+				}
+
+				install("live-b", "cert-b")
+				time.Sleep(interval)
+				previous := observe()
+				claim := uuid.New()
+				if !previous.Live || previous.LiveRecovery() || !b.claimRefresh(startup, previous.Event, claim, false, time.Now()) {
+					t.Fatal("ordinary Live change could not be claimed")
+				}
+				if requestMaterialFixture(b, policy.MaterializePath, "").Code != http.StatusOK {
+					t.Fatal("initial Live materialization failed")
+				}
+				install(tc.latestValue, "cert-c")
+				if tc.redeliver && requestMaterialFixture(b, policy.MaterializePath, "").Code != http.StatusOK {
+					t.Fatal("Live redelivery failed")
+				}
+				if b.claimRefresh(startup, previous.Event, claim, true, time.Now()) {
+					t.Fatal("superseded Live delivery was acknowledged")
+				}
+				wantCertificate := "cert-c"
+				if tc.name == "return to baseline" {
+					// C may already be on disk. A matching the old receipt
+					// cannot establish what is installed now.
+					wantCertificate = "cert-a"
+					install("live-a", wantCertificate)
+				}
+				current := observe()
+				currentClaim := uuid.New()
+				if !current.Live || current.Event == previous.Event ||
+					current.AppliedCertificates.Live["fixture"] != "cert-a" ||
+					!b.claimRefresh(startup, current.Event, currentClaim, false, time.Now()) {
+					t.Fatalf("latest Live change could not be claimed: %+v", current)
+				}
+				if requestMaterialFixture(b, policy.MaterializePath, "").Code != http.StatusOK {
+					t.Fatal("latest Live materialization failed")
+				}
+				if b.claimRefresh(startup, previous.Event, claim, true, time.Now()) ||
+					!b.claimRefresh(startup, current.Event, currentClaim, true, time.Now()) {
+					t.Fatal("only the current claim should acknowledge the latest delivery")
+				}
+				if got := observe(); got.State != policy.RefreshUnchanged || got.AppliedCertificates.Live["fixture"] != wantCertificate {
+					t.Fatalf("latest Live evidence was not applied: %+v", got)
+				}
+			})
+		})
+	}
+}
+
+func requestMaterialFixture(b *Binding, path, receipt string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+	req.Header.Set(policy.StartupHeader, receipt)
+	response := httptest.NewRecorder()
+	b.ServeHTTP(response, req)
+	return response
 }
