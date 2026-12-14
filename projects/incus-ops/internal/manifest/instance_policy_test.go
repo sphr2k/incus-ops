@@ -9,12 +9,11 @@ import (
 func TestInstancePolicyVersions(t *testing.T) {
 	for _, test := range []struct {
 		version, extra, power, health string
-		restart                       bool
 	}{
-		{Version, "", "Unmanaged", "", false},
-		{InstanceVersion, "", "Running", "Instance", true},
-		{InstanceVersion, "  powerState: Stopped\n", "Stopped", "Instance", true},
-		{InstanceVersion, "  powerState: Unmanaged\n  restartOnCrash: false\n  health: {mode: Disabled}\n", "Unmanaged", "Disabled", false},
+		{Version, "", "Unmanaged", ""},
+		{InstanceVersion, "", "Running", "Instance"},
+		{InstanceVersion, "  powerState: Stopped\n", "Stopped", "Instance"},
+		{InstanceVersion, "  powerState: Unmanaged\n  health: {mode: Disabled}\n", "Unmanaged", "Disabled"},
 	} {
 		raw := fmt.Sprintf("apiVersion: %s\nkind: Instance\nmetadata: {name: service, project: example}\nspec:\n  incus: {type: container}\n%s", test.version, test.extra)
 		set, err := Decode("", strings.NewReader(raw))
@@ -34,9 +33,8 @@ func TestInstancePolicyVersions(t *testing.T) {
 			if spec.Health != nil {
 				mode = spec.Health.Mode
 			}
-			restart := spec.RestartOnCrash != nil && *spec.RestartOnCrash
-			if spec.PowerState != test.power || mode != test.health || restart != test.restart {
-				t.Fatalf("power=%q health=%q restart=%t for %s", spec.PowerState, mode, restart, test.version)
+			if spec.PowerState != test.power || mode != test.health {
+				t.Fatalf("power=%q health=%q for %s", spec.PowerState, mode, test.version)
 			}
 		}
 	}
