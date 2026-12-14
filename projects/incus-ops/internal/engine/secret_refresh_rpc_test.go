@@ -84,7 +84,7 @@ func TestRPCRefreshRecoversLostClaimResponseAcrossReconcilerRestart(t *testing.T
 	for _, result := range []policy.RefreshResult{
 		{State: policy.RefreshUnconfirmed},
 		{State: policy.RefreshUnavailable, Startup: startup, CheckedAt: now},
-		{State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now.Add(-policy.StartupWindow)},
+		{State: policy.RefreshChanged, Startup: startup, Event: event, CheckedAt: now.Add(-policy.RefreshFreshWindow)},
 	} {
 		publish(result)
 		if ok, err := consume(); ok || err != nil || len(fixture.calls) != 0 {

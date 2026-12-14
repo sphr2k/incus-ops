@@ -10,7 +10,20 @@ const (
 	StartupHeader     = "X-Incus-Ops-Startup"
 	ConfirmPath       = "/v1/startup/confirm"
 	StartupFailedPath = "/v1/startup/failed"
-	StartupWindow     = 2 * time.Minute
+	// StartupPreparation is the longest a guest may spend from its resolve
+	// request to its startup confirmation: the resolve budget plus the preStart
+	// total of internal/initwrap. A test there asserts that the budgets fit.
+	StartupPreparation = 180 * time.Second
+	// StartupNativeMargin covers the native start before the guest's first request.
+	StartupNativeMargin = time.Minute
+	// StartupWindow is the time after a startup intent is issued in which the
+	// startup can be confirmed, and the wait before a run without a confirmed
+	// startup is judged unconfirmed. It covers the preparation and the native start.
+	StartupWindow = StartupPreparation + StartupNativeMargin
+	// RefreshFreshWindow bounds how long a refresh result may still be claimed
+	// or delivered after its check. It is a freshness bound for secret outputs,
+	// not a startup window, so it does not follow StartupWindow.
+	RefreshFreshWindow = 2 * time.Minute
 )
 
 type StartupIntent struct {
@@ -63,7 +76,7 @@ func (result RefreshResult) LiveRecovery() bool {
 }
 
 func (result RefreshResult) Fresh(now time.Time) bool {
-	return !result.CheckedAt.IsZero() && !result.CheckedAt.After(now) && now.Sub(result.CheckedAt) < StartupWindow
+	return !result.CheckedAt.IsZero() && !result.CheckedAt.After(now) && now.Sub(result.CheckedAt) < RefreshFreshWindow
 }
 
 const (

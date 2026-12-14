@@ -146,7 +146,7 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		if b.claimRefresh(startup, change.Event, uuid.New(), true, time.Now()) {
 			t.Fatal("an unclaimed materialization was confirmed as applied")
 		}
-		time.Sleep(policy.StartupWindow)
+		time.Sleep(policy.RefreshFreshWindow)
 		change = round()
 		expect(change, policy.RefreshChanged, false, true)
 
@@ -154,7 +154,7 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 		// Live scope settles only that scope: the restart stays pending as a
 		// new change that the Live claim does not cover.
 		values["RESTART"] = "restart-2"
-		time.Sleep(policy.StartupWindow)
+		time.Sleep(policy.RefreshFreshWindow)
 		change = round()
 		expect(change, policy.RefreshChanged, true, true)
 		claim = uuid.New()
@@ -184,7 +184,7 @@ func TestRefreshNamesChangedScopesAndSettlesLiveOnlyOnConfirmedApplication(t *te
 
 		// A later Live change is still reported while the restart is pending.
 		values["LIVE"] = "live-4"
-		time.Sleep(policy.StartupWindow)
+		time.Sleep(policy.RefreshFreshWindow)
 		expect(round(), policy.RefreshChanged, true, true)
 
 		// An authorized startup confirms both scopes at their published
@@ -250,7 +250,7 @@ func TestExpiredLiveChangeGetsFreshEvidenceBeforeNextInterval(t *testing.T) {
 		}
 		// The reconciler missed the initial window, as it can on a remote
 		// member. Fresh evidence must not depend on the next 15-minute round.
-		time.Sleep(policy.StartupWindow)
+		time.Sleep(policy.RefreshFreshWindow)
 		claim := uuid.New()
 		if b.claimRefresh(startup, published.Event, claim, false, time.Now()) {
 			t.Fatal("expired publication admitted a claim")
