@@ -1216,11 +1216,11 @@ func TestSteadyMemberBrokerRoundsDoNotReverifyTheMember(t *testing.T) {
 	if status := c.sync(t); !status.Ready {
 		t.Fatalf("first round: %+v", status)
 	}
-	before := len(c.fake.Requests())
+	c.fake.Requests() // Requests returns what came since the last call.
 	if status := c.sync(t); !status.Ready {
 		t.Fatalf("steady round: %+v", status)
 	}
-	for _, request := range c.fake.Requests()[before:] {
+	for _, request := range c.fake.Requests() {
 		if request.Server == "node-b" && (strings.Contains(request.Path, "/storage-pools/") ||
 			strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName())) {
 			t.Fatalf("steady round re-verified the member broker: %+v", request)
@@ -1230,12 +1230,12 @@ func TestSteadyMemberBrokerRoundsDoNotReverifyTheMember(t *testing.T) {
 	// A failed exchange verifies the member again on the next round.
 	c.broker.restart()
 	c.controller.verified = time.Time{}
-	before = len(c.fake.Requests())
+	c.fake.Requests()
 	if status := c.sync(t); !status.Ready {
 		t.Fatalf("round after the cache was dropped: %+v", status)
 	}
 	reverified := false
-	for _, request := range c.fake.Requests()[before:] {
+	for _, request := range c.fake.Requests() {
 		reverified = reverified || (request.Server == "node-b" && strings.HasSuffix(request.Path, "/instances/"+c.memberB().instanceName()))
 	}
 	if !reverified {
