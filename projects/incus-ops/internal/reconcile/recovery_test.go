@@ -83,8 +83,8 @@ func TestStartPacingGrowsAndConfirmationResets(t *testing.T) {
 		at = next
 	}
 	want := []time.Duration{
-		policy.StartupWindow, 2 * policy.StartupWindow, 4 * policy.StartupWindow, 8 * policy.StartupWindow,
-		maxStartWait, maxStartWait, maxStartWait, maxStartWait,
+		policy.StartupWindow, 2 * policy.StartupWindow, 4 * policy.StartupWindow,
+		maxStartWait, maxStartWait, maxStartWait, maxStartWait, maxStartWait,
 	}
 	for i := range want {
 		if waits[i] != want[i] {
