@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -131,10 +132,10 @@ func TestCheckAndRemoveMemberAcceptAnEmptyMemberAndReopenShorter(t *testing.T) {
 }
 
 func TestRemoveMemberRefusesEachRecordKindAndLeavesTheJournalUnchanged(t *testing.T) {
-	grantBinding := func(t *testing.T, j *Journal, rev Revision) {
+	grantBinding := func(t *testing.T, j *Journal, rev Revision) policy.Revision {
 		data, policyRev, err := (policy.Bundle{Version: policy.Version, Epoch: uuid.New(), Generation: 1, Bindings: []policy.Binding{{
 			ID: removalBinding, ResourceID: uuid.New(), Project: "sandbox", Instance: "demo-app", Provider: policy.Doppler,
-			Env: map[string]string{"VALUE": "FIXTURE"}}}}).Encode()
+			Env: map[string]string{"VALUE": "FIXTURE"}, RefreshInterval: time.Minute}}}).Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,6 +147,7 @@ func TestRemoveMemberRefusesEachRecordKindAndLeavesTheJournalUnchanged(t *testin
 		}); err != nil {
 			t.Fatal(err)
 		}
+		return policyRev
 	}
 	cases := []struct {
 		name   string
@@ -185,9 +187,10 @@ func TestRemoveMemberRefusesEachRecordKindAndLeavesTheJournalUnchanged(t *testin
 			grantBinding(t, j, rev)
 		}, want: "bound [demo-app]"},
 		{name: "refresh claim of a grant of the member", member: migrationOriginal.Name, setup: func(t *testing.T, j *Journal, rev Revision) {
-			grantBinding(t, j, rev)
+			policyRev := grantBinding(t, j, rev)
 			if err := j.modify(t.Context(), newDocument(headerID, document{}), func(d *document) error {
-				d.Header.RefreshClaims = map[string]RefreshClaim{removalBinding: {Session: uuid.New()}}
+				claim := RefreshClaim{Revision: policyRev, Session: uuid.New(), Startup: uuid.New(), Event: uuid.New(), ID: uuid.New()}
+				d.Header.RefreshClaims = map[string]RefreshClaim{removalBinding: claim}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
