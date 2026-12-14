@@ -72,15 +72,53 @@ func TestStartPolicyRejections(t *testing.T) {
 		{"autoStart on v1alpha1", startPolicyManifest(Version, "  autoStart: true\n")},
 		{"restartOnCrash removed on v1alpha2", startPolicyManifest(InstanceVersion, "  restartOnCrash: false\n")},
 		{"restartOnCrash removed on v1alpha3", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  restartOnCrash: true\n")},
-		{"secret-bound unmanaged with autoStart true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoStart: true\n  configurationRefs: [{name: cfg}]\n")},
-		{"secret-bound unmanaged with autoRestart true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoRestart: true\n  configurationRefs: [{name: cfg}]\n")},
-		{"secret-bound unmanaged with both true", startPolicyManifest(LifecycleVersion, "  powerState: Unmanaged\n  autoStart: true\n  autoRestart: true\n  configurationRefs: [{name: cfg}]\n")},
 		{"raw boot.autostart false", fmt.Sprintf("apiVersion: %s\nkind: Instance\nmetadata: {name: app, project: example}\nspec:\n  powerState: Unmanaged\n  incus: {type: container, config: {boot.autostart: 'false'}, %s}\n", LifecycleVersion, startPolicyOCI)},
 		{"raw boot.autorestart false on v1alpha2", fmt.Sprintf("apiVersion: %s\nkind: Instance\nmetadata: {name: app, project: example}\nspec:\n  powerState: Stopped\n  incus: {type: container, config: {boot.autorestart: 'false'}, %s}\n", InstanceVersion, startPolicyOCI)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Decode("", strings.NewReader(tc.raw)); err == nil {
 				t.Fatalf("accepted:\n%s", tc.raw)
+			}
+		})
+	}
+}
+
+// A secret-bound Unmanaged instance keeps both native switches off, so authored
+// switches are rejected. The binding exists only after compilation, so the
+// rule is checked there. An instance whose configuration carries no secret
+// keeps the authored options.
+func TestStartPolicyRejectsOnlySecretBoundUnmanagedSwitches(t *testing.T) {
+	on := true
+	for _, test := range []struct {
+		name          string
+		static        bool
+		start, reboot *bool
+		rejected      bool
+	}{
+		{name: "secret-bound with autoStart", start: &on, rejected: true},
+		{name: "secret-bound with autoRestart", reboot: &on, rejected: true},
+		{name: "static configuration with autoStart", static: true, start: &on},
+		{name: "static configuration with autoRestart", static: true, reboot: &on},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			set := boundOCIInstanceForPreStart(nil)
+			set.Instances[0].APIVersion = LifecycleVersion
+			set.Instances[0].Spec.PowerState = "Unmanaged"
+			set.Instances[0].Spec.AutoStart = test.start
+			set.Instances[0].Spec.AutoRestart = test.reboot
+			if test.static {
+				value := "plain"
+				set.Configurations[0].Spec = ConfigurationSpec{Env: map[string]EnvProjection{"PLAIN": {Value: &value}}}
+			}
+			err := validatePreStartSet(&set)
+			if test.rejected {
+				if err == nil || !strings.Contains(err.Error(), "secret-bound Unmanaged cannot set autoStart or autoRestart") {
+					t.Fatalf("expected rejection, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unbound authored switch rejected: %v", err)
 			}
 		})
 	}

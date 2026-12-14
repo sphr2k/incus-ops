@@ -313,9 +313,21 @@ func (spec InstanceSpec) validateStartPolicy() error {
 		if spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart {
 			return errors.New("powerState Stopped fixes autoStart and autoRestart to false")
 		}
-	case "Unmanaged":
-		if len(spec.ConfigurationRefs) > 0 && (spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart) {
-			return errors.New("secret-bound Unmanaged cannot set autoStart or autoRestart true: the reconciler cannot yet prove a boot or crash occasion for it")
+	}
+	return nil
+}
+
+// validateBoundStartPolicy rejects authored start options on a secret-bound
+// Unmanaged instance. The binding is known only after compilation, and the
+// same predicate keeps both native switches off in applyBootDefaults.
+func (set Set) validateBoundStartPolicy(compiled map[Identity]CompiledInstanceConfig) error {
+	for _, inst := range set.Instances {
+		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
+		if inst.Spec.PowerState != "Unmanaged" || compiled[id].Binding == nil {
+			continue
+		}
+		if inst.Spec.AutoStart != nil && *inst.Spec.AutoStart || inst.Spec.AutoRestart != nil && *inst.Spec.AutoRestart {
+			return invalidDeclaration(InstanceKind, inst.Metadata, errors.New("secret-bound Unmanaged cannot set autoStart or autoRestart true: the reconciler cannot yet prove a boot or crash occasion for it"))
 		}
 	}
 	return nil
@@ -411,6 +423,9 @@ func (set Set) validate(members []string, allowUnboundAssets bool) error {
 	}
 	compiled, err := set.compileInstanceConfigurations(allowUnboundAssets)
 	if err != nil {
+		return err
+	}
+	if err := set.validateBoundStartPolicy(compiled); err != nil {
 		return err
 	}
 	set.applyBootDefaults(compiled)
