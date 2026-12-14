@@ -298,11 +298,11 @@ func (spec InstanceSpec) validateStartPolicy() error {
 	switch spec.PowerState {
 	case "Running":
 		if spec.AutoStart != nil && !*spec.AutoStart || spec.AutoRestart != nil && !*spec.AutoRestart {
-			return errors.New("Running fixes autoStart and autoRestart to true")
+			return errors.New("powerState Running fixes autoStart and autoRestart to true")
 		}
 	case "Stopped":
 		if spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart {
-			return errors.New("Stopped fixes autoStart and autoRestart to false")
+			return errors.New("powerState Stopped fixes autoStart and autoRestart to false")
 		}
 	case "Unmanaged":
 		if len(spec.ConfigurationRefs) > 0 && (spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart) {

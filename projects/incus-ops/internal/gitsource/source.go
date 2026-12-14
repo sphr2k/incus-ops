@@ -148,7 +148,7 @@ func (config Config) validate() error {
 		return errors.New("asset root must be a clean repo-relative prefix")
 	}
 	if config.CachePath != "" && (!filepath.IsAbs(config.CachePath) || config.CacheOwner == "") {
-		return errors.New("Git cache requires an absolute path and deployment owner")
+		return errors.New("git cache requires an absolute path and deployment owner")
 	}
 	if config.Timeout < 0 {
 		return errors.New("source timeout cannot be negative")

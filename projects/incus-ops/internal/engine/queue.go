@@ -487,7 +487,7 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			continue
 		}
 		if active.graph.inclusion.Protects(manifest.Identity{Kind: manifest.StorageVolumeKind,
-			Project: dep.Scope.Project, Name: dep.Name}) && dep.Kind == observer.VolumeType {
+			Project: dep.Project, Name: dep.Name}) && dep.Kind == observer.VolumeType {
 			return errDependency
 		}
 		if _, declared := active.graph.nodes[id]; declared {

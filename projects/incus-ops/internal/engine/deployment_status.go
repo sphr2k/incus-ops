@@ -271,7 +271,7 @@ func (p *statusPublisher) collect(ctx context.Context, d *deploymentstatus.Deplo
 		d.Source.Condition = condition(deploymentstatus.Unknown, "source_changed_during_read")
 		d.Source.Detail = ""
 	}
-	if d.Source.Condition.State == deploymentstatus.Verified && d.Journal.State == deploymentstatus.Verified &&
+	if d.Source.State == deploymentstatus.Verified && d.Journal.State == deploymentstatus.Verified &&
 		d.Resources != nil && p.resourcesApplied(d.Resources) {
 		d.AppliedRevision = active.Revision.Commit
 	}
