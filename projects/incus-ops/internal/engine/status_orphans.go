@@ -106,8 +106,10 @@ func (e *orphanEvidence) activeVolume(key manifest.Identity) bool {
 	}
 	for _, node := range g.nodes {
 		for _, dependency := range node.requires {
+			// A volume on another member is a different volume.
 			if dependency.Kind == observer.VolumeType && dependency.Project == key.Project &&
-				dependency.Pool == key.Pool && dependency.Name == key.Name {
+				dependency.Pool == key.Pool && dependency.Name == key.Name &&
+				(dependency.Member == "" || key.Member == "" || dependency.Member == key.Member) {
 				return true
 			}
 		}
