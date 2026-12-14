@@ -105,6 +105,18 @@ func TestOrphanVolumeAbsenceRequiresNativeEvidence(t *testing.T) {
 			e.source.graph.nodes["dependency-fixture"] = node{requires: []observer.Key{observation(j.Key)}}
 			f.volumeErr = missing
 		}, false},
+		{"same name required on another member", func(e *orphanEvidence, j *journal.Entry, f *orphanInventoryFixture) {
+			j.Key.Member = "old-member"
+			moved := j.Key
+			moved.Member = "new-member"
+			e.source.graph.nodes["dependency-fixture"] = node{requires: []observer.Key{observation(moved)}}
+			f.volumeErr = missing
+		}, true},
+		{"required on its own member", func(e *orphanEvidence, j *journal.Entry, f *orphanInventoryFixture) {
+			j.Key.Member = "old-member"
+			e.source.graph.nodes["dependency-fixture"] = node{requires: []observer.Key{observation(j.Key)}}
+			f.volumeErr = missing
+		}, false},
 		{"management volume", func(_ *orphanEvidence, e *journal.Entry, f *orphanInventoryFixture) {
 			e.Key.Name = "ops-certs"
 			f.volumeErr = missing
