@@ -40,7 +40,7 @@ func (source *Source) loadCache() Snapshot {
 	if err != nil {
 		return Snapshot{}
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	actual, err := file.Stat()
 	if err != nil || !os.SameFile(info, actual) || actual.Mode().Perm()&0o077 != 0 {
 		return Snapshot{}
@@ -76,7 +76,7 @@ func (source *Source) persist(snapshot Snapshot) error {
 	record := cacheRecord{source.config.cacheBinding(), snapshot.Revision, snapshot.ancestors, snapshot.normalized}
 	data, err := json.Marshal(record)
 	if err != nil || len(data) > maxCacheBytes {
-		return errors.New("Git cache exceeds size limit")
+		return errors.New("git cache exceeds size limit")
 	}
 	return replaceCache(source.config.CachePath, data)
 }
@@ -89,12 +89,12 @@ func replaceCache(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	file, err := os.CreateTemp(dir.Name(), ".git-snapshot-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = os.Remove(file.Name()) }()
 	_, writeErr := io.Copy(file, bytes.NewReader(data))
 	var syncErr error
 	if writeErr == nil {

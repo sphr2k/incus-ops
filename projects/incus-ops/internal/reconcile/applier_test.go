@@ -508,7 +508,7 @@ func TestPowerRecoverySeparatesResourceLimitsFromStartConditions(t *testing.T) {
 			})
 			applyErr := a.Instance(ctx, instance, rev)
 			if test.blocked {
-				if !errors.Is(applyErr, ErrRecovery) && !(test.name == "unexpected stop" && errors.Is(applyErr, ErrStartExited)) {
+				if !errors.Is(applyErr, ErrRecovery) && (test.name != "unexpected stop" || !errors.Is(applyErr, ErrStartExited)) {
 					t.Fatalf("start condition mismatch returned %v", applyErr)
 				}
 				f.change(func(s *fixture) {
