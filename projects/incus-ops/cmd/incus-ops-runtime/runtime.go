@@ -49,7 +49,7 @@ func runReconcile(args []string, stdout, stderr io.Writer) int {
 		cfg.Observer.Pools = append(cfg.Observer.Pools, value)
 		return nil
 	})
-	flags.StringVar(&cfg.DiskWorker.Fingerprint, "disk-worker-fingerprint", "", "Native fingerprint of the pinned local release OCI image")
+	flags.StringVar(&cfg.DiskWorker.Fingerprint, "disk-worker-fingerprint", "", "Native fingerprint of the local release OCI image; overrides the reconciler's own release image")
 	flags.StringVar(&cfg.DiskWorker.Pool, "disk-worker-pool", "", "Observed pool for the worker's temporary root volume")
 	flags.StringVar(&cfg.DiskWorker.Network, "disk-worker-network", "", "Managed egress network for the disk preparation worker")
 	flags.Func("disk-allowed-origin", "HTTPS origin allowed for disk downloads (repeatable)", func(value string) error {

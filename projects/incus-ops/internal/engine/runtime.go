@@ -146,7 +146,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		(cfg.BrokerPolicy.enabled() && cfg.Apply && !filepath.IsAbs(cfg.CredentialsDir)) ||
 		(cfg.PrivateRegistry.enabled() && (!cfg.Apply || !cfg.PrivateRegistry.valid() || !cfg.BrokerPolicy.enabled() ||
 			!slices.Contains(cfg.Observer.Pools, cfg.PrivateRegistry.Pool))) ||
-		(cfg.DiskWorker.Enabled() && (!cfg.Apply || !cfg.DiskWorker.Valid() || !slices.Contains(cfg.Observer.Pools, cfg.DiskWorker.Pool))) ||
+		(cfg.DiskWorker.Enabled() && (!cfg.Apply || !cfg.DiskWorker.SettingsValid() || !slices.Contains(cfg.Observer.Pools, cfg.DiskWorker.Pool))) ||
 		(cfg.Launch.Enabled() && (!cfg.Apply || !cfg.BrokerPolicy.enabled() || !slices.Contains(cfg.Observer.Pools, cfg.Launch.Pool))) {
 		return nil, errors.New("invalid reconcile runtime configuration")
 	}
@@ -301,6 +301,25 @@ func prefetchUntilConnected(ctx context.Context, git snapshotSource, interval ti
 	}
 }
 
+// diskWorker returns the disk worker settings with the fingerprint of the
+// reconciler's own release image. The reconciler instance is named by the
+// active management snapshot, so a management handoff to a new release keeps
+// the worker on the image that runs. An explicit fingerprint wins.
+func (r *Runtime) diskWorker(ctx context.Context, cfg incusapi.DiskWorkerConfig, w *incusapi.Writer) incusapi.DiskWorkerConfig {
+	if !cfg.Enabled() || cfg.Fingerprint != "" || w == nil {
+		return cfg
+	}
+	_, data, err := r.store.ActiveSnapshot(ctx)
+	if err != nil {
+		return cfg
+	}
+	set, err := manifest.DecodeSnapshot(data)
+	if err != nil || set.IncusOps == nil {
+		return cfg
+	}
+	return w.WithReconcilerFingerprint(ctx, cfg, set.IncusOps.Spec.ReconcilerRef.Name)
+}
+
 func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding) error {
 	cachePath, err := filepath.Abs(cfg.JournalPath + ".git-snapshot")
 	if err != nil {
@@ -383,17 +402,18 @@ func (r *Runtime) setup(ctx context.Context, cfg Config, binding journal.Binding
 	if cfg.PrivateRegistry.enabled() {
 		options.PrivateOCI = privateOCIOptions(cfg.PrivateRegistry, r.store, q.workerWriter, cfg.ControllerID, cfg.BrokerPolicy.Epoch, authority)
 	}
-	if cfg.DiskWorker.Enabled() {
+	// Without a determinable fingerprint the worker stays unconfigured.
+	if disk := r.diskWorker(ctx, cfg.DiskWorker, w); disk.Valid() {
 		options.PrepareDisk = func(ctx context.Context, image manifest.ImageSpec, authorize func(context.Context) error) (string, func(), error) {
 			worker, err := q.workerWriter(ctx)
 			if err != nil {
 				return "", nil, err
 			}
-			return worker.PrepareDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image, authorize)
+			return worker.PrepareDiskWorker(ctx, disk, cfg.ControllerID, image, authorize)
 		}
 		options.RemoveDiskWorker = func(ctx context.Context, image manifest.ImageSpec) {
 			if worker, err := q.workerWriter(ctx); err == nil {
-				worker.RemovePreparedDiskWorker(ctx, cfg.DiskWorker, cfg.ControllerID, image)
+				worker.RemovePreparedDiskWorker(ctx, disk, cfg.ControllerID, image)
 			}
 		}
 	}
