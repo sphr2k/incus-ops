@@ -117,7 +117,7 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		req.OwnedFields = append(req.OwnedFields, createFields(nil, devices, fields.Description != nil, fields.Profiles != nil)...)
 		req.DesiredHash, err = digest(spec)
 		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, marker)
+			payload.Config = withMarker(payload.Config, marker, spec.DeletionPolicy)
 			return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 		}
 	case target.Volume != nil && live.volume != nil:
@@ -133,7 +133,7 @@ func (a *Applier) adoptionPlan(ctx context.Context, target Adoption, rev journal
 		req.DesiredHash, err = digest(spec)
 		payload := live.volume.Writable()
 		p.submit = func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, marker)
+			payload.Config = withMarker(payload.Config, marker, spec.DeletionPolicy)
 			return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 		}
 	default:

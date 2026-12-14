@@ -77,7 +77,7 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if err != nil {
 		return err
 	}
-	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget)
+	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget, instance.Spec.DeletionPolicy)
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		}
 	}
 	if live.instance == nil {
-		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
+		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget, instance.Spec.DeletionPolicy)
 		if err != nil {
 			return err
 		}
@@ -249,7 +249,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			}
 			request.Live = live.live()
 		}
-		updated, changed, err := instanceUpdate(request, live, spec, entry, a, defaults)
+		updated, changed, err := instanceUpdate(request, live, spec, entry, a, instance.Spec.DeletionPolicy, defaults)
 		if err != nil {
 			return err
 		}
@@ -265,7 +265,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	return a.power(ctx, key, rev, state, nil)
 }
 
-func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
+func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget, deletion string) (plan, error) {
 	payload, ok := spec.CreatePayload(request.Key.Name)
 	if !ok || !immutableImage(payload.Source) {
 		return plan{}, ErrUnsupported
@@ -319,12 +319,12 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 		}
 	}
 	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, marker)
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.CreateInstance(ctx, payload)
 	}}, nil
 }
 
-func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier, imageDefaults ...api.ConfigMap) (plan, bool, error) {
+func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier, deletion string, imageDefaults ...api.ConfigMap) (plan, bool, error) {
 	planned, err := planInstanceUpdate(*live.instance, spec, appliedFields(entry), imageDefaults...)
 	if err == nil && planned.Changed && !safeInstanceUpdate(*live.instance, planned.Payload) {
 		return plan{}, false, ErrUnsupported
@@ -346,7 +346,7 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 	}
 	payload := planned.Payload
 	return plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, marker)
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.UpdateInstance(ctx, request.Key.Name, live.etag, payload)
 	}}, true, nil
 }
@@ -446,6 +446,7 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 	// The scoped read verifies the marker and recorded creation time. A
 	// no-op needs no pool scan. execute checks inventory before dispatch.
 	spec := volume.Spec.Incus
+	deletion := volume.Spec.DeletionPolicy
 	desired, err := digest(volume.Spec)
 	if err != nil {
 		return err
@@ -465,7 +466,7 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		}
 		req.Postcondition = journal.Hash(raw)
 		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, marker)
+			payload.Config = withMarker(payload.Config, marker, deletion)
 			return a.native.CreateVolume(ctx, key.Pool, payload)
 		}})
 	}
@@ -487,7 +488,7 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return a.recordObserved(ctx, req, live, req.Postcondition)
 	}
 	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, marker)
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 	}})
 }
@@ -521,12 +522,20 @@ func createFields(config api.ConfigMap, devices api.DevicesMap, description, pro
 	return fields
 }
 
-func withMarker(config api.ConfigMap, marker journal.Marker) api.ConfigMap {
+// withMarker writes the ownership marker and the deletion policy that the
+// write applies. An empty policy keeps the object without the key, which grants
+// no deletion.
+func withMarker(config api.ConfigMap, marker journal.Marker, deletion string) api.ConfigMap {
 	config = maps.Clone(config)
 	if config == nil {
 		config = make(api.ConfigMap)
 	}
 	maps.Copy(config, marker.Values())
+	if deletion == "" {
+		delete(config, deletionPolicyKey)
+	} else {
+		config[deletionPolicyKey] = deletion
+	}
 	return config
 }
 

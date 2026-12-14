@@ -107,21 +107,13 @@ func (j *Journal) checkRequest(ctx context.Context, req Request, entry *Entry) (
 	if err := j.checkActive(ctx, req.Revision); err != nil {
 		return uuid.Nil, err
 	}
-	if j.enrollment != nil || req.Action == Delete {
+	if j.enrollment != nil {
 		h, err := j.readHeader(ctx)
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if j.enrollment != nil {
-			if err := j.checkOperationPlacement(h, req, entry); err != nil {
-				return uuid.Nil, err
-			}
-		}
-		if req.Action == Delete {
-			target, authorized := h.pruneTarget(req.Key)
-			if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
-				return uuid.Nil, ErrUnsafe
-			}
+		if err := j.checkOperationPlacement(h, req, entry); err != nil {
+			return uuid.Nil, err
 		}
 	}
 	if entry.Applied != nil && entry.Applied.Member != req.Member {

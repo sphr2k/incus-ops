@@ -18,31 +18,46 @@ import (
 	"github.com/sphr2k/incus-ops/internal/ownership"
 )
 
-// Prune deletes an absent Git declaration only after
-// confirming its previously accepted native incarnation. Retained identifies
-// separately managed custom volumes; none are deleted by this path.
-func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev journal.Revision,
+// deletionPolicyKey records the deletion policy last applied to an object. It
+// is written with the ownership marker and decides pruning (ADR-043).
+const deletionPolicyKey = "user.incus-ops.deletion-policy"
+
+// deletable reports whether the observed incarnation carries the Delete policy
+// last applied to it. A missing, unknown or unreadable value grants nothing,
+// which includes legacy objects written before the key existed.
+func deletable(entry journal.Entry, live resourceState) bool {
+	return entry.Applied != nil && live.instance != nil && live.instance.Config[deletionPolicyKey] == "Delete"
+}
+
+// Deletable reports whether the observed instance may be pruned once its
+// declaration is absent. The caller still applies the global and removal gates.
+func (a *Applier) Deletable(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return false, err
+	}
+	return deletable(entry, live), nil
+}
+
+// Prune deletes an absent declaration only after confirming the Delete policy
+// and the native incarnation last applied to it. Retained identifies separately
+// managed custom volumes; none are deleted by this path.
+func (a *Applier) Prune(ctx context.Context, key manifest.Identity, rev journal.Revision,
 	retained map[manifest.Identity]bool, revoke func() error,
 ) error {
 	if !a.options.AllowPower {
-		return ErrGuard
-	}
-	key := target.Key
-	accepted, allowed, err := a.journal.PruneTarget(ctx, rev, key)
-	if err != nil {
-		return err
-	}
-	if !allowed || accepted != target {
 		return ErrGuard
 	}
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
 		return err
 	}
+	if !deletable(entry, live) {
+		return ErrUnsupported
+	}
 	// Running workloads carry the derived boot.autostart=true. Disable native
 	// boot first so a daemon start cannot revive the instance being removed.
-	if OwnedOCIInstance(live.instance) && entry.Applied != nil && !nativeBootDisabled(live.instance) &&
-		live.nativeUUID() == target.NativeUUID && live.marker.Resource == target.Resource {
+	if OwnedOCIInstance(live.instance) && !nativeBootDisabled(live.instance) {
 		if err := a.disableNativeBoot(ctx, key, rev, entry, live); err != nil {
 			return err
 		}
@@ -50,7 +65,7 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			return err
 		}
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := a.checkPrune(ctx, live, entry, retained); err != nil {
 		return err
 	}
 	if err := revoke(); err != nil {
@@ -60,12 +75,12 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	if err != nil {
 		return err
 	}
-	if err := a.checkPrune(ctx, live, entry, target, retained); err != nil {
+	if err := a.checkPrune(ctx, live, entry, retained); err != nil {
 		return err
 	}
 	if live.instance.StatusCode == api.Running {
 		if err := a.power(ctx, key, rev, "Stopped", func(current resourceState) bool {
-			return current.nativeUUID() == target.NativeUUID && current.marker.Resource == target.Resource
+			return current.nativeUUID() == entry.Applied.NativeUUID && current.marker.Resource == entry.Applied.Marker.Resource
 		}); err != nil {
 			return err
 		}
@@ -87,7 +102,7 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 			if err != nil || current.instance == nil || current.live() != live.live() || current.instance.StatusCode != api.Stopped {
 				return uuid.Nil, incusapi.ErrNotDispatched
 			}
-			if err := a.checkPrune(ctx, current, entry, target, retained); err != nil {
+			if err := a.checkPrune(ctx, current, entry, retained); err != nil {
 				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
 			}
 			if err := a.guard(ctx, key, rev); err != nil {
@@ -104,12 +119,11 @@ func (a *Applier) Prune(ctx context.Context, target journal.PruneTarget, rev jou
 	})
 }
 
-func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, target journal.PruneTarget,
-	retained map[manifest.Identity]bool,
-) error {
+func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, retained map[manifest.Identity]bool) error {
 	instance := live.instance
-	if !OwnedOCIInstance(instance) || instance.Stateful || entry.Applied == nil ||
-		live.nativeUUID() != target.NativeUUID || live.marker.Resource != target.Resource ||
+	if !OwnedOCIInstance(instance) || instance.Stateful || !deletable(entry, live) ||
+		entry.Applied.NativeUUID == "" || entry.Applied.Lifecycle != journal.Disposable ||
+		live.nativeUUID() != entry.Applied.NativeUUID || live.marker.Resource != entry.Applied.Marker.Resource ||
 		util.IsTrue(instance.ExpandedConfig["security.protection.delete"]) ||
 		util.IsTrue(instance.ExpandedConfig["boot.autostart"]) {
 		return ErrUnsupported

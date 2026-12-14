@@ -84,7 +84,7 @@ func (a *Applier) disableNativeBoot(ctx context.Context, key manifest.Identity, 
 		OwnedFields: fields, Postcondition: journal.Hash(postcondition),
 	}
 	return a.execute(ctx, plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, marker)
+		payload.Config = withMarker(payload.Config, marker, live.instance.Config[deletionPolicyKey])
 		return a.native.UpdateInstance(ctx, key.Name, live.etag, payload)
 	}})
 }
@@ -636,7 +636,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 		Key: key, Revision: rev, Live: live.live(), Lifecycle: entry.Applied.Lifecycle,
 		RootSource: entry.Applied.RootSource, DesiredHash: desired, RevokeBinding: true,
 	}
-	update, changed, err := instanceUpdate(request, live, spec, entry, a)
+	update, changed, err := instanceUpdate(request, live, spec, entry, a, live.instance.Config[deletionPolicyKey])
 	if err != nil || !changed {
 		return err
 	}

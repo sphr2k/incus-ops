@@ -98,7 +98,7 @@ func TestPruneLifecycleOnIncus(t *testing.T) {
 		if image != "" {
 			inputs = append(inputs, strings.NewReader(fmt.Sprintf(`{
 apiVersion: "incus-ops.io/v1alpha3", kind: "Instance", metadata: {name: "prune-fixture"},
-spec: {incus: {
+spec: {rootLifecycle: "Disposable", deletionPolicy: "Delete", incus: {
   type: "container", profiles: [],
   source: {type: "image", protocol: "oci", server: %q, alias: %q},
   devices: {
@@ -173,31 +173,22 @@ spec: {incus: {
 		t.Fatal(err)
 	}
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: project, Name: name}
-	if _, found, err := store.PruneTarget(ctx, paused, key); found || err != nil {
-		t.Fatalf("prune=false authorized deletion: %t, %v", found, err)
-	}
 	active, err = store.ActivateDesiredSnapshot(ctx, paused, strings.Repeat("d", 40), snapshot("", true), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, found, err := store.PruneTarget(ctx, active, key)
-	if !found || err != nil {
-		t.Fatalf("accepted removal did not authorize prune: %t, %v", found, err)
+	if deletable, err := applier.Deletable(ctx, key, active); !deletable || err != nil {
+		t.Fatalf("applied Delete policy was not observed on the incarnation: %t, %v", deletable, err)
 	}
 	volumes := map[manifest.Identity]bool{{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: "prune-data"}: true}
 	revoke := func() error { return nil }
 
 	run("config", "set", name, "security.protection.delete=true", "--project", project)
-	if err := applier.Prune(ctx, target, active, volumes, revoke); !errors.Is(err, reconcile.ErrUnsupported) {
+	if err := applier.Prune(ctx, key, active, volumes, revoke); !errors.Is(err, reconcile.ErrUnsupported) {
 		t.Fatalf("native delete protection returned %v", err)
 	}
 	run("config", "unset", name, "security.protection.delete", "--project", project)
-	replacement := target
-	replacement.NativeUUID = uuid.NewString()
-	if err := applier.Prune(ctx, replacement, active, volumes, revoke); !errors.Is(err, reconcile.ErrGuard) {
-		t.Fatalf("different native UUID returned %v", err)
-	}
-	if err := applier.Prune(ctx, target, active, volumes, revoke); err != nil {
+	if err := applier.Prune(ctx, key, active, volumes, revoke); err != nil {
 		t.Fatal(err)
 	}
 	if instance, _, err := native.GetInstance(ctx, name); instance != nil || !api.StatusErrorCheck(err, http.StatusNotFound) {

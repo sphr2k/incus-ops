@@ -18,9 +18,6 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 		(&orphanEvidence{project: q.project, source: active}).activeInstance(key) {
 		return reconcile.ErrGuard
 	}
-	if _, allowed, err := q.store.PruneTarget(ctx, rev, key); err != nil || !allowed {
-		return reconcile.ErrGuard
-	}
 	for _, pool := range q.filePools {
 		if !q.covered(ctx, observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}) {
 			return reconcile.ErrGuard
@@ -29,20 +26,33 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 	return nil
 }
 
+// prune deletes a removed instance only when the global prune switch is on and
+// its observed incarnation carries the Delete policy last applied to it. It
+// reports false when the caller should retain the instance instead.
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
 	if q.pruner == nil || entry.Key.Kind != manifest.InstanceKind {
 		return false, nil
 	}
-	target, allowed, err := q.store.PruneTarget(ctx, rev, entry.Key)
-	if err != nil || !allowed {
-		return false, err
-	}
-	if err := q.pruneGuard(ctx, entry.Key, rev); err != nil {
-		return true, err
-	}
 	active, err := readSource(ctx, q.st)
 	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return true, reconcile.ErrGuard
+	}
+	if !active.graph.prune {
+		return false, nil
+	}
+	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
+	if err != nil {
+		return true, err
+	}
+	deletable, err := pruner.Deletable(ctx, entry.Key, rev)
+	if err != nil {
+		return true, err
+	}
+	if !deletable {
+		return false, nil
+	}
+	if err := q.pruneGuard(ctx, entry.Key, rev); err != nil {
+		return true, err
 	}
 	retained := make(map[manifest.Identity]bool)
 	for _, node := range active.graph.nodes {
@@ -50,11 +60,7 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 			retained[node.key] = true
 		}
 	}
-	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
-	if err != nil {
-		return true, err
-	}
-	return true, pruner.Prune(ctx, target, rev, retained, func() error {
+	return true, pruner.Prune(ctx, entry.Key, rev, retained, func() error {
 		if entry.Launch != nil {
 			launch, err := q.launcherFor(entryMember(entry))
 			if err != nil {

@@ -1,18 +1,16 @@
 package journal
 
 import (
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
+// pruneSnapshot decodes the monitoring management fixture shared by journal tests.
 func pruneSnapshot(t *testing.T, include, enabled bool) manifest.Set {
 	t.Helper()
 	root := "../../examples/monitoring/gitops"
@@ -49,85 +47,4 @@ spec: {incus: {type: "container", source: {type: "image", protocol: "oci", serve
 		t.Fatal(err)
 	}
 	return set
-}
-
-func TestPruneAttributionSurvivesPauseAndFencesUUID(t *testing.T) {
-	j, path, initial := newJournal(t)
-	ctx := t.Context()
-	set := pruneSnapshot(t, true, true)
-	active, err := j.ActivateDesiredSnapshot(ctx, initial, initial.Commit, set, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := manifest.Identity{Kind: manifest.InstanceKind, Project: set.ProjectName(), Name: "prune-fixture"}
-	create := request(active, Create)
-	create.Key, create.Lifecycle = key, Disposable
-	native := uuid.NewString()
-	marker := recordFixture(t, j, create, native)
-	paused, err := j.ActivateDesiredSnapshot(ctx, active, revisionTwo, pruneSnapshot(t, false, false), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
-		t.Fatalf("paused prune target: %t, %v", found, err)
-	}
-	invalid := pruneSnapshot(t, false, true)
-	invalid.Inclusion.Invalid = []manifest.Identity{key}
-	paused, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("c", 40), invalid, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
-		t.Fatalf("invalid declaration exposed a prune target: %t, %v", found, err)
-	}
-	unknown := pruneSnapshot(t, false, true)
-	unknown.Inclusion.Unknown = true
-	paused, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("d", 40), unknown, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := j.PruneTarget(ctx, paused, key); found || err != nil {
-		t.Fatalf("unknown identity exposed a prune target: %t, %v", found, err)
-	}
-	active, err = j.ActivateIncludedSnapshot(ctx, paused, strings.Repeat("e", 40), pruneSnapshot(t, false, true), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, found, err := j.PruneTarget(ctx, active, key)
-	if !found || err != nil || target.NativeUUID != native || target.Resource != marker.Resource {
-		t.Fatalf("target changed across paused revisions: %+v, %v", target, err)
-	}
-	remove := request(active, Delete)
-	remove.Key, remove.Lifecycle = key, Disposable
-	remove.Live = Live{Present: true, Marker: marker, NativeUUID: uuid.NewString(), Fingerprint: Hash([]byte("etag"))}
-	if _, err := j.NextMarker(ctx, remove); !errors.Is(err, ErrUnsafe) {
-		t.Fatalf("admitted delete for different native UUID: %v", err)
-	}
-	remove.Live.NativeUUID = native
-	if deleting := nextMarker(t, j, remove); deleting != marker {
-		t.Fatal("delete changed the marker")
-	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(ctx, path, testBinding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reopened.Close() }()
-	wrong := marker
-	wrong.Resource = uuid.New()
-	if err := reopened.CommitPruned(ctx, key, active, wrong); !errors.Is(err, ErrOwnership) {
-		t.Fatalf("different prune marker: %v", err)
-	}
-	if err := reopened.CommitPruned(ctx, key, paused, marker); !errors.Is(err, ErrStale) {
-		t.Fatalf("stale prune revision: %v", err)
-	}
-	if err := reopened.CommitPruned(ctx, key, active, marker); err != nil {
-		t.Fatal(err)
-	}
-	entry, err := reopened.Get(ctx, key)
-	if err != nil || entry.Applied != nil {
-		t.Fatalf("delete commit did not release ownership: %+v, %v", entry, err)
-	}
 }

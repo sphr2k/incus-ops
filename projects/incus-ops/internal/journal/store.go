@@ -565,11 +565,6 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
 		}
-		if j.enrollment == nil {
-			if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
-				return err
-			}
-		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
 		h.Snapshot = snapshot
