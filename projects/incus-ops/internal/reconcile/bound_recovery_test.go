@@ -101,6 +101,12 @@ func startBoundRun(t *testing.T) *boundRun {
 	}
 	f.change(func(s *fixture) {
 		s.afterPower = func(*http.Request) { run.powered = append(run.powered, s.workload.StatusCode) }
+		// The fake does not expand devices. Without a profile an instance's
+		// expanded devices are its own, so they follow every request.
+		s.intercept = func(http.ResponseWriter, *http.Request) bool {
+			s.workload.ExpandedDevices = s.workload.Devices
+			return false
+		}
 		s.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
 			if rest, ok := strings.CutPrefix(r.URL.Path, "/1.0/storage-pools/"+pool+"/volumes/custom/"); ok {
 				volume, file := strings.CutSuffix(rest, "/files")
