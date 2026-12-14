@@ -4,7 +4,7 @@
 # dependencies = ["pydantic>=2.12,<3"]
 # ///
 
-"""Coordinate workstation-local dev builds across multiple Git worktrees."""
+"""Coordinate workstation-local dev builds and tests across multiple Git worktrees."""
 
 import argparse
 import fcntl
@@ -46,6 +46,7 @@ class Project(Model):
     repositories: dict[Name, Repository]
     primary: Name
     command: list[str] | None = Field(default=None, min_length=1)
+    test_command: list[str] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def check_primary(self):
@@ -90,6 +91,24 @@ class Build(Model):
     detail: str | None = None
 
 
+class TestOutcome(Model):
+    passed: bool
+    packages: int = Field(ge=0)
+    failed: list[str] = Field(default_factory=list)
+
+
+class TestRun(Change):
+    id: Name
+    owner: Name
+    args: list[str] = Field(default_factory=list)
+    phase: Literal["running", "passed", "failed"] = "running"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    finished_at: datetime | None = None
+    log: str
+    outcome: TestOutcome | None = None
+    detail: str | None = None
+
+
 class RolloutOutcome(Change):
     result: Literal["passed", "failed", "blocked"]
     evidence: Evidence
@@ -129,6 +148,7 @@ class State(Model):
     history: list[Build] = Field(default_factory=list)
     active_rollout: Rollout | None = None
     rollout_history: list[Rollout] = Field(default_factory=list)
+    tests: list[TestRun] = Field(default_factory=list)
 
 
 class QueueError(Exception):
@@ -233,7 +253,8 @@ class Queue:
                 )
             yield git_dir
 
-    def add(self, owner: str, issue: str, name: str, ref: str) -> Request:
+    def pin(self, name: str, ref: str) -> str:
+        """Fetch ref into the queue cache and keep its commit reachable."""
         repo = self.config.repositories.get(name)
         if repo is None:
             raise QueueError(f"unknown repository {name}")
@@ -261,6 +282,10 @@ class Queue:
             )
             revision = git("rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=git_dir)
             git("update-ref", f"refs/dev-queue/{revision}", revision, cwd=git_dir)
+        return revision
+
+    def add(self, owner: str, issue: str, name: str, ref: str) -> Request:
+        revision = self.pin(name, ref)
         request = Request(owner=owner, issue=issue, repo=name, revision=revision)
         with self.state(write=True) as state:
             for index, entry in enumerate(state.requests):
@@ -450,6 +475,72 @@ class Queue:
             )
         return self.finish(owner, build.id, artifact=artifact)
 
+    def test(
+        self, owner: str, issue: str, name: str, ref: str, args: list[str]
+    ) -> TestRun:
+        """Run the test command for one exact commit. Tests take no slot: each
+        run has its own checkout and its own sandbox."""
+        if self.config.test_command is None:
+            raise QueueError("no test command configured")
+        revision = self.pin(name, ref)
+        test_id = uuid4().hex[:12]
+        root = self.work / "tests"
+        root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        checkout, log = root / test_id, root / f"{test_id}.log"
+        run = TestRun(
+            id=test_id,
+            owner=owner,
+            issue=issue,
+            repo=name,
+            revision=revision,
+            args=args,
+            log=str(log),
+        )
+        with self.state(write=True) as state:
+            state.tests.append(run)
+            del state.tests[:-TEST_HISTORY]
+        repo = self.config.repositories[name]
+        try:
+            with self.mirror(name, repo) as git_dir:
+                git("worktree", "add", "--quiet", "--detach", str(checkout), revision, cwd=git_dir)
+            inputs = checkout / ".dev-queue-inputs.json"
+            inputs.write_text(json.dumps({"id": test_id, "revision": revision, "args": args}))
+            with log.open("w") as stderr:
+                result = subprocess.run(
+                    self.config.test_command,
+                    check=False,
+                    cwd=checkout,
+                    env=os.environ | {"DEV_QUEUE_INPUTS": str(inputs)},
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr,
+                )
+            outcome, detail = None, None
+            try:
+                outcome = TestOutcome.model_validate_json(result.stdout.strip().split("\n")[-1])
+            except ValidationError:
+                detail = f"test command printed no valid outcome; see {log}"
+            if result.returncode:
+                outcome, detail = None, f"test command exited {result.returncode}; see {log}"
+        except (QueueError, OSError, KeyboardInterrupt) as error:
+            outcome, detail = None, str(error) or "test interrupted"
+        finally:
+            with self.mirror(name, repo) as git_dir:
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", str(checkout)],
+                    cwd=git_dir,
+                    check=False,
+                    capture_output=True,
+                )
+        with self.state(write=True) as state:
+            for entry in state.tests:
+                if entry.id == test_id:
+                    entry.outcome, entry.detail = outcome, detail
+                    entry.phase = "passed" if outcome and outcome.passed else "failed"
+                    entry.finished_at = datetime.now(UTC)
+                    return entry
+        raise QueueError(f"test {test_id} left the queue history")
+
     def latest(self) -> Build:
         with self.state() as state:
             if state.active:
@@ -459,8 +550,9 @@ class Queue:
         raise QueueError("no build has been claimed yet")
 
     def follow_log(self, build_id: str, follow: bool) -> int:
-        """Print a build's log; with follow, until the build ends."""
-        log = Path(self.lookup(build_id).checkout) / "build.log"
+        """Print a build's or test's log; with follow, until it ends."""
+        run = self.lookup(build_id)
+        log = Path(run.log) if isinstance(run, TestRun) else Path(run.checkout) / "build.log"
         position = 0
         while True:
             # Read the phase first: output written before the build ended is
@@ -473,7 +565,7 @@ class Queue:
                     position = handle.tell()
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
-            if phase in ("succeeded", "failed"):
+            if phase in FINISHED:
                 if not log.exists():
                     raise QueueError(
                         f"build {build_id} has no log; it used a custom build runner"
@@ -483,10 +575,13 @@ class Queue:
                 return 0
             time.sleep(0.5)
 
-    def lookup(self, build_id: str) -> Build:
+    def lookup(self, build_id: str) -> Build | TestRun:
         with self.state() as state:
             if state.active and state.active.id == build_id:
                 return state.active
+            for run in reversed(state.tests):
+                if run.id == build_id:
+                    return run
             return self.finished_build(state, build_id)
 
     @staticmethod
@@ -553,6 +648,10 @@ class Queue:
         raise QueueError(f"unknown rollout {rollout_id}")
 
 
+FINISHED = ("succeeded", "passed", "failed")
+# Test runs kept in the queue state; older logs stay on disk.
+TEST_HISTORY = 200
+
 SCHEMAS = {
     "config": Project,
     "state": State,
@@ -563,6 +662,7 @@ SCHEMAS = {
     "rollout": Rollout,
     "rollout-claim": RolloutClaim,
     "rollout-result": RolloutResult,
+    "test-run": TestRun,
 }
 
 # Summary, input file schema, and JSON response schema for each command.
@@ -591,12 +691,21 @@ COMMANDS = {
     ),
     "logs": (
         (
-            "Print the log of an automatic build, by default the active or most "
-            "recent one. With --follow, keep printing until the build ends and "
-            "exit 1 if it failed."
+            "Print the log of an automatic build or a test run, by default the "
+            "active or most recent build. With --follow, keep printing until it "
+            "ends and exit 1 if it failed."
         ),
         None,
         None,
+    ),
+    "test": (
+        (
+            "Run the configured test command for an exact commit and exit 1 if "
+            "it fails. Pass go test arguments after --; the default is -short "
+            "./... . Tests need no build slot. Follow the output with logs."
+        ),
+        None,
+        "test-run",
     ),
     "progress": ("Record the running build handle or log.", None, "build"),
     "finish": (
@@ -609,11 +718,12 @@ COMMANDS = {
         None,
         "build",
     ),
-    "status": ("Read a build by ID.", None, "build"),
+    "status": ("Read a build or test run by ID.", None, "build"),
     "wait": (
         (
-            "Poll a build. Exit 0 means succeeded, 1 means failed or a command "
-            "error, and 124 means it is still active at timeout."
+            "Poll a build or test run. Exit 0 means it succeeded or passed, 1 "
+            "means failed or a command error, and 124 means it is still active "
+            "at timeout."
         ),
         None,
         "build",
@@ -651,7 +761,7 @@ COMMANDS = {
 
 COMMAND_GROUPS = {
     "Requests": ("add", "list", "remove"),
-    "Automatic build": ("build", "logs", "status", "wait"),
+    "Automatic build and test": ("build", "test", "logs", "status", "wait"),
     "Custom build runner": ("claim", "progress", "finish", "fail"),
     "Rollout": ("rollout-claim", "rollout-status", "rollout-wait", "rollout-finish"),
     "Configuration and reference": ("validate", "describe", "schema"),
@@ -723,6 +833,7 @@ def main() -> int:
             "remove",
             "claim",
             "build",
+            "test",
             "progress",
             "finish",
             "fail",
@@ -730,10 +841,12 @@ def main() -> int:
             "rollout-finish",
         ):
             command.add_argument("--owner", type=validated_name, required=True)
-        if action in ("add", "remove"):
+        if action in ("add", "remove", "test"):
             command.add_argument("--issue", type=validated_name, required=True)
-            command.add_argument("--repo", type=validated_name, required=True)
-        if action == "add":
+            command.add_argument(
+                "--repo", type=validated_name, required=action != "test"
+            )
+        if action in ("add", "test"):
             command.add_argument("--ref", required=True)
         if action in (
             "progress",
@@ -767,8 +880,13 @@ def main() -> int:
             command.add_argument("--result", type=Path, required=True)
         if action in ("wait", "rollout-wait"):
             command.add_argument("--timeout", type=int, default=60)
-    args = parser.parse_args()
+    # Everything after -- belongs to the test command.
+    argv = sys.argv[1:]
+    passthrough = argv[argv.index("--") + 1 :] if "--" in argv else []
+    args = parser.parse_args(argv[: argv.index("--")] if "--" in argv else argv)
     action = args.action
+    if passthrough and action != "test":
+        parser.error("only test takes arguments after --")
     if action == "schema":
         print_json(SCHEMAS[args.model].model_json_schema())
         return 0
@@ -807,6 +925,16 @@ def main() -> int:
         build = queue.run(args.owner)
         print_json(build)
         return int(build.phase == "failed")
+    elif action == "test":
+        run = queue.test(
+            args.owner,
+            args.issue,
+            args.repo or queue.config.primary,
+            args.ref,
+            passthrough or ["-short", "./..."],
+        )
+        print_json(run)
+        return int(run.phase == "failed")
     elif action == "logs":
         return queue.follow_log(args.id or queue.latest().id, args.follow)
     elif action == "progress":
@@ -830,8 +958,8 @@ def main() -> int:
         lookup = queue.lookup if action == "wait" else queue.lookup_rollout
         while True:
             snapshot = lookup(args.id)
-            if isinstance(snapshot, Build):
-                if snapshot.phase in ("succeeded", "failed"):
+            if isinstance(snapshot, (Build, TestRun)):
+                if snapshot.phase in FINISHED:
                     print_json(snapshot)
                     return int(snapshot.phase == "failed")
             elif snapshot.result is not None:

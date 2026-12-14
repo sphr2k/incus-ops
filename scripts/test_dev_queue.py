@@ -300,5 +300,118 @@ class AutomaticBuildTest(unittest.TestCase):
         self.assertIn("custom build runner", printed.stderr)
 
 
+
+TESTER = """
+import json, os, subprocess, sys
+inputs = json.load(open(os.environ["DEV_QUEUE_INPUTS"]))
+print("testing", " ".join(inputs["args"]), file=sys.stderr)
+head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+if head != inputs["revision"]:
+    sys.exit("checkout is not the pinned revision")
+if sys.argv[1] == "crash":
+    sys.exit(3)
+passed = sys.argv[1] == "pass"
+print(json.dumps({"passed": passed, "packages": 2, "failed": [] if passed else ["example/pkg"]}))
+"""
+
+
+class TestRunTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
+        subprocess.run([*self.git, "init", "-q", "-b", "main"], cwd=self.source, check=True)
+        (self.source / "file").write_text("content\n")
+        subprocess.run([*self.git, "add", "file"], cwd=self.source, check=True)
+        subprocess.run([*self.git, "commit", "-q", "-m", "initial"], cwd=self.source, check=True)
+        self.revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.source, text=True
+        ).strip()
+        self.tester = self.root / "tester.py"
+        self.tester.write_text(TESTER)
+        self.config = self.root / "config" / "dev-queue"
+        self.config.mkdir(parents=True)
+        self.env = {
+            **os.environ,
+            "XDG_CONFIG_HOME": str(self.config.parent),
+            "XDG_STATE_HOME": str(self.root / "state"),
+        }
+
+    def configure(self, outcome):
+        (self.config / "sample.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "primary": "sample",
+                    "repositories": {"sample": {"url": self.source.as_uri()}},
+                    "test_command": [sys.executable, str(self.tester), outcome],
+                }
+            )
+        )
+
+    def cli(self, *args):
+        return subprocess.run(
+            [CLI, *args], check=False, env=self.env, text=True, capture_output=True, timeout=30
+        )
+
+    def run_test(self, *extra):
+        return self.cli(
+            "test", "sample", "--owner", "agent", "--issue", "7", "--ref", self.revision, *extra
+        )
+
+    def test_passing_run_is_recorded_with_its_log_and_default_arguments(self):
+        self.configure("pass")
+        result = self.run_test()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = json.loads(result.stdout)
+        self.assertEqual(
+            (run["phase"], run["revision"], run["repo"], run["args"]),
+            ("passed", self.revision, "sample", ["-short", "./..."]),
+        )
+        self.assertEqual(run["outcome"], {"passed": True, "packages": 2, "failed": []})
+        status = json.loads(self.cli("status", "sample", run["id"]).stdout)
+        self.assertEqual(status["phase"], "passed")
+        self.assertEqual(json.loads(self.cli("list", "sample").stdout)["tests"][0]["id"], run["id"])
+        printed = self.cli("logs", "sample", run["id"])
+        self.assertEqual((printed.returncode, printed.stdout), (0, "testing -short ./...\n"))
+        waited = self.cli("wait", "sample", run["id"])
+        self.assertEqual(waited.returncode, 0, waited.stderr)
+        # The checkout is removed; only the log stays.
+        self.assertFalse((Path(run["log"]).with_suffix("")).exists())
+
+    def test_failing_packages_fail_the_run_and_pass_arguments_through(self):
+        self.configure("fail")
+        result = self.run_test("--", "-run", "TestX", "./internal/...")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        run = json.loads(result.stdout)
+        self.assertEqual((run["phase"], run["args"]), ("failed", ["-run", "TestX", "./internal/..."]))
+        self.assertEqual(run["outcome"]["failed"], ["example/pkg"])
+        self.assertEqual(self.cli("wait", "sample", run["id"]).returncode, 1)
+
+    def test_a_crashed_runner_fails_without_an_outcome(self):
+        self.configure("crash")
+        run = json.loads(self.run_test().stdout)
+        self.assertEqual(run["phase"], "failed")
+        self.assertIsNone(run["outcome"])
+        self.assertIn("exited 3", run["detail"])
+
+    def test_a_project_without_a_test_command_is_rejected(self):
+        (self.config / "sample.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "primary": "sample",
+                    "repositories": {"sample": {"url": self.source.as_uri()}},
+                }
+            )
+        )
+        result = self.run_test()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no test command configured", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

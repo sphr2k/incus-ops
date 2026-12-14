@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cliPlatform, devVersion, lastJSONLine, needsSnapshotRefresh, retried, transient } from "./run-cloud.mjs";
+import { cliPlatform, devVersion, lastJSONLine, needsSnapshotRefresh, retried, testSummary, transient } from "./run-cloud.mjs";
 
 test("the dev version joins the last release tag and the short revision", () => {
   assert.equal(devVersion("v0.47.4", "8ed2311429c1bb64eaf0b593789b9f7e0934e6d0"), "v0.47.4-dev.8ed2311");
@@ -59,4 +59,17 @@ test("a rejection fails at once and a lasting outage fails after the last delay"
   const outage = Object.assign(new Error("API 503"), { status: 503 });
   await assert.rejects(retried(async () => { calls++; throw outage; }, options), /API 503/);
   assert.equal(calls, 3);
+});
+
+test("the test outcome counts package lines and names failed packages", () => {
+  const output = [
+    "ok  \texample/a\t0.2s",
+    "?   \texample/b\t[no test files]",
+    "FAIL\texample/c [build failed]",
+    "FAIL\texample/d\t1.1s",
+  ].join("\n");
+  assert.deepEqual(testSummary(output), { passed: false, packages: 4, failed: ["example/c", "example/d"] });
+  assert.deepEqual(testSummary("ok  \texample/a\t0.2s\n"), { passed: true, packages: 1, failed: [] });
+  // No package line: nothing ran, which is not a pass.
+  assert.deepEqual(testSummary("go: cannot find main module\n"), { passed: false, packages: 0, failed: [] });
 });

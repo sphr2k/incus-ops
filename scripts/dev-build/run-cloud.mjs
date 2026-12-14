@@ -82,40 +82,42 @@ async function registryToken() {
   return (await response.json()).token;
 }
 
-async function main() {
-  const { Client } = await import(pathToFileURL(process.env.DEV_BUILD_SDK).href);
-  const cloud = new Client();
+// testSummary reads the package lines of `go test` output: "ok", "FAIL" and
+// "?" (no test files). A run without a package line did not compile or start.
+export function testSummary(output) {
+  let packages = 0;
+  const failed = [];
+  for (const line of output.split("\n")) {
+    const match = /^(ok|FAIL|\?)\s+(\S+)/.exec(line);
+    if (!match || match[2] === "") continue;
+    packages++;
+    if (match[1] === "FAIL") failed.push(match[2]);
+  }
+  return { passed: packages > 0 && failed.length === 0, packages, failed };
+}
 
-  const inputs = JSON.parse(await readFile(process.env.DEV_QUEUE_INPUTS, "utf8"));
-  const id = inputs.id;
-  const revision = git("rev-parse", "HEAD");
-  const version = devVersion(git("describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD"), revision);
-  const cli = cliPlatform(process.platform, process.arch);
-  const snapshotFile = join(
-    process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-    "dev-queue",
-    "incus-ops-run-cloud.json",
-  );
-  const snapshotConfig = JSON.parse(await readFile(snapshotFile, "utf8"));
-  const source = gzipSync(
-    execFileSync("git", ["archive", revision, "docs", "projects/incus-ops"], { maxBuffer: 256 * 1024 * 1024 }),
-  );
-  const remote = await readFile(join(import.meta.dirname, "remote.sh"));
+async function snapshotSettings() {
+  const file = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "dev-queue", "incus-ops-run-cloud.json");
+  return { file, config: JSON.parse(await readFile(file, "utf8")) };
+}
 
-  log(`building ${version} (${revision}) as queue build ${id}`);
-  log(`restoring snapshot ${snapshotConfig.snapshotId}`);
+// openSandbox restores the cache snapshot, uploads the source and the remote
+// script, and returns a runner for sandbox commands. Sandbox stderr goes to
+// the queue log as it arrives.
+async function openSandbox(cloud, name, snapshotId, source, timeoutSeconds) {
+  log(`restoring snapshot ${snapshotId}`);
   // The idempotency key keeps a retried request from creating a second sandbox.
   const sandbox = await retried(
     () =>
-      cloud.snapshots.restore(snapshotConfig.snapshotId, {
+      cloud.snapshots.restore(snapshotId, {
         cpu: 4,
         cpuLimit: 4,
         memory: 8192,
         memoryLimit: 8192,
-        name: `incus-ops-dev-${id}`,
+        name,
         idlePauseSeconds: 240,
-        timeoutSeconds: 1800,
-        idempotencyKey: `incus-ops-dev-${id}`,
+        timeoutSeconds: timeoutSeconds + 600,
+        idempotencyKey: name,
       }),
     { delays: [15, 30, 60], sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), report: log },
   );
@@ -136,13 +138,12 @@ async function main() {
     });
   }
 
-  // Sandbox output goes to the build log as it arrives. `secret` keeps a
-  // failing command's stderr out of the error message.
+  // `secret` keeps a failing command's stderr out of the error message.
   const run = async (args, { env = {}, secret = false } = {}) => {
     const sink = (chunk) => process.stderr.write(chunk);
     const result = await cloud.sandboxes.exec(sandbox.id, args, {
       env,
-      timeoutSeconds: 1200,
+      timeoutSeconds,
       onStderr: secret ? undefined : sink,
     });
     if (result.exitCode !== 0) throw new Error(`sandbox command ${args[2]} exited ${result.exitCode}`);
@@ -150,17 +151,60 @@ async function main() {
   };
 
   try {
-    await cloud.sandboxes.writeFile(sandbox.id, `/opt/bench/dev-source-${id}.tar.gz`, source);
-    await cloud.sandboxes.writeFile(sandbox.id, "/opt/bench/dev-remote.sh", remote);
-    log(`uploaded ${Math.round(source.length / 1024)} KiB of source`);
+    await cloud.sandboxes.writeFile(sandbox.id, `/opt/bench/dev-source-${name}.tar.gz`, source);
+    await cloud.sandboxes.writeFile(sandbox.id, "/opt/bench/dev-remote.sh", await readFile(join(import.meta.dirname, "remote.sh")));
+  } catch (error) {
+    await destroy().catch(() => {});
+    throw error;
+  }
+  log(`uploaded ${Math.round(source.length / 1024)} KiB of source`);
+  return { id: sandbox.id, run, destroy, cloud };
+}
 
+function inputs() {
+  return readFile(process.env.DEV_QUEUE_INPUTS, "utf8").then(JSON.parse);
+}
+
+// test runs `go test` for the exact checkout and prints the test outcome.
+async function test(cloud) {
+  const { id, args = [] } = await inputs();
+  const revision = git("rev-parse", "HEAD");
+  const { config } = await snapshotSettings();
+  // The whole tree: some tests read files outside the Go module.
+  const source = gzipSync(execFileSync("git", ["archive", revision], { maxBuffer: 512 * 1024 * 1024 }));
+  log(`testing ${revision} as queue test ${id}: go test ${args.join(" ")}`);
+  const sandbox = await openSandbox(cloud, `incus-ops-test-${id}`, config.snapshotId, source, 2400);
+  try {
+    const outcome = testSummary(await sandbox.run(["bash", "/opt/bench/dev-remote.sh", "test", revision, `incus-ops-test-${id}`, ...args]));
+    log(`${outcome.passed ? "passed" : "failed"}: ${outcome.packages} packages${outcome.failed.length ? `, failed ${outcome.failed.join(" ")}` : ""}`);
+    process.stdout.write(JSON.stringify(outcome) + "\n");
+  } finally {
+    await sandbox.destroy().catch((error) => log(`cleanup failed: ${error.message}`));
+  }
+}
+
+async function build(cloud) {
+  const { id } = await inputs();
+  const revision = git("rev-parse", "HEAD");
+  const version = devVersion(git("describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD"), revision);
+  const cli = cliPlatform(process.platform, process.arch);
+  const { file: snapshotFile, config: snapshotConfig } = await snapshotSettings();
+  const source = gzipSync(
+    execFileSync("git", ["archive", revision, "docs", "projects/incus-ops"], { maxBuffer: 256 * 1024 * 1024 }),
+  );
+
+  log(`building ${version} (${revision}) as queue build ${id}`);
+  const sandbox = await openSandbox(cloud, `incus-ops-dev-${id}`, snapshotConfig.snapshotId, source, 1200);
+  const { run, destroy } = sandbox;
+
+  try {
     const built = lastJSONLine(
-      await run(["bash", "/opt/bench/dev-remote.sh", "build", revision, id, version, cli.os, cli.arch]),
+      await run(["bash", "/opt/bench/dev-remote.sh", "build", revision, `incus-ops-dev-${id}`, version, cli.os, cli.arch]),
     );
 
     log("assembling and pushing the image");
     const pushed = lastJSONLine(
-      await run(["bash", "/opt/bench/dev-remote.sh", "push", revision, id, version], {
+      await run(["bash", "/opt/bench/dev-remote.sh", "push", revision, `incus-ops-dev-${id}`, version], {
         env: { DEV_BUILD_REGISTRY_TOKEN: await registryToken() },
       }),
     );
@@ -169,7 +213,7 @@ async function main() {
     const cliDir = join(homedir(), ".local/share/incus-ops-dev", version);
     const cliPath = join(cliDir, `incus-ops-${cli.os}-${cli.arch}`);
     await mkdir(cliDir, { recursive: true, mode: 0o700 });
-    const binary = gunzipSync(await cloud.sandboxes.readFile(sandbox.id, `/opt/bench/build-${id}/cli.gz`));
+    const binary = gunzipSync(await sandbox.cloud.sandboxes.readFile(sandbox.id, `/opt/bench/build-incus-ops-dev-${id}/cli.gz`));
     await writeFile(`${cliPath}.new`, binary, { mode: 0o755 });
     await rename(`${cliPath}.new`, cliPath);
     const reported = execFileSync(cliPath, ["--version"], { encoding: "utf8" }).trim();
@@ -180,8 +224,8 @@ async function main() {
       // The registry credential is already gone: the push removes it on exit.
       try {
         log(`go build took ${built.build_seconds}s; refreshing the cache snapshot`);
-        await run(["bash", "-c", 'rm -rf "$1"', "cleanup", `/opt/bench/build-${id}`]);
-        const snapshot = await cloud.sandboxes.snapshot(sandbox.id, {
+        await run(["bash", "-c", 'rm -rf "$1"', "cleanup", `/opt/bench/build-incus-ops-dev-${id}`]);
+        const snapshot = await sandbox.cloud.sandboxes.snapshot(sandbox.id, {
           label: `incus-ops-dev-${revision.slice(0, 7)}`,
           timeoutSeconds: 300,
         });
@@ -204,8 +248,15 @@ async function main() {
 }
 
 if (import.meta.main) {
-  main().catch((error) => {
-    log(`build failed: ${error.message}`);
+  const mode = process.argv[2] ?? "build";
+  const { Client } = await import(pathToFileURL(process.env.DEV_BUILD_SDK).href);
+  const run = { build, test }[mode];
+  if (!run) {
+    log(`unknown mode ${mode}`);
+    process.exit(2);
+  }
+  run(new Client()).catch((error) => {
+    log(`${mode} failed: ${error.message}`);
     process.exit(1);
   });
 }
