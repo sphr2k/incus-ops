@@ -520,7 +520,14 @@ func readRawHeader(ctx context.Context, path string) (*header, error) {
 // keepStandalone links the original journal next to it. An existing backup
 // of another file is never overwritten.
 func keepStandalone(path string) error {
-	backup := path + clusterMigrationBackup
+	return keepCopy(path, clusterMigrationBackup)
+}
+
+// keepCopy links the journal at path to path+suffix, the copy kept before a
+// journal is replaced. An existing backup of another file is never
+// overwritten.
+func keepCopy(path, suffix string) error {
+	backup := path + suffix
 	err := os.Link(path, backup)
 	if errors.Is(err, os.ErrExist) {
 		current, errCurrent := os.Stat(path)

@@ -252,3 +252,34 @@ func TestClusterBlockIsAManagementTransition(t *testing.T) {
 		t.Fatal("a new member passed as a handoff")
 	}
 }
+
+func TestClusterMemberRemovalIsAManagementTransition(t *testing.T) {
+	const arm = "      - name: arm\n        pools: [local]\n        broker: {address: \"10.20.0.13:7443\"}\n"
+	three := decodeCluster(t, clusterYAML(clusterBlock+arm, "xps", "overlay"))
+	two := decodeCluster(t, clusterYAML(clusterBlock, "xps", "overlay"))
+	transition, err := two.ManagementTransition(three)
+	if err != nil || !transition.Cluster || transition.ImageChanged || len(transition.Removed) != 1 || transition.Removed[0] != "arm" {
+		t.Fatalf("removing an empty member is not a handoff: %+v, %v", transition, err)
+	}
+	if _, err := two.ManagementUpgrade(three); err == nil {
+		t.Fatal("a member removal passed as an image-only upgrade")
+	}
+	if _, err := three.ManagementTransition(two); err == nil {
+		t.Fatal("an added member passed as a removal")
+	}
+	refused := []string{
+		// The standalone member is removed.
+		clusterYAML("  cluster:\n    standaloneMember: oci\n    members:\n      - name: oci\n        pools: [local]\n", "oci", "overlay"),
+		// The pools of a remaining member change.
+		clusterYAML(strings.Replace(clusterBlock, "- name: oci\n        pools: [local]\n", "- name: oci\n        pools: [local, fast]\n", 1), "xps", "overlay"),
+		// The broker of a remaining member changes.
+		clusterYAML(strings.Replace(clusterBlock, "10.20.0.12:7443", "10.20.0.14:7443", 1), "xps", "overlay"),
+		// The enrollment of a remaining member is pinned.
+		clusterYAML(strings.Replace(clusterBlock, "- name: oci\n", "- name: oci\n        enrollment: "+uuid.New().String()+"\n", 1), "xps", "overlay"),
+	}
+	for i, doc := range refused {
+		if _, err := decodeCluster(t, doc).ManagementTransition(three); err == nil {
+			t.Fatalf("refusal %d passed as a member removal", i)
+		}
+	}
+}
