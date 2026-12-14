@@ -75,10 +75,10 @@ func TestUncertainStartupDoesNotRetryAfterOneRecovery(t *testing.T) {
 	}
 	second := now.Add(policy.StartupWindow)
 	pacer.Arm(second)
-	if pacer.Admit(second.Add(4*policy.StartupWindow - time.Second)) {
+	if pacer.Admit(second.Add(2*policy.StartupWindow - time.Second)) {
 		t.Fatal("second recovery was not paced longer than the first")
 	}
-	if !pacer.Admit(second.Add(4 * policy.StartupWindow)) {
+	if !pacer.Admit(second.Add(2 * policy.StartupWindow)) {
 		t.Fatal("second wait did not double")
 	}
 	pacer.Confirm()
