@@ -880,15 +880,15 @@ spec:
 		})
 	})
 
-	t.Run("restartOnCrash false disables host start", func(t *testing.T) {
+	t.Run("unmanaged defaults disable host start", func(t *testing.T) {
 		a, daemon, _, rev, _ := testApplier(t)
 		ctx := t.Context()
 		instance := decodeOne(t, `
-apiVersion: incus-ops.io/v1alpha2
+apiVersion: incus-ops.io/v1alpha3
 kind: Instance
 metadata: {name: `+name+`}
 spec:
-  restartOnCrash: false
+  powerState: Unmanaged
   incus:
     type: container
     source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo@sha256:`+digest+`"}
@@ -898,7 +898,7 @@ spec:
 		}
 		daemon.change(func(s *fixture) {
 			if s.workload.Config["boot.autostart"] != "false" || s.workload.StatusCode != api.Stopped || instance.Spec.PowerState != "Unmanaged" {
-				t.Fatalf("restartOnCrash false did not disable host start: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
+				t.Fatalf("unmanaged defaults did not disable host start: status=%v config=%+v", s.workload.StatusCode, s.workload.Config)
 			}
 		})
 	})

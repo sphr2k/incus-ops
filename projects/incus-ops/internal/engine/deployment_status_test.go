@@ -267,7 +267,7 @@ apiVersion: incus-ops.io/v1alpha2
 kind: Instance
 metadata: {name: no-restart}
 spec:
-  restartOnCrash: false
+  powerState: Unmanaged
   incus: {type: container}
 ---
 apiVersion: incus-ops.io/v1alpha2
