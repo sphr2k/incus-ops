@@ -190,7 +190,14 @@ func TestLostDeleteResponseNeverReachesReplacement(t *testing.T) {
 	if err := a.Instance(ctx, disposableInstance("Delete"), rev); err != nil {
 		t.Fatal(err)
 	}
-	daemon.change(func(f *fixture) { f.loseResponse = true })
+	// Stop the workload and disable native boot first, so the lost response
+	// belongs to the DELETE and not to an earlier power or update request.
+	daemon.change(func(f *fixture) {
+		f.workload.StatusCode = api.Stopped
+		f.workload.Config["boot.autostart"] = "false"
+		f.workload.Config["boot.autorestart"] = "false"
+		f.loseResponse = true
+	})
 	if err := a.Prune(ctx, instanceKey, rev, nil, func() error { return nil }); !errors.Is(err, ErrRecovery) {
 		t.Fatalf("lost delete response returned %v", err)
 	}
