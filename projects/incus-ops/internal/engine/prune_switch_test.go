@@ -71,7 +71,8 @@ spec: {pool: local, deletionPolicy: Retain, placement: {member: node-a}}
 		for _, doc := range docs {
 			inputs = append(inputs, strings.NewReader(doc))
 		}
-		set, err := manifest.Decode("lab", inputs...)
+		// Placement is only valid in cluster mode, as the source decodes it.
+		set, err := manifest.DecodeCluster("lab", []string{member.Name}, inputs...)
 		if err != nil {
 			t.Fatal(err)
 		}
