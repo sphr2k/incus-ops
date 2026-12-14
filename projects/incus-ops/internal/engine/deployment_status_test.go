@@ -265,7 +265,7 @@ spec:
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
-metadata: {name: no-restart}
+metadata: {name: unmanaged-v2}
 spec:
   powerState: Unmanaged
   incus: {type: container}
@@ -329,8 +329,8 @@ spec:
 		"incus-ops-reconcile": "true",
 		"incus-ops-broker":    "true",
 		"unbound-v2":          "true",
-		"no-restart":          "false",
-		"stopped-v2":          "",
+		"unmanaged-v2":        "",
+		"stopped-v2":          "false",
 		"unmanaged-v1":        "",
 		"secret-bound":        "false",
 	}
