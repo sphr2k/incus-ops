@@ -175,7 +175,7 @@ func (m *secretRefreshControl) consume(ctx context.Context, activation string) (
 		return false, errBinding
 	}
 	started, err := m.liveRunStart(ctx, activation)
-	if err != nil || (activation == policy.ActivationLive && started.IsZero()) {
+	if err != nil || (activation == policy.ActivationLive && m.native != nil && started.IsZero()) {
 		return false, err
 	}
 	claim, err := m.store.PrepareRefreshClaim(ctx, m.source, m.binding, m.revision, report.Session, result.Startup, result.Event, activation)
@@ -207,9 +207,10 @@ func (m *secretRefreshControl) consume(ctx context.Context, activation string) (
 }
 
 // liveRunStart returns the start of the running native run for a Live claim.
-// A restart claim needs no run identity, so it returns the zero time.
+// A restart claim needs no run identity. Without a native reader the run is
+// not identified, as before this check existed.
 func (m secretRefreshControl) liveRunStart(ctx context.Context, activation string) (time.Time, error) {
-	if activation != policy.ActivationLive {
+	if activation != policy.ActivationLive || m.native == nil {
 		return time.Time{}, nil
 	}
 	instance, running := m.running(ctx)
@@ -229,7 +230,7 @@ func (m *secretRefreshControl) liveCurrent(ctx context.Context) error {
 	// The materialization is only for the native run it was claimed in. A
 	// replacement run may have read other files.
 	started, err := m.liveRunStart(ctx, policy.ActivationLive)
-	if err != nil || started.IsZero() || !started.Equal(m.liveStarted) {
+	if err != nil || (m.native != nil && (started.IsZero() || !started.Equal(m.liveStarted))) {
 		return errBinding
 	}
 	return nil
