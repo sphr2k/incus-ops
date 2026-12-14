@@ -35,7 +35,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 ### Gemeinsame Spec-Felder
 
 - `dependsOn`: explizite Objektref-Liste; `kind`, `name`, optional `project`, `pool`; harte Existenz-/Konvergenzabhängigkeit, keine implizite App-Readiness.
-- `deletionPolicy`: Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`. Deklarierte StorageVolumes defaulten auf `Delete`; `Retain` muss ausdrücklich gesetzt werden, bevor die Deklaration entfällt. Legacy-Instanzen und andere persistente Ressourcen bleiben bei `Retain`, VMs und Systemcontainer sind fest Retain. Rootdisk-Delete nur manuell. Die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Die wirksame Richtlinie steht als Schlüssel `user.incus-ops.deletion-policy` am Objekt; eine Änderung wirkt erst nach erfolgreicher Anwendung. Fehlt der Schlüssel, gilt kein Delete.
+- `deletionPolicy`: Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`. Deklarierte StorageVolumes defaulten unter `incus-ops.io/v1alpha3` auf `Delete`; `Retain` muss ausdrücklich gesetzt werden, bevor die Deklaration entfällt. Ältere API-Versionen behalten den Default `Retain`, und ein ausdrückliches `Delete` wird dort abgelehnt. Legacy-Instanzen und andere persistente Ressourcen bleiben bei `Retain`, VMs und Systemcontainer sind fest Retain. Rootdisk-Delete nur manuell. Die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Die wirksame Richtlinie steht als Schlüssel `user.incus-ops.deletion-policy` am Objekt; eine Änderung wirkt erst nach erfolgreicher Anwendung. Fehlt der Schlüssel, gilt kein Delete.
 - `incus`: typisierter nativer payload, pro Kind erlaubte Felder. Bei Erweiterung neue Felder erst durch Schema-Review hinzufügen.
 - `allowRestart` (nur Instance): explizite Erlaubnis für Cold-Updates; Default false für persistent, true für ausdrücklich disposable OCI. `RecreateRoot` erfordert Disposable und erlaubt den hierfür nötigen geplanten Stop/Start.
 
@@ -44,7 +44,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | Kind | Incus-API-Typen als Basis | MVP-Scope |
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
-| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Delete standardmäßig, Retain ausdrücklich |
+| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); unter v1alpha3 Delete standardmäßig, Retain ausdrücklich; unter älteren Versionen Retain standardmäßig, Delete abgelehnt |
 | IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
