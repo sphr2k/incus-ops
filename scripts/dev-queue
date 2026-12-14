@@ -1,13 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pydantic>=2.12,<3"]
+# dependencies = ["pydantic>=2.12,<3", "runcloud-sdk==0.17.0"]
 # ///
 
 """Coordinate workstation-local dev builds and tests across multiple Git worktrees."""
 
 import argparse
+import base64
 import fcntl
+import gzip
 import json
 import os
 import re
@@ -15,15 +17,19 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from runcloud import Client, RunCloudError
+from runcloud import Sandbox as Box
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")]
 SHA = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -41,10 +47,26 @@ class Repository(Model):
     role: Literal["source", "consumer"] = "source"
 
 
+class RunCloud(Model):
+    """Builds and tests in Run Cloud sandboxes restored from a cache snapshot.
+
+    The snapshot holds Go, crane and warm Go caches under /opt/bench. The
+    primary repository's remote script runs inside the sandbox."""
+
+    registry: Annotated[str, Field(pattern=r"^[a-z0-9.-]+/[a-z0-9._/-]+$")]
+    build_paths: list[str] = Field(min_length=1)
+    cli: Name
+    remote: str = "scripts/dev-build/remote.sh"
+    cpu: int = 4
+    memory: int = 8192
+
+
 class Project(Model):
     schema_version: Literal[1] = 1
     repositories: dict[Name, Repository]
     primary: Name
+    run_cloud: RunCloud | None = None
+    # A custom command replaces Run Cloud for builds or tests.
     command: list[str] | None = Field(default=None, min_length=1)
     test_command: list[str] | None = Field(default=None, min_length=1)
 
@@ -200,10 +222,242 @@ def local_checkout(repo: Repository) -> Path | None:
     return root if repository_key(origin) == repository_key(repo.url) else None
 
 
+# Run Cloud ------------------------------------------------------------------
+
+# A warm cache builds in about a quarter of a minute. A slower Go build means
+# the snapshot no longer covers the dependencies or the toolchain.
+COLD_BUILD_SECONDS = 40
+SANDBOX_BOOT_SECONDS = 11 * 60
+RETRY_DELAYS = (15, 30, 60)
+REMOTE = "/opt/bench/dev-remote.sh"
+# What a sandbox step can fail with: the API, the stream, the remote script,
+# a local command or an unexpected answer.
+FAILURES = (
+    QueueError,
+    RunCloudError,
+    OSError,
+    ValueError,
+    KeyError,
+    subprocess.CalledProcessError,
+)
+
+
+def dev_version(last_tag: str, revision: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise QueueError(f"not a commit SHA: {revision}")
+    if re.fullmatch(r"v\d+\.\d+\.\d+", last_tag) is None:
+        raise QueueError(f"not a release tag: {last_tag}")
+    return f"{last_tag}-dev.{revision[:7]}"
+
+
+def cli_platform(system: str, machine: str) -> tuple[str, str]:
+    goos = {"Darwin": "darwin", "Linux": "linux"}.get(system)
+    goarch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}.get(machine)
+    if not goos or not goarch:
+        raise QueueError(f"no dev CLI for {system}/{machine}")
+    return goos, goarch
+
+
+def last_json_line(output: str) -> dict:
+    line = (output.strip().split("\n") or [""])[-1]
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError:
+        raise QueueError(f"expected a JSON result line, got: {line[:200]}") from None
+
+
+def test_summary(output: str) -> "TestOutcome":
+    """Read the package lines of go test output. A run without one did not
+    compile or start, which is not a pass."""
+    packages, failed = 0, []
+    for line in output.splitlines():
+        match = re.match(r"(ok|FAIL|\?)\s+(\S+)", line)
+        if match:
+            packages += 1
+            if match[1] == "FAIL":
+                failed.append(match[2])
+    return TestOutcome(
+        passed=packages > 0 and not failed, packages=packages, failed=failed
+    )
+
+
+def transient(error: Exception) -> bool:
+    """A server error or a failed connection is worth another attempt; a
+    request the API rejected is not."""
+    status = getattr(error, "status", None)
+    if isinstance(status, int):
+        return status == 0 or status >= 500
+    return isinstance(error, OSError)
+
+
+def registry_token(registry: str) -> str:
+    host, repository = registry.split("/", 1)
+
+    def gh(*args: str) -> str:
+        return subprocess.run(
+            ["gh", *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    credential = base64.b64encode(
+        f"{gh('api', 'user', '--jq', '.login')}:{gh('auth', 'token')}".encode()
+    ).decode()
+    query = urllib.parse.urlencode(
+        {"service": host, "scope": f"repository:{repository}:pull,push"}
+    )
+    request = urllib.request.Request(
+        f"https://{host}/token?{query}",
+        headers={"Authorization": f"Basic {credential}"},
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)["token"]
+
+
+class Sandbox:
+    """One Run Cloud sandbox restored from the cache snapshot, with the
+    source and the remote script uploaded. Leaving the block destroys it."""
+
+    def __init__(
+        self,
+        settings: RunCloud,
+        snapshot: str,
+        name: str,
+        timeout: int,
+        log: Callable[..., None],
+        source: bytes,
+        remote: bytes,
+    ):
+        self.settings, self.snapshot, self.name, self.timeout, self.log = (
+            settings,
+            snapshot,
+            name,
+            timeout,
+            log,
+        )
+        self.source, self.remote = source, remote
+
+    def __enter__(self) -> Self:
+        key = (
+            os.environ.get("RUN_CLOUD_API_KEY")
+            or subprocess.run(
+                ["keyring", "get", "runcloud", "api"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+        self.client = Client(api_key=key)
+        self.log(f"restoring snapshot {self.snapshot}")
+        self.box = self.restore()
+        self.log(f"sandbox {self.box.id} is running")
+        try:
+            self.box.write_file(
+                f"/opt/bench/dev-source-{self.name}.tar.gz", self.source
+            )
+            self.box.write_file(REMOTE, self.remote)
+        except BaseException:
+            self.__exit__()
+            raise
+        self.log(f"uploaded {len(self.source) // 1024} KiB of source")
+        return self
+
+    def __exit__(self, *_) -> None:
+        try:
+            self.box.destroy()
+            self.log(f"sandbox {self.box.id} destroyed")
+        except FAILURES as error:
+            self.log(f"cleanup of sandbox {self.box.id} failed: {error}")
+
+    def restore(self):
+        body = {
+            "name": self.name,
+            "cpu": self.settings.cpu,
+            "cpuLimit": self.settings.cpu,
+            "memory": self.settings.memory,
+            "memoryLimit": self.settings.memory,
+            "idlePauseSeconds": 240,
+            "timeoutSeconds": self.timeout + 600,
+            "onTimeout": "destroy",
+            "wait": False,
+        }
+        path = (
+            f"/run-cloud/snapshots/{urllib.parse.quote(self.snapshot, safe='')}/restore"
+        )
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                box = Box(self.client, self.client.request("POST", path, body))
+                break
+            except (RunCloudError, OSError) as error:
+                # An unanswered restore may still have created the sandbox.
+                existing = [
+                    b
+                    for b in self.client.list(name=self.name)
+                    if b.state != "destroyed"
+                ]
+                if existing:
+                    box = existing[0]
+                    break
+                if delay is None or not transient(error):
+                    raise
+                self.log(f"{error}; retrying in {delay}s")
+                time.sleep(delay)
+        deadline = time.monotonic() + SANDBOX_BOOT_SECONDS
+        while box.state in ("pending", "starting"):
+            if time.monotonic() > deadline:
+                box.destroy()
+                raise QueueError(f"sandbox {box.id} did not start")
+            time.sleep(1)
+            box = self.client.get(box.id)
+        if box.state != "running":
+            box.destroy()
+            raise QueueError(f"sandbox {box.id} became {box.state}: {box.last_error}")
+        return box
+
+    def run(self, args: list[str], env: dict[str, str] | None = None) -> str:
+        """Run a command; its stderr goes to the log as it arrives."""
+        process = self.box.exec_stream(args, env=env, timeout=self.timeout)
+        for line in process.stderr:
+            self.log(line.rstrip("\n"), stamp=False)
+        stdout = process.stdout.read()
+        code = process.wait()
+        if code:
+            raise QueueError(f"sandbox command {' '.join(args[1:3])} exited {code}")
+        return stdout
+
+    def snapshot_now(self, label: str) -> str:
+        snapshot = self.client.request(
+            "POST",
+            f"/run-cloud/sandboxes/{urllib.parse.quote(self.box.id, safe='')}/snapshots",
+            {"label": label},
+        )
+        deadline = time.monotonic() + 300
+        while snapshot["state"] == "pending":
+            if time.monotonic() > deadline:
+                raise QueueError(f"snapshot {snapshot['id']} did not finish")
+            time.sleep(1)
+            snapshot = self.client.request(
+                "GET",
+                f"/run-cloud/snapshots/{urllib.parse.quote(snapshot['id'], safe='')}",
+            )
+        if snapshot["state"] == "failed":
+            raise QueueError(f"snapshot {snapshot['id']} failed")
+        return snapshot["id"]
+
+
+def logger(stream) -> Callable[..., None]:
+    def log(message: str, stamp: bool = True) -> None:
+        prefix = datetime.now(UTC).strftime("%H:%M:%S ") if stamp else ""
+        stream.write(f"{prefix}{message}\n")
+        stream.flush()
+
+    return log
+
+
 class Queue:
     def __init__(self, project: str):
+        self.project = project
         config = data_home("XDG_CONFIG_HOME", ".config") / f"{project}.json"
         self.config = Project.model_validate_json(config.read_text())
+        self.snapshot_file = config.with_name(f"{project}-run-cloud.json")
         self.root = data_home("XDG_STATE_HOME", ".local/state")
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.path = self.root / f"{project}.json"
@@ -436,7 +690,7 @@ class Queue:
             return build
 
     def run(self, owner: str) -> Build:
-        if self.config.command is None:
+        if self.config.command is None and self.config.run_cloud is None:
             raise QueueError(
                 "no automatic builder configured; use claim, progress and finish with the project's dev build runner"
             )
@@ -446,6 +700,22 @@ class Queue:
         checkout = Path(build.checkout)
         log = checkout / "build.log"
         self.running(owner, build.id, f"log: {log}")
+        if self.config.command is None:
+            with log.open("w") as stream:
+                say = logger(stream)
+                try:
+                    artifact = self.cloud_build(
+                        build, checkout / self.config.primary, say
+                    )
+                except KeyboardInterrupt:
+                    self.finish(owner, build.id, detail="build interrupted")
+                    raise
+                except FAILURES as error:
+                    say(f"build failed: {error}")
+                    return self.finish(
+                        owner, build.id, detail=f"build failed: {error}; see {log}"
+                    )
+            return self.finish(owner, build.id, artifact=artifact)
         env = os.environ | {"DEV_QUEUE_INPUTS": str(checkout / "inputs.json")}
         with log.open("w") as stderr:
             result = subprocess.run(
@@ -480,7 +750,7 @@ class Queue:
     ) -> TestRun:
         """Run the test command for one exact commit. Tests take no slot: each
         run has its own checkout and its own sandbox."""
-        if self.config.test_command is None:
+        if self.config.test_command is None and self.config.run_cloud is None:
             raise QueueError("no test command configured")
         revision = self.pin(name, ref)
         test_id = uuid4().hex[:12]
@@ -502,26 +772,50 @@ class Queue:
         repo = self.config.repositories[name]
         try:
             with self.mirror(name, repo) as git_dir:
-                git("worktree", "add", "--quiet", "--detach", str(checkout), revision, cwd=git_dir)
-            inputs = checkout / ".dev-queue-inputs.json"
-            inputs.write_text(json.dumps({"id": test_id, "revision": revision, "args": args}))
-            with log.open("w") as stderr:
-                result = subprocess.run(
-                    self.config.test_command,
-                    check=False,
-                    cwd=checkout,
-                    env=os.environ | {"DEV_QUEUE_INPUTS": str(inputs)},
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=stderr,
+                git(
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    str(checkout),
+                    revision,
+                    cwd=git_dir,
                 )
             outcome, detail = None, None
-            try:
-                outcome = TestOutcome.model_validate_json(result.stdout.strip().split("\n")[-1])
-            except ValidationError:
-                detail = f"test command printed no valid outcome; see {log}"
-            if result.returncode:
-                outcome, detail = None, f"test command exited {result.returncode}; see {log}"
+            if self.config.test_command is None:
+                with log.open("w") as stream:
+                    say = logger(stream)
+                    try:
+                        outcome = self.cloud_test(run, checkout, say)
+                    except FAILURES as error:
+                        say(f"test failed: {error}")
+                        detail = f"test failed: {error}; see {log}"
+            else:
+                inputs = checkout / ".dev-queue-inputs.json"
+                inputs.write_text(
+                    json.dumps({"id": test_id, "revision": revision, "args": args})
+                )
+                with log.open("w") as stderr:
+                    result = subprocess.run(
+                        self.config.test_command,
+                        check=False,
+                        cwd=checkout,
+                        env=os.environ | {"DEV_QUEUE_INPUTS": str(inputs)},
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=stderr,
+                    )
+                try:
+                    outcome = TestOutcome.model_validate_json(
+                        result.stdout.strip().split("\n")[-1]
+                    )
+                except ValidationError:
+                    detail = f"test command printed no valid outcome; see {log}"
+                if result.returncode:
+                    outcome, detail = (
+                        None,
+                        f"test command exited {result.returncode}; see {log}",
+                    )
         except (QueueError, OSError, KeyboardInterrupt) as error:
             outcome, detail = None, str(error) or "test interrupted"
         finally:
@@ -541,6 +835,152 @@ class Queue:
                     return entry
         raise QueueError(f"test {test_id} left the queue history")
 
+    def sandbox(
+        self,
+        name: str,
+        timeout: int,
+        log: Callable[..., None],
+        source: bytes,
+        checkout: Path,
+    ) -> Sandbox:
+        settings = self.config.run_cloud
+        snapshot = json.loads(self.snapshot_file.read_text())["snapshotId"]
+        return Sandbox(
+            settings,
+            snapshot,
+            name,
+            timeout,
+            log,
+            source,
+            (checkout / settings.remote).read_bytes(),
+        )
+
+    def cloud_test(
+        self, run: TestRun, checkout: Path, log: Callable[..., None]
+    ) -> TestOutcome:
+        # The whole tree: some tests read files outside the Go module.
+        source = gzip.compress(
+            subprocess.run(
+                ["git", "archive", run.revision],
+                cwd=checkout,
+                check=True,
+                capture_output=True,
+            ).stdout
+        )
+        log(
+            f"testing {run.revision} as queue test {run.id}: go test {' '.join(run.args)}"
+        )
+        name = f"{self.project}-test-{run.id}"
+        with self.sandbox(name, 2400, log, source, checkout) as box:
+            outcome = test_summary(
+                box.run(["bash", REMOTE, "test", run.revision, name, *run.args])
+            )
+        log(
+            f"{'passed' if outcome.passed else 'failed'}: {outcome.packages} packages"
+            + (f", failed {' '.join(outcome.failed)}" if outcome.failed else "")
+        )
+        return outcome
+
+    def cloud_build(
+        self, build: Build, checkout: Path, log: Callable[..., None]
+    ) -> Artifact:
+        settings = self.config.run_cloud
+        revision = git("rev-parse", "HEAD", cwd=checkout)
+        version = dev_version(
+            git(
+                "describe",
+                "--tags",
+                "--abbrev=0",
+                "--match",
+                "v*",
+                "HEAD",
+                cwd=checkout,
+            ),
+            revision,
+        )
+        goos, goarch = cli_platform(os.uname().sysname, os.uname().machine)
+        source = gzip.compress(
+            subprocess.run(
+                ["git", "archive", revision, *settings.build_paths],
+                cwd=checkout,
+                check=True,
+                capture_output=True,
+            ).stdout
+        )
+        log(f"building {version} ({revision}) as queue build {build.id}")
+        name = f"{self.project}-dev-{build.id}"
+        with self.sandbox(name, 1200, log, source, checkout) as box:
+            built = last_json_line(
+                box.run(
+                    ["bash", REMOTE, "build", revision, name, version, goos, goarch]
+                )
+            )
+            log("assembling and pushing the image")
+            pushed = last_json_line(
+                box.run(
+                    ["bash", REMOTE, "push", revision, name, version],
+                    env={"DEV_BUILD_REGISTRY_TOKEN": registry_token(settings.registry)},
+                )
+            )
+            if re.fullmatch(r"sha256:[0-9a-f]{64}", pushed.get("digest", "")) is None:
+                raise QueueError("the push reported no index digest")
+            directory = Path.home() / ".local/share" / f"{settings.cli}-dev" / version
+            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            cli = directory / f"{settings.cli}-{goos}-{goarch}"
+            pending = cli.with_suffix(".new")
+            pending.write_bytes(
+                gzip.decompress(box.box.read_file(f"/opt/bench/build-{name}/cli.gz"))
+            )
+            pending.chmod(0o755)
+            pending.replace(cli)
+            reported = subprocess.run(
+                [cli, "--version"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+            if reported != version:
+                raise QueueError(f"dev CLI reports {reported}, expected {version}")
+            log(f"installed {cli}")
+            if built.get("build_seconds", 0) > COLD_BUILD_SECONDS:
+                self.refresh_snapshot(box, name, revision, built["build_seconds"], log)
+        image = f"{settings.registry}@{pushed['digest']}"
+        log(f"done: {image}")
+        return Artifact(
+            sourceRevision=revision, version=version, image=image, cli=str(cli)
+        )
+
+    def refresh_snapshot(
+        self,
+        box: Sandbox,
+        name: str,
+        revision: str,
+        seconds: int,
+        log: Callable[..., None],
+    ) -> None:
+        # The registry credential is already gone: the push removes it on exit.
+        current = json.loads(self.snapshot_file.read_text())
+        try:
+            log(f"go build took {seconds}s; refreshing the cache snapshot")
+            box.run(
+                ["bash", "-c", 'rm -rf "$1"', "cleanup", f"/opt/bench/build-{name}"]
+            )
+            snapshot = box.snapshot_now(f"{self.project}-dev-{revision[:7]}")
+            pending = self.snapshot_file.with_suffix(".new")
+            pending.write_text(
+                json.dumps(
+                    current
+                    | {
+                        "snapshotId": snapshot,
+                        "previousSnapshotId": current["snapshotId"],
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            pending.chmod(0o600)
+            pending.replace(self.snapshot_file)
+            log(f"cache snapshot is now {snapshot}")
+        except FAILURES as error:
+            log(f"snapshot refresh failed, keeping {current['snapshotId']}: {error}")
+
     def latest(self) -> Build:
         with self.state() as state:
             if state.active:
@@ -552,7 +992,11 @@ class Queue:
     def follow_log(self, build_id: str, follow: bool) -> int:
         """Print a build's or test's log; with follow, until it ends."""
         run = self.lookup(build_id)
-        log = Path(run.log) if isinstance(run, TestRun) else Path(run.checkout) / "build.log"
+        log = (
+            Path(run.log)
+            if isinstance(run, TestRun)
+            else Path(run.checkout) / "build.log"
+        )
         position = 0
         while True:
             # Read the phase first: output written before the build ended is

@@ -300,7 +300,6 @@ class AutomaticBuildTest(unittest.TestCase):
         self.assertIn("custom build runner", printed.stderr)
 
 
-
 TESTER = """
 import json, os, subprocess, sys
 inputs = json.load(open(os.environ["DEV_QUEUE_INPUTS"]))
@@ -323,10 +322,14 @@ class TestRunTest(unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         self.git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
-        subprocess.run([*self.git, "init", "-q", "-b", "main"], cwd=self.source, check=True)
+        subprocess.run(
+            [*self.git, "init", "-q", "-b", "main"], cwd=self.source, check=True
+        )
         (self.source / "file").write_text("content\n")
         subprocess.run([*self.git, "add", "file"], cwd=self.source, check=True)
-        subprocess.run([*self.git, "commit", "-q", "-m", "initial"], cwd=self.source, check=True)
+        subprocess.run(
+            [*self.git, "commit", "-q", "-m", "initial"], cwd=self.source, check=True
+        )
         self.revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=self.source, text=True
         ).strip()
@@ -354,12 +357,25 @@ class TestRunTest(unittest.TestCase):
 
     def cli(self, *args):
         return subprocess.run(
-            [CLI, *args], check=False, env=self.env, text=True, capture_output=True, timeout=30
+            [CLI, *args],
+            check=False,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=30,
         )
 
     def run_test(self, *extra):
         return self.cli(
-            "test", "sample", "--owner", "agent", "--issue", "7", "--ref", self.revision, *extra
+            "test",
+            "sample",
+            "--owner",
+            "agent",
+            "--issue",
+            "7",
+            "--ref",
+            self.revision,
+            *extra,
         )
 
     def test_passing_run_is_recorded_with_its_log_and_default_arguments(self):
@@ -374,9 +390,13 @@ class TestRunTest(unittest.TestCase):
         self.assertEqual(run["outcome"], {"passed": True, "packages": 2, "failed": []})
         status = json.loads(self.cli("status", "sample", run["id"]).stdout)
         self.assertEqual(status["phase"], "passed")
-        self.assertEqual(json.loads(self.cli("list", "sample").stdout)["tests"][0]["id"], run["id"])
+        self.assertEqual(
+            json.loads(self.cli("list", "sample").stdout)["tests"][0]["id"], run["id"]
+        )
         printed = self.cli("logs", "sample", run["id"])
-        self.assertEqual((printed.returncode, printed.stdout), (0, "testing -short ./...\n"))
+        self.assertEqual(
+            (printed.returncode, printed.stdout), (0, "testing -short ./...\n")
+        )
         waited = self.cli("wait", "sample", run["id"])
         self.assertEqual(waited.returncode, 0, waited.stderr)
         # The checkout is removed; only the log stays.
@@ -387,7 +407,9 @@ class TestRunTest(unittest.TestCase):
         result = self.run_test("--", "-run", "TestX", "./internal/...")
         self.assertEqual(result.returncode, 1, result.stderr)
         run = json.loads(result.stdout)
-        self.assertEqual((run["phase"], run["args"]), ("failed", ["-run", "TestX", "./internal/..."]))
+        self.assertEqual(
+            (run["phase"], run["args"]), ("failed", ["-run", "TestX", "./internal/..."])
+        )
         self.assertEqual(run["outcome"]["failed"], ["example/pkg"])
         self.assertEqual(self.cli("wait", "sample", run["id"]).returncode, 1)
 
@@ -411,6 +433,70 @@ class TestRunTest(unittest.TestCase):
         result = self.run_test()
         self.assertEqual(result.returncode, 1)
         self.assertIn("no test command configured", result.stderr)
+
+
+def load_queue():
+    """Import the dev-queue script as a module for its pure helpers."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("dev_queue", str(CLI))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("dev_queue", loader)
+    )
+    loader.exec_module(module)
+    return module
+
+
+class RunCloudHelperTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.q = load_queue()
+
+    def test_dev_version_joins_the_last_release_tag_and_the_short_revision(self):
+        revision = "8ed2311429c1bb64eaf0b593789b9f7e0934e6d0"
+        self.assertEqual(self.q.dev_version("v0.47.4", revision), "v0.47.4-dev.8ed2311")
+        with self.assertRaisesRegex(self.q.QueueError, "not a commit SHA"):
+            self.q.dev_version("v0.47.4", "8ed2311")
+        with self.assertRaisesRegex(self.q.QueueError, "not a release tag"):
+            self.q.dev_version("v0.47.4-rc.1", "a" * 40)
+
+    def test_the_cli_is_built_for_the_workstation_platform(self):
+        self.assertEqual(self.q.cli_platform("Darwin", "arm64"), ("darwin", "arm64"))
+        self.assertEqual(self.q.cli_platform("Linux", "x86_64"), ("linux", "amd64"))
+        with self.assertRaisesRegex(self.q.QueueError, "no dev CLI"):
+            self.q.cli_platform("Windows", "AMD64")
+
+    def test_the_sandbox_result_is_the_last_stdout_line(self):
+        self.assertEqual(
+            self.q.last_json_line('noise\n{"digest":"sha256:abc"}\n'),
+            {"digest": "sha256:abc"},
+        )
+        with self.assertRaisesRegex(self.q.QueueError, "expected a JSON result line"):
+            self.q.last_json_line("go: downloading\n")
+
+    def test_the_test_outcome_counts_package_lines_and_names_failed_packages(self):
+        output = "ok  \texample/a\t0.2s\n?   \texample/b\t[no test files]\nFAIL\texample/c [build failed]\nFAIL\n"
+        outcome = self.q.test_summary(output)
+        self.assertEqual(
+            (outcome.passed, outcome.packages, outcome.failed),
+            (False, 3, ["example/c"]),
+        )
+        self.assertTrue(self.q.test_summary("ok  \texample/a\t0.2s\n").passed)
+        # No package line: nothing ran, which is not a pass.
+        self.assertFalse(self.q.test_summary("go: cannot find main module\n").passed)
+
+    def test_server_errors_and_failed_connections_are_transient_rejections_are_not(
+        self,
+    ):
+        def error(status):
+            return type("E", (Exception,), {"status": status})()
+
+        self.assertTrue(self.q.transient(error(502)))
+        self.assertTrue(self.q.transient(error(0)))
+        self.assertFalse(self.q.transient(error(409)))
+        self.assertTrue(self.q.transient(ConnectionResetError()))
+        self.assertFalse(self.q.transient(ValueError()))
 
 
 if __name__ == "__main__":
