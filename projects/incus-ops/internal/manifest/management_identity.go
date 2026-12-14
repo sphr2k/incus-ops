@@ -169,6 +169,9 @@ type ManagementTransition struct {
 	// declaration: a standalone deployment switches to cluster mode, or the
 	// pools or brokers of an unchanged enrollment change.
 	Cluster bool
+	// Removed names the cluster members that the declaration drops, sorted.
+	// Their records must be gone before the successor starts.
+	Removed []string
 }
 
 // HandoffConfigKey reports whether a management handoff may change the role
@@ -220,7 +223,11 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 	case wasCluster != nil && isCluster == nil:
 		return ManagementTransition{}, errors.New("a cluster deployment cannot return to standalone mode through a management handoff")
 	case wasCluster != nil && !wasCluster.SameEnrollment(isCluster):
-		return ManagementTransition{}, errors.New("a cluster enrollment cannot change through a management handoff; re-enrollment is a separate migration")
+		removed, ok := wasCluster.RemovedMembers(isCluster)
+		if !ok {
+			return ManagementTransition{}, errors.New("a cluster enrollment cannot change through a management handoff; re-enrollment is a separate migration")
+		}
+		t.Removed = removed
 	}
 	t.Cluster = !wasCluster.Equal(isCluster)
 	changed = changed || t.Cluster

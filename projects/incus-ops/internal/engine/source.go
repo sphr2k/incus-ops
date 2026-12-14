@@ -312,8 +312,10 @@ func (s *sourceController) admit(ctx context.Context, active sourceSpec, candida
 	// A standalone runtime admits a cluster declaration only as the
 	// management handoff that switches it to cluster mode; it never
 	// activates a cluster snapshot itself.
+	// A removal of members is a handoff too: the successor drops them.
 	switching := s.members == nil && set.Cluster() != nil
-	if switching && (s.managementIdentity == "" || s.handoff == nil) {
+	removing := s.members != nil && set.Cluster() != nil && !set.Cluster().MatchesEnrollments(s.members)
+	if (switching || removing) && (s.managementIdentity == "" || s.handoff == nil) {
 		active.Reason = "cluster_switch_requires_management_handoff"
 		return active, nil
 	}
@@ -344,7 +346,7 @@ func (s *sourceController) admit(ctx context.Context, active sourceSpec, candida
 		}
 		g.handedOff = true
 	}
-	if switching {
+	if switching || removing {
 		active.Reason = "cluster_switch_requires_management_handoff"
 		return active, nil
 	}
@@ -395,13 +397,42 @@ func (s *sourceController) activateSuccessor(ctx context.Context, previousCommit
 func (s *sourceController) compileGraph(set manifest.Set) (*graph, error) {
 	members := s.members
 	if cluster := set.Cluster(); cluster != nil {
-		if members == nil {
+		switch {
+		case members == nil:
 			members = cluster.CompileEnrollments()
-		} else if !cluster.MatchesEnrollments(members) {
-			return nil, errors.Join(errSnapshotScope, errors.New("IncusOps.spec.cluster differs from the runtime's member enrollment"))
+		case !cluster.MatchesEnrollments(members):
+			// A candidate that only removes members compiles under the
+			// members it keeps, as its successor will.
+			kept, ok := removalMembers(members, cluster)
+			if !ok {
+				return nil, errors.Join(errSnapshotScope, errors.New("IncusOps.spec.cluster differs from the runtime's member enrollment"))
+			}
+			members = kept
 		}
 	}
 	return compileMemberGraph(set, s.project, s.pools, s.launch, members)
+}
+
+// removalMembers returns the runtime members that a declaration removing some
+// of them keeps, each with its enrollment. It reports false unless every
+// declared member is enrolled under its declared enrollment, the standalone
+// member stays and at least one runtime member is dropped.
+func removalMembers(members []manifest.MemberEnrollment, cluster *manifest.ClusterSpec) ([]manifest.MemberEnrollment, bool) {
+	var kept []manifest.MemberEnrollment
+	for _, member := range members {
+		declared := cluster.Member(member.Name)
+		if declared == nil {
+			continue
+		}
+		if declared.Enrollment != "" && declared.Enrollment != member.ID.String() {
+			return nil, false
+		}
+		kept = append(kept, member)
+	}
+	if len(kept) != len(cluster.Members) || len(kept) == len(members) || cluster.Member(cluster.StandaloneMember) == nil {
+		return nil, false
+	}
+	return kept, true
 }
 
 func (s *sourceController) compile(set manifest.Set) (*graph, error) {

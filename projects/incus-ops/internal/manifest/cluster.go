@@ -210,6 +210,45 @@ func (spec *ClusterSpec) SameEnrollment(other *ClusterSpec) bool {
 	return true
 }
 
+// RemovedMembers reports the members that other drops from spec, in sorted
+// order. Other must keep the standalone member and every remaining member
+// unchanged: the same enrollment, approved pools and broker. It reports false
+// for any other change, including an added member, a changed enrollment or
+// standalone member and the removal of the standalone member.
+func (spec *ClusterSpec) RemovedMembers(other *ClusterSpec) ([]string, bool) {
+	if spec == nil || other == nil || spec.StandaloneMember != other.StandaloneMember || len(other.Members) >= len(spec.Members) {
+		return nil, false
+	}
+	var removed []string
+	for _, member := range spec.Members {
+		kept := other.Member(member.Name)
+		if kept == nil {
+			if member.Name == spec.StandaloneMember {
+				return nil, false
+			}
+			removed = append(removed, member.Name)
+			continue
+		}
+		if member.Enrollment != kept.Enrollment || !slices.Equal(member.Pools, kept.Pools) || !sameBroker(member.Broker, kept.Broker) {
+			return nil, false
+		}
+	}
+	for _, member := range other.Members {
+		if spec.Member(member.Name) == nil {
+			return nil, false
+		}
+	}
+	slices.Sort(removed)
+	return removed, len(removed) > 0
+}
+
+func sameBroker(a, b *ClusterBrokerSpec) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Address == b.Address
+}
+
 // Equal reports whether both declarations are identical.
 func (spec *ClusterSpec) Equal(other *ClusterSpec) bool {
 	if spec == nil || other == nil {

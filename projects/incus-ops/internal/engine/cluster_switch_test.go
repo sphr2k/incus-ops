@@ -122,9 +122,16 @@ func TestStandaloneSourceStagesTheClusterSwitch(t *testing.T) {
 	if _, err := cluster.compileGraph(desired); err != nil {
 		t.Fatalf("the cluster runtime rejects its own declaration: %v", err)
 	}
+	// A declaration that drops an enrolled member is a removal, which
+	// compiles under the members it keeps.
 	cluster.members = enrolled
+	if _, err := cluster.compileGraph(desired); err != nil {
+		t.Fatalf("a removal of a member does not compile under the members it keeps: %v", err)
+	}
+	// A declared member that is not enrolled is no removal.
+	cluster.members = enrolled[1:]
 	if _, err := cluster.compileGraph(desired); err == nil {
-		t.Fatal("a declaration of other members compiled")
+		t.Fatal("a declaration of a member that is not enrolled compiled")
 	}
 	cluster.members = enrolled[:1]
 	desired.IncusOps.Spec.Cluster.Members[0].Enrollment = uuid.NewString()

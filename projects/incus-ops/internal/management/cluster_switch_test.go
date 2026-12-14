@@ -351,3 +351,34 @@ func TestStandaloneSnapshotLeavesTheReconcilerScoped(t *testing.T) {
 		t.Fatal("switched a reconciler without a handoff directory")
 	}
 }
+
+// A removal of an empty member is a cluster handoff that restages the config
+// without the member, so the successor starts with the shorter enrollment.
+func TestMemberRemovalStagesTheShorterClusterConfig(t *testing.T) {
+	const arm = "      - name: arm\n        pools: [local]\n        broker: {address: \"10.20.0.13:7443\"}\n"
+	previous := decodeSet(t, clusterManagementYAML(switchBlock+arm))
+	desired := decodeSet(t, clusterManagementYAML(switchBlock))
+	transition, err := desired.ManagementTransition(previous)
+	if err != nil || !transition.Cluster || len(transition.Removed) != 1 || transition.Removed[0] != "arm" {
+		t.Fatalf("the removal is not a cluster handoff: %+v, %v", transition, err)
+	}
+	n := &fakeNative{instances: make(map[string]*api.Instance), members: []string{"xps", "oci", "arm"},
+		markers: map[string]uuid.UUID{"xps": uuid.New(), "oci": uuid.New()}}
+	c := Coordinator{Writer: n, CheckClusterConfig: func([]byte) error { return nil }}
+	w := upgradeWorker{Coordinator: c, root: openTestRoot(t, t.TempDir())}
+	if err := w.stageClusterConfig(t.Context(), desired.Cluster()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := policy.ReadFile(w.root, manifest.ClusterConfigName, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Members []struct {
+			Name string `json:"name"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil || len(file.Members) != 2 || file.Members[0].Name != "xps" || file.Members[1].Name != "oci" {
+		t.Fatalf("the staged config does not drop the removed member: %s, %v", data, err)
+	}
+}
