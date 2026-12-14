@@ -320,9 +320,9 @@ spec:
 ---
 apiVersion: incus-ops.io/v1alpha2
 kind: Instance
-metadata: {name: no-restart}
+metadata: {name: unmanaged-v2}
 spec:
-  restartOnCrash: false
+  powerState: Unmanaged
   incus: {type: container}
 ---
 apiVersion: incus-ops.io/v1alpha2
@@ -363,6 +363,16 @@ spec:
   incus:
     type: container
     source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+---
+apiVersion: incus-ops.io/v1alpha3
+kind: Instance
+metadata: {name: secret-unmanaged-v3}
+spec:
+  powerState: Unmanaged
+  configurationRefs: [{name: bound-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
 `
 	set, err := Decode("project", strings.NewReader(manifests))
 	if err != nil {
@@ -376,34 +386,28 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		"unbound-v2":   "true",
-		"running-v1":   "true",
-		"no-restart":   "false",
-		"stopped-v2":   "",
-		"unmanaged-v1": "",
-		"static-bound": "true",
-		"secret-bound": "false",
-		"oci-v3":       "true",
+	// Running fixes both start options, Stopped fixes both off, and a bound
+	// instance keeps both off. An unmanaged instance without options has no
+	// derived keys.
+	want := map[string][2]string{
+		"unbound-v2":          {"true", "true"},
+		"running-v1":          {"true", "true"},
+		"unmanaged-v2":        {"", ""},
+		"stopped-v2":          {"false", "false"},
+		"unmanaged-v1":        {"", ""},
+		"static-bound":        {"true", "true"},
+		"secret-bound":        {"false", "false"},
+		"oci-v3":              {"true", "true"},
+		"secret-unmanaged-v3": {"false", "false"},
 	}
 	for _, decoded := range []Set{set, restored} {
 		for _, inst := range decoded.Instances {
-			var got string
+			var got [2]string
 			if inst.Spec.Incus.Config != nil {
-				got = (*inst.Spec.Incus.Config)["boot.autostart"]
+				got = [2]string{(*inst.Spec.Incus.Config)["boot.autostart"], (*inst.Spec.Incus.Config)["boot.autorestart"]}
 			}
 			if got != want[inst.Metadata.Name] {
-				t.Fatalf("%s: boot.autostart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name])
-			}
-			var restart string
-			if inst.Spec.Incus.Config != nil {
-				restart = (*inst.Spec.Incus.Config)["boot.autorestart"]
-			}
-			if inst.Metadata.Name == "no-restart" && inst.Spec.PowerState != "Unmanaged" {
-				t.Fatalf("disabled automatic startup decoded as %s", inst.Spec.PowerState)
-			}
-			if wantRestart := map[string]string{"secret-bound": "false", "no-restart": "false"}[inst.Metadata.Name]; restart != wantRestart {
-				t.Fatalf("%s: boot.autorestart = %q, want %q", inst.Metadata.Name, restart, wantRestart)
+				t.Fatalf("%s: boot.autostart/autorestart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name])
 			}
 		}
 	}
@@ -421,8 +425,8 @@ spec:
 		if inst.Spec.Incus.Config != nil {
 			got = (*inst.Spec.Incus.Config)["boot.autostart"]
 		}
-		if got != want[inst.Metadata.Name] {
-			t.Fatalf("json roundtrip %s: boot.autostart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name])
+		if got != want[inst.Metadata.Name][0] {
+			t.Fatalf("json roundtrip %s: boot.autostart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name][0])
 		}
 	}
 

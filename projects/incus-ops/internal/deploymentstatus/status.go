@@ -307,7 +307,6 @@ type Desired struct {
 	RootLifecycle  string            `json:"rootLifecycle,omitempty"`
 	UpdatePolicy   string            `json:"updatePolicy,omitempty"`
 	DeletionPolicy string            `json:"deletionPolicy,omitempty"`
-	RestartOnCrash *bool             `json:"restartOnCrash,omitempty"`
 	AllowRestart   *bool             `json:"allowRestart,omitempty"`
 	HealthMode     string            `json:"healthMode,omitempty"`
 	ContentType    string            `json:"contentType,omitempty"`

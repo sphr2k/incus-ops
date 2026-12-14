@@ -191,7 +191,7 @@ Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-
 
 #### Startoptionen im Zielmodell
 
-Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.md#betriebszustand). Der aktuelle Decoder unterstützt die beiden neuen Felder noch nicht.
+Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.md#betriebszustand). Die Felder `autoStart` und `autoRestart` gelten nur für `incus-ops.io/v1alpha3`. `restartOnCrash` ist entfallen und wird abgelehnt.
 
 `spec.powerState` beschreibt den gewünschten Betriebszustand. `spec.autoStart` bezeichnet den automatischen Start beim Start des Hosts oder Incus-Daemons. `spec.autoRestart` bezeichnet den Wiederanlauf nach einem unerwarteten Prozessende. Beide Optionen sind boolesch. Bei einer Secret-Bindung führt incus-ops die angeforderten Starts nach bestätigter Bereitstellung aus. Beide nativen Incus-Schalter bleiben dabei deaktiviert.
 
@@ -201,13 +201,13 @@ Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.
 | `Stopped` | fest `false` | fest `false` | Gestoppt lassen |
 | `Unmanaged` | frei, Standard `false` | frei, Standard `false` | Nur bei einem passenden aktivierten Startanlass starten |
 
-Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart. `restartOnCrash` entfällt im Zielmodell.
+Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Bei einer Secret-Bindung lehnt die Deklaration `autoStart: true` und `autoRestart: true` ab, weil der Reconciler für solche Instanzen noch keinen Start- oder Absturzanlass belegen kann. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart.
 
 #### Native Startoptionen im Manifest
 
 In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
 
-**Heutige Umsetzung.** Bei `Running` setzt incus-ops für beide Management-Rollen die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Für Workloads mit Secret-Bindung stehen beide auf `"false"`. Der Reconciler prüft vor dem Start die aktuelle Broker-Freigabe. Für andere laufende Workloads setzt er `boot.autostart` auf `"true"`. Bei `Stopped` und `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte.
+**Heutige Umsetzung.** Bei `Running` setzt incus-ops für Management-Rollen und andere Workloads die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Bei `Stopped` stehen beide auf `"false"`. Für Workloads mit Secret-Bindung stehen beide Optionen unabhängig vom `powerState` auf `"false"`. Bei `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte. Der Reconciler startet Secret-gebundene Instanzen nur nach aktueller Broker-Freigabe. Das Starten von `Unmanaged`-Instanzen mit Startvorgaben über den Reconciler ist noch nicht umgesetzt.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
@@ -218,7 +218,7 @@ wenn es unverwaltet bleiben soll.
 
 `Running` ist ein dauerhafter Laufwunsch. Nach einem Prozessende oder einem manuellen Stopp startet der Reconciler die Instanz beim nächsten zulässigen Abgleich. Er speichert keine Startversuche. Für Wartung gilt `Stopped` oder eine Reconcile-Pause.
 
-**Inkompatible Änderung.** Bei Workloads mit `restartOnCrash: false` wird aus `Running` der effektive Zustand `Unmanaged`. Beide nativen Boot-Optionen sind dann aus. Die bisherige Garantie eines einmaligen Starts entfällt. Auch eine neu angelegte Instanz bleibt damit zunächst gestoppt. Ein explizites `Stopped` bleibt wirksam.
+**Inkompatible Änderung.** Das Feld `restartOnCrash` entfällt. Manifeste, die es angeben, werden abgelehnt. Ein Workload, der bisher mit `restartOnCrash: false` lief, muss `powerState: Unmanaged` angeben, wenn er ohne Startvorgaben bleiben soll. Ein explizites `Stopped` bleibt wirksam.
 
 `health.mode` ist in v1alpha2 standardmäßig `Instance`. Die Probe prüft
 den nativen Incus-Status unter einem aktuell verifizierten Sollstand.

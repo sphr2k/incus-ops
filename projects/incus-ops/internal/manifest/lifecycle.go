@@ -68,12 +68,15 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		config := set.IncusOps
 		management := config != nil && config.Metadata.Project == item.Metadata.Project &&
 			(config.Spec.ReconcilerRef.Name == item.Metadata.Name || config.Spec.BrokerRef.Name == item.Metadata.Name)
-		if !management || item.Spec.Health != nil || item.Spec.RestartOnCrash != nil {
+		if !management || item.Spec.Health != nil || item.Spec.AutoStart != nil || item.Spec.AutoRestart != nil {
 			if err := item.Spec.normalizeInstancePolicy(item.APIVersion); err != nil {
 				return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 			}
 		}
 		if err := item.Spec.normalize(true, management); err != nil {
+			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
+		}
+		if err := item.Spec.validateStartPolicy(); err != nil {
 			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 		}
 	}

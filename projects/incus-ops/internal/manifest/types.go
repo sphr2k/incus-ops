@@ -167,7 +167,8 @@ type PreStartStep struct {
 type InstanceSpec struct {
 	Placement         *Placement             `json:"placement,omitempty"`
 	Health            *InstanceHealth        `json:"health,omitempty"`
-	RestartOnCrash    *bool                  `json:"restartOnCrash,omitempty"`
+	AutoStart         *bool                  `json:"autoStart,omitempty"`
+	AutoRestart       *bool                  `json:"autoRestart,omitempty"`
 	DNS               []DNSPublication       `json:"dns,omitempty"`
 	PowerState        string                 `json:"powerState"`
 	RootLifecycle     string                 `json:"rootLifecycle"`

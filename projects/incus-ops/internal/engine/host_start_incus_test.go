@@ -17,7 +17,7 @@ import (
 // instances on the disposable pinned Incus CI server and restarts the daemon.
 // Management roles and unbound workloads must start natively. Secret-bound
 // workloads must not, because only the reconciler may start them after a
-// fresh broker ACK; restartOnCrash: false and Stopped stay down.
+// fresh broker ACK; Unmanaged without start options and Stopped stay down.
 func TestHostStartOnIncus(t *testing.T) {
 	if os.Getenv("INCUS_HOST_START_FIXTURE") != "1" {
 		t.Skip("requires the isolated Incus 7.7 CI fixture")
@@ -88,7 +88,7 @@ apiVersion: incus-ops.io/v1alpha2
 kind: Instance
 metadata: {name: hs-no-restart}
 spec:
-  restartOnCrash: false
+  powerState: Unmanaged
   incus: {type: container, ` + oci + `}
 ---
 apiVersion: incus-ops.io/v1alpha2
