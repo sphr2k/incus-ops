@@ -180,3 +180,29 @@ func TestReplacementIncarnationIsNeverPruned(t *testing.T) {
 	}
 }
 
+
+// A lost DELETE response leaves the outcome open. When the name is reused
+// before the next attempt, the replacement is never a name-only delete target.
+func TestLostDeleteResponseNeverReachesReplacement(t *testing.T) {
+	ctx := t.Context()
+	a, daemon, _, rev, _ := testApplier(t)
+	deletes := prunableDaemon(daemon, uuid.NewString())
+	if err := a.Instance(ctx, disposableInstance("Delete"), rev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.change(func(f *fixture) { f.loseResponse = true })
+	if err := a.Prune(ctx, instanceKey, rev, nil, func() error { return nil }); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("lost delete response returned %v", err)
+	}
+	daemon.change(func(f *fixture) {
+		f.workload = &api.Instance{InstancePut: api.InstancePut{Config: api.ConfigMap{"volatile.uuid": uuid.NewString()}},
+			Name: name, Project: project, StatusCode: api.Stopped, Type: "container"}
+		f.etag++
+	})
+	if err := a.Prune(ctx, instanceKey, rev, nil, func() error { return nil }); !errors.Is(err, journal.ErrOwnership) {
+		t.Fatalf("replacement was targeted: %v", err)
+	}
+	if deleteCount(daemon, deletes) != 1 {
+		t.Fatal("a name-only delete was replayed against the replacement")
+	}
+}
