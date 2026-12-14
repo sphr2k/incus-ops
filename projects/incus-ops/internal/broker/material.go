@@ -180,12 +180,9 @@ func (b *Binding) materialReadiness(now time.Time) (brokercontrol.MaterialReadin
 	}, true
 }
 
-// resolvePushed serves resident RAM material when present. It returns handled=true
-// if this binding is backed by pushed material (so expired material fails closed
-// instead of falling back to a local provider).
-func (b *Binding) resolvePushed(liveOnly bool) (policy.Resolution, bool, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// resolvePushedLocked projects resident material while the binding lock is held.
+// A resident but expired snapshot fails closed without consulting the provider.
+func (b *Binding) resolvePushedLocked(liveOnly bool) (policy.Resolution, bool, error) {
 	if b.material == nil {
 		return policy.Resolution{}, false, nil
 	}

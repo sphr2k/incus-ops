@@ -7,9 +7,23 @@ import (
 )
 
 const (
-	StartupHeader = "X-Incus-Ops-Startup"
-	ConfirmPath   = "/v1/startup/confirm"
-	StartupWindow = 2 * time.Minute
+	StartupHeader     = "X-Incus-Ops-Startup"
+	ConfirmPath       = "/v1/startup/confirm"
+	StartupFailedPath = "/v1/startup/failed"
+	// StartupPreparation is the longest a guest may spend from its resolve
+	// request to its startup confirmation: the resolve budget plus the preStart
+	// total of internal/initwrap. A test there asserts that the budgets fit.
+	StartupPreparation = 180 * time.Second
+	// StartupNativeMargin covers the native start before the guest's first request.
+	StartupNativeMargin = time.Minute
+	// StartupWindow is the time after a startup intent is issued in which the
+	// startup can be confirmed, and the wait before a run without a confirmed
+	// startup is judged unconfirmed. It covers the preparation and the native start.
+	StartupWindow = StartupPreparation + StartupNativeMargin
+	// RefreshFreshWindow bounds how long a refresh result may still be claimed
+	// or delivered after its check. It is a freshness bound for secret outputs,
+	// not a startup window, so it does not follow StartupWindow.
+	RefreshFreshWindow = 2 * time.Minute
 )
 
 type StartupIntent struct {
@@ -24,6 +38,8 @@ func (intent StartupIntent) Active(session uuid.UUID, now time.Time) bool {
 }
 
 type RefreshResult struct {
+	// Startup identifies the refresh claim domain. A Live recovery has a
+	// broker-issued claim identity and a zero StartupConfirmedAt.
 	Startup uuid.UUID `json:"startup"`
 	Event   uuid.UUID `json:"event,omitempty"`
 	State   string    `json:"state"`
@@ -51,8 +67,16 @@ type RefreshGenerations struct {
 	LivePublished    uint64 `json:"livePublished,omitempty"`
 }
 
+// LiveRecovery identifies Live evidence from materialization without a
+// startup receipt. A settled recovery's CheckedAt is its delivery time.
+func (result RefreshResult) LiveRecovery() bool {
+	return result.Startup != uuid.Nil && result.StartupConfirmedAt.IsZero() && !result.Restart &&
+		result.Generations.RestartPublished == 0 && result.Generations.LivePublished > 0 &&
+		(result.Live || result.Generations.LiveApplied > 0)
+}
+
 func (result RefreshResult) Fresh(now time.Time) bool {
-	return !result.CheckedAt.IsZero() && !result.CheckedAt.After(now) && now.Sub(result.CheckedAt) < StartupWindow
+	return !result.CheckedAt.IsZero() && !result.CheckedAt.After(now) && now.Sub(result.CheckedAt) < RefreshFreshWindow
 }
 
 const (

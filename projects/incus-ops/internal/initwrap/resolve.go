@@ -109,12 +109,22 @@ func attempt(ctx context.Context, client *http.Client, contract Contract) (polic
 // A failed confirmation leaves the refresh baseline unknown while the
 // workload may continue with the already validated startup values.
 func confirmStartup(ctx context.Context, contract Contract, receipt string) {
+	reportStartup(ctx, contract, policy.ConfirmPath, receipt)
+}
+
+func failStartup(ctx context.Context, contract Contract, receipt string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	reportStartup(ctx, contract, policy.StartupFailedPath, receipt)
+}
+
+func reportStartup(ctx context.Context, contract Contract, path, receipt string) {
 	if receipt == "" {
 		return
 	}
 	client := startupClient(contract)
 	defer client.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+policy.ConfirmPath, strings.NewReader("{}"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+path, strings.NewReader("{}"))
 	if err != nil {
 		return
 	}

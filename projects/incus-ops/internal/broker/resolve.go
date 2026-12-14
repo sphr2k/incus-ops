@@ -146,6 +146,10 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.confirmStartup(w, r)
 		return
 	}
+	if r.URL.Path == policy.StartupFailedPath && r.Method == http.MethodPost && r.URL.RawQuery == "" {
+		b.failStartup(w, r)
+		return
+	}
 	outcome := telemetry.BrokerResponseError
 	if b.resolver.metrics != nil {
 		started := time.Now()
@@ -200,26 +204,21 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	var result policy.Resolution
-	var err error
-	if isMaterialize {
-		var handled bool
-		result, handled, err = b.resolvePushed(true)
-		if !handled {
+	b.mu.Lock()
+	result, handled, err := b.resolvePushedLocked(isMaterialize)
+	if !handled {
+		b.mu.Unlock()
+		if isMaterialize {
 			result, err = b.resolveLive(ctx)
+		} else {
+			result, err = b.resolve(ctx)
 		}
-	} else {
-		var prepared bool
-		result, prepared = b.restartValues()
-		if !prepared {
-			var handled bool
-			result, handled, err = b.resolvePushed(false)
-			if !handled {
-				result, err = b.resolve(ctx)
-			}
+		b.mu.Lock()
+		// A push can arrive while a local provider lookup is in flight.
+		if pushed, handled, pushErr := b.resolvePushedLocked(isMaterialize); handled {
+			result, err = pushed, pushErr
 		}
 	}
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.lifetime.Err() != nil:
@@ -236,6 +235,7 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
+		defer clear(body)
 		var receipt *startupReceipt
 		if !isMaterialize {
 			receipt = b.startupReceipt(result)
