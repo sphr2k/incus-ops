@@ -124,3 +124,36 @@ func TestSourceDetailReachesConsoleEventAndStatus(t *testing.T) {
 		t.Fatalf("event without cause still carries a detail: %s %v", out.String(), err)
 	}
 }
+
+func TestRejectedGitSourcePublishesRedactedCause(t *testing.T) {
+	ctx := t.Context()
+	commit := strings.Repeat("1", 40)
+	candidate := strings.Repeat("2", 40)
+	baseSet, _ := decodeManagementFixture(t, managementManifestYAML(strings.Repeat("a", 64), false))
+	store, rev := openTestJournalWithActive(t, commit, baseSet)
+	sc := &sourceController{
+		git: &fakeSnapshotSource{
+			result: gitsource.Result{FetchedRevision: candidate, Fresh: false},
+			err:    errSecretCause,
+		},
+		store: store, project: "test", pools: []string{"local"},
+	}
+	active, err := sc.restore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active.Fresh = true
+	core, logs := observer.New(zapcore.DebugLevel)
+	logger := zap.New(core)
+
+	rejected := sc.poll(ctx, &recordingModifier{st: state.WrapCore(inmem.NewState())}, logger, active, commit)
+	if rejected.Reason != "source_unverified" || rejected.Revision != rev || rejected.Candidate != candidate ||
+		!strings.Contains(rejected.Detail, "prior plan is incompatible") || strings.Contains(rejected.Detail, detailSentinel) ||
+		strings.Contains(rejected.Detail, "\n") {
+		t.Fatalf("rejected source hides its cause: %+v", rejected)
+	}
+	warnings := logs.FilterLevelExact(zapcore.WarnLevel).FilterMessage("git source rejected").All()
+	if len(warnings) != 1 || warnings[0].ContextMap()["detail"] != rejected.Detail {
+		t.Fatalf("rejected source is not logged once: %v", warnings)
+	}
+}

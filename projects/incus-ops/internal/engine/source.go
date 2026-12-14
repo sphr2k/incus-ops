@@ -43,7 +43,8 @@ type sourceSpec struct {
 	Fresh      bool
 	VerifiedAt time.Time
 	Reason     string
-	// Detail is the redacted cause of a blocked management handoff.
+	// Detail is the redacted cause of a blocked management handoff or a
+	// rejected Git candidate (source_unverified).
 	Detail string
 	graph  *graph
 	// cached permits declared-resource reconciliation after a fetch failure.
@@ -226,6 +227,11 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			last, _ = s.admit(ctx, last, result.Snapshot, false)
 		}
 		last.Fresh, last.Reason = false, "source_unverified"
+		if err != nil {
+			last.Detail = redact.Detail(err)
+			logBlocked(logger, "git source rejected", last.Detail, previous,
+				zap.String("candidate", last.Candidate))
+		}
 	case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
 		last.Fresh, last.Reason = true, sourceReason(last.graph)
 	default:
