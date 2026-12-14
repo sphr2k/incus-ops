@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"testing"
 
@@ -181,30 +180,3 @@ func TestReplacementIncarnationIsNeverPruned(t *testing.T) {
 	}
 }
 
-// TEMPORARY DIAGNOSTIC: remove before the fix commit.
-func TestDiagnosePruneConditions(t *testing.T) {
-	ctx := t.Context()
-	a, daemon, _, rev, _ := testApplier(t)
-	prunableDaemon(daemon, uuid.NewString())
-	if err := a.Instance(ctx, disposableInstance("Delete"), rev); err != nil {
-		t.Fatal(err)
-	}
-	entry, live, err := a.entryAndRead(ctx, instanceKey, rev)
-	var report string
-	report += fmt.Sprintf("entryErr=%v\n", err)
-	if live.instance != nil {
-		i := live.instance
-		report += fmt.Sprintf("status=%v type=%v ephemeral=%v stateful=%v img=%q oci=%q\n", i.StatusCode, i.Type, i.Ephemeral, i.Stateful, i.Config["image.type"], i.ExpandedConfig["volatile.container.oci"])
-		report += fmt.Sprintf("cfgBootAuto=%q expBootAuto=%q expBootRestart=%q cfgBootRestart=%q protect=%q\n", i.Config["boot.autostart"], i.ExpandedConfig["boot.autostart"], i.ExpandedConfig["boot.autorestart"], i.Config["boot.autorestart"], i.ExpandedConfig["security.protection.delete"])
-		report += fmt.Sprintf("expDevices=%v\n", i.ExpandedDevices)
-	}
-	report += fmt.Sprintf("applied=%+v\n", entry.Applied)
-	if entry.Applied != nil {
-		report += fmt.Sprintf("uuidMatch=%t resourceMatch=%t lifecycleDisposable=%t\n", live.nativeUUID() == entry.Applied.NativeUUID, live.marker.Resource == entry.Applied.Marker.Resource, entry.Applied.Lifecycle == journal.Disposable)
-	}
-	inv := a.native.CheckPruneInventory(ctx, name)
-	report += fmt.Sprintf("inventoryErr=%v\n", inv)
-	perr := a.Prune(ctx, instanceKey, rev, nil, func() error { return nil })
-	report += fmt.Sprintf("pruneErr=%v\n", perr)
-	t.Fatal(report)
-}
