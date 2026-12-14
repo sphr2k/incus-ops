@@ -237,7 +237,9 @@ func TestJournalRejectsLossAndWrongBinding(t *testing.T) {
 	}
 }
 
-func TestSnapshotShrinkFenceSurvivesRestart(t *testing.T) {
+// A smaller candidate is admitted: ADR-043 has no percentage threshold for
+// mass changes. The stored size still fences a changed count for the same commit.
+func TestSnapshotShrinkIsAdmittedAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	j, file, first := newJournal(t)
 	accepted := strings.Repeat("c", 40)
@@ -253,14 +255,15 @@ func TestSnapshotShrinkFenceSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = reopened.Close() }()
-	if _, err := reopened.ActivateSnapshot(ctx, next, strings.Repeat("d", 40), 3); !errors.Is(err, ErrSnapshotShrink) {
-		t.Fatalf("unexpected result for a shrinking snapshot: %v", err)
+	shrunk, err := reopened.ActivateSnapshot(ctx, next, strings.Repeat("d", 40), 3)
+	if err != nil {
+		t.Fatalf("shrinking snapshot was refused: %v", err)
 	}
-	if _, err := reopened.ActivateSnapshot(ctx, next, accepted, 6); !errors.Is(err, ErrWrongJournal) {
+	if _, err := reopened.ActivateSnapshot(ctx, shrunk, strings.Repeat("d", 40), 6); !errors.Is(err, ErrWrongJournal) {
 		t.Fatalf("changed size for the same commit was accepted: %v", err)
 	}
 	active, err := reopened.Active(ctx)
-	if err != nil || active != next {
-		t.Fatalf("rejected candidate changed the journal: %+v, %v", active, err)
+	if err != nil || active != shrunk {
+		t.Fatalf("journal did not keep the admitted revision: %+v, %v", active, err)
 	}
 }

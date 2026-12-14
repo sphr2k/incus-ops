@@ -180,7 +180,6 @@ func TestReplacementIncarnationIsNeverPruned(t *testing.T) {
 	}
 }
 
-
 // A lost DELETE response leaves the outcome open. When the name is reused
 // before the next attempt, the replacement is never a name-only delete target.
 func TestLostDeleteResponseNeverReachesReplacement(t *testing.T) {

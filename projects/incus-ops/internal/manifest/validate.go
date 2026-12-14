@@ -229,9 +229,9 @@ func (spec *StorageVolumeSpec) normalize() error {
 		return errors.New("storage volume requires a valid pool")
 	}
 	spec.Incus.ContentType = defaultString(spec.Incus.ContentType, "filesystem")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.Incus.ContentType != "filesystem" || spec.DeletionPolicy != "Retain" {
-		return errors.New("storage volumes must be filesystem volumes with Retain policy")
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Delete")
+	if spec.Incus.ContentType != "filesystem" || (spec.DeletionPolicy != "Retain" && spec.DeletionPolicy != "Delete") {
+		return errors.New("storage volumes must be filesystem volumes with Retain or Delete policy")
 	}
 	if spec.Incus.Config != nil {
 		for key, value := range *spec.Incus.Config {

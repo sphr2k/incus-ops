@@ -29,3 +29,26 @@ func (w *Writer) DeleteWorkload(ctx context.Context, name string) (uuid.UUID, er
 	}
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
+
+// CheckVolumePruneInventory rejects snapshots that a custom volume DELETE would
+// remove with it.
+func (w *Writer) CheckVolumePruneInventory(ctx context.Context, pool, name string) error {
+	snapshots, err := w.server.WithContext(ctx).GetStoragePoolVolumeSnapshotNames(pool, "custom", name)
+	if err != nil || len(snapshots) != 0 {
+		return errors.Join(ErrUnsafeMutation, err)
+	}
+	return nil
+}
+
+// DeleteVolume sends the name-based DELETE for a custom volume. The native
+// call has no precondition, so the reconciler proves the incarnation at its
+// last read before calling it.
+func (w *Writer) DeleteVolume(ctx context.Context, pool, name string) (uuid.UUID, error) {
+	if w.member != "" {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrClusterMember)
+	}
+	if err := w.CheckVolumeProject(ctx); err != nil {
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	return uuid.Nil, w.server.WithContext(ctx).DeleteStoragePoolVolume(pool, "custom", name)
+}

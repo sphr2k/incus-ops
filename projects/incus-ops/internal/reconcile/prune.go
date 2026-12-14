@@ -22,15 +22,28 @@ import (
 // is written with the ownership marker and decides pruning (ADR-043).
 const deletionPolicyKey = "user.incus-ops.deletion-policy"
 
+// observedPolicy returns the deletion policy recorded on the observed object.
+// It is empty when the object carries no key.
+func observedPolicy(live resourceState) string {
+	switch {
+	case live.instance != nil:
+		return live.instance.Config[deletionPolicyKey]
+	case live.volume != nil:
+		return live.volume.Config[deletionPolicyKey]
+	}
+	return ""
+}
+
 // deletable reports whether the observed incarnation carries the Delete policy
 // last applied to it. A missing, unknown or unreadable value grants nothing,
 // which includes legacy objects written before the key existed.
 func deletable(entry journal.Entry, live resourceState) bool {
-	return entry.Applied != nil && live.instance != nil && live.instance.Config[deletionPolicyKey] == "Delete"
+	return entry.Applied != nil && live.present() && observedPolicy(live) == "Delete"
 }
 
-// Deletable reports whether the observed instance may be pruned once its
-// declaration is absent. The caller still applies the global and removal gates.
+// Deletable reports whether the observed instance or custom volume may be
+// pruned once its declaration is absent. The caller still applies the global
+// and removal gates.
 func (a *Applier) Deletable(ctx context.Context, key manifest.Identity, rev journal.Revision) (bool, error) {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -117,6 +130,49 @@ func (a *Applier) Prune(ctx context.Context, key manifest.Identity, rev journal.
 			return a.native.DeleteWorkload(ctx, key.Name)
 		},
 	})
+}
+
+// PruneVolume deletes a custom volume whose observed incarnation carries the
+// Delete policy last applied to it. Native users of the volume block the
+// deletion until they are gone, so instances are removed first. The name-based
+// DELETE is preceded by a fresh read of the marker and creation time.
+func (a *Applier) PruneVolume(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
+	if !a.options.AllowPower {
+		return ErrGuard
+	}
+	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if err != nil {
+		return err
+	}
+	if !deletable(entry, live) || !prunableVolume(live.volume) {
+		return ErrUnsupported
+	}
+	if err := a.native.CheckVolumePruneInventory(ctx, key.Pool, key.Name); err != nil {
+		return ErrUnsupported
+	}
+	request := journal.Request{Key: key, Revision: rev, Live: live.live(), Action: journal.Delete,
+		Lifecycle: journal.Persistent, DesiredHash: entry.Applied.Marker.Desired,
+		Postcondition: journal.Hash([]byte("absent"))}
+	return a.execute(ctx, plan{
+		request: request,
+		submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
+			current, err := a.read(ctx, key)
+			if err != nil || current.volume == nil || current.live() != live.live() || !prunableVolume(current.volume) {
+				return uuid.Nil, incusapi.ErrNotDispatched
+			}
+			if err := a.native.CheckVolumePruneInventory(ctx, key.Pool, key.Name); err != nil {
+				return uuid.Nil, errors.Join(incusapi.ErrNotDispatched, err)
+			}
+			return a.native.DeleteVolume(ctx, key.Pool, key.Name)
+		},
+	})
+}
+
+// prunableVolume rejects volumes that Incus refuses to delete or that native
+// users still reference. Protection stays with the operator.
+func prunableVolume(volume *api.StorageVolume) bool {
+	return volume != nil && volume.Type == "custom" && len(volume.UsedBy) == 0 &&
+		!util.IsTrue(volume.Config["security.protection.delete"])
 }
 
 func (a *Applier) checkPrune(ctx context.Context, live resourceState, entry journal.Entry, retained map[manifest.Identity]bool) error {

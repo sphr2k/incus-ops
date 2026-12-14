@@ -141,8 +141,8 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 		}
 	case Delete:
 		if !live.Present || applied == nil || live.Marker != applied.Marker ||
-			req.DesiredHash != applied.Marker.Desired || live.NativeUUID == "" || live.NativeUUID != applied.NativeUUID ||
-			req.Lifecycle != Disposable || applied.Lifecycle != Disposable || applied.RootSource != req.RootSource {
+			req.DesiredHash != applied.Marker.Desired || !deletableIncarnation(req.Key, applied, live) ||
+			req.Lifecycle != applied.Lifecycle || applied.RootSource != req.RootSource {
 			return zero, ErrOwnership
 		}
 		return applied.Marker.Resource, nil
@@ -170,6 +170,25 @@ func validInstanceDigest(key manifest.Identity, digest Digest) bool {
 
 func validLifecycle(key manifest.Identity, class Lifecycle) bool {
 	return class == Persistent || (class == Disposable && key.Kind == manifest.InstanceKind)
+}
+
+// deletableClass reports the lifecycle class whose objects a removal may
+// delete: Disposable instances, and persistent custom volumes.
+func deletableClass(key manifest.Identity, class Lifecycle) bool {
+	return (key.Kind == manifest.InstanceKind && class == Disposable) ||
+		(key.Kind == manifest.StorageVolumeKind && class == Persistent)
+}
+
+// deletableIncarnation requires the identity recorded at creation. An instance
+// is named by its native UUID, a volume by the creation time Incus reports.
+func deletableIncarnation(key manifest.Identity, applied *Applied, live Live) bool {
+	if !deletableClass(key, applied.Lifecycle) {
+		return false
+	}
+	if key.Kind == manifest.InstanceKind {
+		return live.NativeUUID != "" && live.NativeUUID == applied.NativeUUID
+	}
+	return applied.VolumeCreatedAt != "" && live.VolumeCreatedAt == applied.VolumeCreatedAt
 }
 
 // WithActiveRevision prevents revision activation during a native submission.

@@ -26,11 +26,11 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 	return nil
 }
 
-// prune deletes a removed instance only when the global prune switch is on and
-// its observed incarnation carries the Delete policy last applied to it. It
-// reports false when the caller should retain the instance instead.
+// prune deletes a removed instance or custom volume only when the global prune
+// switch is on and its observed incarnation carries the Delete policy last
+// applied to it. It reports false when the caller should retain the object.
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
-	if q.pruner == nil || entry.Key.Kind != manifest.InstanceKind {
+	if q.pruner == nil || (entry.Key.Kind != manifest.InstanceKind && entry.Key.Kind != manifest.StorageVolumeKind) {
 		return false, nil
 	}
 	active, err := readSource(ctx, q.st)
@@ -53,6 +53,9 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 	}
 	if err := q.pruneGuard(ctx, entry.Key, rev); err != nil {
 		return true, err
+	}
+	if entry.Key.Kind == manifest.StorageVolumeKind {
+		return true, pruner.PruneVolume(ctx, entry.Key, rev)
 	}
 	retained := make(map[manifest.Identity]bool)
 	for _, node := range active.graph.nodes {

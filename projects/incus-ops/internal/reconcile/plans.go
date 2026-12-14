@@ -340,8 +340,11 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 		return plan{}, false, err
 	}
 	request.Postcondition = journal.Hash(raw)
+	// The deletion key is drift too: an update writes a missing or different
+	// value even when nothing else changed.
 	if !planned.Changed && live.marker.Desired == request.DesiredHash &&
-		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained &&
+		live.instance.Config[deletionPolicyKey] == deletion {
 		return plan{}, false, nil
 	}
 	payload := planned.Payload
@@ -470,8 +473,10 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 			return a.native.CreateVolume(ctx, key.Pool, payload)
 		}})
 	}
+	// A key that differs from the declared policy is drift, not a no-op.
+	keyed := live.volume.Config[deletionPolicyKey] == deletion
 	if !planned.Changed && live.marker.Desired == req.DesiredHash &&
-		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained && keyed {
 		return nil
 	}
 	if entry.Applied.VolumeCreatedAt == "" {
@@ -484,7 +489,7 @@ func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev
 		return err
 	}
 	req.Postcondition = journal.Hash(raw)
-	if !planned.Changed && live.marker.Desired == req.DesiredHash && !entry.Applied.Retained {
+	if !planned.Changed && live.marker.Desired == req.DesiredHash && !entry.Applied.Retained && keyed {
 		return a.recordObserved(ctx, req, live, req.Postcondition)
 	}
 	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {

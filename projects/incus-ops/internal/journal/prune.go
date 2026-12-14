@@ -48,7 +48,7 @@ func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, rev R
 	if err != nil {
 		return err
 	}
-	if entry.Applied == nil || entry.Applied.Marker != marker || entry.Applied.Lifecycle != Disposable {
+	if entry.Applied == nil || entry.Applied.Marker != marker || !deletableClass(key, entry.Applied.Lifecycle) {
 		return ErrOwnership
 	}
 	return j.destroyEntry(ctx, key)
