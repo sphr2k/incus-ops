@@ -1,6 +1,6 @@
 # ADR-040 — ManagementConfiguration declares the management credentials
 
-**Status:** Accepted. Implementation tracked in [#384](https://github.com/sphr2k/incus-ops/issues/384). Builds on [ADR-032](032-central-material-delivery.md) (the reconciler holds every provider credential since [#461](https://github.com/sphr2k/incus-ops/pull/461)), the protected-credential model from [#438](https://github.com/sphr2k/incus-ops/issues/438) and the authored management identity of [ADR-039](039-authored-management-identity.md).
+**Status:** Superseded by [ADR-044](044-management-credentials-bootstrap-input.md) (proposed 2026-12-15). Kept as history; not implemented.
 
 ## Context
 
