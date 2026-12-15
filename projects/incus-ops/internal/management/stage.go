@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -165,7 +166,7 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 		if err := desired.ValidateMetricsConsumer(change.To.MetricsConsumer); err != nil {
 			return fmt.Errorf("metrics consumer: %w", err)
 		}
-		if err := ensureMetricsVolume(ctx, c.Writer, p, reconciler.Devices, change.To.MetricsConsumer); err != nil {
+		if err := ensureMetricsVolume(ctx, c.Writer, p, reconciler, change.To.MetricsConsumer); err != nil {
 			return err
 		}
 	}
@@ -182,11 +183,16 @@ func (c Coordinator) Schedule(ctx context.Context, previousCommit, commit string
 	return c.ensureWorker(ctx, p)
 }
 
-// ensureMetricsVolume provisions the metrics volume of consumer with the
-// bootstrap volume helper: a shifted filesystem volume owned by the
-// deployment. An existing volume keeps the identity that created it.
-func ensureMetricsVolume(ctx context.Context, w native, p Plan, devices api.DevicesMap, consumer string) error {
-	pool, err := rootPool(devices)
+// ensureMetricsVolume provisions the metrics volume of consumer as bootstrap
+// does: a shifted filesystem volume owned by the deployment, whose root belongs
+// to the reconciler's user and group. An existing volume keeps the identity
+// that created it. Its contents are never touched.
+func ensureMetricsVolume(ctx context.Context, w native, p Plan, reconciler *api.Instance, consumer string) error {
+	pool, err := rootPool(reconciler.Devices)
+	if err != nil {
+		return err
+	}
+	uid, gid, err := roleOwner(reconciler)
 	if err != nil {
 		return err
 	}
@@ -199,10 +205,23 @@ func ensureMetricsVolume(ctx context.Context, w native, p Plan, devices api.Devi
 	case !api.StatusErrorCheck(err, http.StatusNotFound):
 		return fmt.Errorf("%w: metrics volume %s: %v", errUpgrade, name, err)
 	}
-	if _, err := w.BootstrapVolume(ctx, pool, name, p.Owner, identity, true); err != nil {
+	if err := w.EnsureBootstrapVolumeRoot(ctx, pool, name, p.Owner, identity, uid, gid, metricsRootMode); err != nil {
 		return fmt.Errorf("%w: metrics volume %s: %v", errUpgrade, name, err)
 	}
 	return nil
+}
+
+// metricsRootMode is the mode of the metrics volume root, as bootstrap sets it.
+const metricsRootMode = 0o755
+
+// roleOwner is the non-root user and group of the reconciler's image.
+func roleOwner(live *api.Instance) (uint32, uint32, error) {
+	uid, uidErr := strconv.ParseUint(live.Config["oci.uid"], 10, 32)
+	gid, gidErr := strconv.ParseUint(live.Config["oci.gid"], 10, 32)
+	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
+		return 0, 0, errUpgrade
+	}
+	return uint32(uid), uint32(gid), nil
 }
 
 // roleNames are the declared management role names of a set.

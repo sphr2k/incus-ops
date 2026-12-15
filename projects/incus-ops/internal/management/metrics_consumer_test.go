@@ -94,6 +94,7 @@ func metricsFixture(t *testing.T, from, to string) (Plan, *fakeNative) {
 		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
 			Architecture: p.Architecture,
 			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": image, "oci.entrypoint": entry,
+				"oci.uid": "65532", "oci.gid": "65532",
 				"boot.autostart": "false", incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
 			Devices: devices,
 		}}
@@ -289,56 +290,79 @@ func TestMetricsConsumerPlanAcceptsOnlyTheReconciler(t *testing.T) {
 	}
 }
 
-type volumeCall struct {
+type rootCall struct {
 	pool, name, identity string
 	owner                uuid.UUID
-	create               bool
+	uid, gid             uint32
+	mode                 int
 }
 
-// volumeRecorder records the bootstrap volume provisioning of a handoff.
-type volumeRecorder struct {
+// rootRecorder records the volume provisioning of a metrics consumer.
+type rootRecorder struct {
 	native
 	existing *api.StorageVolume
-	calls    []volumeCall
+	calls    []rootCall
 }
 
-func (r *volumeRecorder) GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error) {
+func (r *rootRecorder) GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error) {
 	if r.existing == nil {
 		return nil, "", api.StatusErrorf(http.StatusNotFound, "not found")
 	}
 	return r.existing, "", nil
 }
 
-func (r *volumeRecorder) BootstrapVolume(_ context.Context, pool, name string, owner uuid.UUID, identity string, create bool) (incusapi.BootstrapVolume, error) {
-	r.calls = append(r.calls, volumeCall{pool: pool, name: name, identity: identity, owner: owner, create: create})
-	return incusapi.BootstrapVolume{}, nil
+func (r *rootRecorder) EnsureBootstrapVolumeRoot(_ context.Context, pool, name string, owner uuid.UUID, identity string, uid, gid uint32, mode int) error {
+	r.calls = append(r.calls, rootCall{pool: pool, name: name, identity: identity, owner: owner, uid: uid, gid: gid, mode: mode})
+	return nil
 }
 
-func TestMetricsConsumerVolumeIsProvisionedForTheOwner(t *testing.T) {
+func TestMetricsConsumerVolumeRootIsOwnedByTheReconciler(t *testing.T) {
 	p, n := metricsFixture(t, "", "exporter")
-	devices := n.instances["controller"].Devices
+	reconciler := n.instances["controller"]
 	volume := manifest.IncusMetricsVolume("exporter")
 
-	created := &volumeRecorder{native: n}
-	if err := ensureMetricsVolume(t.Context(), created, p, devices, "exporter"); err != nil {
+	created := &rootRecorder{native: n}
+	if err := ensureMetricsVolume(t.Context(), created, p, reconciler, "exporter"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []volumeCall{{pool: "local", name: volume, identity: p.To, owner: p.Owner, create: true}}; !slices.Equal(created.calls, want) {
+	// The root takes the reconciler's user and group, with the bootstrap mode.
+	want := []rootCall{{pool: "local", name: volume, identity: p.To, owner: p.Owner, uid: 65532, gid: 65532, mode: 0o755}}
+	if !slices.Equal(created.calls, want) {
 		t.Fatalf("provisioning = %+v, want %+v", created.calls, want)
 	}
 
-	// An existing volume keeps the identity that created it.
+	// An existing volume keeps the identity that created it, and its root is
+	// provisioned again with the same owner, which is a no-op for a correct root.
 	kept := strings.Repeat("d", 64)
-	existing := &volumeRecorder{native: n, existing: &api.StorageVolume{Name: volume, Type: "custom", ContentType: "filesystem",
+	existing := &rootRecorder{native: n, existing: &api.StorageVolume{Name: volume, Type: "custom", ContentType: "filesystem",
 		StorageVolumePut: api.StorageVolumePut{Config: api.ConfigMap{incusapi.BootstrapIdentityKey: kept}}}}
-	if err := ensureMetricsVolume(t.Context(), existing, p, devices, "exporter"); err != nil {
+	if err := ensureMetricsVolume(t.Context(), existing, p, reconciler, "exporter"); err != nil {
 		t.Fatal(err)
 	}
-	if len(existing.calls) != 1 || existing.calls[0].identity != kept {
+	if len(existing.calls) != 1 || existing.calls[0].identity != kept || existing.calls[0].uid != 65532 ||
+		existing.calls[0].gid != 65532 || existing.calls[0].mode != 0o755 {
 		t.Fatalf("existing volume provisioned as %+v", existing.calls)
 	}
+}
 
-	if err := ensureMetricsVolume(t.Context(), &volumeRecorder{native: n}, p, nil, "exporter"); err == nil {
-		t.Fatal("metrics volume provisioned without a root pool")
+func TestMetricsConsumerVolumeRejectsAnUnknownOwner(t *testing.T) {
+	p, n := metricsFixture(t, "", "exporter")
+	for _, owner := range []struct{ uid, gid string }{{"", "65532"}, {"65532", "x"}, {"0", "65532"}, {"65532", "0"}} {
+		reconciler := *n.instances["controller"]
+		reconciler.Config = maps.Clone(reconciler.Config)
+		reconciler.Config["oci.uid"], reconciler.Config["oci.gid"] = owner.uid, owner.gid
+		rec := &rootRecorder{native: n}
+		if err := ensureMetricsVolume(t.Context(), rec, p, &reconciler, "exporter"); err == nil || len(rec.calls) != 0 {
+			t.Fatalf("owner %v provisioned: %v %+v", owner, err, rec.calls)
+		}
+	}
+}
+
+func TestMetricsConsumerVolumeNeedsTheRootPool(t *testing.T) {
+	p, _ := metricsFixture(t, "", "exporter")
+	reconciler := &api.Instance{InstancePut: api.InstancePut{Config: api.ConfigMap{"oci.uid": "65532", "oci.gid": "65532"}}}
+	rec := &rootRecorder{native: new(fakeNative)}
+	if err := ensureMetricsVolume(t.Context(), rec, p, reconciler, "exporter"); err == nil || len(rec.calls) != 0 {
+		t.Fatalf("metrics volume provisioned without a root pool: %v", err)
 	}
 }

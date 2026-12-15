@@ -38,7 +38,7 @@ type native interface {
 	GetPool(context.Context, string) (*api.StoragePool, string, error)
 	EnsureMemberEnrollment(context.Context, string, uuid.UUID, bool) (uuid.UUID, error)
 	CheckMemberStartup(context.Context, string, []string) error
-	BootstrapVolume(context.Context, string, string, uuid.UUID, string, bool) (incusapi.BootstrapVolume, error)
+	EnsureBootstrapVolumeRoot(context.Context, string, string, uuid.UUID, string, uint32, uint32, int) error
 }
 
 // roleNIC is the network device that bootstrap attaches to a role with a
