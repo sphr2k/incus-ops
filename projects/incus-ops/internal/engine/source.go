@@ -49,6 +49,10 @@ type sourceSpec struct {
 	graph  *graph
 	// cached permits declared-resource reconciliation after a fetch failure.
 	cached bool
+	// handoffHeld marks a poll that a pending or staged management handoff
+	// holds. The source reason may name the Git check, but the cached graph
+	// stays unusable while the handoff holds it (#644).
+	handoffHeld bool
 }
 
 func sourceReason(g *graph) string {
@@ -62,7 +66,7 @@ func sourceReason(g *graph) string {
 }
 
 func (s sourceSpec) usable() bool {
-	return s.graph != nil && (s.Fresh || s.cached && s.Reason == "source_unverified")
+	return s.graph != nil && (s.Fresh || s.cached && s.Reason == "source_unverified" && !s.handoffHeld)
 }
 
 func (s sourceSpec) mayRetire(key manifest.Identity) bool {
@@ -169,9 +173,11 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 	var staged string
 	previous := last.Detail
 	last.Detail = ""
+	last.handoffHeld = false
 	if s.handoff != nil {
 		state, err := s.handoff.Maintain(ctx)
 		if err != nil || state.Pending {
+			last.handoffHeld = true
 			last.Fresh, last.Reason = false, "management_upgrade_pending"
 			if err != nil {
 				last.Reason = "management_upgrade_blocked"
@@ -185,9 +191,12 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			}
 			if err != nil || state.Staged == "" {
 				if s.cacheEnabled {
-					result, _ := s.git.PollFromAccepted(ctx, last.Revision.Commit)
+					result, gitErr := s.git.PollFromAccepted(ctx, last.Revision.Commit)
 					last.Candidate = result.FetchedRevision
 					s.stagedPoll = time.Now()
+					if gitErr != nil || !result.Fresh {
+						return rejectGit(last, gitErr, previous, logger)
+					}
 				}
 				return last
 			}
@@ -197,7 +206,10 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 	result, err := s.git.PollFromAccepted(ctx, last.Revision.Commit)
 	last.Candidate = result.FetchedRevision
 	if staged != "" {
-		if err != nil || !result.Fresh || result.Snapshot.Revision == staged {
+		if err != nil || !result.Fresh {
+			return rejectGit(last, err, previous, logger)
+		}
+		if result.Snapshot.Revision == staged {
 			return last
 		}
 		// An invalid revision must not cancel a valid staged plan.
@@ -226,12 +238,7 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 			result.Snapshot.DescendsFrom(last.Revision.Commit) && result.Snapshot.Revision != last.Revision.Commit {
 			last, _ = s.admit(ctx, last, result.Snapshot, false)
 		}
-		last.Fresh, last.Reason = false, "source_unverified"
-		if err != nil {
-			last.Detail = redact.Detail(err)
-			logBlocked(logger, "git source rejected", last.Detail, previous,
-				zap.String("candidate", last.Candidate))
-		}
+		last = rejectGit(last, err, previous, logger)
 	case verifiedCommit == result.Snapshot.Revision && last.Revision.Commit == verifiedCommit:
 		last.Fresh, last.Reason = true, sourceReason(last.graph)
 	default:
@@ -257,6 +264,19 @@ func (s *sourceController) poll(ctx context.Context, r sourceModifier, logger *z
 					zap.String("candidate", candidate.Commit))
 			}
 		}
+	}
+	return last
+}
+
+// rejectGit reports a Git check that failed or is not fresh. The check names
+// the source reason, even while a handoff plan is staged, pending or blocked
+// (#644). A check that failed without an error has no cause to publish.
+func rejectGit(last sourceSpec, err error, previous string, logger *zap.Logger) sourceSpec {
+	last.Fresh, last.Reason, last.Detail = false, "source_unverified", ""
+	if err != nil {
+		last.Detail = redact.Detail(err)
+		logBlocked(logger, "git source rejected", last.Detail, previous,
+			zap.String("candidate", last.Candidate))
 	}
 	return last
 }
