@@ -13,7 +13,7 @@ type BootstrapPlan struct {
 	Reconciler Instance
 	Broker     Instance
 	Pools      []string
-	Networks   []Network
+	Networks   []string
 }
 
 func (set Set) validateIncusOps() error {
@@ -43,12 +43,12 @@ func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
 
 func (set Set) managementInstances() (BootstrapPlan, error) {
 	var plan BootstrapPlan
-	if set.Project == nil || set.IncusOps == nil || set.IncusOps.Metadata.Project != set.Project.Metadata.Name {
-		return plan, errors.New("bootstrap requires one Project and one IncusOps in the same scope")
+	if set.IncusOps == nil {
+		return plan, errors.New("bootstrap requires one IncusOps in the deployment project")
 	}
 	spec := set.IncusOps.Spec
 	for _, instance := range set.Instances {
-		if instance.Metadata.Project != set.Project.Metadata.Name {
+		if instance.Metadata.Project != set.IncusOps.Metadata.Project {
 			continue
 		}
 		switch instance.Metadata.Name {
@@ -69,9 +69,6 @@ func (set Set) validateManagementRoles() error {
 	if err != nil {
 		return err
 	}
-	if set.Project.Spec.Incus.Config["features.storage.volumes"] != "true" {
-		return errors.New("management credentials require project-local storage volumes")
-	}
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
 		if len(role.Spec.DNS) != 0 {
 			return errors.New("management roles cannot opt into public DNS")
@@ -81,22 +78,11 @@ func (set Set) validateManagementRoles() error {
 			return errors.New("management roles must be OCI containers with an inline source")
 		}
 		image, _ := role.Spec.ImportImage()
-		if image.Source.OCI == nil || image.Source.OCI.PullSecretRef != nil {
+		if image.Source.OCI == nil || image.Source.OCI.PullAuth != nil {
 			return errors.New("management role image must be available as a public OCI Image during bootstrap")
 		}
-		if len(role.Spec.SecretEnv) != 0 {
-			return errors.New("management credentials must be referenced from IncusOps")
-		}
-		for _, mount := range role.Spec.Files {
-			if mount.SecretRef != nil {
-				return errors.New("management credentials must be referenced from IncusOps")
-			}
-		}
-		for _, binding := range set.SecretBindings {
-			ref := binding.Spec.InstanceRef
-			if defaultString(ref.Project, binding.Metadata.Project) == role.Metadata.Project && ref.Name == role.Metadata.Name {
-				return errors.New("management roles cannot use a workload broker grant")
-			}
+		if len(role.Spec.ConfigurationRefs) != 0 {
+			return errors.New("management roles cannot reference workload Configurations")
 		}
 	}
 	if ref := set.IncusOps.Spec.MetricsConsumer; ref != nil {
@@ -111,6 +97,13 @@ func (set Set) validateManagementRoles() error {
 	}
 	_, err = set.managementPools(plan)
 	return err
+}
+
+// ValidateMetricsConsumer checks that name selects a declared workload
+// Instance that can take the metrics mount. A management handoff checks the
+// consumer of its staged snapshot with it.
+func (set Set) ValidateMetricsConsumer(name string) error {
+	return set.validateMetricsConsumer(name)
 }
 
 func (set Set) validateMetricsConsumer(name string) error {
@@ -128,9 +121,15 @@ func (set Set) validateMetricsConsumer(name string) error {
 				}
 			}
 		}
-		for path := range instance.Spec.Files {
-			if path == IncusMetricsMount || strings.HasPrefix(path, IncusMetricsMount+"/") {
-				return errors.New("metrics mount conflicts with an Instance file")
+		for _, ref := range instance.Spec.ConfigurationRefs {
+			for _, cfg := range set.Configurations {
+				if cfg.Metadata.Project == instance.Metadata.Project && cfg.Metadata.Name == ref.Name {
+					for target := range cfg.Spec.Files {
+						if pathsOverlap(target, IncusMetricsMount) {
+							return errors.New("metrics mount conflicts with a Configuration file")
+						}
+					}
+				}
 			}
 		}
 		return nil
@@ -160,9 +159,15 @@ func (set Set) ValidateStatusConsumer(name string) error {
 				}
 			}
 		}
-		for path := range instance.Spec.Files {
-			if collides(path) {
-				return errors.New("deployment status mount conflicts with an Instance file")
+		for _, ref := range instance.Spec.ConfigurationRefs {
+			for _, cfg := range set.Configurations {
+				if cfg.Metadata.Project == instance.Metadata.Project && cfg.Metadata.Name == ref.Name {
+					for target := range cfg.Spec.Files {
+						if collides(target) {
+							return errors.New("deployment status mount conflicts with a Configuration file")
+						}
+					}
+				}
 			}
 		}
 		return nil
@@ -173,11 +178,14 @@ func (set Set) ValidateStatusConsumer(name string) error {
 func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 	var pending []Identity
 	pools := make(map[string]bool)
-	addVolumeRefs := func(project string, refs []Reference) error {
+	addVolumeRefs := func(project, member string, refs []Reference) error {
 		for _, ref := range refs {
 			id, err := ref.identity(project)
 			if err != nil || id.Kind != StorageVolumeKind || id.Project != project {
 				return errors.New("bootstrap dependencies must be declared same-project StorageVolumes")
+			}
+			if id.Member == "" {
+				id.Member = member
 			}
 			pending = append(pending, id)
 		}
@@ -192,20 +200,20 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 				if device["path"] == "/" {
 					roots++
 				} else {
-					pending = append(pending, Identity{Kind: StorageVolumeKind, Project: role.Metadata.Project, Pool: pool, Name: device["source"]})
+					pending = append(pending, Identity{Kind: StorageVolumeKind, Project: role.Metadata.Project, Pool: pool, Name: device["source"], Member: placementMember(role.Spec.Placement)})
 				}
 			}
 		}
 		if roots != 1 {
 			return nil, errors.New("each management Instance requires one explicit root storage pool")
 		}
-		if err := addVolumeRefs(role.Metadata.Project, role.Spec.DependsOn); err != nil {
+		if err := addVolumeRefs(role.Metadata.Project, placementMember(role.Spec.Placement), role.Spec.DependsOn); err != nil {
 			return nil, err
 		}
 	}
 	volumes := make(map[Identity]StorageVolumeSpec, len(set.StorageVolumes))
 	for _, volume := range set.StorageVolumes {
-		volumes[Identity{Kind: StorageVolumeKind, Project: volume.Metadata.Project, Pool: volume.Spec.Pool, Name: volume.Metadata.Name}] = volume.Spec
+		volumes[Identity{Kind: StorageVolumeKind, Project: volume.Metadata.Project, Pool: volume.Spec.Pool, Name: volume.Metadata.Name, Member: placementMember(volume.Spec.Placement)}] = volume.Spec
 	}
 	seen := make(map[Identity]bool)
 	for len(pending) > 0 {
@@ -220,40 +228,20 @@ func (set Set) managementPools(plan BootstrapPlan) ([]string, error) {
 			return nil, errors.New("management volume must be declared in the same snapshot")
 		}
 		pools[id.Pool] = true
-		if err := addVolumeRefs(id.Project, spec.DependsOn); err != nil {
+		if err := addVolumeRefs(id.Project, id.Member, spec.DependsOn); err != nil {
 			return nil, err
-		}
-	}
-	for _, pool := range set.StoragePools {
-		if pools[pool.Metadata.Name] {
-			pools[pool.Metadata.Name] = false
-		}
-	}
-	for _, missing := range pools {
-		if missing {
-			return nil, errors.New("management storage pool must be declared in the same snapshot")
 		}
 	}
 	return slices.Sorted(maps.Keys(pools)), nil
 }
 
-func (set Set) managementNetworks(plan BootstrapPlan) []Network {
-	index := set.NetworkIndex()
-	var ordered []Network
-	seen := make(map[string]bool)
+// managementNetworks names the native networks of the management roles.
+func (set Set) managementNetworks(plan BootstrapPlan) []string {
+	var names []string
 	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
-		if role.Spec.NetworkRef == nil {
-			continue
-		}
-		network := index[role.Spec.NetworkRef.Name]
-		if uplink := network.Spec.UplinkRef; uplink != nil && !seen[uplink.Name] {
-			ordered = append(ordered, index[uplink.Name])
-			seen[uplink.Name] = true
-		}
-		if !seen[network.Metadata.Name] {
-			ordered = append(ordered, network)
-			seen[network.Metadata.Name] = true
+		if ref := role.Spec.NetworkRef; ref != nil && !slices.Contains(names, ref.Name) {
+			names = append(names, ref.Name)
 		}
 	}
-	return ordered
+	return names
 }

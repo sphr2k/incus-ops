@@ -1,11 +1,8 @@
 package journal
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"maps"
 	"os"
 	"slices"
@@ -34,19 +31,26 @@ const headerID = "header"
 const schema = 1
 
 type header struct {
-	PruneEnabled  bool          `json:",omitempty"`
-	PruneTargets  []PruneTarget `json:",omitempty"`
-	Schema        int
-	Binding       Binding
-	Active        Revision
-	Retired       []string
-	SnapshotSize  int                     `json:",omitempty"`
-	Snapshot      json.RawMessage         `json:",omitempty"`
-	RefreshClaims map[string]RefreshClaim `json:",omitempty"`
-	Policy        *PolicyPublication      `json:",omitempty"`
-	Bound         []manifest.Identity     `json:",omitempty"`
-	Images        map[Digest]Digest       `json:",omitempty"`
-	DiskImports   map[Digest]DiskImport   `json:",omitempty"`
+	MemberPolicies map[uuid.UUID]PolicyPublication `json:",omitempty"`
+	// BrokerPins are the pinned control certificates of member brokers.
+	BrokerPins map[uuid.UUID]BrokerPin `json:",omitempty"`
+	Enrollment map[string]uuid.UUID    `json:",omitempty"`
+	// OriginalMember is the enrollment that inherited a migrated standalone
+	// journal, including its broker policy and management grants.
+	OriginalMember        uuid.UUID     `json:",omitzero"`
+	PruneEnabled          bool          `json:",omitempty"`
+	PruneTargets          []PruneTarget `json:",omitempty"`
+	Schema                int
+	Binding               Binding
+	Active                Revision
+	Retired               []string
+	SnapshotSize          int                       `json:",omitempty"`
+	Snapshot              json.RawMessage           `json:",omitempty"`
+	RefreshClaims         map[string]RefreshClaim   `json:",omitempty"`
+	Policy                *PolicyPublication        `json:",omitempty"`
+	Bound                 []manifest.Identity       `json:",omitempty"`
+	Images                map[Digest]Digest         `json:",omitempty"`
+	InheritedCertificates *InheritedCertificateRuns `json:",omitempty"`
 }
 
 type document struct {
@@ -78,13 +82,20 @@ func (d document) DeepCopy() document {
 	var copy document
 	if d.Header != nil {
 		c := *d.Header
+		c.MemberPolicies = maps.Clone(c.MemberPolicies)
+		for id, p := range c.MemberPolicies {
+			p.Data = slices.Clone(p.Data)
+			c.MemberPolicies[id] = p
+		}
+		c.Enrollment = maps.Clone(c.Enrollment)
+		c.BrokerPins = maps.Clone(c.BrokerPins)
 		c.Retired = slices.Clone(c.Retired)
 		c.Snapshot = slices.Clone(c.Snapshot)
 		c.PruneTargets = slices.Clone(c.PruneTargets)
 		c.Bound = slices.Clone(c.Bound)
 		c.Images = maps.Clone(c.Images)
-		c.DiskImports = maps.Clone(c.DiskImports)
 		c.RefreshClaims = maps.Clone(c.RefreshClaims)
+		c.InheritedCertificates = c.InheritedCertificates.clone()
 		if c.Policy != nil {
 			p := *c.Policy
 			p.Data = slices.Clone(p.Data)
@@ -94,12 +105,6 @@ func (d document) DeepCopy() document {
 	}
 	if d.Entry != nil {
 		c := *d.Entry
-		c.RetiredIntents = slices.Clone(c.RetiredIntents)
-		if c.Pending != nil {
-			op := *c.Pending
-			op.OwnedFields = slices.Clone(op.OwnedFields)
-			c.Pending = &op
-		}
 		if c.Applied != nil {
 			r := *c.Applied
 			r.OwnedFields = slices.Clone(r.OwnedFields)
@@ -108,6 +113,11 @@ func (d document) DeepCopy() document {
 		if c.Launch != nil {
 			launch := *c.Launch
 			c.Launch = &launch
+		}
+		if c.CertificateApplication != nil {
+			application := *c.CertificateApplication
+			application.Generations = application.Generations.Clone()
+			c.CertificateApplication = &application
 		}
 		copy.Entry = &c
 	}
@@ -127,13 +137,10 @@ func (d *document) UnmarshalProto(data []byte) error {
 	if err := protobuf.ProtoUnmarshal(data, &payload); err != nil {
 		return err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload.Value))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(d); err != nil {
+	// Decode current facts only. Obsolete operation fields carry no authority.
+	*d = document{}
+	if err := json.Unmarshal(payload.Value, d); err != nil {
 		return err
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return ErrWrongJournal
 	}
 	if (d.Header == nil) == (d.Entry == nil) {
 		return ErrWrongJournal
@@ -142,29 +149,30 @@ func (d *document) UnmarshalProto(data []byte) error {
 }
 
 // Journal uses a private COSI state so observed runtime objects stay ephemeral.
-// The revision fence spans durable intent admission and the API submission.
+// The revision fence prevents activation during native mutations.
 type Journal struct {
-	state    state.State
-	store    *bolt.BackingStore
-	binding  Binding
-	fence    sync.RWMutex
-	mu       sync.Mutex
-	closed   bool
-	faulted  bool
-	inFlight map[uuid.UUID]bool
+	memberPolicyLocks sync.Map // uuid.UUID -> *sync.Mutex, only enrolled members
+	enrollment        map[string]uuid.UUID
+	state             state.State
+	store             *bolt.BackingStore
+	binding           Binding
+	fence             sync.RWMutex
+	mu                sync.Mutex
+	closed            bool
+	faulted           bool
 }
 
 // Initialize explicitly creates a new journal. A missing file on normal open
 // is a recovery condition, not permission to start with empty ownership.
 func Initialize(ctx context.Context, path string, binding Binding) (*Journal, error) {
-	return openJournal(ctx, path, binding, true)
+	return openJournal(ctx, path, binding, true, nil)
 }
 
 func Open(ctx context.Context, path string, binding Binding) (*Journal, error) {
-	return openJournal(ctx, path, binding, false)
+	return openJournal(ctx, path, binding, false, nil)
 }
 
-func openJournal(ctx context.Context, path string, binding Binding, create bool) (*Journal, error) {
+func openJournal(ctx context.Context, path string, binding Binding, create bool, enrollment map[string]uuid.UUID) (*Journal, error) {
 	if binding.Controller == uuid.Nil || binding.Server == uuid.Nil || binding.Source == uuid.Nil {
 		return nil, ErrWrongJournal
 	}
@@ -174,6 +182,26 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool)
 	if err := registerStore(); err != nil {
 		return nil, ErrUnavailable
 	}
+	st, backing, err := openState(path, create)
+	if err != nil {
+		return nil, err
+	}
+	j := &Journal{enrollment: enrollment, state: st, store: backing, binding: binding}
+	if create {
+		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding, Enrollment: enrollment}})
+		if err := st.Create(ctx, initial); err != nil {
+			_ = backing.Close()
+			return nil, ErrUnavailable
+		}
+	}
+	if err := j.validate(ctx); err != nil {
+		_ = backing.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+func openState(path string, create bool) (state.State, *bolt.BackingStore, error) {
 	backing, err := bolt.NewBackingStore(func() (*bbolt.DB, error) {
 		return bbolt.Open(path, 0o600, &bbolt.Options{
 			Timeout: 250 * time.Millisecond,
@@ -186,22 +214,9 @@ func openJournal(ctx context.Context, path string, binding Binding, create bool)
 		})
 	}, store.ProtobufMarshaler{})
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, nil, ErrUnavailable
 	}
-	st := state.WrapCore(inmem.NewStateWithOptions(inmem.WithBackingStore(backing)))
-	j := &Journal{state: st, store: backing, binding: binding, inFlight: make(map[uuid.UUID]bool)}
-	if create {
-		initial := newDocument(headerID, document{Header: &header{Schema: schema, Binding: binding}})
-		if err := st.Create(ctx, initial); err != nil {
-			_ = backing.Close()
-			return nil, ErrUnavailable
-		}
-	}
-	if err := j.validate(ctx); err != nil {
-		_ = backing.Close()
-		return nil, err
-	}
-	return j, nil
+	return state.WrapCore(inmem.NewStateWithOptions(inmem.WithBackingStore(backing))), backing, nil
 }
 
 func openExisting(path string, flags int) (*os.File, error) {
@@ -229,27 +244,35 @@ func (j *Journal) validate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if meta.Binding != j.binding || meta.Schema != schema ||
+	if meta.OriginalMember != uuid.Nil {
+		if _, ok := j.EnrolledMember(meta.OriginalMember); !ok || meta.Policy != nil {
+			return ErrWrongJournal
+		}
+	}
+	if !maps.Equal(meta.Enrollment, j.enrollment) || meta.Binding != j.binding || meta.Schema != schema ||
 		(meta.Active.Generation == 0 && (meta.Active.Commit != "" || len(meta.Retired) != 0)) ||
 		(meta.Active.Generation != 0 && (!commitPattern.MatchString(meta.Active.Commit) ||
 			meta.Active.Generation != uint64(len(meta.Retired))+1)) {
 		return ErrWrongJournal
+	}
+	for member, pin := range meta.BrokerPins {
+		if _, enrolled := j.EnrolledMember(member); !enrolled || !pin.valid() {
+			return ErrWrongJournal
+		}
 	}
 	for source, native := range meta.Images {
 		if !source.valid() || !native.valid() {
 			return ErrWrongJournal
 		}
 	}
-	for source, pending := range meta.DiskImports {
-		if !source.valid() || !pending.Fingerprint.valid() {
-			return ErrWrongJournal
-		}
-	}
 	if len(meta.Snapshot) != 0 {
-		set, err := manifest.DecodeSnapshot(meta.Snapshot)
+		set, err := j.DecodeSnapshot(meta.Snapshot)
 		if err != nil || meta.Active.Generation == 0 || meta.SnapshotSize != len(set.Instances)+len(set.StorageVolumes) {
 			return ErrWrongJournal
 		}
+	}
+	if err := j.validateMemberPolicies(meta); err != nil {
+		return err
 	}
 	if err := validatePolicyHeader(meta); err != nil {
 		return err
@@ -269,21 +292,10 @@ func (j *Journal) validate(ctx context.Context) error {
 		if entry.Launch != nil && !entry.Launch.valid(entry.Key, entry.Applied) {
 			return ErrWrongJournal
 		}
-		if pending := entry.Pending; pending != nil {
-			switch pending.Phase {
-			case Prepared, Submitting, Submitted, Uncertain, Verified:
-			default:
-				return ErrWrongJournal
-			}
-			if pending.ID == uuid.Nil || !validNativeUUID(entry.Key, pending.NativeUUID) || (pending.BaseImage != "" &&
-				(pending.Action != Create || entry.Key.Kind != manifest.InstanceKind || !pending.BaseImage.valid())) || !j.validRecord(meta, entry.Key, pending.Revision, pending.Marker,
-				pending.Postcondition, pending.Lifecycle, pending.OwnedFields) {
-				return ErrWrongJournal
-			}
-		}
-		if applied := entry.Applied; applied != nil && (applied.ID == uuid.Nil || !validNativeUUID(entry.Key, applied.NativeUUID) ||
-			!j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
-				applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
+		if applied := entry.Applied; applied != nil && (!j.validOperationMember(entry.Key, applied.Member) || !validInstanceDigest(entry.Key, applied.BaseImage) ||
+			!validInstanceDigest(entry.Key, applied.RootSource) || !validNativeUUID(entry.Key, applied.NativeUUID) ||
+			!validVolumeCreatedAt(entry.Key, applied.VolumeCreatedAt) || !j.validRecord(meta, entry.Key, applied.Revision, applied.Marker,
+			applied.Postcondition, applied.Lifecycle, applied.OwnedFields)) {
 			return ErrWrongJournal
 		}
 	}
@@ -306,8 +318,7 @@ func (j *Journal) validRecord(meta *header, key manifest.Identity, revision Revi
 	return revision.Commit == commit && err == nil
 }
 
-// List includes pending and retained records even after the corresponding
-// manifest disappears. Recovery is driven by the journal as well as Git.
+// List includes retained ownership when its declaration disappears.
 func (j *Journal) List(ctx context.Context) ([]Entry, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -335,7 +346,7 @@ func (j *Journal) readEntries(ctx context.Context) ([]Entry, error) {
 		if entry == nil {
 			return nil, ErrWrongJournal
 		}
-		id, err := keyID(entry.Key)
+		id, err := j.entryKeyID(entry.Key)
 		if err != nil || id != item.Metadata().ID() {
 			return nil, ErrWrongJournal
 		}
@@ -399,7 +410,7 @@ func (j *Journal) ActiveSnapshot(ctx context.Context) (Revision, json.RawMessage
 // Activate accepts an already validated Git snapshot using compare-and-swap
 // on the previously accepted generation. Git ancestry is checked by the source.
 func (j *Journal) Activate(ctx context.Context, previous Revision, commit string) (Revision, error) {
-	return j.activate(ctx, previous, commit, 0, nil, nil)
+	return j.activate(ctx, previous, commit, 0, nil, nil, false)
 }
 
 // ActivateSnapshot records the manifest count with the active commit so the
@@ -408,7 +419,7 @@ func (j *Journal) ActivateSnapshot(ctx context.Context, previous Revision, commi
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, nil, nil)
+	return j.activate(ctx, previous, commit, count, nil, nil, false)
 }
 
 // ActivateSnapshotWithBindings records launch protection in the same commit
@@ -419,7 +430,7 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 	if count <= 0 {
 		return Revision{}, ErrUnsafe
 	}
-	return j.activate(ctx, previous, commit, count, bindings, nil)
+	return j.activate(ctx, previous, commit, count, bindings, nil, false)
 }
 
 // ActivateDesiredSnapshot persists the validated desired state with its commit
@@ -427,11 +438,24 @@ func (j *Journal) ActivateSnapshotWithBindings(ctx context.Context, previous Rev
 func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision, commit string,
 	set manifest.Set, bindings []manifest.Identity,
 ) (Revision, error) {
-	data, count, err := desiredSnapshot(set)
+	data, count, err := j.desiredSnapshot(set)
 	if err != nil {
 		return Revision{}, err
 	}
-	return j.activate(ctx, previous, commit, count, bindings, data)
+	return j.activate(ctx, previous, commit, count, bindings, data, false)
+}
+
+// ActivateIncludedSnapshot accepts source-discovery evidence, retaining the
+// existing revision, binding and placement fences. The number of admitted
+// declarations is not evidence that the source directory is complete.
+func (j *Journal) ActivateIncludedSnapshot(ctx context.Context, previous Revision, commit string,
+	set manifest.Set, bindings []manifest.Identity,
+) (Revision, error) {
+	data, count, err := j.desiredSnapshot(set)
+	if err != nil {
+		return Revision{}, err
+	}
+	return j.activate(ctx, previous, commit, count, bindings, data, true)
 }
 
 // CheckDesiredSnapshot applies the activation rules without changing the
@@ -439,7 +463,7 @@ func (j *Journal) ActivateDesiredSnapshot(ctx context.Context, previous Revision
 func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, commit string,
 	set manifest.Set, bindings []manifest.Identity,
 ) error {
-	data, count, err := desiredSnapshot(set)
+	data, count, err := j.desiredSnapshot(set)
 	if err != nil {
 		return err
 	}
@@ -452,15 +476,21 @@ func (j *Journal) CheckDesiredSnapshot(ctx context.Context, previous Revision, c
 	if err != nil {
 		return err
 	}
-	return checkActivation(h, previous, commit, count, bindings, data)
+	return j.checkSnapshotActivation(h, previous, commit, count, bindings, data)
 }
 
-func desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
+func (j *Journal) desiredSnapshot(set manifest.Set) (json.RawMessage, int, error) {
 	count := len(set.Instances) + len(set.StorageVolumes)
-	if count == 0 {
-		return nil, 0, ErrUnsafe
+	var data json.RawMessage
+	var err error
+	if j.enrollment != nil {
+		if set.PruneEnabled() {
+			return nil, 0, ErrUnsafe
+		}
+		data, err = manifest.EncodeClusterSnapshot(set, j.memberNames())
+	} else {
+		data, err = manifest.EncodeSnapshot(set)
 	}
-	data, err := manifest.EncodeSnapshot(set)
 	if err != nil {
 		return nil, 0, ErrUnsafe
 	}
@@ -483,14 +513,11 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 		}
 	}
 	if h.Active.Commit == commit {
-		if len(snapshot) > 0 && len(h.Snapshot) > 0 && !bytes.Equal(h.Snapshot, snapshot) ||
+		if len(snapshot) > 0 && len(h.Snapshot) > 0 && !manifest.SameSnapshot(h.Snapshot, snapshot) ||
 			count > 0 && h.SnapshotSize != 0 && h.SnapshotSize != count {
 			return ErrWrongJournal
 		}
 		return nil
-	}
-	if count > 0 && count < h.SnapshotSize-count {
-		return ErrSnapshotShrink
 	}
 	if slices.Contains(h.Retired, commit) || h.Active.Generation == ^uint64(0) {
 		return ErrRegression
@@ -499,7 +526,7 @@ func checkActivation(h *header, previous Revision, commit string, count int, bin
 }
 
 func (j *Journal) activate(ctx context.Context, previous Revision, commit string, count int,
-	bindings []manifest.Identity, snapshot json.RawMessage,
+	bindings []manifest.Identity, snapshot json.RawMessage, included bool,
 ) (Revision, error) {
 	if !commitPattern.MatchString(commit) {
 		return Revision{}, ErrUnsafe
@@ -511,7 +538,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 	var revision Revision
 	err := j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
 		h := doc.Header
-		if err := checkActivation(h, previous, commit, count, bindings, snapshot); err != nil {
+		if err := j.checkSnapshotActivation(h, previous, commit, count, bindings, snapshot); err != nil {
 			return err
 		}
 		for _, key := range bindings {
@@ -523,7 +550,7 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 			if len(snapshot) > 0 {
 				h.Snapshot = snapshot
 			}
-			if count > 0 {
+			if count > 0 || included {
 				h.SnapshotSize = count
 			}
 			revision = previous
@@ -531,9 +558,6 @@ func (j *Journal) activate(ctx context.Context, previous Revision, commit string
 		}
 		if h.Active.Commit != "" {
 			h.Retired = append(h.Retired, h.Active.Commit)
-		}
-		if err := j.updatePruneTargets(ctx, h, snapshot); err != nil {
-			return err
 		}
 		h.Active = Revision{commit, h.Active.Generation + 1}
 		h.SnapshotSize = count
@@ -554,7 +578,7 @@ func (j *Journal) Get(ctx context.Context, key manifest.Identity) (Entry, error)
 }
 
 func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, error) {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -566,6 +590,19 @@ func (j *Journal) readEntry(ctx context.Context, key manifest.Identity) (Entry, 
 		return Entry{}, ErrUnavailable
 	}
 	return *doc.(*entryResource).TypedSpec().Entry, nil
+}
+
+// destroyEntry requires the caller to validate current ownership under mu.
+func (j *Journal) destroyEntry(ctx context.Context, key manifest.Identity) error {
+	id, err := j.entryKeyID(key)
+	if err != nil {
+		return err
+	}
+	if err := j.state.Destroy(ctx, entryPointer(id)); err != nil {
+		j.faulted = true
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func (j *Journal) checkActive(ctx context.Context, expected Revision) error {
@@ -610,4 +647,68 @@ func validNativeUUID(key manifest.Identity, value string) bool {
 	}
 	id, err := uuid.Parse(value)
 	return key.Kind == manifest.InstanceKind && err == nil && id != uuid.Nil && value == id.String()
+}
+
+func validVolumeCreatedAt(key manifest.Identity, value string) bool {
+	if value == "" {
+		return true
+	}
+	created, err := time.Parse(time.RFC3339Nano, value)
+	return key.Kind == manifest.StorageVolumeKind && err == nil && !created.IsZero() &&
+		created.UTC().Format(time.RFC3339Nano) == value
+}
+
+// VerifyBinding validates the whole journal under binding and the member
+// enrollment it records, without changing it.
+func VerifyBinding(ctx context.Context, path string, binding Binding) error {
+	h, err := readRawHeader(ctx, path)
+	if err != nil {
+		return err
+	}
+	j, err := openJournal(ctx, path, binding, false, h.Enrollment)
+	if err != nil {
+		return err
+	}
+	return j.Close()
+}
+
+// MigrateServerBinding switches a journal from one server identity to
+// another. A journal already bound to the new identity is left unchanged.
+// Otherwise the whole journal must validate under the old binding first.
+// Entries, revisions, snapshots and the member enrollment are kept; only the
+// header binding changes.
+func MigrateServerBinding(ctx context.Context, path string, from, to Binding) error {
+	if from.Server == to.Server || from.Controller != to.Controller || from.Source != to.Source ||
+		to.Server == uuid.Nil {
+		return ErrUnsafe
+	}
+	h, err := readRawHeader(ctx, path)
+	if err != nil {
+		return err
+	}
+	if h.Binding == to {
+		return nil
+	}
+	j, err := openJournal(ctx, path, from, false, h.Enrollment)
+	if err != nil {
+		return err
+	}
+	j.fence.Lock()
+	j.mu.Lock()
+	err = j.modify(ctx, newDocument(headerID, document{}), func(doc *document) error {
+		if doc.Header == nil || doc.Header.Binding != from {
+			return ErrWrongJournal
+		}
+		doc.Header.Binding = to
+		return nil
+	})
+	j.mu.Unlock()
+	j.fence.Unlock()
+	if closeErr := j.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return VerifyBinding(ctx, path, to)
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
-	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -18,14 +17,12 @@ func TestFirstBindingHoldRecoversLostResponse(t *testing.T) {
 			a, f, store, initial, _ := testApplier(t)
 			ctx := t.Context()
 			desired := desiredInstance()
-			restart := false
-			desired.Spec.RestartOnCrash = &restart
 			if err := a.Instance(ctx, desired, initial); err != nil {
 				t.Fatal(err)
 			}
 			original, err := store.Get(ctx, instanceKey)
-			if err != nil || original.Applied == nil || !original.Started {
-				t.Fatalf("seed running one-shot instance: %v", err)
+			if err != nil || original.Applied == nil {
+				t.Fatalf("seed running instance: %v", err)
 			}
 			f.change(func(s *fixture) {
 				s.workload.Config["image.type"] = "oci"
@@ -51,7 +48,9 @@ func TestFirstBindingHoldRecoversLostResponse(t *testing.T) {
 				}
 				originalHook := s.beforeMutation
 				s.beforeMutation = func(r *http.Request) {
-					originalHook(r)
+					if originalHook != nil {
+						originalHook(r)
+					}
 					if r.URL.Path == path {
 						s.loseResponse = true
 						s.beforeMutation = originalHook
@@ -60,16 +59,18 @@ func TestFirstBindingHoldRecoversLostResponse(t *testing.T) {
 			})
 			a.options.AllowPower = true
 			desired.Spec.AllowRestart = &allow
-			if err := a.StageInstance(ctx, desired, rev); !errors.Is(err, journal.ErrUncertain) {
+			if err := a.StageInstance(ctx, desired, rev); !errors.Is(err, ErrRecovery) {
 				t.Fatalf("expected a lost native response: %v", err)
 			}
+			serveAuthoritativeOperations(f, "{}")
+			a = freshApplier(t, a, store)
 			if err := a.StageInstance(ctx, desired, rev); err != nil {
 				t.Fatalf("recover and finish the hold: %v", err)
 			}
 			entry, err := store.Get(ctx, instanceKey)
-			if err != nil || entry.Pending != nil || entry.Applied == nil || entry.Launch != nil ||
-				entry.Applied.Marker.Resource != original.Applied.Marker.Resource || entry.Started {
-				t.Fatalf("hold did not preserve ownership and re-arm the one-shot workload: %v", err)
+			if err != nil || entry.Applied == nil || entry.Launch != nil ||
+				entry.Applied.Marker.Resource != original.Applied.Marker.Resource {
+				t.Fatalf("hold did not preserve ownership: %v", err)
 			}
 			f.change(func(s *fixture) {
 				if s.changeCount != 4 || !HeldOCIInstance(s.workload) || s.workload.Config["user.foreign"] != "keep" ||

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Authenticate a public Kairos manifest without a GitHub login.
+set -euo pipefail
+umask 077
+image=$1 digest=$2 signer=$3 kind=$4
+[[ $image == ghcr.io/sphr2k/incus-ops/kairos || $image == ghcr.io/sphr2k/incus-ops/kairos-ingress ]]
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ && $signer =~ ^[0-9a-f]{40}$ ]]
+case "$kind" in
+    approve) predicate=https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1 ;;
+    release) predicate=https://slsa.dev/provenance/v1 ;;
+    *) exit 2 ;;
+esac
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+unset GH_TOKEN GITHUB_TOKEN
+export GH_CONFIG_DIR="$work/gh" DOCKER_CONFIG="$work/docker"
+mkdir gh docker
+type=application/vnd.dev.sigstore.bundle.v0.3+json
+fetch() {
+    local object=$1 hash=$2 file=$3
+    [[ $hash =~ ^sha256:[0-9a-f]{64}$ ]]
+    oras "$object" fetch --output "$file" "$image@$hash"
+    printf '%s  %s\n' "${hash#sha256:}" "$file" | sha256sum -c - >/dev/null
+}
+fetch manifest "$digest" index.json
+oras discover --depth 1 --format json --artifact-type "$type" "$image@$digest" |
+    jq -er --arg digest "$digest" 'select(.digest == $digest) | .referrers[].digest' > refs
+while read -r ref; do
+    fetch manifest "$ref" ref.json
+    layer=$(jq -er --arg digest "$digest" --arg type "$type" '
+        select(.subject.digest == $digest and .artifactType == $type and
+               (.layers|length) == 1 and .layers[0].mediaType == $type) | .layers[0].digest' ref.json)
+    fetch blob "$layer" bundle.json
+    jq -ce . bundle.json >> bundles.jsonl
+    rm ref.json bundle.json
+done < refs
+gh attestation verify index.json --bundle bundles.jsonl --repo sphr2k/incus-ops \
+    --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main \
+    --signer-workflow "sphr2k/ci/.github/workflows/kairos-$kind.yml" --signer-digest "$signer" \
+    --deny-self-hosted-runners --predicate-type "$predicate" --format json |
+    jq -ce --arg image "$image" --arg hash "${digest#sha256:}" --arg type "$predicate" '
+        .[].verificationResult
+        | select(.statement.predicateType == $type and
+                 any(.statement.subject[]; .name == $image and .digest.sha256 == $hash))
+        | select($type == "https://slsa.dev/provenance/v1" or
+                 (.statement.predicate.approvalRun == (.signature.certificate.runInvocationURI | split("/attempts/")[0])))
+        | .statement'

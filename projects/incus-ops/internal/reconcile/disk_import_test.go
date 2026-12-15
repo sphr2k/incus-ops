@@ -83,9 +83,10 @@ func TestDiskImportRecoversLostResponseAndPreservesRoot(t *testing.T) {
 			return true
 		}
 	})
-	if err := a.DiskInstance(ctx, instance, rev, image); !errors.Is(err, journal.ErrUncertain) {
+	if err := a.DiskInstance(ctx, instance, rev, image); err != nil && !errors.Is(err, ErrRecovery) {
 		t.Fatalf("lost response = %v", err)
 	}
+	a = freshApplier(t, a, store)
 	if err := a.DiskInstance(ctx, instance, rev, image); err != nil {
 		t.Fatal(err)
 	}

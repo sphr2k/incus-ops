@@ -43,21 +43,13 @@ func (j *Journal) ResumeBound(ctx context.Context, key manifest.Identity, revisi
 	if h.Active != revision || !slices.Contains(h.Bound, key) {
 		return ErrStale
 	}
-	if h.Policy != nil {
-		snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	if granted, err := h.grantsKey(key); err != nil || granted {
 		if err != nil {
-			return ErrWrongJournal
+			return err
 		}
-		for _, grant := range snapshot.Bundle.Bindings {
-			if policyTarget(grant) == key {
-				return ErrStale
-			}
-		}
+		return ErrStale
 	}
 	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if entry.Pending != nil {
-			return ErrPending
-		}
 		if entry.Applied == nil || !entry.Applied.Retained || entry.Applied.Marker != marker {
 			return ErrOwnership
 		}
@@ -79,11 +71,18 @@ func (j *Journal) RecordLaunch(ctx context.Context, key manifest.Identity, revis
 	if err != nil {
 		return err
 	}
-	if h.Active != revision || h.Policy == nil || h.Policy.Source != revision || h.Policy.Revision != expected ||
+	// The grant must come from the policy of the broker on the member the
+	// instance was applied on.
+	recorded, err := j.readEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	current := h.policyOf(recordMember(&recorded))
+	if h.Active != revision || current == nil || current.Source != revision || current.Revision != expected ||
 		launch.Generation > expected.Generation {
 		return ErrStale
 	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	snapshot, err := policy.DecodeBundle(current.Data)
 	if err != nil {
 		return ErrWrongJournal
 	}
@@ -92,9 +91,6 @@ func (j *Journal) RecordLaunch(ctx context.Context, key manifest.Identity, revis
 			continue
 		}
 		return j.editEntry(ctx, key, func(entry *Entry) error {
-			if entry.Pending != nil {
-				return ErrPending
-			}
 			if !launch.valid(key, entry.Applied) || entry.Applied.Retained {
 				return ErrOwnership
 			}

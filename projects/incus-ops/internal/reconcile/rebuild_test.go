@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"errors"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -23,18 +24,38 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	desired.Spec.RootLifecycle = "Disposable"
 	desired.Spec.UpdatePolicy = "RecreateRoot"
 	desired.Spec.AllowRestart = &allow
+	// Running unbound workloads carry the derived native autostart (ADR-037).
+	config := map[string]string{"boot.autostart": "true"}
+	if desired.Spec.Incus.Config != nil {
+		config = maps.Clone(*desired.Spec.Incus.Config)
+		config["boot.autostart"] = "true"
+	}
+	desired.Spec.Incus.Config = &config
 	devices := map[string]map[string]string{
 		"root": {"type": "disk", "path": "/", "pool": pool},
 		"data": {"type": "disk", "path": "/data", "pool": pool, "source": volumeName},
 	}
+	owner := journalStore.Binding().Controller
+	fileDigest := string(journal.Hash([]byte("generated configuration")))
+	projectionSource := incusapi.FileProjectionPath(owner, fileDigest)
+	projectionVolume := strings.TrimSuffix(projectionSource, "/content")
+	const fileDevice = "ops-file-test"
+	devices[fileDevice] = map[string]string{
+		"type": "disk", "pool": pool, "source": projectionSource,
+		"path": "/etc/fixture.conf", "readonly": "true", "required": "true",
+	}
 	desired.Spec.Incus.Devices = &devices
+	profiles := []string{}
+	desired.Spec.Incus.Profiles = &profiles
 	if err := a.Instance(ctx, desired, revision); err != nil {
 		t.Fatal(err)
 	}
 	oldImage := strings.Repeat("d", 64)
 	newImage := strings.Repeat("e", 64)
 	var rebuilds int
-	var snapshots, autoUpdate bool
+	exports := make(map[string]int)
+	var stoppedExports int
+	var snapshots, autoUpdate, foreignProjection bool
 	daemon.change(func(f *fixture) {
 		f.workload.Architecture = "x86_64"
 		f.workload.Config["image.type"] = "oci"
@@ -51,12 +72,31 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		f.etag++
 		f.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
 			switch r.URL.Path {
+			case volumePath + "/" + projectionVolume:
+				fileOwner := owner.String()
+				if foreignProjection {
+					fileOwner = "foreign-owner"
+				}
+				reply(w, http.StatusOK, api.StorageVolume{
+					Name: projectionVolume, Project: project, Type: "custom", ContentType: "filesystem",
+					StorageVolumePut: api.StorageVolumePut{Config: map[string]string{
+						"user.incus-ops.file-owner": fileOwner, "user.incus-ops.file-digest": fileDigest, "security.shifted": "true",
+					}},
+				})
 			case "/1.0/images/" + newImage:
 				reply(w, http.StatusOK, api.Image{Fingerprint: newImage, Architecture: "x86_64", Type: "container",
 					ImagePut: api.ImagePut{AutoUpdate: autoUpdate, Properties: map[string]string{"type": "oci"}}})
 			case "/1.0/images/" + oldImage + "/export":
+				exports[oldImage]++
+				if f.workload.StatusCode == api.Stopped {
+					stoppedExports++
+				}
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/old"],"cwd":"/","user":{"uid":0,"gid":0}}}`)
 			case "/1.0/images/" + newImage + "/export":
+				exports[newImage]++
+				if f.workload.StatusCode == api.Stopped {
+					stoppedExports++
+				}
 				fixtureImageConfig(t, w, `{"process":{"args":["/bin/new"],"cwd":"/","user":{"uid":1000,"gid":1000}}}`)
 			case "/1.0/instances/" + name + "/snapshots":
 				names := []string{}
@@ -103,6 +143,11 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	if err := journalStore.RecordStagedImage(ctx, next, imageKey, journal.Digest(newImage)); err != nil {
 		t.Fatal(err)
 	}
+	daemon.change(func(_ *fixture) { foreignProjection = true })
+	if err := a.Instance(ctx, desired, next); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("foreign file projection must block root replacement: %v", err)
+	}
+	daemon.change(func(_ *fixture) { foreignProjection = false })
 	daemon.change(func(_ *fixture) { autoUpdate = true })
 	if err := a.Instance(ctx, desired, next); !errors.Is(err, incusapi.ErrOCIImage) {
 		t.Fatalf("auto-updating image must not authorize a root replacement: %v", err)
@@ -137,9 +182,20 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 		t.Fatal("changed native state reused an old approval")
 	}
 	a.options.RebuildApprovals = []journal.Digest{updatedApproval}
-	if err := a.Instance(ctx, desired, next); !errors.Is(err, journal.ErrUncertain) {
-		t.Fatalf("lost rebuild response was not journaled as uncertain: %v", err)
+	daemon.change(func(_ *fixture) {
+		clear(exports)
+		stoppedExports = 0
+	})
+	if err := a.Instance(ctx, desired, next); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("lost rebuild response did not interrupt reconciliation: %v", err)
 	}
+	daemon.change(func(_ *fixture) {
+		if exports[oldImage] != 1 || exports[newImage] != 1 || stoppedExports != 0 {
+			t.Fatalf("rebuild image exports = %v, stopped exports = %d", exports, stoppedExports)
+		}
+	})
+	serveAuthoritativeOperations(daemon, "{}")
+	a.options.RebuildApprovals = nil
 	if err := a.Instance(ctx, desired, next); err != nil {
 		t.Fatalf("rebuild did not recover from native evidence: %v", err)
 	}
@@ -148,9 +204,13 @@ func TestNativeRootReplacementNeedsExactApprovalAndPreservesAttachments(t *testi
 	}
 	daemon.change(func(f *fixture) {
 		if rebuilds != 1 || f.workload.StatusCode != api.Running || f.workload.Config["volatile.base_image"] != newImage ||
-			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "modified after plan" ||
-			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName {
+			f.workload.Config["oci.entrypoint"] != "/bin/new" || f.workload.Config["user.external"] != "" ||
+			f.workload.Devices["data"]["source"] != volumeName || f.volume.Name != volumeName ||
+			f.workload.Devices[fileDevice]["source"] != projectionSource {
 			t.Fatal("controlled replacement did not preserve the instance identity and retained attachments")
+		}
+		if f.workload.Config["boot.autostart"] != "true" {
+			t.Fatalf("derived boot.autostart was not restored after the replacement: %v", f.workload.Config)
 		}
 	})
 }

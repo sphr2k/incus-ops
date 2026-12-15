@@ -62,8 +62,9 @@ func prepare(ctx context.Context, parent, rawURL, expected, compression, arch st
 			DisableKeepAlives:     true,
 		}
 	}
+	redirects := redirectOrigins(origins)
 	client := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || !allowed(req.URL, origins) {
+		if len(via) >= 5 || !allowed(req.URL, redirects) {
 			return ErrSource
 		}
 		// A previous hop may carry a signed URL. Do not forward it.
@@ -106,6 +107,19 @@ func prepare(ctx context.Context, parent, rawURL, expected, compression, arch st
 	}
 	keep = true
 	return dir, nil
+}
+
+// githubAssetHosts are where GitHub release downloads redirect to.
+var githubAssetHosts = []string{"https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"}
+
+// redirectOrigins returns the origins a redirect may reach. An allowed
+// https://github.com implies the two GitHub asset hosts for redirects only:
+// the initial URL still has to be a configured origin.
+func redirectOrigins(origins []string) []string {
+	if !slices.Contains(origins, "https://github.com") {
+		return origins
+	}
+	return append(slices.Clone(origins), githubAssetHosts...)
 }
 
 func allowed(target *url.URL, origins []string) bool {

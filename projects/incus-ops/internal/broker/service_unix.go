@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,36 +49,26 @@ type service struct {
 	resolver            *Resolver
 	listeners           map[string]*socketListener
 	session             uuid.UUID
-	dnsServer           *http.Server
-	dnsDone             chan struct{}
 	mu                  sync.Mutex
 	fenced              bool
 	fatal               error
 	lastReloadErr       error
-	controlRoot         *os.Root
 }
 
-func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(string)) error {
-	service, err := openService(cfg, provider)
+func run(ctx context.Context, cfg ServiceConfig, status func(string)) error {
+	service, err := openService(cfg, nil)
 	if err != nil {
 		return err
 	}
 	defer service.close()
-	if cfg.RegistrySocketDir != "" {
-		stop, err := service.startRegistryListener(cfg)
-		if err != nil {
-			return err
-		}
-		defer stop()
-	}
 	if cfg.BootstrapIdentity != "" {
-		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(ctx, cfg.BootstrapIdentity) {
-			return errors.New("broker could not verify its bootstrap provider credentials and readiness")
+		if !policy.ValidDigest(cfg.BootstrapIdentity) || !service.bootstrapReady(cfg.BootstrapIdentity) {
+			return errors.New("broker could not record its bootstrap readiness")
 		}
 	}
 
-	hub := brokercontrol.NewStatusHub(service.session)
-	closeControl, err := service.startControl(ctx, hub)
+	hub := brokercontrol.NewScopedStatusHub(service.session, cfg.TCPControl.resolvedScope())
+	closeControl, err := service.startControl(ctx, hub, cfg.TCPControl)
 	if err != nil {
 		return err
 	}
@@ -113,20 +102,11 @@ func run(ctx context.Context, cfg ServiceConfig, provider Provider, status func(
 }
 
 func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr error) {
-	if (cfg.RegistrySocketDir == "") != (cfg.RegistryAllowlist == "") {
-		return nil, errVolumes
-	}
-	if cfg.Epoch == uuid.Nil || (provider == nil && cfg.CredentialsDir == "") {
+	if cfg.Epoch == uuid.Nil {
 		return nil, errHighWater
 	}
 	s := &service{resolver: NewResolver(provider), listeners: make(map[string]*socketListener), session: uuid.New()}
 	s.resolver.metrics = cfg.Metrics
-	if cfg.CredentialsDir != "" {
-		if !filepath.IsAbs(cfg.CredentialsDir) {
-			return nil, errVolumes
-		}
-		s.resolver.credentialsDir = cfg.CredentialsDir
-	}
 	defer func() {
 		if openErr != nil {
 			s.closeFiles()
@@ -175,40 +155,20 @@ func openService(cfg ServiceConfig, provider Provider) (_ *service, openErr erro
 		}
 		s.locks = append(s.locks, lock)
 	}
-	var err error
-	s.controlRoot, err = s.openControl(cfg.ControlDir, cfg)
-	if err != nil {
-		return nil, err
-	}
 	if err := s.openState(cfg); err != nil {
 		return nil, errHighWater
 	}
 	return s, nil
 }
 
-func (s *service) bootstrapReady(ctx context.Context, identity string) bool {
+// bootstrapReady records that this broker started for the given management
+// configuration. The broker holds no provider credential; the reconciler
+// verifies the declared providers with its own.
+func (s *service) bootstrapReady(identity string) bool {
 	marker := identity + "\n"
 	raw, err := policy.ReadFile(s.stateDir, bootstrap.ReadyFile, 128)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err == nil && string(raw) == marker
-	}
-	raw, err = policy.ReadFile(s.stateDir, bootstrap.ProvidersFile, 64<<10)
-	var providers []policy.DopplerSource
-	if err != nil || policy.DecodeStrict(raw, &providers) != nil || len(providers) == 0 || len(providers) > 64 {
-		return false
-	}
-	for i := range providers {
-		source := policy.ProviderSource{Doppler: &providers[i]}
-		const configKey = "DOPPLER_CONFIG"
-		const projectKey = "DOPPLER_PROJECT"
-		projection := policy.Projection{Source: source, Key: configKey}
-		if _, err := projection.Plan(); err != nil {
-			return false
-		}
-		values, err := s.resolver.readSource(ctx, source, []string{configKey, projectKey})
-		if err != nil || values[configKey] != providers[i].Config || values[projectKey] != providers[i].Project {
-			return false
-		}
 	}
 	return policy.WriteFile(s.stateDir, bootstrap.ReadyFile, []byte(marker), 0600) == nil
 }
@@ -221,10 +181,6 @@ func pathsOverlap(a, b string) bool {
 }
 
 func (s *service) close() {
-	if s.dnsServer != nil {
-		_ = s.dnsServer.Close()
-		<-s.dnsDone
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.stopAll()
@@ -235,7 +191,7 @@ func (s *service) closeFiles() {
 	for _, file := range s.locks {
 		_ = file.Close()
 	}
-	for _, root := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
+	for _, root := range []*os.Root{s.stateDir, s.socketDir} {
 		if root != nil {
 			_ = root.Close()
 		}
@@ -244,8 +200,11 @@ func (s *service) closeFiles() {
 
 func (s *service) openState(cfg ServiceConfig) error {
 	raw, err := policy.ReadFile(s.stateDir, stateFile, maxStateSize)
-	if cfg.InitializeState && (cfg.BootstrapIdentity == "" || errors.Is(err, os.ErrNotExist)) {
-		// An explicit bootstrap cannot reset a previous epoch or reuse a socket volume.
+	if cfg.InitializeState && errors.Is(err, os.ErrNotExist) {
+		// Initialization only creates an absent state. An existing state is
+		// reopened below and must carry this epoch, so a restarted or
+		// recreated broker keeps its high-water. An explicit bootstrap
+		// cannot reset a previous epoch or reuse a socket volume.
 		_, readyErr := s.stateDir.Lstat(bootstrap.ReadyFile)
 		if !errors.Is(err, os.ErrNotExist) || !errors.Is(readyErr, os.ErrNotExist) || !emptyDirectory(s.socketDir) {
 			return errHighWater
@@ -262,38 +221,9 @@ func (s *service) openState(cfg ServiceConfig) error {
 	if s.current.Transport == "rpc" {
 		return nil
 	}
-	// A legacy state is imported only explicitly, against the exact
-	// accepted revision. No reset or recovery from a stale policy file.
-	if cfg.ImportPolicyDir == "" || !filepath.IsAbs(cfg.ImportPolicyDir) {
-		return errHighWater
-	}
-	importPath, err := filepath.EvalSymlinks(cfg.ImportPolicyDir)
-	if err != nil {
-		return errHighWater
-	}
-	for _, other := range []*os.Root{s.stateDir, s.socketDir, s.controlRoot} {
-		if other != nil && pathsOverlap(importPath, other.Name()) {
-			return errHighWater
-		}
-	}
-	dir, err := os.OpenRoot(importPath)
-	if err != nil {
-		return errHighWater
-	}
-	defer func() { _ = dir.Close() }()
-	if s.current.Generation != 0 {
-		raw, err := policy.ReadFile(dir, policy.BundleFile, policy.MaxBundleSize)
-		snapshot, decodeErr := policy.DecodeBundle(raw)
-		if err != nil || decodeErr != nil || snapshot.Revision != s.current.Revision {
-			return errHighWater
-		}
-		if _, err := s.next(snapshot); err != nil {
-			return errHighWater
-		}
-		s.current.Policy = raw
-	}
-	s.current.Transport = "rpc"
-	return s.saveState(s.current)
+	// A state of the file transport predates the RPC control; its one-time
+	// import is retired with the deployment's migration.
+	return errHighWater
 }
 
 func emptyDirectory(root *os.Root) bool {
@@ -410,7 +340,6 @@ func (s *service) applySnapshot(snapshot policy.Snapshot, data []byte) error {
 			return errHighWater
 		}
 		s.current = next
-		s.resolver.snapshots.retain(snapshot.Bundle.Bindings)
 	}
 	if stopErr != nil {
 		return errListeners
@@ -424,7 +353,7 @@ func (s *service) applySnapshot(snapshot policy.Snapshot, data []byte) error {
 			}
 			s.listeners[binding.ID] = live
 		}
-		live.binding.configureRefresh(binding.RefreshInterval, s.session)
+		live.binding.configureRefresh(binding.RefreshInterval, s.session, binding.HasCertificateOutputs())
 		if live.generation != next.Generation {
 			live.binding.setGeneration(next.Generation)
 			live.generation = next.Generation
@@ -444,6 +373,5 @@ func (s *service) stopAll() error {
 		err = errors.Join(err, live.stop())
 		delete(s.listeners, id)
 	}
-	s.resolver.snapshots.retain(nil)
 	return err
 }

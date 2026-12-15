@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. The project is design-stage, not implemented. GitHub Issues own actionable work and acceptance.
+Accepted decisions and proposals; later ADRs supersede conflicting earlier statements. Each ADR records its design status and implementation scope. GitHub Issues own actionable work and acceptance. ADR numbers are unique and assigned at merge; take the next free number above the highest listed here.
 
 - [ADR-001 — incusos](001-incusos.md)
 - [ADR-002 — runtime-roles](002-runtime-roles.md)
@@ -29,3 +29,18 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-025 — Volume retention, operation recovery and artifact collection](025-volume-lifecycle.md)
 - [ADR-026 — CI ownership](026-ci-ownership.md)
 - [ADR-027 — WireGuard ingress](027-wireguard-ingress.md)
+- [ADR-029 — Standalone Envoy Gateway and native resource projection](029-standalone-envoy-gateway.md)
+- [ADR-030 — Modular control plane and explicit reconciliation ownership](030-modular-control-plane.md)
+- [ADR-031 — Member-scoped placement and broker delivery on Incus clusters](031-incus-cluster-placement.md)
+- [ADR-032 — Central material authority and member-local delivery](032-central-material-delivery.md)
+- [ADR-033 — Finalize absent retired instances](033-retired-instance-finalization.md)
+- [ADR-034 — Map co-located workload manifests into Configuration](034-manifest-mapping.md)
+- [ADR-035 — Declarative OVN workload networks on Incus clusters](035-ovn-cluster-networking.md)
+- [ADR-036 — Unified Ingress authoring for native gateway routes](036-unified-ingress.md)
+- [ADR-037 — Power policy owns host-start semantics](037-power-policy-host-start.md)
+- [ADR-038 — Operator control API over ConnectRPC with OIDC and mTLS](038-operator-control-api.md)
+- [ADR-039 — Management identity binds authored input](039-authored-management-identity.md)
+- [ADR-040 — ManagementConfiguration declares the management credentials](040-management-configuration.md)
+- [ADR-041 — Internal certificate issuer](041-internal-certificate-issuer.md)
+- [ADR-042 — Mutually pinned self-signed broker control](042-pinned-self-signed-broker-control.md)
+- [ADR-043 — Identität und Lebenszyklus deklarierter Ressourcen](043-resource-lifecycle.md)

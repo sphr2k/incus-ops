@@ -29,26 +29,28 @@ type envelope struct {
 
 // Set holds the typed manifests in one locally validated batch.
 type Set struct {
-	Instances      []Instance
-	StorageVolumes []StorageVolume
-	SecretBindings []SecretBinding
-	Secrets        []Secret
-	Files          []File
-	StoragePools   []StoragePool
-	Project        *Project
-	IncusOps       *IncusOps
-	Providers      []SecretProvider
-	Networks       []Network
-	DNSProviders   []DNSProvider
-	ScrapeTargets  []ScrapeTarget
+	Inclusion        Inclusion
+	Instances        []Instance
+	StorageVolumes   []StorageVolume
+	Configurations   []Configuration
+	Certificates     []Certificate
+	IncusOps         *IncusOps
+	Providers        []SecretProvider
+	DNSProviders     []DNSProvider
+	ScrapeTargets    []ScrapeTarget
+	ManifestMappings []ManifestMapping
+	Ingresses        []Ingress
+	ForeignDocuments []ForeignDocument
+	Assets           map[string]AssetEntry
+	// management is the authored input of management identity scheme 2.
+	// Decoding Git manifests records it; snapshots carry it.
+	management *managementInput
 }
 
 func (set Set) Count() int {
-	count := len(set.Instances) + len(set.StorageVolumes) + len(set.SecretBindings) +
-		len(set.Secrets) + len(set.Files) + len(set.StoragePools) + len(set.Providers) + len(set.Networks) + len(set.DNSProviders) + len(set.ScrapeTargets)
-	if set.Project != nil {
-		count++
-	}
+	count := len(set.Instances) + len(set.StorageVolumes) + len(set.Configurations) +
+		len(set.Certificates) + len(set.Providers) +
+		len(set.DNSProviders) + len(set.ScrapeTargets) + len(set.ManifestMappings) + len(set.Ingresses)
 	if set.IncusOps != nil {
 		count++
 	}
@@ -61,6 +63,15 @@ func Decode(defaultProject string, inputs ...io.Reader) (Set, error) {
 	return decodeWithinLimit(defaultProject, MaxInputBytes, decodeLive, inputs...)
 }
 
+// DecodeCluster validates explicit placement against enrolled member names.
+// Enrollment is independent of reachability and does not authorize writes.
+func DecodeCluster(defaultProject string, members []string, inputs ...io.Reader) (Set, error) {
+	if len(members) == 0 {
+		return Set{}, errors.New("cluster placement requires enrolled members")
+	}
+	return decodeWithPlacement(defaultProject, MaxInputBytes, decodeLive, members, inputs...)
+}
+
 type decodeMode uint8
 
 const (
@@ -69,7 +80,14 @@ const (
 )
 
 func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inputs ...io.Reader) (Set, error) {
-	var set Set
+	return decodeWithPlacement(defaultProject, maxBytes, mode, nil, inputs...)
+}
+
+func decodeWithPlacement(defaultProject string, maxBytes int, mode decodeMode, members []string, inputs ...io.Reader) (Set, error) {
+	return decodeWithSource(defaultProject, maxBytes, mode, members, Set{}, inputs...)
+}
+
+func decodeWithSource(defaultProject string, maxBytes int, mode decodeMode, members []string, set Set, inputs ...io.Reader) (Set, error) {
 	sources := &lifecycleSources{refs: make(map[int]NamedReference)}
 	remaining := int64(maxBytes)
 	documents := 0
@@ -111,14 +129,21 @@ func decodeWithinLimit(defaultProject string, maxBytes int, mode decodeMode, inp
 	if err := set.bindProject(defaultProject); err != nil {
 		return Set{}, err
 	}
-	if err := sources.normalize(set, defaultProject); err != nil {
+	// An Image without metadata.project belongs to the deployment's project,
+	// the configured one or, without it, the project of IncusOps.
+	if err := sources.normalize(set, defaultString(defaultProject, set.ProjectName())); err != nil {
 		return Set{}, err
 	}
-	if err := set.validate(); err != nil {
+	set.applyDefaultNetwork()
+	if err := set.validate(members, mode == decodeLive); err != nil {
 		return Set{}, err
 	}
 	if err := set.validateIncusOps(); err != nil {
 		return Set{}, err
+	}
+	if mode == decodeLive && set.IncusOps != nil {
+		// Sets without both declared roles have no management identity.
+		set.management, _ = set.buildManagementInput(sources.authored)
 	}
 	return set, nil
 }
@@ -147,12 +172,27 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if err != nil {
 		return errors.New("manifest values must be representable as JSON")
 	}
+	apiVersion, err := PeekAPIVersion(data)
+	if err != nil {
+		return err
+	}
+	if !isIncusOpsAPIVersion(apiVersion) {
+		if apiVersion == "" {
+			return errors.New("unsupported apiVersion")
+		}
+		doc, err := extractForeignDocument(value)
+		if err != nil {
+			return err
+		}
+		set.ForeignDocuments = append(set.ForeignDocuments, doc)
+		return nil
+	}
 	var env envelope
 	if err := decodeStrict(data, &env); err != nil {
 		return fmt.Errorf("invalid manifest envelope: %w", err)
 	}
 	lifecyclePreview := env.APIVersion == LifecycleVersion &&
-		(env.Kind == InstanceKind || env.Kind == IncusOpsKind)
+		(env.Kind == InstanceKind || env.Kind == IncusOpsKind || env.Kind == StorageVolumeKind)
 	previewImage := env.Kind == "Image" && env.APIVersion == Version
 	if env.APIVersion != Version && (env.Kind != InstanceKind || env.APIVersion != InstanceVersion) && !lifecyclePreview {
 		return errors.New("unsupported apiVersion")
@@ -169,6 +209,17 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	if env.Spec == nil || env.Spec[0] != '{' {
 		return errors.New("spec must be an object")
 	}
+	if env.Kind == StoragePoolKind || env.Kind == ProjectKind || env.Kind == NetworkKind {
+		// Projects, pools and networks belong to OpenTofu (ADR-006). A
+		// journal snapshot of an earlier release may still carry them.
+		if mode == decodeJournal {
+			return nil
+		}
+		return fmt.Errorf("%s %s: projects, storage pools and networks are provisioned with OpenTofu; remove the document and reference the native name", env.Kind, env.Metadata.Name)
+	}
+	if mode == decodeLive {
+		preview.captureAuthored(env.Kind, env.Metadata, env.Spec)
+	}
 
 	switch env.Kind {
 	case "Image":
@@ -183,6 +234,21 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		set.ScrapeTargets = append(set.ScrapeTargets, ScrapeTarget{env.APIVersion, env.Kind, env.Metadata, spec})
+	case IngressKind:
+		var spec IngressSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Ingress spec: %w", err)
+		}
+		set.Ingresses = append(set.Ingresses, Ingress{env.APIVersion, env.Kind, env.Metadata, spec})
+	case ManifestMappingKind:
+		var spec ManifestMappingSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid ManifestMapping spec: %w", err)
+		}
+		if err := spec.normalize(); err != nil {
+			return err
+		}
+		set.ManifestMappings = append(set.ManifestMappings, ManifestMapping{env.APIVersion, env.Kind, env.Metadata, spec})
 	case InstanceKind:
 		var spec InstanceSpec
 		if lifecyclePreview {
@@ -193,6 +259,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			if err := decodeStrict(env.Spec, &candidate); err != nil {
 				return fmt.Errorf("invalid Instance spec: %w", err)
 			}
+			if err := candidate.takeDerivedBootConfig(mode == decodeJournal); err != nil {
+				return err
+			}
 			if candidate.ImageRef != nil {
 				preview.refs[len(set.Instances)] = *candidate.ImageRef
 			}
@@ -200,6 +269,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		} else {
 			if err := decodeStrict(env.Spec, &spec); err != nil {
 				return fmt.Errorf("invalid Instance spec: %w", err)
+			}
+			if err := spec.takeDerivedBootConfig(mode == decodeJournal); err != nil {
+				return err
 			}
 			if err := spec.normalizeInstancePolicy(env.APIVersion); err != nil {
 				return err
@@ -214,47 +286,28 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		if err := decodeStrict(env.Spec, &spec); err != nil {
 			return fmt.Errorf("invalid StorageVolume spec: %w", err)
 		}
-		if err := spec.normalize(); err != nil {
+		if err := spec.normalize(lifecyclePreview); err != nil {
 			return err
 		}
 		set.StorageVolumes = append(set.StorageVolumes, StorageVolume{env.APIVersion, env.Kind, env.Metadata, spec})
-	case SecretBindingKind:
-		if mode != decodeJournal {
-			return errors.New("SecretBinding manifests must migrate to Secret and Instance references")
-		}
-		var spec SecretBindingSpec
+	case ConfigurationKind:
+		var spec ConfigurationSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid SecretBinding spec: %w", err)
+			return fmt.Errorf("invalid Configuration spec: %w", err)
 		}
 		if err := spec.normalize(); err != nil {
 			return err
 		}
-		set.SecretBindings = append(set.SecretBindings, SecretBinding{env.APIVersion, env.Kind, env.Metadata, spec})
-	case FileKind:
-		var spec FileSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.Content == nil || !validFileContent(*spec.Content) {
-			return errors.New("File requires bounded UTF-8 content")
+		set.Configurations = append(set.Configurations, Configuration{env.APIVersion, env.Kind, env.Metadata, spec})
+	case CertificateKind:
+		var spec CertificateSpec
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Certificate spec: %w", err)
 		}
-		set.Files = append(set.Files, File{env.APIVersion, env.Kind, env.Metadata, spec})
-	case SecretKind:
-		var spec SecretSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("Secret requires a provider alias and valid logical key mappings")
+		if err := spec.normalize(); err != nil {
+			return err
 		}
-		set.Secrets = append(set.Secrets, Secret{env.APIVersion, env.Kind, env.Metadata, spec})
-	case StoragePoolKind:
-		var spec StoragePoolSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("StoragePool requires driver dir and Retain policy")
-		}
-		set.StoragePools = append(set.StoragePools, StoragePool{env.APIVersion, env.Kind, env.Metadata, spec})
-	case ProjectKind:
-		var spec ProjectSpec
-		if set.Project != nil || env.Metadata.Name == "default" || ManagementName(env.Metadata.Name) ||
-			decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("expected exactly one valid non-default managed Project")
-		}
-		set.Project = &Project{env.APIVersion, env.Kind, env.Metadata, spec}
+		set.Certificates = append(set.Certificates, Certificate{env.APIVersion, env.Kind, env.Metadata, spec})
 	case IncusOpsKind:
 		var spec IncusOpsSpec
 		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil ||
@@ -274,15 +327,6 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return errors.New("invalid DNSProvider")
 		}
 		set.DNSProviders = append(set.DNSProviders, DNSProvider{env.APIVersion, env.Kind, env.Metadata, spec})
-	case NetworkKind:
-		var spec NetworkSpec
-		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Network spec: %w", err)
-		}
-		if err := spec.normalize(); err != nil {
-			return err
-		}
-		set.Networks = append(set.Networks, Network{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
 		return errors.New("unsupported manifest kind")
 	}
