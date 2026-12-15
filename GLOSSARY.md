@@ -91,3 +91,7 @@ Die Fassung der Konfiguration, die der aktuellen **Inkarnation** gemäß der vor
 **Unabhängige Konvergenz**
 
 Jede **verwaltete Ressource** kann ihren Sollzustand erreichen und spätere Änderungen übernehmen, auch wenn die Anwendung einer Änderung an einer anderen Ressource scheitert. Das gilt auch bei einem eindeutig zuordenbaren Manifestfehler, sofern die betroffene Änderung keine notwendige Voraussetzung für die anderen Ressourcen ist.
+
+**Management-Zugangsdaten**
+
+Die Zugangsdaten, mit denen incus-ops selbst Incus, Git und externe Secret-Provider erreicht. Sie sind Bootstrap-Eingabe und kein Teil des Sollzustands. Ihr Ablageort gehört zur Reconciler-Instanz ([ADR-044](docs/adr/044-management-credentials-bootstrap-input.md)).
