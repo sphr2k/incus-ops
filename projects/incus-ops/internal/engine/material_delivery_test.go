@@ -123,18 +123,18 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	write("API_KEY", "api-secret-1")
 
 	clock := time.Now()
-	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock },
-		Doppler: material.DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
-			out := make(map[string]string, len(keys))
-			for _, key := range keys {
-				value, ok := values[key]
-				if !ok {
-					return nil, material.ErrSourceMissing
-				}
-				out[key] = value
+	reader := material.DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
+		out := make(map[string]string, len(keys))
+		for _, key := range keys {
+			value, ok := values[key]
+			if !ok {
+				return nil, material.ErrSourceMissing
 			}
-			return out, nil
-		})})
+			out[key] = value
+		}
+		return out, nil
+	})
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }, Doppler: reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 
 	// A restarted reconciler has lost its counters. It continues above the
 	// revision the broker still holds for this session and is not refused.
-	restartedAuthority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	restartedAuthority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }, Doppler: reader})
 	if err != nil {
 		t.Fatal(err)
 	}
