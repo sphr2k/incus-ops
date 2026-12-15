@@ -24,6 +24,7 @@ const ociWorkerInput = "/ops-image-input"
 func (w *Writer) PrepareOCIWorker(ctx context.Context, fingerprint, pool string, owner uuid.UUID,
 	source, architecture, layout string, authorize func(context.Context) error,
 ) (string, func(), error) {
+	// A member-scoped writer runs the worker on its member, as for disks.
 	if authorize == nil || !filepath.IsAbs(layout) || w.LocalOCIImage(ctx, fingerprint, "", false) != nil {
 		return "", nil, ErrOCIImage
 	}
@@ -47,7 +48,7 @@ func (w *Writer) ociWorkerPlan(fingerprint, pool string, owner uuid.UUID, source
 		return "", api.InstancePut{}, ErrOCIImage
 	}
 	args := []string{BootstrapBinary, "prepare-oci", "--layout", ociWorkerInput, "--staging", diskWorkerStage, "--architecture", architecture}
-	identity, err := json.Marshal([]any{w.Project(), owner, source, fingerprint, pool, args})
+	identity, err := json.Marshal(w.workerIdentity(owner, source, fingerprint, pool, args))
 	if err != nil {
 		return "", api.InstancePut{}, ErrOCIImage
 	}

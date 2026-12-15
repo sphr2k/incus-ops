@@ -24,6 +24,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 // This fixture runs only against the disposable pinned Incus CI server.
@@ -109,6 +110,63 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 		run("exec", "broker", "--", "test", "!", "-e", manifest.ScrapeDiscoveryMount)
 	})
 
+	t.Run("finalized instance disappears from deployment status", func(t *testing.T) {
+		set, err := manifest.Decode(project, strings.NewReader(sample))
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, old := openTestJournalWithActive(t, strings.Repeat("a", 40), set)
+		key := manifest.Identity{Kind: manifest.InstanceKind, Project: project, Name: "finalize-retired-fixture"}
+		req := journal.Request{Key: key, Revision: old, Action: journal.Create, Lifecycle: journal.Persistent,
+			DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))}
+		recordFixtureObservation(t, store, req, uuid.NewString())
+		rev, err := store.ActivateDesiredSnapshot(ctx, old, strings.Repeat("b", 40), set, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desired, err := compileGraph(set, project, []string{"local"}, reconcile.LaunchConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := sourceSpec{Fresh: true, Revision: rev, graph: desired}
+		st := state.WrapCore(inmem.NewState())
+		if err := st.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Create(ctx, observer.NewCoverage(observer.CoverageSpec{Scope: observation(key).Scope, Connected: true, Complete: true})); err != nil {
+			t.Fatal(err)
+		}
+		q := &workQueue{st: st, store: store, native: native, apply: true, project: project}
+		publisher := &statusPublisher{runtime: &Runtime{client: client, st: st}, queue: q, project: project}
+		checkView := func(wantOld bool) {
+			t.Helper()
+			view, err := store.Readback(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byKey := make(map[manifest.Identity]journal.Entry)
+			for _, entry := range view.Entries {
+				byKey[entry.Key] = entry
+			}
+			resources, _ := publisher.resources(ctx, active, set, byKey, nil, nil, nil)
+			var oldVisible, desiredVisible bool
+			for _, item := range resources {
+				oldVisible = oldVisible || item.Name == key.Name
+				desiredVisible = desiredVisible || (item.Name == "workload" && item.Accepted)
+			}
+			if oldVisible != wantOld || !desiredVisible || (len(view.Entries) != 0) != wantOld {
+				t.Fatalf("journal/status mismatch: old=%t desired=%t entries=%d", oldVisible, desiredVisible, len(view.Entries))
+			}
+		}
+		checkView(true)
+		for range 2 {
+			if retained, err := q.retain(ctx, nativeID(key), rev); err != nil || retained {
+				t.Fatalf("finalization: retained=%t, %v", retained, err)
+			}
+		}
+		checkView(false)
+	})
+
 	path := filepath.Join(t.TempDir(), "journal")
 	binding := journal.Binding{Controller: uuid.New(), Server: uuid.New(), Source: uuid.New()}
 	store, err := journal.Initialize(ctx, path, binding)
@@ -116,8 +174,8 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := []manifest.Identity{
-		{Kind: manifest.InstanceKind, Project: project, Name: "retired-submitted"},
-		{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: "retired-uncertain"},
+		{Kind: manifest.InstanceKind, Project: project, Name: "retired-bound"},
+		{Kind: manifest.StorageVolumeKind, Project: project, Pool: pool, Name: "retired-volume"},
 	}
 	old, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, keys[:1])
 	if err != nil {
@@ -138,33 +196,14 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	if err := store.RecordLaunch(ctx, keys[0], old, initial.Revision, launch); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := store.Get(ctx, keys[0])
+	req := journal.Request{Key: keys[1], Revision: old, Action: journal.Create, Lifecycle: journal.Persistent,
+		DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))}
+	recordFixtureObservation(t, store, req, "")
+	remaining, err := manifest.Decode(project, strings.NewReader(sample))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, key := range keys {
-		request := journal.Request{Key: key, Revision: old, Action: journal.Create,
-			Lifecycle: journal.Persistent, DesiredHash: journal.Hash([]byte("desired")), Postcondition: journal.Hash([]byte("native"))}
-		if i == 0 {
-			request.Action = journal.Update
-			request.Lifecycle = bound.Applied.Lifecycle
-			request.Live = journal.Live{Present: true, Marker: bound.Applied.Marker, Fingerprint: journal.Hash([]byte("etag"))}
-		}
-		intent, err := store.Prepare(ctx, request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = store.Submit(ctx, key, intent.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
-			if i == 0 {
-				return uuid.New(), nil // Incus no longer advertises the old operation.
-			}
-			return uuid.Nil, errors.New("fixture disconnected before operation readback")
-		})
-		if i == 0 && err != nil || i == 1 && !errors.Is(err, journal.ErrUncertain) {
-			t.Fatalf("unexpected submission result: %v", err)
-		}
-	}
-	rev, err := store.Activate(ctx, old, strings.Repeat("b", 40))
+	rev, err := store.ActivateDesiredSnapshot(ctx, old, strings.Repeat("b", 40), remaining, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,14 +248,11 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 		}
 	}
 	q := workQueue{st: st, store: store, native: native, apply: true, project: project, controller: binding.Controller, filePools: []string{pool}}
-	if status, err := q.collectFiles(ctx, active); err != nil || status.Reason != "recovery_required" {
-		t.Fatalf("collection crossed unresolved recovery: %+v, %v", status, err)
-	}
-	pending, err := store.Get(ctx, keys[0])
+	bound, err := store.Get(ctx, keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := q.settleRetired(ctx, pending, rev); !errors.Is(err, errBinding) || settled {
+	if settled, err := q.finalizeRetired(ctx, bound, rev); !errors.Is(err, errBinding) || settled {
 		t.Fatalf("settled without a broker acknowledgment: %t, %v", settled, err)
 	}
 	revoked, err := store.PreparePolicy(ctx, rev, epoch, nil)
@@ -232,8 +268,12 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 			Results: map[string]policy.RefreshResult{}}, nil, now)
 	q.launch = &boundLauncher{native: native, rpc: startTestBrokerControl(t, testControlDir(t), testBrokerControl{hub: hub}), epoch: epoch}
 	for _, key := range keys {
-		if settled, err := q.retain(ctx, nativeID(key), rev); err != nil || !settled {
-			t.Fatalf("retired intent was not settled: %t, %v", settled, err)
+		entry, err := store.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if settled, err := q.finalizeRetired(ctx, entry, rev); err != nil || !settled {
+			t.Fatalf("retired observation was not forgotten: %t, %v", settled, err)
 		}
 	}
 	if err := store.Close(); err != nil {
@@ -246,11 +286,8 @@ func TestVolumeLifecycleOnIncus(t *testing.T) {
 	q.store = store
 	for _, key := range keys {
 		entry, err := store.Get(ctx, key)
-		if err != nil || entry.Pending != nil || len(entry.RetiredIntents) != 1 || entry.RetiredIntents[0].SettledAt != rev {
-			t.Fatalf("terminal history did not survive reopen: %+v, %v", entry, err)
-		}
-		if key == keys[0] && (entry.Launch == nil || *entry.Launch != launch) {
-			t.Fatal("retirement lost the launch record")
+		if err != nil || entry.Applied != nil || entry.Launch != nil {
+			t.Fatalf("retired observation survived reopen: %+v, %v", entry, err)
 		}
 	}
 	if status, err := q.collectFiles(ctx, active); err != nil || status.Collected != 0 || status.Referenced != 2 {

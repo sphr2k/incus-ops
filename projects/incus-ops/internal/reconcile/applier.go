@@ -1,4 +1,4 @@
-// Package reconcile applies native Incus plans through the operation journal.
+// Package reconcile reconciles resources against current Incus observations.
 package reconcile
 
 import (
@@ -24,7 +24,7 @@ var (
 	ErrRead         = errors.New("authoritative Incus read failed")
 	ErrUnsupported  = errors.New("native change is unsupported under the active lifecycle policy")
 	ErrImageChanged = errors.New("different root image requires an explicit lifecycle operation")
-	ErrRecovery     = errors.New("native operation needs recovery")
+	ErrRecovery     = errors.New("native effect is not yet confirmed")
 	ErrStartExited  = errors.New("instance exited after confirmed start")
 	ErrOperation    = errors.New("native operation ended without a confirmed effect")
 )
@@ -45,18 +45,119 @@ type Options struct {
 }
 
 type Applier struct {
-	diskMu  sync.Mutex
+	// diskMu is shared by every per-instance copy made with WithLiveFiles.
+	diskMu  *sync.Mutex
 	native  *incusapi.Writer
 	journal *journal.Journal
 	guard   Guard
 	options Options
+	// liveFiles names the projected file devices declared Live for the
+	// instance this applier is scoped to.
+	liveFiles []string
+	// member is the enrollment native is scoped to in cluster mode. It is
+	// zero for a standalone applier.
+	member manifest.MemberEnrollment
+	// stops is shared by every copy made with OnMember.
+	stops *stopLedger
+}
+
+// stopLedger remembers, in process memory only, which instance incarnation
+// had a clean stop end without an effect. A reconciler restart forgets it, so
+// the first stop after a restart is clean again.
+type stopLedger struct {
+	mu     sync.Mutex
+	failed map[manifest.Identity]journal.Marker
+}
+
+// failedStop reports whether the clean stop of key's incarnation marker ended
+// without an effect and no power change has succeeded since.
+func (s *stopLedger) failedStop(key manifest.Identity, marker journal.Marker) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recorded, ok := s.failed[key]
+	return ok && recorded == marker
+}
+
+// noteStop records the outcome of a power change. A stop that ended without an
+// effect is remembered, including a forced one, so the next pass forces again.
+// A successful power change forgets the record. Any other error leaves it as it was.
+func (s *stopLedger) noteStop(key manifest.Identity, marker journal.Marker, stop bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case err == nil:
+		delete(s.failed, key)
+	case stop && errors.Is(err, ErrOperation):
+		s.failed[key] = marker
+	}
+}
+
+// forget drops the record once the instance is observed in the requested
+// power state, so the next stop starts with a clean request again.
+func (s *stopLedger) forget(key manifest.Identity) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.failed, key)
+}
+
+func newStopLedger() *stopLedger {
+	return &stopLedger{failed: make(map[manifest.Identity]journal.Marker)}
 }
 
 func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
 	if native == nil || operations == nil || guard == nil {
 		return nil, ErrGuard
 	}
-	return &Applier{native: native, journal: operations, guard: guard, options: options}, nil
+	return &Applier{diskMu: new(sync.Mutex), native: native, journal: operations, guard: guard, options: options,
+		stops: newStopLedger()}, nil
+}
+
+// NewForMembers returns a cluster-mode applier without a writer. It
+// authorizes nothing until OnMember binds it to one member, so a caller that
+// does not route by member fails instead of writing to some member.
+func NewForMembers(operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
+	if operations == nil || guard == nil {
+		return nil, ErrGuard
+	}
+	return &Applier{diskMu: new(sync.Mutex), journal: operations, guard: guard, options: options,
+		stops: newStopLedger()}, nil
+}
+
+// OnMember returns a copy that writes through native, the writer scoped to
+// member. Its instance operations record member as their originating
+// enrollment, it accepts only local volume keys of member, and it verifies
+// results against member alone.
+func (a *Applier) OnMember(native *incusapi.Writer, member manifest.MemberEnrollment) *Applier {
+	scoped := *a
+	scoped.native, scoped.member = native, member
+	return &scoped
+}
+
+// ownsKey reports whether key is this applier's to write. A local volume key
+// names its member, which must be this applier's; instance keys are
+// project-wide and never carry one.
+func (a *Applier) ownsKey(key manifest.Identity) bool {
+	if key.Kind == manifest.StorageVolumeKind {
+		return key.Member == a.memberID()
+	}
+	return key.Member == ""
+}
+
+// placedHere reports whether a declaration's placement is this applier's
+// member. A standalone declaration has none; a cluster one always has one.
+func (a *Applier) placedHere(placement *manifest.Placement) bool {
+	if placement == nil {
+		return a.member.ID == uuid.Nil
+	}
+	return a.member.ID != uuid.Nil && placement.Member == a.member.Name
+}
+
+// memberID is the enrollment operations record; empty when standalone.
+func (a *Applier) memberID() string {
+	if a.member.ID == uuid.Nil {
+		return ""
+	}
+	return a.member.ID.String()
 }
 
 type resourceState struct {
@@ -80,7 +181,8 @@ func (s resourceState) live() journal.Live {
 		// in the local precondition and keep the original ETag for If-Match.
 		observed += "\x00" + s.volume.Description
 	}
-	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed)), NativeUUID: s.nativeUUID()}
+	return journal.Live{Present: true, Marker: s.marker, Fingerprint: journal.Hash([]byte(observed)),
+		NativeUUID: s.nativeUUID(), VolumeCreatedAt: volumeCreatedAt(s.volume)}
 }
 
 func (s resourceState) nativeUUID() string {
@@ -99,7 +201,7 @@ type plan struct {
 	priorPower api.StatusCode
 	preflight  func(context.Context) error
 	check      func(resourceState) bool
-	submit     func(context.Context, journal.Intent) (uuid.UUID, error)
+	submit     func(context.Context, journal.Marker) (uuid.UUID, error)
 }
 
 func (a *Applier) read(ctx context.Context, key manifest.Identity) (resourceState, error) {
@@ -139,7 +241,7 @@ func (a *Applier) read(ctx context.Context, key manifest.Identity) (resourceStat
 }
 
 func (a *Applier) authorize(ctx context.Context, key manifest.Identity, rev journal.Revision) error {
-	if !key.IsNativeResource() || key.Project != a.native.Project() {
+	if a.native == nil || !key.IsNativeResource() || key.Project != a.native.Project() || !a.ownsKey(key) {
 		return ErrGuard
 	}
 	if err := a.guard(ctx, key, rev); err != nil {
@@ -155,24 +257,11 @@ func (a *Applier) authorize(ctx context.Context, key manifest.Identity, rev jour
 	return nil
 }
 
-// Recover settles a previously submitted operation from journal and native
-// evidence. It does not submit a mutation or require admission to a new grant.
-func (a *Applier) Recover(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, error) {
+func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
 	if err := a.authorize(ctx, key, rev); err != nil {
-		return journal.Entry{}, err
+		return journal.Entry{}, resourceState{}, err
 	}
 	entry, err := a.journal.Get(ctx, key)
-	if err != nil || entry.Pending == nil {
-		return entry, err
-	}
-	if err := a.recoverPending(ctx, entry); err != nil {
-		return journal.Entry{}, err
-	}
-	return a.journal.Get(ctx, key)
-}
-
-func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev journal.Revision) (journal.Entry, resourceState, error) {
-	entry, err := a.Recover(ctx, key, rev)
 	if err != nil {
 		return journal.Entry{}, resourceState{}, err
 	}
@@ -182,11 +271,11 @@ func (a *Applier) entryAndRead(ctx context.Context, key manifest.Identity, rev j
 	}
 	if entry.Applied == nil {
 		if live.present() {
-			return journal.Entry{}, resourceState{}, journal.ErrOwnership
+			return entry, live, journal.ErrOwnership
 		}
-	} else if !live.present() || entry.Applied.Marker != live.marker ||
+	} else if !live.present() || entry.Applied.Marker != live.marker || !matchesVolumeTime(entry.Applied, live) ||
 		(entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
-		return journal.Entry{}, resourceState{}, journal.ErrOwnership
+		return entry, live, journal.ErrOwnership
 	}
 	return entry, live, nil
 }
@@ -197,57 +286,11 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		defer func() { a.options.Metrics.Operation(started, result == nil) }()
 	}
 	r := p.request
-	intent, err := a.journal.Prepare(ctx, r)
-	if err != nil {
-		return err
+	if r.Key.Kind == manifest.InstanceKind {
+		// Instance keys are project-wide; the operation pins its member.
+		r.Member = a.memberID()
 	}
-	var rejection error
-	err = a.journal.Submit(ctx, r.Key, intent.ID, func(ctx context.Context, persisted journal.Intent) (uuid.UUID, error) {
-		if err := a.authorize(ctx, r.Key, r.Revision); err != nil {
-			rejection = err
-			return uuid.Nil, journal.ErrNotSubmitted
-		}
-		live, err := a.read(ctx, r.Key)
-		if err != nil {
-			rejection = err
-			return uuid.Nil, journal.ErrNotSubmitted
-		}
-		// Native conditional updates also check their ETag on the server.
-		// For power this is the last identity check before submission.
-		if live.live() != r.Live || (r.Action == journal.Power &&
-			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
-			rejection = journal.ErrStale
-			return uuid.Nil, journal.ErrNotSubmitted
-		}
-		if err := a.guard(ctx, r.Key, r.Revision); err != nil {
-			rejection = err
-			return uuid.Nil, journal.ErrNotSubmitted
-		}
-		if p.preflight != nil {
-			if err := p.preflight(ctx); err != nil {
-				rejection = err
-				return uuid.Nil, journal.ErrNotSubmitted
-			}
-		}
-		op, err := p.submit(ctx, persisted)
-		if op == uuid.Nil {
-			switch {
-			case errors.Is(err, incusapi.ErrNotDispatched):
-				rejection = ErrRead
-			case errors.Is(err, incusapi.ErrUnsafeMutation):
-				rejection = ErrUnsupported
-			case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
-				rejection = journal.ErrStale
-			}
-			if rejection != nil {
-				return uuid.Nil, journal.ErrNotSubmitted
-			}
-		}
-		return op, err
-	})
-	if errors.Is(err, journal.ErrNotSubmitted) && rejection != nil {
-		return rejection
-	}
+	marker, err := a.journal.NextMarker(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -255,88 +298,115 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 	if err != nil {
 		return err
 	}
-	if entry.Pending == nil || entry.Pending.ID != intent.ID {
-		return journal.ErrTransition
-	}
-	return a.recoverPending(ctx, entry)
-}
-
-func (a *Applier) recoverPending(ctx context.Context, entry journal.Entry) error {
-	pending := entry.Pending
-	switch pending.Phase {
-	case journal.Prepared:
-		if err := a.journal.AbandonPrepared(ctx, entry.Key, pending.ID); err != nil {
+	var op uuid.UUID
+	err = a.journal.WithActiveRevision(ctx, r.Revision, func() error {
+		live, err := a.read(ctx, r.Key)
+		if err != nil {
 			return err
 		}
-		return nil
-	case journal.Verified:
-		return a.journal.Commit(ctx, entry.Key, pending.ID)
-	}
-	if pending.Action == journal.Delete {
-		return a.recoverPruned(ctx, entry)
-	}
-	confirmed := false
-	if pending.Operation != uuid.Nil {
-		var err error
-		confirmed, err = a.waitOperation(ctx, pending.Operation)
-		if errors.Is(err, ErrOperation) {
-			if pending.PowerTarget == "Running" {
-				live, readErr := a.read(ctx, entry.Key)
-				if readErr == nil && live.instance != nil && live.instance.StatusCode == api.Stopped &&
-					live.marker == pending.Marker && live.live().Fingerprint == pending.Before {
-					if err := a.journal.ConfirmRejected(ctx, entry.Key, pending.ID, pending.Operation, pending.Before); err == nil {
-						return ErrOperation
-					}
-				}
-			}
-			return pendingRecovery(pending, "native_operation_failed", err)
+		switch {
+		case r.Action == journal.Create:
+			err = a.checkCreateInventory(ctx, r.Key)
+		case live.volume != nil:
+			err = a.checkVolumeInventory(ctx, r.Key, live)
 		}
 		if err != nil {
-			return pendingRecovery(pending, "native_operation_unavailable", err)
+			return err
+		}
+		if err := a.guard(ctx, r.Key, r.Revision); err != nil {
+			return err
+		}
+		if p.preflight != nil {
+			if err := p.preflight(ctx); err != nil {
+				return err
+			}
+		}
+		// A grant check may block. Power and rebuild use name-based
+		// endpoints, so verify their subject after the last callback.
+		if r.Action == journal.Power || r.Action == journal.Rebuild {
+			live, err = a.read(ctx, r.Key)
+			if err != nil {
+				return err
+			}
+		}
+		if live.live() != r.Live || (r.Action == journal.Power &&
+			(live.instance == nil || live.instance.Ephemeral || live.instance.StatusCode != p.priorPower)) || (p.check != nil && !p.check(live)) {
+			return journal.ErrStale
+		}
+		op, err = p.submit(ctx, marker)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, incusapi.ErrNotDispatched):
+			return errors.Join(ErrRead, err)
+		case errors.Is(err, incusapi.ErrUnsafeMutation):
+			return ErrUnsupported
+		case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
+			return journal.ErrStale
+		case api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
+			return ErrUnsupported
+		default:
+			return ErrRecovery
+		}
+	})
+	if err != nil {
+		return err
+	}
+	confirmed := false
+	if op != uuid.Nil {
+		confirmed, err = a.waitOperation(ctx, op)
+		if err != nil {
+			return err
 		}
 	}
-	live, err := a.read(ctx, entry.Key)
-	if err != nil {
-		return pendingRecovery(pending, "native_read_failed", errors.Join(ErrRecovery, err))
+	// The operation ID is useful only for this call. The native observation
+	// determines the result, including after a lost response.
+	current, readErr := a.read(ctx, r.Key)
+	if readErr != nil {
+		return readErr
 	}
-	if !live.present() {
-		return pendingRecovery(pending, "native_resource_missing", ErrRecovery)
+	if r.Action == journal.Delete {
+		if current.present() || !a.workloadIdentityAbsent(ctx, r.Key, entry) {
+			return ErrRecovery
+		}
+		return a.journal.CommitPruned(ctx, r.Key, r.Revision, marker)
 	}
-	if live.marker != pending.Marker ||
-		(pending.NativeUUID != "" && pending.NativeUUID != live.nativeUUID()) ||
-		(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.nativeUUID()) {
-		return pendingRecovery(pending, "native_identity_mismatch", ErrRecovery)
+	if !current.present() || current.marker != marker || !matchesVolumeTime(entry.Applied, current) ||
+		(r.Live.VolumeCreatedAt != "" && current.live().VolumeCreatedAt != r.Live.VolumeCreatedAt) ||
+		(r.Live.NativeUUID != "" && current.nativeUUID() != r.Live.NativeUUID) {
+		return ErrRecovery
 	}
-	if pending.BaseImage != "" && (live.instance == nil ||
-		live.instance.Config["volatile.base_image"] != string(pending.BaseImage)) {
-		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
+	if r.BaseImage != "" && (current.instance == nil || current.instance.Config["volatile.base_image"] != string(r.BaseImage)) {
+		return ErrRecovery
 	}
-	fields := ownership.ProjectionFields(appliedFields(entry), pending.OwnedFields)
-	actual, err := live.project(fields, pending.Action)
-	if err == nil && actual != pending.Postcondition && pending.Action == journal.Power && live.instance != nil {
-		// The full projection still verifies intents written by earlier versions.
-		actual, err = powerProjection(live.instance, fields, live.instance.StatusCode)
+	if current.volume != nil {
+		if err := a.checkVolumeInventory(ctx, r.Key, current); err != nil {
+			return err
+		}
 	}
-	// A confirmed native start can complete before the OCI process exits.
-	// Verify the same owned configuration with the operation's proven power
-	// state. An expired or missing operation cannot establish that fact.
-	exited := confirmed && pending.PowerTarget == "Running" && live.instance != nil && live.instance.StatusCode == api.Stopped
-	if exited {
-		actual, err = powerProjection(live.instance, fields, api.Running)
+	fields := ownership.ProjectionFields(appliedFields(entry), r.OwnedFields)
+	actual, err := current.project(fields, r.Action)
+	if r.Action == journal.Power && current.instance != nil {
+		if confirmed && r.PowerTarget == "Running" && current.instance.StatusCode == api.Stopped {
+			return ErrStartExited
+		}
+		actual, err = powerProjection(current.instance, fields, current.instance.StatusCode)
 	}
-	if err != nil || actual != pending.Postcondition {
-		return pendingRecovery(pending, "native_postcondition_mismatch", ErrRecovery)
+	if err != nil || actual != r.Postcondition {
+		return ErrRecovery
 	}
-	if err := a.journal.VerifyNative(ctx, entry.Key, pending.ID, live.marker, actual, live.nativeUUID()); err != nil {
-		return err
+	return a.recordObserved(ctx, r, current, actual)
+}
+
+func (a *Applier) recordObserved(ctx context.Context, req journal.Request, current resourceState, projection journal.Digest) error {
+	observed := current.live()
+	observed.Fingerprint, observed.Member = projection, a.memberID()
+	if current.instance != nil {
+		if base := current.instance.Config["volatile.base_image"]; hexDigest(base) && req.BaseImage == "" {
+			req.BaseImage = journal.Digest(base)
+		}
 	}
-	if err := a.journal.Commit(ctx, entry.Key, pending.ID); err != nil {
-		return err
-	}
-	if exited {
-		return ErrStartExited
-	}
-	return nil
+	return a.journal.RecordObserved(ctx, req, current.marker, observed)
 }
 
 func (a *Applier) waitOperation(ctx context.Context, id uuid.UUID) (bool, error) {

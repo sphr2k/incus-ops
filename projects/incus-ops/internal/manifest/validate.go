@@ -15,9 +15,8 @@ import (
 )
 
 var (
-	resourceName    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
-	environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	fingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	resourceName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
+	fingerprint  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func validName(name string) bool {
@@ -30,18 +29,17 @@ func ManagementName(name string) bool {
 }
 
 func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
+	if version != LifecycleVersion && (spec.AutoStart != nil || spec.AutoRestart != nil) {
+		return errors.New("autoStart and autoRestart require v1alpha3")
+	}
 	if version == Version {
-		if spec.Health != nil || spec.RestartOnCrash != nil {
-			return errors.New("instance health and crash policy require v1alpha2")
+		if spec.Health != nil {
+			return errors.New("instance health requires v1alpha2")
 		}
 		return nil
 	}
 	if version == InstanceVersion {
 		spec.PowerState = defaultString(spec.PowerState, "Running")
-	}
-	if spec.RestartOnCrash == nil {
-		enabled := true
-		spec.RestartOnCrash = &enabled
 	}
 	if spec.Health == nil {
 		spec.Health = &InstanceHealth{Mode: "Instance"}
@@ -53,7 +51,7 @@ func (spec *InstanceSpec) normalizeInstancePolicy(version string) error {
 		}
 	case "TCP":
 		address, err := netip.ParseAddr(spec.IPv4Address)
-		if spec.Health.Port == 0 || err != nil || !address.Is4() || !address.IsPrivate() || spec.NetworkRef == nil {
+		if spec.Health.Port == 0 || err != nil || !address.Is4() || !address.IsPrivate() {
 			return errors.New("TCP health requires a port and a private static IPv4 address on a managed network")
 		}
 	default:
@@ -67,6 +65,14 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 		if !ValidDNSName(publication.Hostname) || !validName(publication.ProviderRef.Name) {
 			return errors.New("DNS requires a canonical fully qualified hostname and a provider reference")
 		}
+	}
+	if err := spec.validateHostPorts(); err != nil {
+		return err
+	}
+	if spec.NetworkRef != nil && spec.NetworkRef.Kind == "" {
+		// The kind is optional; spelling it or not is the same reference, also
+		// for the management identity.
+		spec.NetworkRef.Kind = NetworkKind
 	}
 	if err := spec.validateNetworkAttachment(); err != nil {
 		return err
@@ -93,16 +99,14 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 		}
 	}
 	oci := (source != nil && source.Protocol == "oci") || (spec.Source != nil && spec.Source.OCI != nil)
-	if spec.SecretRefresh != nil {
-		if err := spec.SecretRefresh.normalize(); err != nil {
-			return err
-		}
-	}
 	if source != nil && !source.valid() {
 		return errors.New("instance source must be a local image fingerprint or an HTTPS OCI image without credentials")
 	}
 	if oci && spec.Incus.Type != api.InstanceTypeContainer {
 		return errors.New("OCI images require a container")
+	}
+	if err := spec.normalizePreStart(oci, management); err != nil {
+		return err
 	}
 	spec.applyLifecycleDefaults(lifecyclePreview, management, oci)
 	if lifecyclePreview && management && (spec.RootLifecycle != "Persistent" ||
@@ -148,13 +152,6 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 				if spec.Incus.Type != api.InstanceTypeVM || !slices.Contains([]string{"true", "false"}, value) {
 					return errors.New("security.secureboot requires a VM and string true or false")
 				}
-			case "boot.autostart":
-				if !slices.Contains([]string{"true", "false"}, value) {
-					return errors.New("boot.autostart must be the string true or false")
-				}
-				if spec.PowerState == "Stopped" && value == "true" {
-					return errors.New("stopped powerState conflicts with boot.autostart")
-				}
 			case "oci.entrypoint", "oci.cwd":
 				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) {
 					return errors.New("OCI launch fields require an OCI container")
@@ -162,10 +159,14 @@ func (spec *InstanceSpec) normalize(lifecyclePreview, management bool) error {
 				if strings.ContainsAny(value, "\r\n\x00") {
 					return errors.New("OCI launch fields must be single-line strings")
 				}
-			case "oci.gid":
-				gid, err := strconv.ParseUint(value, 10, 32)
-				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) || err != nil || gid == 0 || gid == 1<<32-1 || strconv.FormatUint(gid, 10) != value {
-					return errors.New("OCI process GID must be a nonzero numeric container group")
+			case "oci.uid", "oci.gid":
+				id, err := strconv.ParseUint(value, 10, 32)
+				kind := "UID"
+				if key == "oci.gid" {
+					kind = "GID"
+				}
+				if spec.Incus.Type != api.InstanceTypeContainer || (source != nil && !oci) || err != nil || id == 0 || id == 1<<32-1 || strconv.FormatUint(id, 10) != value {
+					return fmt.Errorf("OCI process %s must be a nonzero numeric container identity", kind)
 				}
 			default:
 				return errors.New("unsupported instance config key")
@@ -222,42 +223,37 @@ func (source ImageSource) valid() bool {
 		source.Alias != "" && !strings.ContainsAny(source.Alias, " \t\r\n\x00?#")
 }
 
-func (spec *StorageVolumeSpec) normalize() error {
+// normalize applies the version gate of the deletion policy. Under v1alpha3 a
+// declared volume defaults to Delete and may set Retain or Delete. Older
+// versions keep the Retain default, so an existing manifest keeps its meaning,
+// and reject an explicit Delete.
+func (spec *StorageVolumeSpec) normalize(lifecyclePreview bool) error {
 	if !validName(spec.Pool) {
 		return errors.New("storage volume requires a valid pool")
 	}
 	spec.Incus.ContentType = defaultString(spec.Incus.ContentType, "filesystem")
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.Incus.ContentType != "filesystem" || spec.DeletionPolicy != "Retain" {
-		return errors.New("storage volumes must be filesystem volumes with Retain policy")
+	fallback := "Retain"
+	if lifecyclePreview {
+		fallback = "Delete"
+	}
+	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, fallback)
+	if spec.Incus.ContentType != "filesystem" || (spec.DeletionPolicy != "Retain" &&
+		(!lifecyclePreview || spec.DeletionPolicy != "Delete")) {
+		return errors.New("storage volumes must be filesystem volumes; deletionPolicy Delete requires v1alpha3, otherwise Retain")
 	}
 	if spec.Incus.Config != nil {
-		for key := range *spec.Incus.Config {
-			if key != "size" {
+		for key, value := range *spec.Incus.Config {
+			switch key {
+			case "size":
+			case "initial.uid", "initial.gid":
+				id, err := strconv.ParseUint(value, 10, 32)
+				if err != nil || id == 1<<32-1 || strconv.FormatUint(id, 10) != value {
+					return errors.New("storage volume initial.uid and initial.gid must be canonical numeric IDs")
+				}
+			default:
 				return errors.New("unsupported storage volume config key")
 			}
 		}
-	}
-	return nil
-}
-
-func (spec *SecretBindingSpec) normalize() error {
-	spec.DeletionPolicy = defaultString(spec.DeletionPolicy, "Retain")
-	if spec.DeletionPolicy != "Retain" {
-		return errors.New("binding deletionPolicy must be Retain")
-	}
-	if spec.InstanceRef.Kind != InstanceKind || !validName(spec.Provider) || len(spec.Env) == 0 {
-		return errors.New("binding requires an Instance reference, provider alias and at least one env reference")
-	}
-	seen := map[string]bool{}
-	for _, entry := range spec.Env {
-		if !environmentName.MatchString(entry.Name) || !environmentName.MatchString(entry.Key) {
-			return errors.New("binding env names and keys must be identifiers")
-		}
-		if seen[entry.Name] || entry.Name == "PATH" || strings.HasPrefix(entry.Name, "LD_") {
-			return errors.New("duplicate or reserved binding env name")
-		}
-		seen[entry.Name] = true
 	}
 	return nil
 }
@@ -269,15 +265,131 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
+// derivedBootKey reports native host-start and crash-restart keys. ADR-037
+// derives them from powerState and role; authored manifests cannot set them.
+func derivedBootKey(key string) bool {
+	return strings.HasPrefix(key, "boot.autostart") || key == "boot.autorestart"
+}
+
+// takeDerivedBootConfig rejects authored boot keys. Journal snapshots carry the
+// previously derived values, which are dropped and derived again.
+func (spec *InstanceSpec) takeDerivedBootConfig(journal bool) error {
+	if spec.Incus.Config == nil {
+		return nil
+	}
+	cfg := *spec.Incus.Config
+	removed := false
+	for key := range cfg {
+		if !derivedBootKey(key) {
+			continue
+		}
+		if !journal {
+			return fmt.Errorf("%s is derived from powerState and cannot be set in incus.config", key)
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	cfg = maps.Clone(cfg)
+	maps.DeleteFunc(cfg, func(key, _ string) bool { return derivedBootKey(key) })
+	if len(cfg) == 0 {
+		spec.Incus.Config = nil
+	} else {
+		spec.Incus.Config = &cfg
+	}
+	return nil
+}
+
+// validateStartPolicy rejects authored start options that contradict the fixed
+// values of Running and Stopped (ADR-043).
+func (spec InstanceSpec) validateStartPolicy() error {
+	switch spec.PowerState {
+	case "Running":
+		if spec.AutoStart != nil && !*spec.AutoStart || spec.AutoRestart != nil && !*spec.AutoRestart {
+			return errors.New("powerState Running fixes autoStart and autoRestart to true")
+		}
+	case "Stopped":
+		if spec.AutoStart != nil && *spec.AutoStart || spec.AutoRestart != nil && *spec.AutoRestart {
+			return errors.New("powerState Stopped fixes autoStart and autoRestart to false")
+		}
+	}
+	return nil
+}
+
+// validateBoundStartPolicy rejects authored start options on a secret-bound
+// Unmanaged instance. The binding is known only after compilation, and the
+// same predicate keeps both native switches off in applyBootDefaults.
+func (set Set) validateBoundStartPolicy(compiled map[Identity]CompiledInstanceConfig) error {
+	for _, inst := range set.Instances {
+		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
+		if inst.Spec.PowerState != "Unmanaged" || compiled[id].Binding == nil {
+			continue
+		}
+		if inst.Spec.AutoStart != nil && *inst.Spec.AutoStart || inst.Spec.AutoRestart != nil && *inst.Spec.AutoRestart {
+			return invalidDeclaration(InstanceKind, inst.Metadata, errors.New("secret-bound Unmanaged cannot set autoStart or autoRestart true: the reconciler cannot yet prove a boot or crash occasion for it"))
+		}
+	}
+	return nil
+}
+
+// StartPolicy returns the native start options for the powerState matrix of
+// ADR-043. Unmanaged takes the authored options and defaults both off.
+func (spec InstanceSpec) StartPolicy() (autoStart, autoRestart bool) {
+	switch spec.PowerState {
+	case "Running":
+		return true, true
+	case "Stopped":
+		return false, false
+	default:
+		return spec.AutoStart != nil && *spec.AutoStart, spec.AutoRestart != nil && *spec.AutoRestart
+	}
+}
+
+// applyBootDefaults derives the native start options from the power matrix
+// (ADR-043). Management roles always start through Incus. Secret-bound
+// workloads keep both switches off, because only the reconciler starts them
+// after a fresh broker ACK. An unmanaged instance without start options gets
+// no derived keys and keeps the native defaults.
+func (set Set) applyBootDefaults(compiled map[Identity]CompiledInstanceConfig) {
+	management := make(map[Identity]bool, 2)
+	if plan, err := set.managementInstances(); err == nil {
+		for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+			management[Identity{Kind: InstanceKind, Project: role.Metadata.Project, Name: role.Metadata.Name}] = true
+		}
+	}
+	for i := range set.Instances {
+		inst := &set.Instances[i]
+		id := Identity{Kind: InstanceKind, Project: inst.Metadata.Project, Name: inst.Metadata.Name}
+		autoStart, autoRestart := inst.Spec.StartPolicy()
+		switch {
+		case management[id]:
+			autoStart, autoRestart = true, true
+		case compiled[id].Binding != nil:
+			autoStart, autoRestart = false, false
+		case !autoStart && !autoRestart && inst.Spec.PowerState != "Running" && inst.Spec.PowerState != "Stopped":
+			continue
+		}
+		var cfg map[string]string
+		if inst.Spec.Incus.Config != nil {
+			cfg = maps.Clone(*inst.Spec.Incus.Config)
+		} else {
+			cfg = make(map[string]string, 2)
+		}
+		cfg["boot.autostart"], cfg["boot.autorestart"] = strconv.FormatBool(autoStart), strconv.FormatBool(autoRestart)
+		inst.Spec.Incus.Config = &cfg
+	}
+}
+
 func (ref Reference) identity(project string) (Identity, error) {
 	project = defaultString(ref.Project, project)
 	if !validName(ref.Name) || ManagementName(ref.Name) || !validName(project) {
 		return Identity{}, errors.New("reference requires a valid name and project")
 	}
 	switch ref.Kind {
-	case InstanceKind, SecretBindingKind:
-		if ref.Pool != "" {
-			return Identity{}, errors.New("only volume references may specify pool")
+	case InstanceKind:
+		if ref.Pool != "" || ref.Member != "" {
+			return Identity{}, errors.New("only volume references may specify pool or member")
 		}
 	case StorageVolumeKind:
 		if !validName(ref.Pool) {
@@ -286,10 +398,20 @@ func (ref Reference) identity(project string) (Identity, error) {
 	default:
 		return Identity{}, errors.New("unsupported reference kind")
 	}
-	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name}, nil
+	return Identity{Kind: ref.Kind, Project: project, Pool: ref.Pool, Name: ref.Name, Member: ref.Member}, nil
 }
 
-func (set Set) validate() error {
+func (set Set) validate(members []string, allowUnboundAssets bool) error {
+	members, err := set.placementMembers(members)
+	if err != nil {
+		return err
+	}
+	if err := set.validatePlacement(members); err != nil {
+		return err
+	}
+	if err := set.validateCluster(); err != nil {
+		return err
+	}
 	if err := set.validateScrapeTargets(); err != nil {
 		return err
 	}
@@ -299,12 +421,17 @@ func (set Set) validate() error {
 	if err := set.validateNetworks(); err != nil {
 		return err
 	}
-	if _, err := set.InstanceGrants(); err != nil {
+	compiled, err := set.compileInstanceConfigurations(allowUnboundAssets)
+	if err != nil {
 		return err
 	}
+	if err := set.validateBoundStartPolicy(compiled); err != nil {
+		return err
+	}
+	set.applyBootDefaults(compiled)
 	graph := make(map[Identity][]Identity)
 	var order []Identity
-	add := func(id Identity, refs []Reference) error {
+	add := func(id Identity, member string, refs []Reference) error {
 		if ManagementName(id.Name) {
 			return errors.New("resource name is reserved for external management")
 		}
@@ -318,6 +445,9 @@ func (set Set) validate() error {
 			if err != nil {
 				return err
 			}
+			if dependency.Kind == StorageVolumeKind && dependency.Member == "" {
+				dependency.Member = member
+			}
 			if seen[dependency] {
 				return errors.New("duplicate dependsOn reference")
 			}
@@ -329,18 +459,16 @@ func (set Set) validate() error {
 		return nil
 	}
 
-	instances := make(map[Identity]InstanceFields)
 	for _, item := range set.Instances {
 		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
-		if err := add(id, item.Spec.DependsOn); err != nil {
-			return err
+		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
+			return &declarationError{id, err}
 		}
-		instances[id] = item.Spec.Incus
 		if devices := item.Spec.Incus.Devices; devices != nil {
 			for _, name := range slices.Sorted(maps.Keys(*devices)) {
 				device := (*devices)[name]
 				if source := device["source"]; source != "" {
-					dependency := Identity{Kind: StorageVolumeKind, Project: id.Project, Pool: device["pool"], Name: source}
+					dependency := Identity{Kind: StorageVolumeKind, Project: id.Project, Pool: device["pool"], Name: source, Member: placementMember(item.Spec.Placement)}
 					if !slices.Contains(graph[id], dependency) {
 						graph[id] = append(graph[id], dependency)
 					}
@@ -349,40 +477,17 @@ func (set Set) validate() error {
 		}
 	}
 	for _, item := range set.StorageVolumes {
-		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name}
-		if err := add(id, item.Spec.DependsOn); err != nil {
-			return err
-		}
-	}
-	bound := make(map[Identity]bool)
-	for _, item := range set.SecretBindings {
-		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Name: item.Metadata.Name}
-		if err := add(id, item.Spec.DependsOn); err != nil {
-			return err
-		}
-		target, err := item.Spec.InstanceRef.identity(id.Project)
-		if err != nil {
-			return err
-		}
-		instance, present := instances[target]
-		if target.Project != id.Project || !present || instance.Type != api.InstanceTypeContainer ||
-			(instance.Source != nil && instance.Source.Protocol != "oci") {
-			return errors.New("binding must target a declared OCI container in the same project")
-		}
-		if bound[target] {
-			return errors.New("multiple bindings for one instance")
-		}
-		bound[target] = true
-		if !slices.Contains(graph[id], target) {
-			graph[id] = append(graph[id], target)
+		id := Identity{Kind: item.Kind, Project: item.Metadata.Project, Pool: item.Spec.Pool, Name: item.Metadata.Name, Member: placementMember(item.Spec.Placement)}
+		if err := add(id, placementMember(item.Spec.Placement), item.Spec.DependsOn); err != nil {
+			return &declarationError{id, err}
 		}
 	}
 
-	if set.PruneEnabled() {
+	if set.PruneEnabled() || len(members) != 0 || set.Inclusion.Partial() {
 		for _, id := range order {
 			for _, dependency := range graph[id] {
-				if _, exists := graph[dependency]; !exists {
-					return fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)
+				if _, exists := graph[dependency]; !exists && (set.PruneEnabled() || len(members) != 0 || set.Inclusion.Protects(dependency)) {
+					return &declarationError{id, fmt.Errorf("undeclared dependency of %s %s/%s", id.Kind, id.Project, id.Name)}
 				}
 			}
 		}
@@ -397,7 +502,7 @@ func (set Set) validate() error {
 			return nil
 		}
 		if visiting[id] {
-			return fmt.Errorf("dependency cycle involving %s %s/%s", id.Kind, id.Project, id.Name)
+			return &declarationError{id, fmt.Errorf("dependency cycle involving %s %s/%s", id.Kind, id.Project, id.Name)}
 		}
 		visiting[id] = true
 		for _, dependency := range dependencies {

@@ -2,12 +2,18 @@
 set -euo pipefail
 umask 077
 
-[[ $EUID == 0 && $# == 3 && $(uname -m) == x86_64 ]] ||
-    { echo 'Usage on an AMD64 Kairos host: sudo install.sh xps|ingress HOST CURRENT_DIGEST' >&2; exit 2; }
+[[ $EUID == 0 && $# == 3 ]] ||
+    { echo 'Usage on an AMD64/ARM64 Kairos host: sudo install.sh xps|ingress HOST CURRENT_DIGEST' >&2; exit 2; }
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo 'Unsupported host architecture.' >&2; exit 2 ;;
+esac
 profile=$1
 host=$2
 initial=$3
 [[ $profile == xps || $profile == ingress ]] || exit 2
+[[ $profile != ingress || $arch == amd64 ]] || { echo 'Ingress requires AMD64.' >&2; exit 2; }
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && $host == "$(hostname)" ]] || exit 2
 [[ $initial =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
 
@@ -19,7 +25,7 @@ src=$(cd -- "$(dirname -- "$0")" && pwd)
 config=/etc/sysconfig/kairos-upgrade
 state_dir=/var/lib/kairos/upgrade
 scratch=$(mktemp -d)
-trap 'rm -f -- "$scratch/cosign" "$scratch/config" "$scratch/unit"; rmdir -- "$scratch"' EXIT
+trap 'rm -f -- "$scratch/config" "$scratch/unit"; rmdir -- "$scratch"' EXIT
 printf 'KAIROS_UPGRADE_PROFILE=%s\nKAIROS_UPGRADE_HOST=%s\n' "$profile" "$host" > "$scratch/config"
 if [[ -f $config ]]; then
     cmp -s "$config" "$scratch/config" ||
@@ -43,17 +49,16 @@ if [[ -x $image_updater ]]; then
     for unit in "${units[@]}"; do
         test -f "$unit_dir/$unit"
     done
-    test -x /usr/libexec/kairos-upgrade-cosign
+    if [[ -d /usr/libexec/kairos-verifiers ]]; then
+        for tool in gh oras verify-kairos; do test -x "/usr/libexec/kairos-verifiers/$tool"; done
+    else
+        # Older images still own their original updater and policy.
+        test -x /usr/libexec/kairos-upgrade-cosign
+    fi
     updater=$image_updater
 else
-    curl --fail --silent --show-error --location --connect-timeout 10 --max-time 180 \
-        https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o "$scratch/cosign"
-    printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 "$scratch/cosign" |
-        sha256sum --check --status
-
+    "$src/install-verifiers" "$arch" /usr/local/libexec/kairos-verifiers
     updater=/usr/local/libexec/kairos-upgrade
-    install -d -m 0755 /usr/local/libexec
-    install -m 0755 "$scratch/cosign" "${updater}-cosign"
     install -m 0755 "$src/kairos-upgrade" "$updater"
     for unit in "${units[@]}"; do
         sed 's|^ExecStart=/usr/libexec/|ExecStart=/usr/local/libexec/|' "$src/$unit" > "$scratch/unit"
@@ -71,6 +76,7 @@ if [[ $updater == "$image_updater" ]]; then
         "$persistent_unit_dir/kairos-upgrade.service"
         "$persistent_unit_dir/kairos-upgrade-boot-check.service"
         "$persistent_unit_dir/kairos-upgrade.timer"
+        /usr/local/libexec/kairos-verifiers
         /usr/local/libexec/kairos-upgrade /usr/local/libexec/kairos-upgrade-cosign
     )
     archive=

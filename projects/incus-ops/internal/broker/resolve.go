@@ -8,11 +8,13 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
@@ -32,41 +34,41 @@ const (
 
 // Resolver shares a provider and concurrency budget across workload bindings.
 type Resolver struct {
-	provider         Provider
-	credentialsDir   string
-	dopplerTransport http.RoundTripper
-	snapshots        dopplerSnapshots
-	slots            chan struct{}
-	limiter          *rate.Limiter
-	metrics          *telemetry.Broker
+	provider Provider
+	slots    chan struct{}
+	limiter  *rate.Limiter
+	metrics  *telemetry.Broker
 }
 
 func NewResolver(provider Provider) *Resolver {
 	return &Resolver{
-		provider:         provider,
-		dopplerTransport: &http.Transport{ForceAttemptHTTP2: true},
-		slots:            make(chan struct{}, maxBrokerRequests),
-		limiter:          rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
+		provider: provider,
+		slots:    make(chan struct{}, maxBrokerRequests),
+		limiter:  rate.NewLimiter(rate.Every(brokerRefill), maxBrokerRequests),
 	}
 }
 
 // Binding is associated with exactly one Unix listener by the policy manager.
 // The server must set a write deadline so revocation can drain active responses.
 type Binding struct {
-	resolver   *Resolver
-	id         string
-	generation uint64
-	env        map[string]string
-	files      map[string]string
-	keys       []string
-	outputs    map[string]policy.Projection
-	slots      chan struct{}
-	lifetime   context.Context
-	cancel     context.CancelFunc
+	resolver        *Resolver
+	id              string
+	resourceID      uuid.UUID
+	generation      uint64
+	env             map[string]string
+	files           map[string]string
+	fileActivations map[string]string
+	keys            []string
+	outputs         map[string]policy.Projection
+	slots           chan struct{}
+	lifetime        context.Context
+	cancel          context.CancelFunc
+	now             func() time.Time
 
-	mu      sync.Mutex
-	limiter *rate.Limiter
-	refresh *bindingRefresh
+	mu       sync.Mutex
+	limiter  *rate.Limiter
+	refresh  *bindingRefresh
+	material *residentMaterial
 }
 
 // Bind fixes the authorization of a listener independently of the HTTP request.
@@ -112,7 +114,16 @@ func bindingKeys(env, files map[string]string) ([]string, error) {
 		}
 		keys = append(keys, key)
 	}
-	return secretSelection(keys)
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	size := 0
+	for _, key := range keys {
+		size += len(key) + 3
+		if size > maxSelectionBytes || !policy.ValidSecretKey(key) {
+			return nil, errors.New("invalid listener selection")
+		}
+	}
+	return keys, nil
 }
 
 func (b *Binding) setGeneration(generation uint64) {
@@ -121,16 +132,22 @@ func (b *Binding) setGeneration(generation uint64) {
 	b.generation = generation
 }
 
-// Revoke cancels in-flight fetches and waits for any response already writing.
+// Revoke cancels in-flight fetches, waits for any response already writing,
+// and clears resident RAM material.
 func (b *Binding) Revoke() {
 	b.cancel()
 	b.mu.Lock()
-	b.mu.Unlock() //nolint:staticcheck // Wait for a response that has already started writing.
+	b.clearMaterialLocked()
+	b.mu.Unlock()
 }
 
 func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == policy.ConfirmPath && r.Method == http.MethodPost && r.URL.RawQuery == "" {
 		b.confirmStartup(w, r)
+		return
+	}
+	if r.URL.Path == policy.StartupFailedPath && r.Method == http.MethodPost && r.URL.RawQuery == "" {
+		b.failStartup(w, r)
 		return
 	}
 	outcome := telemetry.BrokerResponseError
@@ -145,7 +162,8 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "close")
-	if r.Method != http.MethodPost || r.URL.Path != resolvePath || r.URL.RawQuery != "" {
+	isMaterialize := r.URL.Path == policy.MaterializePath
+	if r.Method != http.MethodPost || (!isMaterialize && r.URL.Path != resolvePath) || r.URL.RawQuery != "" {
 		fail(http.StatusBadRequest, policy.ProtocolError, telemetry.BrokerInvalidRequest)
 		return
 	}
@@ -186,12 +204,21 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, policy.BindingRevoked, telemetry.BrokerRevoked)
 		return
 	}
-	result, prepared := b.restartValues()
-	var err error
-	if !prepared {
-		result, err = b.resolve(ctx, time.Time{})
-	}
 	b.mu.Lock()
+	result, handled, err := b.resolvePushedLocked(isMaterialize)
+	if !handled {
+		b.mu.Unlock()
+		if isMaterialize {
+			result, err = b.resolveLive(ctx)
+		} else {
+			result, err = b.resolve(ctx)
+		}
+		b.mu.Lock()
+		// A push can arrive while a local provider lookup is in flight.
+		if pushed, handled, pushErr := b.resolvePushedLocked(isMaterialize); handled {
+			result, err = pushed, pushErr
+		}
+	}
 	defer b.mu.Unlock()
 	switch {
 	case b.lifetime.Err() != nil:
@@ -200,8 +227,6 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	case errors.Is(err, ErrSecretMissing):
 		fail(http.StatusServiceUnavailable, policy.SecretMissing, telemetry.BrokerSecretMissing)
-	case errors.Is(err, ErrProviderRateLimited):
-		fail(http.StatusTooManyRequests, policy.RateLimited, telemetry.BrokerRateLimited)
 	case err != nil:
 		fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 	default:
@@ -210,13 +235,20 @@ func (b *Binding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusServiceUnavailable, policy.ProviderUnavailable, telemetry.BrokerProviderUnavailable)
 			return
 		}
-		receipt := b.startupReceipt(result)
-		if receipt != nil {
-			w.Header().Set(policy.StartupHeader, receipt.receipt.String())
+		defer clear(body)
+		var receipt *startupReceipt
+		if !isMaterialize {
+			receipt = b.startupReceipt(result)
+			if receipt != nil {
+				w.Header().Set(policy.StartupHeader, receipt.receipt.String())
+			}
 		}
 		if _, err := w.Write(body); err == nil {
 			if receipt != nil {
 				b.refresh.pending = receipt
+			}
+			if isMaterialize {
+				b.liveDelivered(result, time.Now())
 			}
 			outcome = telemetry.BrokerSuccess
 		}
@@ -256,8 +288,8 @@ func (b *Binding) readRequest(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil && json.Unmarshal(raw, &request) == nil && request != nil && len(request) == 0
 }
 
-func (b *Binding) resolve(ctx context.Context, freshSince time.Time) (policy.Resolution, error) {
-	values, err := b.resolveValues(ctx, freshSince)
+func (b *Binding) resolve(ctx context.Context) (policy.Resolution, error) {
+	values, err := b.resolveValues(ctx)
 	if err != nil {
 		return policy.Resolution{}, err
 	}
@@ -300,4 +332,31 @@ func acquire(slots chan struct{}) bool {
 func writeFailure(w http.ResponseWriter, status int, code string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(policy.ResolveFailure{Code: code})
+}
+
+func (b *Binding) resolveLive(ctx context.Context) (policy.Resolution, error) {
+	var liveIDs []string
+	liveTargets := make(map[string]string)
+	for target, sel := range b.files {
+		if b.fileActivations[target] == policy.ActivationLive {
+			liveTargets[target] = sel
+			liveIDs = append(liveIDs, sel)
+		}
+	}
+	if len(liveTargets) == 0 {
+		return policy.Resolution{Env: map[string]string{}}, nil
+	}
+	values, err := b.resolveSelection(ctx, liveIDs)
+	if err != nil {
+		return policy.Resolution{}, err
+	}
+	files := make(map[string]string, len(liveTargets))
+	for target, sel := range liveTargets {
+		val, ok := values[sel]
+		if !ok || !utf8.ValidString(val) || strings.ContainsRune(val, 0) {
+			return policy.Resolution{}, ErrProviderResponse
+		}
+		files[target] = val
+	}
+	return policy.Resolution{Env: map[string]string{}, Files: files}, nil
 }

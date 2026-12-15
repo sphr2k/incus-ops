@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -35,8 +34,8 @@ const (
 )
 
 type BrokerPolicyConfig struct {
-	ControlDir string
-	Epoch      uuid.UUID
+	TCPClient *brokercontrol.Client
+	Epoch     uuid.UUID
 }
 
 func (cfg BrokerPolicyConfig) enabled() bool {
@@ -48,6 +47,11 @@ type policyStatus struct {
 	Revision policy.Revision
 	Reason   string
 	Refresh  journal.Digest
+	// Material is a digest of the delivered material generations, and
+	// MaterialReason the worst outstanding delivery reason. Both are empty
+	// while the reconciler does not act as the material authority.
+	Material       journal.Digest
+	MaterialReason string
 }
 
 func (s policyStatus) DeepCopy() policyStatus { return s }
@@ -66,6 +70,12 @@ type policyController struct {
 	rpc    *brokercontrol.Client
 	st     state.State
 	epoch  uuid.UUID
+	// material is set when the reconciler holds the provider credentials and
+	// delivers workload material itself.
+	material *materialDelivery
+	// members is set in cluster mode. The one broker client reaches the
+	// original member's broker, so only its workloads receive grants.
+	members *memberDispatch
 }
 
 type policyInstanceReader interface {
@@ -109,9 +119,17 @@ func (c *policyController) Run(ctx context.Context, r controller.Runtime, _ *zap
 	return nil
 }
 
-func (c *policyController) sync(ctx context.Context) policyStatus {
+func (c *policyController) sync(ctx context.Context) (status policyStatus) {
+	// Whatever holds the next policy back, the material already delivered
+	// for the previous one is kept fresh.
+	delivered := false
+	defer func() {
+		if c.material != nil && !delivered {
+			status.Material, status.MaterialReason = c.material.renew(ctx, c.rpc)
+		}
+	}()
 	active, sourceErr := readSource(ctx, c.st)
-	status := policyStatus{Source: active.Revision, Reason: "policy_waiting_for_source"}
+	status = policyStatus{Source: active.Revision, Reason: "policy_waiting_for_source"}
 	if sourceErr == nil && active.graph != nil && active.graph.managementPending() {
 		status.Reason = statusReason(errManagementUnavailable)
 		return status
@@ -122,7 +140,7 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		return status
 	}
 	var blockedReason string
-	if sourceErr == nil && active.Fresh && active.graph != nil {
+	if sourceErr == nil && active.usable() && !active.graph.inclusion.Partial() {
 		var before policy.Snapshot
 		if prepared.Revision.Valid() {
 			before, err = policy.DecodeBundle(prepared.Data)
@@ -173,6 +191,12 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 		data, _ := json.Marshal(report.Results)
 		status.Refresh = journal.Hash(data)
 	}
+	// Material is resolved against the protected sources of the same accepted
+	// snapshot the acknowledged policy was prepared from.
+	if c.material != nil && sourceErr == nil && active.graph != nil && prepared.Source == active.Revision {
+		status.Material, status.MaterialReason = c.material.deliver(ctx, c.rpc, active.graph.protected, prepared.Revision, snapshot.Bundle.Bindings)
+		delivered = true
+	}
 	status.Reason = "policy_acknowledged"
 	if blockedReason != "" {
 		status.Reason = blockedReason
@@ -181,6 +205,21 @@ func (c *policyController) sync(ctx context.Context) policyStatus {
 }
 
 func (c *policyController) grants(ctx context.Context, desired *graph, previous []policy.Binding) ([]policy.Binding, string, error) {
+	// In cluster mode the one broker client reaches the original member's
+	// broker, so only its workloads receive grants here.
+	served := func(n node) bool {
+		member, placed := n.Member()
+		return c.members == nil || (placed && c.members.isOriginal(member))
+	}
+	return bindingGrants(ctx, c.store, c.native, desired, previous, served)
+}
+
+// bindingGrants builds the Doppler grants of one broker: those of the desired
+// bound workloads served selects, verified against the journal and the live
+// instance that native reads.
+func bindingGrants(ctx context.Context, store *journal.Journal, native policyInstanceReader, desired *graph, previous []policy.Binding,
+	served func(node) bool,
+) ([]policy.Binding, string, error) {
 	prior := make(map[manifest.Identity]policy.Binding, len(previous))
 	for _, binding := range previous {
 		key := manifest.Identity{Kind: manifest.InstanceKind, Project: binding.Project, Name: binding.Instance}
@@ -189,40 +228,37 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 	var grants []policy.Binding
 	var blockedReason string
 	for _, n := range desired.nodes {
-		if n.binding == nil || n.binding.Spec.Provider != policy.Doppler {
+		if n.binding == nil || n.binding.Provider != policy.Doppler {
 			continue
 		}
-		entry, err := c.store.Get(ctx, n.key)
+		if !served(n) {
+			continue
+		}
+		entry, err := store.Get(ctx, n.key)
 		if err != nil {
 			return nil, "", err
 		}
 		if entry.Applied == nil || entry.Applied.Retained {
 			continue
 		}
-		env := make(map[string]string, len(n.binding.Spec.Env))
-		for _, ref := range n.binding.Spec.Env {
-			env[ref.Name] = ref.Key
-		}
-		files := make(map[string]string, len(n.binding.Spec.Files))
-		for _, ref := range n.binding.Spec.Files {
-			files[ref.Path] = ref.Key
-		}
 		grant := policy.Binding{
-			ResourceID: entry.Applied.Marker.Resource, Project: n.key.Project, Instance: n.key.Name, Provider: policy.Doppler, Env: env, Files: files,
-			Outputs: n.binding.Spec.Outputs,
+			ResourceID:      entry.Applied.Marker.Resource,
+			Project:         n.key.Project,
+			Instance:        n.key.Name,
+			Provider:        policy.Doppler,
+			Env:             maps.Clone(n.binding.Env),
+			Files:           maps.Clone(n.binding.Files),
+			FileActivations: maps.Clone(n.binding.FileActivations),
+			MountRoots:      slices.Clone(n.binding.MountRoots),
+			Outputs:         maps.Clone(n.binding.Outputs),
 		}
-		if n.instance != nil && n.instance.Spec.SecretRefresh != nil && n.instance.Spec.PowerState == "Running" {
-			grant.RefreshInterval, _ = time.ParseDuration(n.instance.Spec.SecretRefresh.Interval)
+		if n.instance != nil && n.instance.Spec.PowerState == "Running" && n.binding.RefreshInterval > 0 {
+			grant.RefreshInterval = n.binding.RefreshInterval
 		}
 		old := prior[n.key]
 		unchanged := old.ResourceID == grant.ResourceID && old.Provider == grant.Provider &&
 			maps.Equal(old.Env, grant.Env) && maps.Equal(old.Files, grant.Files) && sameOutputSelectors(old.Outputs, grant.Outputs)
-		inPlace := entry.Pending != nil && (entry.Pending.Action == journal.Update || entry.Pending.Action == journal.Power) &&
-			entry.Pending.Marker.Resource == grant.ResourceID
-		if entry.Pending != nil && (!inPlace || !unchanged) {
-			continue
-		}
-		live, etag, err := c.native.GetInstance(ctx, n.key.Name)
+		live, etag, err := native.GetInstance(ctx, n.key.Name)
 		if api.StatusErrorCheck(err, http.StatusNotFound) {
 			continue
 		}
@@ -240,15 +276,20 @@ func (c *policyController) grants(ctx context.Context, desired *graph, previous 
 			blockedReason = "policy_ownership_unavailable"
 			continue
 		}
+		// Copies can carry every marker of the original, including at the
+		// declared name. Never publish its grant for another incarnation.
+		if entry.Applied.NativeUUID != "" && live.Config["volatile.uuid"] != entry.Applied.NativeUUID {
+			continue
+		}
 		marker, err := journal.ReadMarker(live.Config)
-		if err != nil || (marker != entry.Applied.Marker && (!inPlace || marker != entry.Pending.Marker)) {
+		if err != nil || marker != entry.Applied.Marker {
 			continue
 		}
 		if entry.Launch == nil && !reconcile.HeldOCIInstance(live) || entry.Launch != nil && !reconcile.OwnedOCIInstance(live) {
 			continue
 		}
 		if !unchanged && entry.Launch == nil {
-			if _, err := c.native.OCIArgv(ctx, live); err != nil {
+			if _, err := native.OCIArgv(ctx, live); err != nil {
 				if blockedReason == "" {
 					blockedReason = "policy_launch_unavailable"
 				}
@@ -273,5 +314,5 @@ func sameOutputSelectors(a, b map[string]policy.Projection) bool {
 }
 
 func (cfg BrokerPolicyConfig) valid() bool {
-	return cfg.Epoch != uuid.Nil && filepath.IsAbs(cfg.ControlDir)
+	return cfg.Epoch != uuid.Nil && cfg.TCPClient != nil && cfg.TCPClient.Scope().Valid()
 }

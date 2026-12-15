@@ -11,7 +11,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
-	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/material"
 )
 
 const crashFixtureEnv = "INCUS_OPS_OFFLINE_CACHE_CRASH_FIXTURE"
@@ -73,7 +73,7 @@ func TestInterruptedFetchRetiresCacheOnRestart(t *testing.T) {
 	reopened := openFixture(t, path, key)
 	now := value.FetchedAt.Add(15 * time.Second)
 	got, err := beginFixtureFetch(t, reopened).fallback(ctx, id, value.Authority, now,
-		value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
+		value.FetchedAt, time.Minute, true, true, errTransientOutage)
 	if got != nil || !errors.Is(err, errUnavailable) {
 		t.Fatal("restart revived records after a provider denial interrupted before invalidation")
 	}
@@ -86,7 +86,7 @@ func TestInterruptedFetchRetiresCacheOnRestart(t *testing.T) {
 		t.Fatalf("could not cache a fresh online success after recovery: %v", err)
 	}
 	got, err = beginFixtureFetch(t, reopened).fallback(ctx, freshID, fresh.Authority, now,
-		fresh.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
+		fresh.FetchedAt, time.Minute, true, true, errTransientOutage)
 	if err != nil || !maps.Equal(got, fresh.Values) {
 		t.Fatal("the fresh online success did not restore fallback")
 	}
@@ -107,11 +107,11 @@ func TestInterruptedFetchProcess(t *testing.T) {
 	first := beginFixtureFetch(t, db)
 	beginFixtureFetch(t, db)
 	if values, err := first.fallback(t.Context(), "", authority{}, time.Time{}, time.Time{},
-		0, false, false, broker.ErrProviderUnavailable); values != nil || !errors.Is(err, errUnavailable) {
+		0, false, false, material.ErrSourceUnavailable); values != nil || !errors.Is(err, errUnavailable) {
 		t.Fatal("expected the first request to finish without modifying the cache")
 	}
-	denied := func() error { return broker.ErrProviderDenied }
-	if errors.Is(denied(), broker.ErrProviderDenied) {
+	denied := func() error { return material.ErrSourceDenied }
+	if errors.Is(denied(), material.ErrSourceDenied) {
 		os.Exit(interruptedAfterFetch)
 	}
 	t.Fatal("synthetic provider unexpectedly succeeded")

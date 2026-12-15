@@ -36,6 +36,10 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 		sendNetworkFailure(ctx, results)
 		return
 	}
+	// In cluster mode this is one project-wide list through the endpoint,
+	// which the database leader answers locally, well within the timeout.
+	// Each state read below is forwarded to the instance's member and has
+	// its own timeout, so a slow member only loses its own addresses.
 	request, cancel := context.WithTimeout(ctx, networkRequestTimeout)
 	instances, err := c.client.ListInstances(request)
 	cancel()
@@ -44,12 +48,12 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 		return
 	}
 
-	instanceScope := Scope{Project: c.project, Kind: InstanceType}
 	for _, instance := range instances {
 		if ctx.Err() != nil {
 			return
 		}
-		if instance.StatusCode != api.Running || !inProject(Key{Scope: instanceScope}, instance.Project) || !validSegment(instance.Name) {
+		key, attributed := c.instanceKey(instance)
+		if instance.StatusCode != api.Running || !attributed || !inProject(key, instance.Project) || !validSegment(instance.Name) {
 			continue
 		}
 		digest, err := InstanceDigest(instance)
@@ -64,7 +68,7 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 			live = nil
 		}
 		result := networkResult{
-			key: Key{instanceScope, instance.Name}, digest: digest,
+			key: key, digest: digest,
 			network: projectNetwork(instance, live, lookup), readAt: started,
 		}
 		select {
@@ -73,6 +77,20 @@ func (c *Controller) readNetworks(ctx context.Context, results chan<- networkRes
 			return
 		}
 	}
+}
+
+// instanceKey returns the observation key of a listed instance. A cluster
+// observer attributes it to its member; an unenrolled one has no key.
+func (c *Controller) instanceKey(instance api.Instance) (Key, bool) {
+	scope := Scope{Project: c.project, Kind: InstanceType}
+	if c.members != nil {
+		id, enrolled := c.members[instance.Location]
+		if !enrolled {
+			return Key{}, false
+		}
+		scope.Member = id
+	}
+	return Key{scope, instance.Name}, true
 }
 
 func sendNetworkFailure(ctx context.Context, results chan<- networkResult) {
@@ -202,24 +220,12 @@ func (n *networkRefresh) tick() error {
 }
 
 func (n *networkRefresh) invalidate(dirty invalidations) error {
-	all := false
-	changed := false
-	for key := range dirty.keys {
-		switch key.Kind {
-		case ProfileType, NetworkType:
-			all = true
-		case InstanceType:
-			changed = true
-			if err := n.invalidateKey(key); err != nil {
-				return err
-			}
-		}
-	}
-	if all {
-		for key := range n.fresh {
-			if err := n.invalidateKey(key); err != nil {
-				return err
-			}
+	stale, all, changed := staleNetworks(dirty, n.fresh, func(list int) bool {
+		return n.observer.lists[list].scopes[0].Kind == InstanceType
+	})
+	for _, key := range stale {
+		if err := n.invalidateKey(key); err != nil {
+			return err
 		}
 	}
 	if all || changed {
@@ -227,6 +233,47 @@ func (n *networkRefresh) invalidate(dirty invalidations) error {
 		n.due = true
 	}
 	return nil
+}
+
+// staleNetworks selects the instance network observations a batch of
+// invalidations makes stale. A reread instance list stales every network,
+// unless all of its events named their instance: instance names are
+// project-wide, so only those instances' networks are stale.
+func staleNetworks(dirty invalidations, fresh map[Key]time.Time, instanceList func(int) bool) (stale []Key, all, changed bool) {
+	for list := range dirty.lists {
+		if !instanceList(list) {
+			continue
+		}
+		if dirty.anonymous || len(dirty.names) == 0 {
+			all = true
+		} else {
+			// A named instance may have no network observation yet: a new
+			// or started instance still needs a refresh.
+			changed = true
+		}
+	}
+	for key := range dirty.keys {
+		switch key.Kind {
+		case ProfileType, NetworkType:
+			all = true
+		case InstanceType:
+			changed = true
+			stale = append(stale, key)
+		}
+	}
+	if all {
+		for key := range fresh {
+			stale = append(stale, key)
+		}
+		return stale, true, changed
+	}
+	for key := range fresh {
+		if _, named := dirty.names[key.Name]; named && key.Kind == InstanceType {
+			changed = true
+			stale = append(stale, key)
+		}
+	}
+	return stale, false, changed
 }
 
 func (n *networkRefresh) invalidateKey(key Key) error {

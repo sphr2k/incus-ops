@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,25 +25,28 @@ import (
 type Options struct {
 	Git                                         gitsource.Config
 	Revision, StateDir, Network                 string
+	ClusterMember                               string // scope to this member; Endpoint is any member of its cluster
 	ReviewedPlan                                string
 	Preview                                     func(LivePlan) error
 	OnReviewed                                  func(LivePlan)
 	Progress                                    func(string)
 	Endpoint, ServerCert, ClientCert, ClientKey string
+	ACMECA, ACMEEmail                           string
 	BrokerTokens                                map[string]string
-	PoolApprovals                               []string
 	Checkpoints                                 CheckpointStore
 }
 
 type checkpoint struct {
 	Owner, Epoch uuid.UUID
 	Binding      string
-	Scope        string `json:",omitempty"`
-	Revision     string `json:",omitempty"`
-	Broker       string `json:",omitempty"`
-	Reconciler   string `json:",omitempty"`
-	Authorized   bool
-	PlanOnly     bool `json:",omitempty"`
+	// Scope is the opaque version 1 scope. Target replaces it.
+	Scope      string      `json:",omitempty"`
+	Target     targetScope `json:",omitzero"`
+	Revision   string      `json:",omitempty"`
+	Broker     string      `json:",omitempty"`
+	Reconciler string      `json:",omitempty"`
+	Authorized bool
+	PlanOnly   bool `json:",omitempty"`
 }
 
 type deployment struct {
@@ -54,6 +56,7 @@ type deployment struct {
 	identity string
 	uid, gid uint32
 	volumes  map[string]incusapi.BootstrapVolume
+	primary  uuid.UUID
 }
 
 var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
@@ -79,7 +82,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	if plan.Reconciler.Spec.NetworkRef != nil && plan.Broker.Spec.NetworkRef != nil {
 		cfg.Network = ""
 	}
-	project := set.Project.Metadata.Name
+	project := set.ProjectName()
 	identity, err := set.ManagementIdentity()
 	if err != nil {
 		return err
@@ -102,7 +105,7 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	spec := set.IncusOps.Spec.Credentials
 	cert, _ := findCredential(set, spec.IncusClientCertificate)
 	key, _ := findCredential(set, spec.IncusClientKey)
-	tls := incusapi.Config{Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin)}
+	tls := incusapi.Config{Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin), ClusterMember: cfg.ClusterMember}
 	for _, file := range l.files[0] {
 		switch file.credential {
 		case cert:
@@ -112,21 +115,29 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		}
 	}
 	client, err := incusapi.Connect(ctx, tls)
+	if errors.Is(err, incusapi.ErrClusterMember) {
+		return errors.New("the cluster member is invalid, the server is not clustered or the member does not answer through the endpoint")
+	}
 	if err != nil {
-		return errors.New("bootstrap could not authenticate to the pinned Incus endpoint")
+		return fmt.Errorf("bootstrap could not authenticate to the pinned Incus endpoint: %w", err)
 	}
 	defer client.Close()
 	writer, err := incusapi.NewWriter(client)
 	if err != nil {
 		return err
 	}
+	scope, err := newScopeInputs(cfg, project, pin)
+	if err != nil {
+		return err
+	}
 	store := cfg.Checkpoints
-	expected := checkpoint{PlanOnly: cfg.Preview != nil}
+	want := checkpointExpectation{state: checkpoint{PlanOnly: cfg.Preview != nil}}
 	if store != nil {
-		expected.Scope = checkpointScope(cfg, project, pin)
-		expected.Revision = cfg.Revision
-		expected.Broker = plan.Broker.Metadata.Name
-		expected.Reconciler = plan.Reconciler.Metadata.Name
+		want.scope = &scope
+		want.state.Target = scope.target
+		want.state.Revision = cfg.Revision
+		want.state.Broker = plan.Broker.Metadata.Name
+		want.state.Reconciler = plan.Reconciler.Metadata.Name
 	} else {
 		root, err := openCheckpoint(cfg.StateDir)
 		if err != nil {
@@ -140,11 +151,23 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		defer func() { _ = lock.Close() }()
 		store = fileCheckpointStore{root}
 	}
-	bindingParts := []string{cfg.Endpoint, string(pin), project, cfg.Network, cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
-	binding := sha256.Sum256([]byte(strings.Join(bindingParts, "\x00")))
-	expected.Binding = hex.EncodeToString(binding[:])
+	bindingDigest := func(endpoint, server string) string {
+		parts := []string{endpoint, server, project, cfg.Network,
+			cfg.Git.URL, cfg.Git.Ref, cfg.Git.Path, cfg.Revision, identity, "broker-control-rpc-v1"}
+		if cfg.ClusterMember != "" {
+			parts = append(parts, "cluster-member", cfg.ClusterMember)
+		}
+		binding := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+		return hex.EncodeToString(binding[:])
+	}
+	want.state.Binding = bindingDigest(scope.target.Endpoint, scope.target.ServerKey)
+	want.legacyBinding = bindingDigest(cfg.Endpoint, string(pin))
 	d := deployment{writer: writer, layout: l, identity: identity, volumes: make(map[string]incusapi.BootstrapVolume)}
-	d.state, err = loadStoredCheckpoint(ctx, store, expected)
+	if cfg.Preview != nil {
+		d.state, err = reservePlan(ctx, store, want)
+	} else {
+		d.state, err = loadStoredCheckpoint(ctx, store, want)
+	}
 	if err != nil {
 		return err
 	}
@@ -154,16 +177,16 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 			return errors.New("the Git revision changed after the bootstrap plan was reviewed")
 		}
 	}
-	if cfg.Preview != nil || cfg.ReviewedPlan != "" {
-		review := d.livePlan(ctx, cfg, set, plan, pin)
-		if cfg.Preview != nil {
-			return cfg.Preview(review)
-		}
-		if review.Digest != cfg.ReviewedPlan {
-			return errors.New("the reviewed bootstrap plan is stale; run plan bootstrap again")
-		}
-		if review.Blocked() {
-			return errors.New("the reviewed bootstrap plan has blockers")
+	// Observe and plan read-only. Preview ends here; the explicitly
+	// authorized executor below starts only after the reviewed plan is
+	// still the live plan.
+	if cfg.Preview != nil {
+		return cfg.Preview(d.livePlan(ctx, writer, cfg, set, plan, pin))
+	}
+	if cfg.ReviewedPlan != "" {
+		review := d.livePlan(ctx, writer, cfg, set, plan, pin)
+		if err := approve(review, cfg.ReviewedPlan); err != nil {
+			return err
 		}
 		if cfg.OnReviewed != nil {
 			cfg.OnReviewed(review)
@@ -177,6 +200,9 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 		if err := saveStoredCheckpoint(ctx, store, d.state); err != nil {
 			return err
 		}
+	}
+	if _, err := d.writer.EnsureClusterID(ctx, uuid.New()); err != nil {
+		return err
 	}
 	if err := d.platform(ctx, set, plan, cfg); err != nil {
 		return err
@@ -238,39 +264,20 @@ func openCheckpoint(dir string) (*os.Root, error) {
 }
 
 func (d deployment) platform(ctx context.Context, set manifest.Set, plan manifest.BootstrapPlan, cfg Options) error {
-	// Resume after authorization without a second Project or pool writer.
-	if !d.state.Authorized {
-		project := set.Project.Spec.Incus
-		if err := d.writer.EnsureManagedProject(ctx, set.Project.Metadata.Name, d.state.Owner,
-			api.ProjectPut{Description: project.Description, Config: project.Config}, ctx.Err); err != nil {
-			return fmt.Errorf("prepare Project: %w", err)
-		}
-		for _, pool := range set.StoragePools {
-			if !slices.Contains(plan.Pools, pool.Metadata.Name) {
-				continue
-			}
-			approval, err := d.writer.EnsureManagedPool(ctx, pool.Metadata.Name, pool.Spec.Incus.Driver, d.state.Owner, cfg.PoolApprovals, ctx.Err)
-			if errors.Is(err, incusapi.ErrPoolApproval) {
-				return fmt.Errorf("pool %s already exists. Review its backing and retry with -approve-pool-adoption %s", pool.Metadata.Name, approval)
-			}
-			if err != nil {
-				return fmt.Errorf("prepare pool %s: %w", pool.Metadata.Name, err)
-			}
+	// OpenTofu provisions project, pools and networks; bootstrap only
+	// verifies them (ADR-006, 2026-12-12 amendment).
+	if !d.writer.ProjectExists(ctx, set.ProjectName()) {
+		return fmt.Errorf("verify Project %s: %w", set.ProjectName(), incusapi.ErrManagedProject)
+	}
+	for _, pool := range plan.Pools {
+		live, _, err := d.writer.GetPool(ctx, pool)
+		if err != nil || !incusapi.PoolManaged(live, pool) {
+			return fmt.Errorf("verify pool %s: %w", pool, incusapi.ErrManagedPool)
 		}
 	}
 	for _, network := range plan.Networks {
-		if d.state.Authorized {
-			if !d.writer.NetworkReady(ctx, network, d.state.Owner) {
-				return fmt.Errorf("verify network %s: %w", network.Metadata.Name, incusapi.ErrManagedNetwork)
-			}
-		} else if err := d.writer.EnsureNetwork(ctx, network, d.state.Owner, ctx.Err); err != nil {
-			return fmt.Errorf("prepare network %s: %w", network.Metadata.Name, err)
-		}
-	}
-	index := set.NetworkIndex()
-	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
-		if ref := role.Spec.NetworkRef; ref != nil && !d.writer.NetworkUsable(ctx, index[ref.Name], d.state.Owner) {
-			return fmt.Errorf("network %s is unavailable in the declared project", ref.Name)
+		if !d.writer.NetworkUsable(ctx, network) {
+			return fmt.Errorf("verify network %s: %w", network, incusapi.ErrManagedNetwork)
 		}
 	}
 	if cfg.Network == "" {
@@ -331,5 +338,6 @@ func (d deployment) policyAcknowledged(ctx context.Context) (bool, error) {
 	if err != nil || role.StatusCode != api.Running {
 		return false, err
 	}
-	return d.writer.ProbeBrokerControl(ctx, role.Name, d.uid, d.gid, d.state.Epoch)
+	return probeLiveBrokerControl(ctx, d.writer, role.Config["oci.entrypoint"], d.state.Reconciler,
+		d.state.Broker, d.layout.pool, d.uid, d.gid, d.state.Owner, d.state.Epoch)
 }

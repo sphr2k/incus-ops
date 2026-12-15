@@ -3,9 +3,11 @@ package incusapi
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -21,6 +23,7 @@ const (
 	BootstrapOwnerKey    = "user.incus-ops.bootstrap-owner"
 	BootstrapIdentityKey = "user.incus-ops.bootstrap-identity"
 	BootstrapBinary      = "/ko-app/incus-ops"
+	RuntimeBinary        = "/ko-app/incus-ops-runtime"
 	MaxBootstrapBinary   = 128 << 20
 )
 
@@ -37,6 +40,18 @@ func (w *Writer) BootstrapVolume(ctx context.Context, pool, name string, owner u
 		return BootstrapVolume{}, ErrBootstrapResource
 	}
 	return w.bootstrapVolume(ctx, pool, name, owner, identity, create)
+}
+
+// EnsureBootstrapVolumeRoot provisions a volume for a role mount as bootstrap
+// does: the owned volume is created if it is missing, and its root directory
+// gets the role's owner and mode. Contents are never touched, and a root that
+// already has the attributes is left as it is.
+func (w *Writer) EnsureBootstrapVolumeRoot(ctx context.Context, pool, name string, owner uuid.UUID, identity string, uid, gid uint32, mode int) error {
+	volume, err := w.BootstrapVolume(ctx, pool, name, owner, identity, true)
+	if err != nil {
+		return err
+	}
+	return volume.Directory(ctx, "/", uid, gid, mode)
 }
 
 // RetainedBootstrapVolume keeps the stable bootstrap owner across management
@@ -191,6 +206,52 @@ func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint
 	if !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return ErrBootstrapResource
 	}
+	return v.write(ctx, name, uid, gid, mode, data)
+}
+
+// Replace atomically replaces a small mutable file, such as a pin file a
+// running guest rereads, unless it already holds data with these attributes.
+// The guest only ever sees the old or the new content.
+func (v BootstrapVolume) Replace(ctx context.Context, name string, uid, gid uint32, mode int, data []byte) error {
+	if existing, err := v.Read(ctx, name, uid, gid, mode, len(data)); err == nil {
+		defer clear(existing)
+		if bytes.Equal(existing, data) {
+			return nil
+		}
+	}
+	return v.write(ctx, name, uid, gid, mode, data)
+}
+
+// Remove deletes a file if it exists.
+func (v BootstrapVolume) Remove(ctx context.Context, name string) error {
+	if !safeBootstrapPath(name) || name == "/" {
+		return ErrBootstrapResource
+	}
+	body, info, err := v.stat(ctx, name)
+	if body != nil {
+		_ = body.Close()
+	}
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+	if err != nil || info == nil || info.Type != "file" {
+		return ErrBootstrapResource
+	}
+	fs, err := v.writer.server.WithContext(ctx).GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
+	if err != nil {
+		return ErrBootstrapResource
+	}
+	defer func() { _ = fs.Close() }()
+	if fs.Remove(name) != nil {
+		return ErrBootstrapResource
+	}
+	return nil
+}
+
+func (v BootstrapVolume) write(ctx context.Context, name string, uid, gid uint32, mode int, data []byte) error {
+	if !safeBootstrapPath(name) || name == "/" {
+		return ErrBootstrapResource
+	}
 	fs, err := v.writer.server.WithContext(ctx).GetStoragePoolVolumeFileSFTP(v.pool, "custom", v.name)
 	if err != nil {
 		return ErrBootstrapResource
@@ -212,10 +273,19 @@ func (v BootstrapVolume) Publish(ctx context.Context, name string, uid, gid uint
 		syncErr = file.Sync()
 	}
 	closeErr := file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || fs.Rename(temporary, name) != nil {
+	if writeErr != nil || syncErr != nil || closeErr != nil {
 		return ErrBootstrapResource
 	}
-	existing, err = v.Read(ctx, name, uid, gid, mode, len(data))
+	// POSIX rename replaces an existing target atomically; plain SFTP
+	// rename may refuse one.
+	rename := fs.Rename
+	if _, ok := fs.HasExtension("posix-rename@openssh.com"); ok {
+		rename = fs.PosixRename
+	}
+	if rename(temporary, name) != nil {
+		return ErrBootstrapResource
+	}
+	existing, err := v.Read(ctx, name, uid, gid, mode, len(data))
 	defer clear(existing)
 	if err != nil || !bytes.Equal(existing, data) {
 		return ErrBootstrapResource
@@ -230,15 +300,25 @@ func (w *Writer) ReadBootstrapBinary(ctx context.Context, name string) ([]byte, 
 // VerifyBootstrapInit checks the dedicated artifact from the pinned imported
 // image through the native file API, without executing anything in the guest.
 func (w *Writer) VerifyBootstrapInit(ctx context.Context, instance string) error {
+	_, err := w.readInit(ctx, instance)
+	return err
+}
+
+// readInit reads the init executable and its packaged digest from a
+// management instance and returns the bytes only if they match.
+func (w *Writer) readInit(ctx context.Context, instance string) ([]byte, error) {
 	digest, err := w.readManagementFile(ctx, instance, initartifact.DigestPath, 65, false)
 	if err != nil {
-		return initartifact.ErrArtifact
+		return nil, initartifact.ErrArtifact
 	}
 	binary, err := w.readManagementFile(ctx, instance, initartifact.Path, initartifact.MaxBytes, true)
 	if err != nil {
-		return initartifact.ErrArtifact
+		return nil, initartifact.ErrArtifact
 	}
-	return initartifact.Verify(binary, digest)
+	if err := initartifact.Verify(binary, digest); err != nil {
+		return nil, err
+	}
+	return binary, nil
 }
 
 func (w *Writer) readManagementFile(ctx context.Context, instance, path string, limit int64, executable bool) ([]byte, error) {
@@ -259,6 +339,9 @@ func (w *Writer) readManagementFile(ctx context.Context, instance, path string, 
 func (w *Writer) EnsureBootstrapGuestMount(ctx context.Context, name, target string) error {
 	if !safeBootstrapPath(target) || !strings.HasPrefix(target, "/ops-") {
 		return ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return err
 	}
 	body, info, err := w.server.WithContext(ctx).GetInstanceFile(name, target)
 	if body != nil {
@@ -292,11 +375,36 @@ func (w *Writer) RemoveManagementWorker(ctx context.Context, name string, owner 
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
 
+// RemoveMemberBroker removes only an owned, stopped member broker on the
+// writer's member, so that it can be created again from another release. Its
+// control, state, socket and exchange volumes are custom volumes this call
+// cannot remove.
+func (w *Writer) RemoveMemberBroker(ctx context.Context, name string, owner uuid.UUID) (uuid.UUID, error) {
+	if !strings.HasPrefix(name, "ops-broker-") || owner == uuid.Nil {
+		return uuid.Nil, ErrUnsafeMutation
+	}
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return uuid.Nil, err
+	}
+	live, _, err := w.GetInstance(ctx, name)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if live == nil || live.Name != name || live.Type != string(api.InstanceTypeContainer) || live.StatusCode != api.Stopped ||
+		live.Config[BootstrapOwnerKey] != owner.String() {
+		return uuid.Nil, ErrBootstrapResource
+	}
+	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
+}
+
 // ProbeBrokerControl executes only the pinned management binary's read-only
 // readiness command. No shell, output recording, or credential transport.
 func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, gid uint32, epoch uuid.UUID) (bool, error) {
 	if instance == "" || uid == 0 || gid == 0 || epoch == uuid.Nil {
 		return false, ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return false, err
 	}
 	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
 		Command: []string{BootstrapBinary, "broker", "ready", "-control-dir", "/ops-broker-control", "-epoch", epoch.String()},
@@ -312,4 +420,126 @@ func (w *Writer) ProbeBrokerControl(ctx context.Context, instance string, uid, g
 	}
 	code, ok := result.Metadata["return"].(float64)
 	return result.StatusCode == api.Success && ok && code == 0, nil
+}
+
+// BrokerControlTCPProbe configures the read-only TCP/mTLS broker readiness probe.
+type BrokerControlTCPProbe struct {
+	URL        string
+	Deployment uuid.UUID
+	Member     uuid.UUID
+	CertPath   string
+	KeyPath    string
+	CAPath     string
+	BrokerPins []string
+	SelfSigned bool
+}
+
+func (p BrokerControlTCPProbe) Valid() bool {
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if p.Deployment == uuid.Nil || p.Member == uuid.Nil || len(p.BrokerPins) == 0 {
+		return false
+	}
+	files := []string{p.CertPath, p.KeyPath, p.CAPath}
+	if p.SelfSigned {
+		if p.CertPath != "" || p.CAPath != "" {
+			return false
+		}
+		files = []string{p.KeyPath}
+	}
+	for _, file := range files {
+		if !path.IsAbs(file) || path.Clean(file) != file {
+			return false
+		}
+	}
+	for _, pin := range p.BrokerPins {
+		if len(pin) != 64 {
+			return false
+		}
+		raw, err := hex.DecodeString(pin)
+		if err != nil || len(raw) != 32 {
+			return false
+		}
+		allZero := true
+		for _, b := range raw {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return false
+		}
+	}
+	return true
+}
+
+// ProbeBrokerControlTCP executes the pinned management binary's read-only
+// readiness probe against the enrolled broker's private ConnectRPC TCP/mTLS endpoint.
+func (w *Writer) ProbeBrokerControlTCP(ctx context.Context, instance string, uid, gid uint32, epoch uuid.UUID, probe BrokerControlTCPProbe) (bool, error) {
+	if instance == "" || uid == 0 || gid == 0 || epoch == uuid.Nil || !probe.Valid() {
+		return false, ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return false, err
+	}
+	cmd := []string{
+		BootstrapBinary, "broker", "ready",
+		"-control-url", probe.URL,
+		"-control-deployment", probe.Deployment.String(),
+		"-control-member", probe.Member.String(),
+	}
+	if probe.SelfSigned {
+		cmd = append(cmd, "-control-self-signed-key", probe.KeyPath)
+	} else {
+		cmd = append(cmd, "-control-tls-cert", probe.CertPath, "-control-tls-key", probe.KeyPath, "-control-server-ca", probe.CAPath)
+	}
+	for _, pin := range probe.BrokerPins {
+		cmd = append(cmd, "-control-broker-pin", pin)
+	}
+	cmd = append(cmd, "-epoch", epoch.String())
+	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
+		Command: cmd,
+		User:    uid, Group: gid,
+	}, nil)
+	id, err := operationID(op, err)
+	if err != nil {
+		return false, err
+	}
+	result, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	code, ok := result.Metadata["return"].(float64)
+	return result.StatusCode == api.Success && ok && code == 0, nil
+}
+
+// MaterializeInstance runs the already-mounted incus-ops-init binary in bounded
+// materialize mode inside a running container as its workload UID/GID.
+func (w *Writer) MaterializeInstance(ctx context.Context, instance string, uid, gid uint32, contractPath string) error {
+	if instance == "" || contractPath == "" {
+		return ErrBootstrapResource
+	}
+	if err := w.checkInstanceMember(ctx, instance); err != nil {
+		return err
+	}
+	op, err := w.server.WithContext(ctx).ExecInstance(instance, api.InstanceExecPost{
+		Command: []string{"/ops-init/incus-ops-init", "materialize", "-contract", contractPath},
+		User:    uid, Group: gid,
+	}, nil)
+	id, err := operationID(op, err)
+	if err != nil {
+		return err
+	}
+	result, err := w.WaitOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	code, ok := result.Metadata["return"].(float64)
+	if result.StatusCode != api.Success || !ok || code != 0 {
+		return ErrBootstrapResource
+	}
+	return nil
 }

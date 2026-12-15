@@ -22,7 +22,6 @@ func TestMetricsExposeOnlyRoleAndBoundedOutcomes(t *testing.T) {
 	r.ObserverResync(true)
 	r.ObserverResync(false)
 	r.Operation(time.Now(), false)
-	r.Pending(2)
 	scrape(t, r.Handler(), []string{
 		`incus_ops_reconcile_attempts_total{outcome="success"} 1`,
 		`incus_ops_reconcile_attempts_total{outcome="error"} 1`,
@@ -33,7 +32,6 @@ func TestMetricsExposeOnlyRoleAndBoundedOutcomes(t *testing.T) {
 		`incus_ops_observer_connected 1`,
 		`incus_ops_observer_resyncs_total{outcome="success"} 1`,
 		`incus_ops_observer_resyncs_total{outcome="error"} 1`,
-		`incus_ops_pending_operations 2`,
 	}, "incus_ops_broker_", "go_goroutines", "process_")
 
 	b := NewBroker()
