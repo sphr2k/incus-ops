@@ -34,6 +34,16 @@ reader=$(dirname -- "$0")/verify-kairos
 verify() { "$reader" "$image" "$hash" "$signer" approve >/dev/null; }
 verify
 if RUN=${RUN}2 verify || IMAGE="$image-ingress" verify || HASH=bad verify; then exit 1; fi
+
+# Both profiles of one release run share the approval predicate; only the subject name differs.
+ingress=ghcr.io/sphr2k/incus-ops/kairos-ingress
+IMAGE=$ingress "$reader" "$ingress" "$hash" "$signer" approve >/dev/null
+if IMAGE=$image "$reader" "$ingress" "$hash" "$signer" approve >/dev/null 2>&1; then exit 1; fi
+if IMAGE=$ingress "$reader" "$image" "$hash" "$signer" approve >/dev/null 2>&1; then exit 1; fi
+
+# Both profiles read the combined release workflow; signer pins stay unchanged.
+updater=$(dirname -- "$0")/kairos-upgrade
+[[ $(grep -c '^        workflow=kairos-release.yml$' "$updater") == 2 ]]
 if "$reader" "$image" "$hash" "$signer" release >/dev/null; then exit 1; fi
 printf ' ' >> "$work/ref.json"
 if verify 2>/dev/null; then exit 1; fi

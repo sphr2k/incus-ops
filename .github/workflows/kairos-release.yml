@@ -10,9 +10,18 @@ concurrency:
   group: kairos-release-caller-${{ github.run_id }}
   cancel-in-progress: true
 permissions: {}
+# One run builds and publishes both targets. Both candidate tags share this run ID.
 jobs:
-  release:
+  image:
     uses: sphr2k/ci/.github/workflows/kairos-release.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+  ingress:
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
+    with:
+      ingress: true
     permissions:
       contents: read
       packages: write
