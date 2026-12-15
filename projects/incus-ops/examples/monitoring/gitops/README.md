@@ -20,8 +20,12 @@ Die Manifestvalidierung umfasst die vollständige Quelle. `incus-ops bootstrap` 
 ### Scrape Incus through a Unix socket
 
 For a collector on the same host, set `metricsConsumerRef: {name: victoriametrics}`
-in `IncusOps.spec`. Use a release that supports the metrics socket to provision
-the management role and the read-only consumer mount. Replace the Incus job in
+in `IncusOps.spec`. On a running deployment this is a management handoff of the
+reconciler's role settings, without an image change: incus-ops creates the shifted
+metrics volume for the consumer, and the reconciler gets the `-incus-metrics`
+switch and its writable mount. Removing or changing the reference removes the
+previous switch and mount, and keeps the previous volume. The release must support
+the metrics socket handoff. Replace the Incus job in
 the scrape file with the following job. The static target supplies the
 `instance` label. The request travels over the socket.
 

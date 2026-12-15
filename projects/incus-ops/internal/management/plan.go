@@ -114,6 +114,7 @@ func (p Plan) valid() bool {
 	}
 	for name, change := range p.Settings {
 		if (name != p.Reconciler && name != p.Broker) || change.From.Equal(change.To) ||
+			(name != p.Reconciler && (change.From.MetricsConsumer != "" || change.To.MetricsConsumer != "")) ||
 			(change.From.Network == "") != (change.To.Network == "") || !handoffKeys(change.From) || !handoffKeys(change.To) {
 			return false
 		}

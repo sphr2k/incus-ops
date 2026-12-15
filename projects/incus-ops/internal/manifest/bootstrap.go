@@ -99,6 +99,13 @@ func (set Set) validateManagementRoles() error {
 	return err
 }
 
+// ValidateMetricsConsumer checks that name selects a declared workload
+// Instance that can take the metrics mount. A management handoff checks the
+// consumer of its staged snapshot with it.
+func (set Set) ValidateMetricsConsumer(name string) error {
+	return set.validateMetricsConsumer(name)
+}
+
 func (set Set) validateMetricsConsumer(name string) error {
 	for _, instance := range set.Instances {
 		if instance.Metadata.Name != name || instance.Metadata.Project != set.IncusOps.Metadata.Project {
