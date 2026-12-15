@@ -32,7 +32,7 @@ Eine Kopie ist eine neue Inkarnation. Durch das Kopieren der Metadaten erbt sie 
 
 incus-ops behandelt eine erkannte Kopie wie jede andere unverwaltete Ressource. Die mitkopierte Tracking-ID löst weder Driftkorrektur noch Pruning aus. Eine eigenständige Adoption folgt den üblichen Regeln. Die Berechtigung zum Bezug von Secrets muss sich aus der eigenen Zuordnung ergeben.
 
-Ist die Zuordnung mehrdeutig, reicht die Tracking-ID allein für keine dieser Entscheidungen. Wie Incus eine [Inkarnation zuverlässig erkennen lässt](../architecture/JOURNAL-FREE.md#prüfbeispiel-für-die-zuordnung-nach-einer-kopie), bleibt Gegenstand des Architektur-Reviews.
+Ist die Zuordnung mehrdeutig, reicht die Tracking-ID allein für keine dieser Entscheidungen. Wie Incus eine Inkarnation zuverlässig erkennen lässt, bleibt Gegenstand des Architektur-Reviews.
 
 ## Betriebszustand
 
@@ -60,7 +60,7 @@ Ein Ausfall des Providers ist kein Widerruf. Bereits laufende Instanzen werden a
 
 ## Dauerhafte Informationen
 
-Dauerhafte ressourcenbezogene Informationen gehören zur jeweiligen Ressource, soweit sie dort zuverlässig abgebildet werden können. Der Reconciler benötigt für den Abgleich keine eigene Historie seiner Handlungen. Die wirksame Löschrichtlinie muss mit der Ressource feststellbar bleiben, auch nachdem ihre Deklaration entfallen ist. Der [Prüfmaßstab für Ausnahmen](../architecture/JOURNAL-FREE.md) gilt insbesondere für mehrdeutige Zuordnungen und nicht unmittelbar beobachtbare Wirkungen.
+Dauerhafte ressourcenbezogene Informationen gehören zur jeweiligen Ressource, soweit sie dort zuverlässig abgebildet werden können. Die wirksame Löschrichtlinie bleibt mit der Ressource feststellbar, auch nachdem ihre Deklaration entfallen ist. Bei mehrdeutigen Zuordnungen unterbleiben Änderungen an den betroffenen Objekten, siehe [Identität und Kopien](../architecture/RECONCILIATION.md#identität-und-kopien).
 
 ## Konvergenz nach einer unterbrochenen Operation
 
@@ -107,4 +107,4 @@ Für die Anwendung zählt der zuletzt erfolgreich ermittelte Sollzustand. Sobald
 - [ADR-007](007-instance-lifecycle.md) wird hinsichtlich der Löschvorgaben für deklarierte Instanzen abgelöst. Aus einer lokalen Umbenennung in Incus ergibt sich keine Freigabe zum Austausch der Rootdisk.
 - [ADR-025](025-volume-lifecycle.md) wird hinsichtlich der pauschalen Aufbewahrung deklarierter Datenvolumes abgelöst. Für fremde Volumes und intern erzeugte Artefakte ergibt sich daraus keine Löschfreigabe.
 
-[Ressourcenbegriffe](../../GLOSSARY.md) und [Betriebsfälle](../architecture/RECONCILIATION.md#fachliches-zielmodell) beschreiben den Geltungsbereich.
+[Ressourcenbegriffe](../../GLOSSARY.md) und [Betriebsfälle](../architecture/RECONCILIATION.md#betriebsfälle) beschreiben den Geltungsbereich.
