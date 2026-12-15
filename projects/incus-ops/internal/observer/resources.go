@@ -26,10 +26,14 @@ const (
 )
 
 // Scope is a project and Incus resource type, with a pool for custom volumes.
+// In cluster mode Member holds the enrollment ID of the member whose
+// inventory covers the scope; it is empty for standalone and cluster-wide
+// scopes such as profiles and networks.
 type Scope struct {
 	Project string
 	Kind    resource.Type
 	Pool    string
+	Member  string
 }
 
 type Key struct {
@@ -38,11 +42,28 @@ type Key struct {
 }
 
 func (k Key) Pointer() resource.Metadata {
-	return resource.NewMetadata(Namespace, k.Kind, k.Project+"/"+k.Pool+"/"+k.Name, resource.VersionUndefined)
+	return resource.NewMetadata(Namespace, k.Kind, k.Project+"/"+k.Pool+"/"+k.Name+k.memberSuffix(), resource.VersionUndefined)
 }
 
 func (s Scope) CoveragePointer() resource.Metadata {
-	return resource.NewMetadata(Namespace, CoverageType, s.Project+"/"+s.Kind+"/"+s.Pool, resource.VersionUndefined)
+	return resource.NewMetadata(Namespace, CoverageType, s.Project+"/"+s.Kind+"/"+s.Pool+s.memberSuffix(), resource.VersionUndefined)
+}
+
+// memberSuffix keeps standalone IDs unchanged and separates member scopes.
+func (s Scope) memberSuffix() string {
+	if s.Member == "" {
+		return ""
+	}
+	return "@" + s.Member
+}
+
+// inScope reports whether an observation ID of the scope's kind belongs to
+// it. A kind has either member scopes only (cluster instances and volumes)
+// or one unattributed scope, so a scope without a member takes every ID
+// under its prefix, as before member scopes existed.
+func inScope(id resource.ID, scope Scope) bool {
+	return strings.HasPrefix(id, scope.Project+"/"+scope.Pool+"/") &&
+		(scope.Member == "" || strings.HasSuffix(id, scope.memberSuffix()))
 }
 
 // Observation identifies the live object and records changes to its effective

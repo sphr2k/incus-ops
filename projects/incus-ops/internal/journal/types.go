@@ -1,4 +1,4 @@
-// Package journal stores the facts required to recover native Incus operations.
+// Package journal stores the current reconciler facts.
 // The store is private to the reconciler and contains no native API payloads.
 package journal
 
@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -59,16 +58,6 @@ const (
 	Power   Action = "power"
 	Rebuild Action = "rebuild"
 	Delete  Action = "delete"
-)
-
-type Phase string
-
-const (
-	Prepared   Phase = "prepared"
-	Submitting Phase = "submitting"
-	Submitted  Phase = "submitted"
-	Uncertain  Phase = "uncertain"
-	Verified   Phase = "verified"
 )
 
 type Lifecycle string
@@ -121,17 +110,22 @@ func (m Marker) Values() map[string]string {
 }
 
 // Live must come from an authoritative read in the effective project. The
-// fingerprint covers the native identity and concurrency preconditions.
+// fingerprint covers native preconditions in Request.Live and the owned
+// projection in a readback passed to RecordObserved.
 type Live struct {
-	NativeUUID  string
-	Present     bool
-	Marker      Marker
-	Fingerprint Digest
+	Member          string
+	VolumeCreatedAt string
+	NativeUUID      string
+	Present         bool
+	Marker          Marker
+	Fingerprint     Digest
 }
 
 type Request struct {
-	RestartOnCrash  *bool
-	StartAt         time.Time
+	// RevokeBinding permits a stop or launch cleanup on the last recorded
+	// member of a removed instance, while its launch record still exists.
+	RevokeBinding   bool
+	Member          string `json:",omitempty"`
 	PowerTarget     string
 	Key             manifest.Identity
 	Revision        Revision
@@ -166,81 +160,50 @@ func (j *Journal) AdoptionConfirmation(req Request) Digest {
 		req.Revision.Commit, req.Revision.Generation, req.Live.Fingerprint, req.AdoptionSubject, req.DesiredHash, req.Postcondition)))
 }
 
-// Intent identifies the persisted operation and its expected result. The
-// fingerprint and postcondition are digests, never full native API payloads.
-type Intent struct {
-	NativeUUID    string `json:",omitempty"`
-	PowerTarget   string `json:",omitempty"`
-	ID            uuid.UUID
-	Revision      Revision
-	Action        Action
-	Phase         Phase
-	Operation     uuid.UUID
-	Marker        Marker
-	Before        Digest
-	Postcondition Digest
-	RootSource    Digest
-	BaseImage     Digest `json:",omitempty"`
-	OwnedFields   []ownership.Field
-	Lifecycle     Lifecycle
-}
-
 type Applied struct {
-	NativeUUID    string `json:",omitempty"`
-	ID            uuid.UUID
-	Revision      Revision
-	Marker        Marker
-	Postcondition Digest
-	RootSource    Digest
-	OwnedFields   []ownership.Field
-	Lifecycle     Lifecycle
-	Retained      bool
-}
-
-// RetiredIntent records that the resource was absent after the operation
-// became inactive, without asserting whether the original mutation succeeded.
-type RetiredIntent struct {
-	IntentID  uuid.UUID
-	Operation uuid.UUID
-	Revision  Revision
-	SettledAt Revision
-	Action    Action
-	Phase     Phase
-	Marker    Marker
+	BaseImage       Digest `json:",omitempty"`
+	VolumeCreatedAt string `json:",omitempty"`
+	Member          string `json:",omitempty"`
+	NativeUUID      string `json:",omitempty"`
+	Revision        Revision
+	Marker          Marker
+	Postcondition   Digest
+	RootSource      Digest
+	OwnedFields     []ownership.Field
+	Lifecycle       Lifecycle
+	Retained        bool
 }
 
 type Entry struct {
-	RetiredIntents []RetiredIntent `json:",omitempty"`
-	StartAttempts  uint8           `json:",omitempty"`
-	LastStart      time.Time       `json:",omitzero"`
-	Started        bool            `json:",omitempty"`
-	Key            manifest.Identity
-	Pending        *Intent  `json:",omitempty"`
-	Applied        *Applied `json:",omitempty"`
-	Launch         *Launch  `json:",omitempty"`
+	Key                    manifest.Identity
+	Applied                *Applied                `json:",omitempty"`
+	Launch                 *Launch                 `json:",omitempty"`
+	CertificateApplication *CertificateRunEvidence `json:",omitempty"`
 }
 
 var (
-	ErrRestartBackoff  = errors.New("instance start is in backoff")
-	ErrRestartDisabled = errors.New("instance crash restart is disabled")
-	ErrUnavailable     = errors.New("operation journal is unavailable")
-	ErrWrongJournal    = errors.New("journal schema or identity does not match")
-	ErrStale           = errors.New("revision is no longer active")
-	ErrSnapshotShrink  = errors.New("candidate removes more than half of the accepted resources")
-	ErrRegression      = errors.New("revision was already retired")
-	ErrPending         = errors.New("an operation is pending recovery for this object")
-	ErrOwnership       = errors.New("native ownership or adoption precondition does not match")
-	ErrUnsafe          = errors.New("operation violates the object lifecycle or preconditions")
-	ErrTransition      = errors.New("invalid or stale operation transition")
-	ErrUncertain       = errors.New("native operation outcome is uncertain")
-	// ErrNotSubmitted reports that the callback proved Incus never accepted
-	// the mutation. Timeouts and other ambiguous failures use ordinary errors.
-	ErrNotSubmitted = errors.New("native mutation was not submitted")
+	ErrUnavailable    = errors.New("reconciler state is unavailable")
+	ErrWrongJournal   = errors.New("journal schema or identity does not match")
+	ErrStale          = errors.New("revision is no longer active")
+	ErrRegression     = errors.New("revision was already retired")
+	ErrPending        = errors.New("broker revocation has not been confirmed")
+	ErrOwnership      = errors.New("native ownership or adoption precondition does not match")
+	ErrUnsafe         = errors.New("operation violates the object lifecycle or preconditions")
 )
 
 func keyID(key manifest.Identity) (string, error) {
 	if !key.IsNativeResource() {
 		return "", ErrUnsafe
 	}
-	return string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name, nil
+	base := string(key.Kind) + "/" + key.Project + "/" + key.Pool + "/" + key.Name
+	if key.Member == "" {
+		return base, nil
+	}
+	// The durable key uses the enrollment incarnation, not the mutable
+	// member name from the manifest. Instance names remain project-wide.
+	member, err := uuid.Parse(key.Member)
+	if key.Kind != manifest.StorageVolumeKind || err != nil || member == uuid.Nil || member.String() != key.Member {
+		return "", ErrUnsafe
+	}
+	return base + "/" + key.Member, nil
 }

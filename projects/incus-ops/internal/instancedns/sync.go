@@ -17,6 +17,12 @@ import (
 type Config struct {
 	Zone, Target, Owner string
 	AllowedDomains      []string
+	// Projects are the deployment's projects. Records carrying one of their
+	// owner comments whose hostname is no longer published are removed.
+	Projects []string
+	// Published are hostnames other providers publish. Owner comments do
+	// not name the provider, so their records are never removed here.
+	Published []string
 }
 
 type Publication struct {
@@ -35,8 +41,11 @@ type Record struct {
 
 type Records interface {
 	List(context.Context, string) ([]Record, error)
+	// Owned lists the zone's records carrying an owner comment.
+	Owned(context.Context, string) ([]Record, error)
 	Create(context.Context, Record) error
 	Update(context.Context, string, Record) error
+	Delete(context.Context, string) error
 }
 
 type Change struct {
@@ -44,15 +53,29 @@ type Change struct {
 	Name   string `json:"name"`
 }
 
+type desiredRecord struct {
+	record        Record
+	legacyComment string
+}
+
 type planned struct {
-	change Change
-	before Record
-	after  Record
+	change        Change
+	before        Record
+	after         Record
+	legacyComment string
 }
 
 var ownerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-func (cfg Config) records(publications []Publication) ([]Record, error) {
+func ownerComment(owner, project string) string {
+	return fmt.Sprintf("incus-ops:%x", sha256.Sum256([]byte(owner+"/"+project)))
+}
+
+func legacyInstanceComment(owner, project, instance string) string {
+	return fmt.Sprintf("incus-ops:%x", sha256.Sum256([]byte(owner+"/"+project+"/"+instance)))
+}
+
+func (cfg Config) records(publications []Publication) ([]desiredRecord, error) {
 	if !manifest.ValidDNSName(cfg.Zone) || !ownerName.MatchString(cfg.Owner) || len(cfg.AllowedDomains) == 0 {
 		return nil, errors.New("expected a canonical Cloudflare zone, allowed domains and a stable DNS owner")
 	}
@@ -75,7 +98,7 @@ func (cfg Config) records(publications []Publication) ([]Record, error) {
 	}
 
 	seen := make(map[string]bool)
-	var desired []Record
+	var desired []desiredRecord
 	for _, publication := range publications {
 		host := publication.Hostname
 		if !manifest.ValidDNSName(host) || host == target || seen[host] ||
@@ -85,15 +108,19 @@ func (cfg Config) records(publications []Publication) ([]Record, error) {
 			return nil, fmt.Errorf("invalid or duplicate public DNS hostname %q for the configured zone", host)
 		}
 		seen[host] = true
-		desired = append(desired, Record{Type: kind, Name: host, Content: target, TTL: 1,
-			Comment: fmt.Sprintf("incus-ops:%x", sha256.Sum256([]byte(cfg.Owner+"/"+publication.Project+"/"+publication.Instance)))})
+		desired = append(desired, desiredRecord{
+			record:        Record{Type: kind, Name: host, Content: target, TTL: 1, Comment: ownerComment(cfg.Owner, publication.Project)},
+			legacyComment: legacyInstanceComment(cfg.Owner, publication.Project, publication.Instance),
+		})
 	}
-	slices.SortFunc(desired, func(a, b Record) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(desired, func(a, b desiredRecord) int { return strings.Compare(a.record.Name, b.record.Name) })
 	return desired, nil
 }
 
-// Sync plans the whole batch before writing. Retain records when instances opt
-// out. Apply requires a single DNS writer for the configured owner and names.
+// Sync plans the whole batch before writing. A record this owner wrote for one
+// of the configured projects is removed once its hostname is no longer
+// published. Apply requires a single DNS writer for the configured owner and
+// names.
 func Sync(ctx context.Context, cfg Config, publications []Publication, api Records, apply bool) ([]Change, error) {
 	desired, err := cfg.records(publications)
 	if err != nil {
@@ -101,13 +128,14 @@ func Sync(ctx context.Context, cfg Config, publications []Publication, api Recor
 	}
 	plan := make([]planned, 0, len(desired))
 	changes := make([]Change, 0, len(desired))
-	for _, record := range desired {
+	for _, item := range desired {
+		record := item.record
 		before, err := api.List(ctx, record.Name)
 		if err != nil {
 			return nil, err
 		}
-		step := planned{change: Change{Action: "create", Name: record.Name}, after: record}
-		before, err = competingRecords(record, before)
+		step := planned{change: Change{Action: "create", Name: record.Name}, after: record, legacyComment: item.legacyComment}
+		before, err = competingRecords(record, item.legacyComment, before)
 		if err != nil {
 			return nil, err
 		}
@@ -122,6 +150,13 @@ func Sync(ctx context.Context, cfg Config, publications []Publication, api Recor
 		plan = append(plan, step)
 		changes = append(changes, step.change)
 	}
+	stale, err := cfg.stale(ctx, desired, api)
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range stale {
+		changes = append(changes, Change{Action: "delete", Name: record.Name})
+	}
 	if !apply {
 		return changes, nil
 	}
@@ -133,7 +168,7 @@ func Sync(ctx context.Context, cfg Config, publications []Publication, api Recor
 		if err != nil {
 			return nil, err
 		}
-		live, err = competingRecords(step.after, live)
+		live, err = competingRecords(step.after, step.legacyComment, live)
 		if err != nil {
 			return nil, err
 		}
@@ -150,12 +185,63 @@ func Sync(ctx context.Context, cfg Config, publications []Publication, api Recor
 			return nil, err
 		}
 	}
+	for _, record := range stale {
+		live, err := api.List(ctx, record.Name)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(live, record) {
+			return nil, fmt.Errorf("public DNS record %q changed since planning", record.Name)
+		}
+		if err := api.Delete(ctx, record.ID); err != nil {
+			return nil, err
+		}
+	}
 	return changes, nil
+}
+
+// stale returns the records carrying a configured project's owner comment
+// whose hostname is no longer published. Only address and alias records
+// within the allowed domains are candidates; anything else stays.
+func (cfg Config) stale(ctx context.Context, desired []desiredRecord, api Records) ([]Record, error) {
+	published := make(map[string]bool, len(desired)+len(cfg.Published))
+	for _, item := range desired {
+		published[item.record.Name] = true
+	}
+	for _, name := range cfg.Published {
+		published[name] = true
+	}
+	var stale []Record
+	projects := slices.Clone(cfg.Projects)
+	slices.Sort(projects)
+	for _, project := range slices.Compact(projects) {
+		comment := ownerComment(cfg.Owner, project)
+		owned, err := api.Owned(ctx, comment)
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range owned {
+			if record.ID == "" || record.Comment != comment || published[record.Name] ||
+				(record.Type != "A" && record.Type != "AAAA" && record.Type != "CNAME") ||
+				!slices.ContainsFunc(cfg.AllowedDomains, func(domain string) bool {
+					return manifest.DNSNameWithin(record.Name, domain)
+				}) {
+				continue
+			}
+			stale = append(stale, record)
+		}
+	}
+	slices.SortFunc(stale, func(a, b Record) int {
+		return strings.Compare(a.Name+"/"+a.Type+"/"+a.ID, b.Name+"/"+b.Type+"/"+b.ID)
+	})
+	return stale, nil
 }
 
 // The other address family can coexist at this name. A CNAME claims the whole
 // hostname, so type replacement requires a single record owned by this writer.
-func competingRecords(desired Record, live []Record) ([]Record, error) {
+// Ownership is the owner/project comment. The publishing instance's own legacy
+// instance comment is accepted once and rewritten to that owner/project comment.
+func competingRecords(desired Record, legacyComment string, live []Record) ([]Record, error) {
 	var matching []Record
 	for _, record := range live {
 		if record.ID == "" || record.Name != desired.Name {
@@ -164,7 +250,8 @@ func competingRecords(desired Record, live []Record) ([]Record, error) {
 		if (record.Type == "A" && desired.Type == "AAAA") || (record.Type == "AAAA" && desired.Type == "A") {
 			continue
 		}
-		if len(matching) > 0 || record.Comment != desired.Comment {
+		owned := record.Comment == desired.Comment || (legacyComment != "" && record.Comment == legacyComment)
+		if len(matching) > 0 || !owned {
 			return nil, fmt.Errorf("public DNS record %q has conflicting or externally owned entries", desired.Name)
 		}
 		matching = append(matching, record)

@@ -10,6 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
 )
 
 // OpenTofu owns the writer lock. Conditional writes also protect the
@@ -33,11 +35,11 @@ func (s *checkpointStore) Load(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = out.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(out.Body, 1025))
+	raw, err := io.ReadAll(io.LimitReader(out.Body, bootstrap.MaxCheckpointSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > 1024 || aws.ToString(out.ETag) == "" {
+	if len(raw) > bootstrap.MaxCheckpointSize || aws.ToString(out.ETag) == "" {
 		return nil, errors.New("invalid R2 bootstrap checkpoint")
 	}
 	s.loaded = true

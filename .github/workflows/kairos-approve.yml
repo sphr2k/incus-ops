@@ -2,35 +2,62 @@ name: Approve Kairos release
 on:
   workflow_dispatch:
     inputs:
-      image:
-        description: Kairos image variant
-        type: choice
-        options: [xps, ingress]
-        default: xps
-      digest:
-        description: Kairos candidate SHA-256 digest from the release run
+      xps-digest:
+        description: XPS Kairos candidate SHA-256 digest from the release run
+        type: string
+        required: true
+      ingress-digest:
+        description: Ingress Kairos candidate SHA-256 digest from the same release run
         type: string
         required: true
 permissions: {}
 jobs:
-  approve:
-    if: inputs.image == 'xps'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@90176e11e5f24363e8b154e1a6c94d014710719e
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      XPS_DIGEST: ${{ inputs.xps-digest }}
+      INGRESS_DIGEST: ${{ inputs.ingress-digest }}
+    steps:
+      - name: Require both digests from one release run
+        run: |
+          set -euo pipefail
+          [[ $XPS_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $INGRESS_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          # Provenance names the release run that built each digest. Both must name the same run attempt.
+          release_run() {
+            gh attestation verify "oci://$1" --bundle-from-oci --repo sphr2k/incus-ops \
+              --source-ref refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com \
+              --signer-workflow sphr2k/ci/.github/workflows/kairos-release.yml \
+              --signer-digest cf03332027602f07ffc397a3436e947c1f5ff45b \
+              --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners --format json |
+              jq -er '[.[].verificationResult.signature.certificate.runInvocationURI] | unique | select(length == 1) | .[0]'
+          }
+          xps=$(release_run "ghcr.io/sphr2k/incus-ops/kairos@$XPS_DIGEST")
+          ingress=$(release_run "ghcr.io/sphr2k/incus-ops/kairos-ingress@$INGRESS_DIGEST")
+          [[ $xps =~ ^https://github[.]com/sphr2k/incus-ops/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*$ ]]
+          [[ $xps == "$ingress" ]] || { echo 'The digests come from different release runs.' >&2; exit 1; }
+  xps:
+    needs: [pair]
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     with:
-      digest: ${{ inputs.digest }}
+      digest: ${{ inputs.xps-digest }}
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write
   ingress:
-    if: inputs.image == 'ingress'
-    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@a34481acc41aea87f2c33cf0a60a565511c16186
+    # Sequential: a failed XPS approval never leaves an Ingress approval behind.
+    needs: [xps]
+    uses: sphr2k/ci/.github/workflows/kairos-approve.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     with:
-      digest: ${{ inputs.digest }}
+      digest: ${{ inputs.ingress-digest }}
       ingress: true
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write

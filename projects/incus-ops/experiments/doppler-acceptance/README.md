@@ -2,6 +2,8 @@
 
 This fixture exercises the three release roles on a standalone Debian 13/Kairos amd64 host with Incus 7.7. It serves a synthetic KYAML commit over authenticated Git HTTPS and stages a native OCI container. The fixture compares the exact published policy and broker ACK with the launch contract and the workload's binding-specific read-only Unix socket mount. The selected Doppler mode determines whether the app runs. [Acceptance issue #15](https://github.com/sphr2k/incus-ops/issues/15)
 
+This is the historical acceptance fixture for the Unix management transport and broker-side Doppler resolution. To reproduce it, use the [acceptance source revision](https://github.com/sphr2k/incus-ops/commit/ff641c66dc9d7b0946f5a01218d5ab4ee1ec2dbe) and follow its build instructions. Current runtime acceptance is tracked in [#539](https://github.com/sphr2k/incus-ops/issues/539).
+
 Build the management runtime, workload init and test harness from the same checkout using the pinned toolchain.
 
 ```sh

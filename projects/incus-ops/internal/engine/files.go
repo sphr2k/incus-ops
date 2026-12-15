@@ -11,18 +11,27 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/observer"
+	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type desiredFile struct {
 	target  string
 	content string
+	// live: the file's outer projection is declared Live.
+	live bool
 }
 
 func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision, admission admission) (node, error) {
 	if len(n.files) == 0 {
 		return n, nil
 	}
-	if q.native == nil {
+	// Projections live in a local pool of the instance's own member.
+	native, err := q.writerOn(ctx, n.memberID())
+	if q.clustered() && err != nil {
+		return n, err
+	}
+	if native == nil {
 		return n, incusapi.ErrFileProjection
 	}
 	instance := *n.instance
@@ -32,7 +41,7 @@ func (q *workQueue) withFiles(ctx context.Context, n node, rev journal.Revision,
 			return n, err
 		}
 		content := []byte(file.content)
-		source, err := q.native.StageFileProjection(ctx, n.filePool, q.controller, string(journal.Hash(content)), content)
+		source, err := native.StageFileProjection(ctx, n.filePool, q.controller, string(journal.Hash(content)), content)
 		if err != nil {
 			return n, incusapi.ErrFileProjection
 		}
@@ -58,18 +67,41 @@ func (p *statusPublisher) readOnlyFileDevices(n node) node {
 	return n
 }
 
+func fileDeviceName(target string) string {
+	return "ops-file-" + string(journal.Hash([]byte(target)))[:24]
+}
+
+// liveFileDevices names the projected devices of static files declared Live.
+// They are read-only mounts, so the applier blocks instead of restarting when
+// one of them changes on a running instance.
+func (n node) liveFileDevices() []string {
+	var devices []string
+	for _, file := range n.files {
+		if file.live {
+			devices = append(devices, fileDeviceName(file.target))
+		}
+	}
+	return devices
+}
+
 func projectFileDevice(devices map[string]map[string]string, pool, target, source string) {
-	deviceName := "ops-file-" + string(journal.Hash([]byte(target)))[:24]
-	devices[deviceName] = map[string]string{
+	devices[fileDeviceName(target)] = map[string]string{
 		"type": "disk", "pool": pool, "source": source, "path": target, "readonly": "true", "required": "true",
 	}
 }
 
-func (n *node) selectFiles(contents map[manifestFileKey]string, pools []string) error {
-	for _, target := range slices.Sorted(maps.Keys(n.instance.Spec.Files)) {
-		ref := n.instance.Spec.Files[target].FileRef
-		if ref != "" {
-			n.files = append(n.files, desiredFile{target: target, content: contents[manifestFileKey{n.key.Project, ref}]})
+func (n *node) selectFiles(pools []string) error {
+	if n.config == nil || len(n.config.StaticFiles) == 0 {
+		return nil
+	}
+	for _, sf := range n.config.StaticFiles {
+		live := sf.Activation == policy.ActivationLive
+		if !sf.IsTree {
+			n.files = append(n.files, desiredFile{target: sf.Target, content: sf.Content, live: live})
+			continue
+		}
+		for _, rel := range slices.Sorted(maps.Keys(sf.Files)) {
+			n.files = append(n.files, desiredFile{target: sf.Target + "/" + rel, content: sf.Files[rel], live: live})
 		}
 	}
 	if len(n.files) == 0 {
@@ -87,8 +119,6 @@ func (n *node) selectFiles(contents map[manifestFileKey]string, pools []string) 
 	return errSnapshotScope
 }
 
-type manifestFileKey struct{ project, name string }
-
 const fileProjectionGC = "FileProjections///collect"
 
 type fileCollectionStatus struct {
@@ -102,7 +132,14 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		result.Reason = "apply_paused"
 		return result, nil
 	}
-	if !active.Fresh {
+	if q.clustered() {
+		// Projections are member-local. Collection still proves complete
+		// inventory with member-less scopes that no cluster observer fills,
+		// so it stays off until it collects per member.
+		result.Reason = "member_collection_unavailable"
+		return result, nil
+	}
+	if !active.Fresh || active.graph.inclusion.Partial() {
 		result.Reason = "source_unverified"
 		return result, nil
 	}
@@ -110,20 +147,14 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		result.Reason = "management_handoff_unavailable"
 		return result, nil
 	}
-	if err := q.checkProject(ctx, active); err != nil {
-		result.Reason = "managed_project_unavailable"
-		return result, err
-	}
-	entries, err := q.store.List(ctx)
-	if err != nil {
-		result.Reason = "journal_unavailable"
-		return result, err
-	}
-	for _, entry := range entries {
-		if entry.Pending != nil {
-			result.Reason = "recovery_required"
-			return result, nil
-		}
+	// Removal is exclusive to every pass that may mount a projection.
+	// Taking the lock only here keeps a collection with nothing to do
+	// from queueing behind a slow pass and stalling all later passes.
+	q.fileOperations.Lock()
+	defer q.fileOperations.Unlock()
+	if !q.native.NoActiveProjectOperations(ctx) {
+		result.Reason = "native_operations_unverified"
+		return result, reconcile.ErrRead
 	}
 	keep := make(map[string]map[string]bool)
 	protect := func(pool, name string) {
@@ -150,7 +181,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 		scope := observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}
 		if !q.covered(ctx, scope) {
 			result.Reason = "inventory_incomplete"
-			return result, journal.ErrUncertain
+			return result, reconcile.ErrRead
 		}
 	}
 	result.Reason = "collection_complete"
@@ -160,7 +191,7 @@ func (q *workQueue) collectFiles(ctx context.Context, active sourceSpec) (fileCo
 			return q.store.WithActiveRevision(ctx, active.Revision, func() error {
 				current, err := readSource(ctx, q.st)
 				if err != nil || !current.Fresh || current.Revision != active.Revision ||
-					current.graph == nil || current.graph.managementPending() || !q.covered(ctx, scope) {
+					current.graph == nil || current.graph.inclusion.Partial() || current.graph.managementPending() || !q.covered(ctx, scope) {
 					return journal.ErrStale
 				}
 				return remove()

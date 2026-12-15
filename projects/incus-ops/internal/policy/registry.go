@@ -1,8 +1,8 @@
 package policy
 
 import (
+	"errors"
 	"net/url"
-	"slices"
 	"strings"
 )
 
@@ -41,17 +41,11 @@ func (grant RegistryGrant) Validate() error {
 	if !grant.Target.valid() {
 		return ErrMalformed
 	}
-	source := grant.Username.Source
-	if (source.Doppler == nil) == (source.LocalFile == nil) ||
-		(source.Doppler == nil) != (grant.Password.Source.Doppler == nil) ||
-		(source.LocalFile == nil) != (grant.Password.Source.LocalFile == nil) {
-		return ErrMalformed
-	}
-	if source.Doppler != nil && *source.Doppler != *grant.Password.Source.Doppler ||
-		source.LocalFile != nil && *source.LocalFile != *grant.Password.Source.LocalFile {
-		return ErrMalformed
-	}
 	for _, projection := range []Projection{grant.Username, grant.Password} {
+		if projection.Structured != nil || projection.Certificate != nil ||
+			(projection.Source.Doppler == nil) == (projection.Source.LocalFile == nil) {
+			return ErrMalformed
+		}
 		if _, err := projection.Plan(); err != nil {
 			return ErrMalformed
 		}
@@ -59,15 +53,9 @@ func (grant RegistryGrant) Validate() error {
 	return nil
 }
 
-// RegistryRequest is accepted only on the private management socket.
-type RegistryRequest struct {
-	Revision      Revision       `json:"revision"`
-	Target        RegistryTarget `json:"target"`
-	AuthorizeOnly bool           `json:"authorizeOnly,omitempty"`
-}
-
-const RegistryPath = "/v1/registry-auth"
-const RegistrySocket = "registry.sock"
+// ErrRegistryCredentials reports that no accepted grant authorizes a pull, or
+// that its credentials could not be resolved.
+var ErrRegistryCredentials = errors.New("registry authorization unavailable")
 
 type RegistryCredentials struct {
 	Username string `json:"username"`
@@ -110,12 +98,14 @@ func CheckRegistryIsolation(grants []RegistryGrant, bindings []Binding) error {
 				if err != nil {
 					return ErrMalformed
 				}
-				for _, item := range inputs {
-					if !slices.Contains(plan.Keys, item.name) {
+				for _, pi := range plan.Inputs {
+					if pi.Certificate != nil {
 						continue
 					}
-					if sameRegistryInputSource(projection.Source, item.source) {
-						return ErrMalformed
+					for _, item := range inputs {
+						if pi.Key == item.name && sameRegistryInputSource(pi.Source, item.source) {
+							return ErrMalformed
+						}
 					}
 				}
 			}

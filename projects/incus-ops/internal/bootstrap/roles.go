@@ -2,10 +2,8 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,8 +12,10 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/initartifact"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
@@ -43,6 +43,11 @@ func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, p
 	}
 	if err := d.prepareVolumes(ctx, cfg, pin, set.IncusOps.Spec.MetricsConsumer); err != nil {
 		return err
+	}
+	if cluster := set.Cluster(); cluster != nil {
+		if err := d.stageClusterConfig(ctx, cluster); err != nil {
+			return fmt.Errorf("stage the cluster config: %w", err)
+		}
 	}
 	d.commands(cfg, set, fingerprint)
 	for _, role := range d.layout.roles {
@@ -110,7 +115,8 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 	}
 	for _, name := range controlVolumes {
 		uid, gid, mode := d.uid, d.gid, 0700
-		if name == wrapper {
+		switch name {
+		case wrapper:
 			uid, gid, mode = 0, 0, 0755
 		}
 		if _, err := openVolume(name, uid, gid, mode); err != nil {
@@ -123,8 +129,15 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		}
 	}
 	if !d.state.Authorized {
-		if err := d.volumes[brokerState].Directory(ctx, "/private", d.uid, d.gid, 0700); err != nil {
+		if err := d.volumes[brokerState].Directory(ctx, incusapi.BrokerPrivateStateDir, d.uid, d.gid, 0700); err != nil {
 			return fmt.Errorf("prepare broker state directory: %w", err)
+		}
+		exchange := d.volumes[incusapi.BrokerExchangeVolume]
+		if err := exchange.PrepareBrokerExchange(ctx, d.uid, d.gid); err != nil {
+			return fmt.Errorf("prepare broker pin exchange: %w", err)
+		}
+		if err := exchange.InitializeReconcilerPins(ctx); err != nil {
+			return fmt.Errorf("initialize broker trust: %w", err)
 		}
 	}
 	publish := func(volume incusapi.BootstrapVolume, name string, data []byte) error {
@@ -162,13 +175,6 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 			}
 		}
 	}
-	providers, err := json.Marshal(d.layout.providers)
-	if err != nil {
-		return err
-	}
-	if err := publish(d.volumes[brokerState], "/private/"+ProvidersFile, providers); err != nil {
-		return fmt.Errorf("stage broker provider selectors: %w", err)
-	}
 	if err := publish(d.volumes[inputs], "/server.crt", pin); err != nil {
 		return fmt.Errorf("stage Incus server pin: %w", err)
 	}
@@ -195,26 +201,47 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		}
 	}
 	reconciler := &d.layout.roles[0]
-	controlArgs := []string{"-control-dir", "/ops-broker-control"}
-	d.mount(reconciler, brokerControlVolume, "/ops-broker-control", "true")
+	primary := d.primary
+	if primary == uuid.Nil {
+		primary = d.state.Owner
+		if cluster := set.Cluster(); cluster != nil && cluster.Member(cluster.StandaloneMember).Enrollment != "" {
+			primary = uuid.MustParse(cluster.Member(cluster.StandaloneMember).Enrollment)
+		}
+	}
 	d.mount(reconciler, journalVolume, "/ops-journal", "false")
+	d.mount(reconciler, certStorageVolume, "/ops-certs", "false")
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
-	d.mount(reconciler, handoff, "/ops-handoff", "false")
+	d.mount(reconciler, handoff, handoffMount, "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
 	spec := set.IncusOps.Spec.Credentials
 	cert, _ := findCredential(set, spec.IncusClientCertificate)
 	key, _ := findCredential(set, spec.IncusClientKey)
 	args := []string{incusapi.BootstrapBinary, "reconcile", "run",
-		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.Project.Metadata.Name,
+		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.ProjectName(),
 		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
 		"-journal", "/ops-journal/journal.db",
+		"-cert-storage-dir", "/ops-certs",
 	}
-	args = append(args, controlArgs...)
+	if cfg.ACMECA != "" {
+		args = append(args, "-acme-ca", cfg.ACMECA)
+	}
+	if cfg.ACMEEmail != "" {
+		args = append(args, "-acme-email", cfg.ACMEEmail)
+	}
+	if set.Cluster() != nil {
+		// The reconciler starts in cluster mode on the enrollment staged in
+		// its handoff directory, as after the management handoff that
+		// switches an existing deployment.
+		args = append(args, "-cluster-config", clusterConfigPath)
+	} else if cfg.ClusterMember != "" {
+		args = append(args, "-cluster-member", cfg.ClusterMember)
+	}
+	args = append(args, incusapi.PinnedReconcilerArgs(d.layout.roles[1].Name, primary)...)
 	args = append(args, "-policy-epoch", d.state.Epoch.String(),
 		"-launch-pool", d.layout.pool, "-wrapper-volume", wrapper, "-contract-volume", contracts, "-socket-volume", sockets,
 		"-contract-dir", "/ops-contracts", "-initialize-journal", "-apply", "-allow-power",
-		"-bootstrap-state-dir", "/ops-handoff", "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
+		"-bootstrap-state-dir", handoffMount, "-bootstrap-revision", cfg.Revision, "-management-identity", d.identity,
 	)
 	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {
 		d.mount(reconciler, manifest.IncusMetricsVolume(consumer.Name), manifest.IncusMetricsMount, "false")
@@ -227,18 +254,61 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	if cfg.Git.CAFile != "" {
 		args = append(args, "-ca-file", "/ops-inputs/git-ca.crt")
 	}
-	for _, pool := range set.StoragePools {
-		args = append(args, "-pool", pool.Metadata.Name)
+	for _, pool := range set.ReferencedPools() {
+		args = append(args, "-pool", pool)
 	}
+	// Last, where an upgrade of an earlier deployment appends it as well.
+	args = append(args, "-credentials-dir", credentialTarget)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
-	d.mount(broker, brokerControlVolume, "/ops-broker-control", "false")
+	d.mount(broker, incusapi.BrokerExchangeVolume, incusapi.BrokerExchangeMount, "false")
 	d.mount(broker, brokerState, "/ops-state", "false")
 	d.mount(broker, sockets, "/ops-socket", "false")
-	brokerArgs := append([]string{incusapi.BootstrapBinary, "broker", "run"}, controlArgs...)
-	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state/private", "-socket-dir", "/ops-socket", "-credentials-dir", credentialTarget, "-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	brokerArgs := []string{incusapi.BootstrapBinary, "broker", "run"}
+	brokerArgs = append(brokerArgs, "-state-dir", "/ops-state"+incusapi.BrokerPrivateStateDir, "-socket-dir", "/ops-socket",
+		"-epoch", d.state.Epoch.String(), "-initialize-state", "-bootstrap-identity", d.identity)
+	brokerArgs = append(brokerArgs, incusapi.PinnedBrokerArgs(brokercontrol.Scope{Deployment: d.state.Owner, Member: primary})...)
 	broker.Config["oci.entrypoint"] = shellquote.Join(brokerArgs...)
+}
+
+// clusterConfigPath is where the reconciler reads its staged enrollment.
+const clusterConfigPath = handoffMount + "/" + manifest.ClusterConfigName
+
+// stageClusterConfig marks every declared member with its enrollment and
+// writes the enrollment to the handoff volume. A member keeps an existing
+// marker, which a declared enrollment must equal; an unmarked member
+// receives its declared enrollment or a new one. The markers persist
+// generated enrollments, so a rerun renders the same file. After
+// authorization a rerun only verifies it: a later management handoff owns
+// the file from then on.
+func (d *deployment) stageClusterConfig(ctx context.Context, cluster *manifest.ClusterSpec) error {
+	enrollments := make(map[string]uuid.UUID, len(cluster.Members))
+	for _, member := range cluster.Members {
+		var want uuid.UUID
+		if member.Enrollment != "" {
+			want = uuid.MustParse(member.Enrollment)
+		}
+		id, err := d.writer.EnsureMemberEnrollment(ctx, member.Name, want, !d.state.Authorized)
+		if err != nil {
+			return fmt.Errorf("enrollment of member %s: %w", member.Name, err)
+		}
+		enrollments[member.Name] = id
+	}
+	d.primary = enrollments[cluster.StandaloneMember]
+	data, err := cluster.ConfigFile(enrollments)
+	if err != nil {
+		return err
+	}
+	name := "/" + manifest.ClusterConfigName
+	if !d.state.Authorized {
+		return d.volumes[handoff].Publish(ctx, name, d.uid, d.gid, 0600, data)
+	}
+	current, err := d.volumes[handoff].Read(ctx, name, d.uid, d.gid, 0600, len(data))
+	if err != nil || !slices.Equal(current, data) {
+		return incusapi.ErrBootstrapResource
+	}
+	return nil
 }
 
 func (d deployment) mount(instance *api.InstancesPost, volume, target, readOnly string) {
@@ -258,20 +328,13 @@ func (d deployment) readRole(ctx context.Context, expected api.InstancesPost) (*
 	return live, nil
 }
 
+// bootstrapRoleMatches reports that a live role is exactly the role that
+// bootstrap renders, apart from the always-owned overrides that the
+// reconciler repairs. It uses the management role diff that bootstrap
+// planning shares, without the handoff normalization.
 func bootstrapRoleMatches(live *api.Instance, expected api.InstancesPost, project string) bool {
-	if live == nil || live.Name != expected.Name || (live.Project != "" && live.Project != project) ||
-		live.Type != string(expected.Type) || live.Architecture != expected.Architecture ||
-		live.Config["volatile.base_image"] != expected.Source.Fingerprint ||
-		!slices.Equal(live.Profiles, expected.Profiles) ||
-		!maps.EqualFunc(live.Devices, expected.Devices, maps.Equal[map[string]string]) {
-		return false
-	}
-	for key, value := range expected.Config {
-		if live.Config[key] != value {
-			return false
-		}
-	}
-	return true
+	return live != nil && (live.Project == "" || live.Project == project) &&
+		len(managementplan.Diff(live, managementplan.Expected{Instance: expected})) == 0
 }
 
 func (d deployment) prepareRole(ctx context.Context, expected api.InstancesPost) error {

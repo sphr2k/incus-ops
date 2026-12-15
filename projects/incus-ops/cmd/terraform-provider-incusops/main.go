@@ -45,6 +45,7 @@ func provider() *schema.Provider {
 		field.Required = true
 		field.ForceNew = true
 	}
+	fields["cluster_member"] = &schema.Schema{Type: schema.TypeString, Optional: true, ForceNew: true}
 	fields["review_digest"] = &schema.Schema{Type: schema.TypeString, Computed: true}
 	fields["review_actions"] = &schema.Schema{
 		Type: schema.TypeList, Computed: true, Elem: &schema.Schema{Type: schema.TypeString},
@@ -96,7 +97,7 @@ func options(ctx context.Context, data values) (bootstrap.Options, error) {
 	return bootstrap.Options{
 		Git: gitsource.Config{URL: value("git_url"), Ref: value("git_ref"), Path: value("manifest_path"),
 			TokenFile: paths["INCUS_OPS_GIT_TOKEN_FILE"]},
-		Revision: value("revision"), Endpoint: value("endpoint"), ServerCert: paths["INCUS_OPS_SERVER_CERT_FILE"],
+		Revision: value("revision"), Endpoint: value("endpoint"), ClusterMember: value("cluster_member"), ServerCert: paths["INCUS_OPS_SERVER_CERT_FILE"],
 		ClientCert: paths["INCUS_OPS_CLIENT_CERT_FILE"], ClientKey: paths["INCUS_OPS_CLIENT_KEY_FILE"],
 		BrokerTokens: map[string]string{"doppler": paths["INCUS_OPS_DOPPLER_TOKEN_FILE"]},
 		Checkpoints:  &checkpointStore{client: client, bucket: value("bucket"), key: key},
@@ -124,7 +125,7 @@ func run(ctx context.Context, settings bootstrap.Options, project string) error 
 	if err != nil {
 		return err
 	}
-	if set.Project.Metadata.Name != project {
+	if set.ProjectName() != project {
 		return errors.New("the reviewed Git manifest project does not match the provider configuration")
 	}
 	return bootstrap.Apply(ctx, settings, source, snapshot, set, layout)
@@ -150,14 +151,7 @@ func plan(ctx context.Context, diff *schema.ResourceDiff, _ any) error {
 		return diff.SetNew("review_digest", "handed-off")
 	}
 	settings.Preview = func(plan bootstrap.LivePlan) error {
-		var actions, blockers []string
-		for _, change := range plan.Resources {
-			action := fmt.Sprintf("%s %s %s/%s", change.Action, change.Kind, change.Scope, change.Name)
-			actions = append(actions, action)
-			if change.Action == "blocked" {
-				blockers = append(blockers, action+": "+change.Blocker)
-			}
-		}
+		actions, blockers := reviewActions(plan)
 		if len(blockers) != 0 {
 			return fmt.Errorf("the Incus bootstrap plan has blockers: %s", strings.Join(blockers, "; "))
 		}
@@ -205,4 +199,27 @@ func read(ctx context.Context, data *schema.ResourceData, _ any) diag.Diagnostic
 		return diag.Errorf("could not verify the existing bootstrap handoff")
 	}
 	return nil
+}
+
+// reviewActions renders resource and field-level plan output. Removals keep the
+// observed value and leave the desired value empty so absent overrides are explicit.
+func reviewActions(plan bootstrap.LivePlan) (actions, blockers []string) {
+	for _, change := range plan.Resources {
+		action := fmt.Sprintf("%s %s %s/%s", change.Action, change.Kind, change.Scope, change.Name)
+		actions = append(actions, action)
+		for _, field := range change.Fields {
+			switch {
+			case field.After == "":
+				actions = append(actions, fmt.Sprintf("remove %s/%s %s (was %q)", change.Scope, change.Name, field.Field, field.Before))
+			case field.Before == "":
+				actions = append(actions, fmt.Sprintf("set %s/%s %s %q", change.Scope, change.Name, field.Field, field.After))
+			default:
+				actions = append(actions, fmt.Sprintf("change %s/%s %s %q → %q", change.Scope, change.Name, field.Field, field.Before, field.After))
+			}
+		}
+		if change.Action == "blocked" {
+			blockers = append(blockers, action+": "+change.Blocker)
+		}
+	}
+	return actions, blockers
 }

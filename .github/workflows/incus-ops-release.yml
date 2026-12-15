@@ -2,6 +2,7 @@ name: Incus Ops release
 on:
   push:
     branches: [main]
+    paths-ignore: ['.agents/skills/**']
   schedule:
     - cron: '19,49 * * * *'
   workflow_dispatch:
@@ -28,7 +29,8 @@ jobs:
     with:
       approve-v1: ${{ inputs.approve_v1 == true }}
       shipped-paths: >-
-        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml", "LICENSE",
+        ["projects/incus-ops", ".github/workflows/incus-ops-release.yml",
+         ".github/workflows/release-installer-proof.yml", "LICENSE",
          ":(exclude,glob)projects/incus-ops/**/*_test.go",
          ":(exclude,glob)projects/incus-ops/**/testdata/**",
          ":(exclude,glob)projects/incus-ops/**/*.md",
@@ -36,7 +38,8 @@ jobs:
          ":(exclude)projects/incus-ops/experiments",
          ":(exclude)projects/incus-ops/mise.toml",
          ":(exclude)projects/incus-ops/mise.lock",
-         ":(exclude)projects/incus-ops/.ci"]
+         ":(exclude)projects/incus-ops/.ci/artifacts",
+         ":(exclude)projects/incus-ops/.ci/broker-control-rpc"]
 
   build:
     needs: plan
@@ -45,8 +48,7 @@ jobs:
       contents: write
       packages: write
       id-token: write
-      attestations: write
-    uses: sphr2k/ci/.github/workflows/go-product.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+    uses: sphr2k/ci/.github/workflows/go-product.yml@9c8c4cbc2a8cef3f72fe77df932a97d5b505a415
     with:
       binary: incus-ops
       directory: projects/incus-ops
@@ -54,7 +56,9 @@ jobs:
       native-cli-smoke: false
       runtime-target: ./cmd/incus-ops-runtime
       dockerfile: Dockerfile.management
+      native-runtime-script: scripts/build-runtime-payload
       release-executables: /ko-app/incus-ops-runtime /ko-app/incus-ops-init
+      verify-in-finalizer: true
       version: ${{ needs.plan.outputs.version }}
 
   finalize:
@@ -66,9 +70,12 @@ jobs:
     permissions:
       contents: write
       packages: write
-      attestations: read
-    uses: sphr2k/ci/.github/workflows/release-finalize.yml@5c7c7b3665949e6845e907c96382d20c5576c94f
+      id-token: write
+    uses: sphr2k/ci/.github/workflows/release-finalize.yml@9c8c4cbc2a8cef3f72fe77df932a97d5b505a415
     with:
+      oci-only: true
+      oci-record: true
+      registry-only-record: true
       native-cli-smoke: false
       binary: incus-ops
       version: ${{ needs.plan.outputs.version }}
@@ -76,24 +83,38 @@ jobs:
       previous-version: ${{ needs.plan.outputs.previous-version }}
       breaking: ${{ needs.plan.outputs.breaking }}
       notes: ${{ needs.plan.outputs.notes }}
-      cli-image: ${{ needs.build.outputs.cli-image }}
-      cli-digest: ${{ needs.build.outputs.cli-digest }}
-      runtime-image: ${{ needs.build.outputs.runtime-image }}
-      runtime-digest: ${{ needs.build.outputs.runtime-digest }}
+      cli-image: ${{ needs.build.outputs.cli-candidate-image }}
+      cli-digest: ${{ needs.build.outputs.cli-candidate-digest }}
+      runtime-image: ${{ needs.build.outputs.runtime-candidate-image }}
+      runtime-digest: ${{ needs.build.outputs.runtime-candidate-digest }}
 
   installer-smoke:
     needs: finalize
     if: needs.finalize.outputs.version != ''
     permissions:
       contents: read
-      attestations: write
+      packages: write
       id-token: write
     uses: ./.github/workflows/release-installer-proof.yml
     with:
+      publish-proof: true
       version: ${{ needs.finalize.outputs.version }}
       source-revision: ${{ needs.finalize.outputs.source-revision }}
 
+  announce:
+    # Informational: comment the release on its PRs and referenced issues.
+    needs: finalize
+    if: needs.finalize.outputs.version != ''
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: sphr2k/ci/.github/workflows/release-announce.yml@c8e5cde4e1ec8b9ff1ecb622b9ab1b480d8140f4
+    with:
+      version: ${{ needs.finalize.outputs.version }}
+
   notify:
+    # GitOps verifies the installer attestation before its protected merge.
     needs: [finalize, installer-smoke]
     if: vars.INCUS_OPS_NOTIFY_VERIFIED_RELEASE == 'true' && needs.finalize.outputs.version != ''
     runs-on: ubuntu-24.04
