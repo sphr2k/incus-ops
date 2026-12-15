@@ -197,8 +197,10 @@ token=$(curl "${curl_args[@]}" "https://ghcr.io/token?service=ghcr.io&scope=repo
 declare -A checked=()
 while IFS= read -r tag; do
     [[ $tag =~ ^candidate-[0-9]+-[0-9]+$ ]] || continue
+    # Runs from before a package joined the release have no candidate tag for it. A missing or
+    # unreadable tag only removes a candidate; an upgrade still needs a verified approval.
     headers=$(curl "${curl_args[@]}" --head -H "Authorization: Bearer $token" \
-        -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$repo/$package/manifests/$tag")
+        -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$repo/$package/manifests/$tag" 2>/dev/null) || continue
     digest=$(awk 'tolower($1)=="docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
     valid_digest "$digest" || fail "No valid OCI digest for $tag."
     [[ -z ${checked[$digest]+present} ]] || continue
