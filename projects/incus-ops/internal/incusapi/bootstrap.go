@@ -42,6 +42,18 @@ func (w *Writer) BootstrapVolume(ctx context.Context, pool, name string, owner u
 	return w.bootstrapVolume(ctx, pool, name, owner, identity, create)
 }
 
+// EnsureBootstrapVolumeRoot provisions a volume for a role mount as bootstrap
+// does: the owned volume is created if it is missing, and its root directory
+// gets the role's owner and mode. Contents are never touched, and a root that
+// already has the attributes is left as it is.
+func (w *Writer) EnsureBootstrapVolumeRoot(ctx context.Context, pool, name string, owner uuid.UUID, identity string, uid, gid uint32, mode int) error {
+	volume, err := w.BootstrapVolume(ctx, pool, name, owner, identity, true)
+	if err != nil {
+		return err
+	}
+	return volume.Directory(ctx, "/", uid, gid, mode)
+}
+
 // RetainedBootstrapVolume keeps the stable bootstrap owner across management
 // releases. The immutable creation identity is older than the current release.
 func (w *Writer) RetainedBootstrapVolume(ctx context.Context, pool, name string, owner uuid.UUID) (BootstrapVolume, error) {

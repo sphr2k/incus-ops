@@ -38,6 +38,7 @@ type native interface {
 	GetPool(context.Context, string) (*api.StoragePool, string, error)
 	EnsureMemberEnrollment(context.Context, string, uuid.UUID, bool) (uuid.UUID, error)
 	CheckMemberStartup(context.Context, string, []string) error
+	EnsureBootstrapVolumeRoot(context.Context, string, string, uuid.UUID, string, uint32, uint32, int) error
 }
 
 // roleNIC is the network device that bootstrap attaches to a role with a
@@ -110,16 +111,16 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 		return "", err
 	}
 	argv, devices = beforeCredentialMove(mode, argv, devices, volumes)
-	config["oci.entrypoint"] = shellquote.Join(argv...)
 	config[incusapi.BootstrapIdentityKey] = p.From
 	if change, ok := p.Settings[live.Name]; ok {
 		// Hash the role with its previous settings, so the staged hash still
 		// identifies the role after the worker has applied the new settings.
-		devices, err = applySettings(config, devices, change.From, change.To)
+		devices, argv, err = applySettings(config, devices, argv, change.From, change.To)
 		if err != nil {
 			return "", err
 		}
 	}
+	config["oci.entrypoint"] = shellquote.Join(argv...)
 	data, err := json.Marshal(struct {
 		Config  api.ConfigMap
 		Devices api.DevicesMap
@@ -127,10 +128,11 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 	return digest(data), err
 }
 
-// applySettings sets the handoff configuration keys and the network of the
-// role NIC to target. other names the opposite settings, whose keys are
-// removed when target omits them. It returns a copy of the devices.
-func applySettings(config api.ConfigMap, devices api.DevicesMap, target, other manifest.RoleSettings) (api.DevicesMap, error) {
+// applySettings sets the handoff configuration keys, the network of the role
+// NIC and the metrics consumer to target. other names the opposite settings,
+// whose keys are removed when target omits them. It returns a copy of the
+// devices and the entrypoint arguments.
+func applySettings(config api.ConfigMap, devices api.DevicesMap, argv []string, target, other manifest.RoleSettings) (api.DevicesMap, []string, error) {
 	for key := range other.Config {
 		if _, ok := target.Config[key]; !ok {
 			delete(config, key)
@@ -146,11 +148,53 @@ func applySettings(config api.ConfigMap, devices api.DevicesMap, target, other m
 	if target.Network != "" {
 		nic, ok := result[roleNIC]
 		if !ok || nic["type"] != "nic" || nic["network"] == "" {
-			return nil, errUpgrade
+			return nil, nil, errUpgrade
 		}
 		nic["network"] = target.Network
 	}
+	if target.MetricsConsumer != other.MetricsConsumer {
+		var err error
+		if result, err = withMetrics(result, target.MetricsConsumer); err != nil {
+			return nil, nil, err
+		}
+		argv = managementplan.SetMetricsFlag(argv, target.MetricsConsumer != "")
+	}
+	return result, argv, nil
+}
+
+// withMetrics returns a copy of the devices with the metrics mount of the
+// consumer, which bootstrap gives the reconciler: a writable disk device,
+// named after its volume, on the root pool. Any other device on the mount is
+// removed. An empty consumer leaves no device on the mount. Its volume is
+// never removed here.
+func withMetrics(devices api.DevicesMap, consumer string) (api.DevicesMap, error) {
+	result := make(api.DevicesMap, len(devices)+1)
+	for name, device := range devices {
+		if device["path"] != manifest.IncusMetricsMount {
+			result[name] = maps.Clone(device)
+		}
+	}
+	if consumer == "" {
+		return result, nil
+	}
+	pool, err := rootPool(devices)
+	if err != nil {
+		return nil, err
+	}
+	volume := manifest.IncusMetricsVolume(consumer)
+	result[volume] = map[string]string{"type": "disk", "pool": pool, "source": volume,
+		"path": manifest.IncusMetricsMount, "readonly": "false"}
 	return result, nil
+}
+
+// rootPool is the storage pool of the role's root disk.
+func rootPool(devices api.DevicesMap) (string, error) {
+	for _, device := range devices {
+		if device["type"] == "disk" && device["path"] == "/" && device["pool"] != "" {
+			return device["pool"], nil
+		}
+	}
+	return "", errUpgrade
 }
 
 func roleArgs(live *api.Instance, mode string) ([]string, error) {
