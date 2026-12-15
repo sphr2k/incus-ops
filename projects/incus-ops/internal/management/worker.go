@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +18,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -370,15 +373,15 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		config := live.Writable()
 		config.Config[incusapi.BootstrapIdentityKey] = p.To
-		if change, ok := p.Settings[r.name]; ok {
-			config.Devices, err = applySettings(config.Config, config.Devices, change.To, change.From)
-			if err != nil {
-				return nil, err
-			}
-		}
 		argv, err := roleArgs(live, r.mode)
 		if err != nil {
 			return nil, err
+		}
+		if change, ok := p.Settings[r.name]; ok {
+			config.Devices, argv, err = applySettings(config.Config, config.Devices, argv, change.To, change.From)
+			if err != nil {
+				return nil, err
+			}
 		}
 		cluster, err := desiredCluster(p)
 		if err != nil {
@@ -455,7 +458,22 @@ func settingsApplied(live *api.Instance, p Plan, r role) bool {
 			return false
 		}
 	}
-	return change.To.Network == "" || live.Devices[roleNIC]["network"] == change.To.Network
+	if change.To.Network != "" && live.Devices[roleNIC]["network"] != change.To.Network {
+		return false
+	}
+	return metricsApplied(live, r.mode, change.To.MetricsConsumer)
+}
+
+// metricsApplied verifies the metrics consumer of a role: the switch and the
+// device of the consumer's mount are exactly those of the consumer, and no
+// other device is mounted there.
+func metricsApplied(live *api.Instance, mode, consumer string) bool {
+	argv, err := roleArgs(live, mode)
+	if err != nil || slices.Contains(argv, managementplan.MetricsFlag) != (consumer != "") {
+		return false
+	}
+	want, err := withMetrics(live.Devices, consumer)
+	return err == nil && maps.EqualFunc(want, live.Devices, maps.Equal[map[string]string])
 }
 
 // checkNetworks proves before fencing that each new role network exists and

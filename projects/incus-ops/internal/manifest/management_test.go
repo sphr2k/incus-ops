@@ -118,3 +118,56 @@ func TestManagementTransitionAcceptsRoleSettings(t *testing.T) {
 		t.Fatal("removed network reference admitted")
 	}
 }
+
+func TestManagementTransitionAcceptsMetricsConsumerChange(t *testing.T) {
+	architecture := "x86_64"
+	source := OCIImageSource{Registry: "https://ghcr.io", Repository: "example/release", Digest: "sha256:" + strings.Repeat("a", 64)}
+	role := func(name string, config map[string]string) Instance {
+		return Instance{Metadata: Metadata{Name: name, Project: "monitoring"}, Spec: InstanceSpec{
+			Incus:      InstanceFields{Architecture: &architecture, Config: &config},
+			Source:     &ImageSourceSpec{OCI: &source},
+			NetworkRef: &NetworkReference{Kind: "Network", Name: "bridge"},
+		}}
+	}
+	build := func(consumer string, config map[string]string) Set {
+		spec := IncusOpsSpec{ReconcilerRef: NamedReference{Name: "reconciler"}, BrokerRef: NamedReference{Name: "broker"}}
+		if consumer != "" {
+			spec.MetricsConsumer = &NamedReference{Name: consumer}
+		}
+		set := Set{IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "monitoring"}, Spec: spec}}
+		set.Instances = []Instance{role("reconciler", maps.Clone(config)), role("broker", maps.Clone(config))}
+		return set
+	}
+	config := map[string]string{"boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops run"}
+	previous := build("", config)
+
+	added := build("exporter", config)
+	transition, err := added.ManagementTransition(previous)
+	if err != nil {
+		t.Fatalf("metrics consumer added: %v", err)
+	}
+	if transition.ImageChanged || transition.From["reconciler"].MetricsConsumer != "" ||
+		transition.To["reconciler"].MetricsConsumer != "exporter" || transition.To["broker"].MetricsConsumer != "" {
+		t.Fatalf("unexpected transition %+v", transition)
+	}
+	if transition, err := previous.ManagementTransition(added); err != nil ||
+		transition.From["reconciler"].MetricsConsumer != "exporter" || transition.To["reconciler"].MetricsConsumer != "" {
+		t.Fatalf("metrics consumer removal rejected: %v", err)
+	}
+	if transition, err := build("other", config).ManagementTransition(added); err != nil ||
+		transition.From["reconciler"].MetricsConsumer != "exporter" || transition.To["reconciler"].MetricsConsumer != "other" {
+		t.Fatalf("metrics consumer replacement rejected: %v", err)
+	}
+	if _, err := previous.ManagementTransition(previous); err == nil {
+		t.Fatal("unchanged metrics consumer admitted as a handoff")
+	}
+
+	security := build("exporter", map[string]string{"boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops run", "security.privileged": "true"})
+	if _, err := security.ManagementTransition(previous); err == nil {
+		t.Fatal("metrics consumer change admitted together with a security configuration change")
+	}
+	entrypoint := build("exporter", map[string]string{"boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops other"})
+	if _, err := entrypoint.ManagementTransition(previous); err == nil {
+		t.Fatal("metrics consumer change admitted together with an entrypoint change")
+	}
+}

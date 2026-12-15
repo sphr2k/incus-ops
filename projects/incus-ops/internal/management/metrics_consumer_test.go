@@ -1,0 +1,333 @@
+package management
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"github.com/sphr2k/incus-ops/internal/bootstrap"
+	"github.com/sphr2k/incus-ops/internal/brokercontrol"
+	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
+	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/managementplan"
+	"github.com/sphr2k/incus-ops/internal/manifest"
+	"github.com/sphr2k/incus-ops/internal/policy"
+)
+
+// metricsYAML declares the management roles of managementYAML with the
+// metrics consumer of the reconciler, which is a container Instance.
+func metricsYAML(consumer string) string {
+	doc := managementYAML("bridge", "")
+	if consumer == "" {
+		return doc
+	}
+	doc = strings.Replace(doc, "  brokerProviders: [broker-files]\n",
+		"  brokerProviders: [broker-files]\n  metricsConsumerRef: {name: "+consumer+"}\n", 1)
+	return doc + `---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata:
+  name: ` + consumer + `
+  project: test
+spec:
+  incus:
+    type: container
+`
+}
+
+// metricsFixture stages a handoff that changes only the metrics consumer of
+// the reconciler from one consumer to another. An empty name means none. The
+// live roles carry the previous consumer's device and switch, as bootstrap
+// gives them.
+func metricsFixture(t *testing.T, from, to string) (Plan, *fakeNative) {
+	t.Helper()
+	image := strings.Repeat("c", 64)
+	previous := decodeSet(t, metricsYAML(from))
+	desired := decodeSet(t, metricsYAML(to))
+	transition, err := desired.ManagementTransition(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := transition.From["controller"]
+	if change.MetricsConsumer != from || transition.To["controller"].MetricsConsumer != to ||
+		transition.From["secrets"].MetricsConsumer != "" || transition.To["secrets"].MetricsConsumer != "" || transition.ImageChanged {
+		t.Fatalf("unexpected transition %+v", transition)
+	}
+	identity, err := desired.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := manifest.EncodeSnapshot(desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Plan{
+		Owner: uuid.New(), Bootstrap: strings.Repeat("a", 40), PreviousCommit: strings.Repeat("b", 40),
+		Commit: strings.Repeat("c", 40), From: strings.Repeat("a", 64), To: identity,
+		FromImage: image, ToImage: image, Architecture: "x86_64", Reconciler: "controller", Broker: "secrets",
+		Snapshot: snapshot, Phase: staged, IdentityScheme: manifest.ManagementIdentityScheme,
+		Settings: map[string]SettingsChange{"controller": {From: transition.From["controller"], To: transition.To["controller"]}},
+	}
+	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int), usable: true}
+	for _, r := range p.roles() {
+		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
+		devices := api.DevicesMap{
+			"eth0":  {"type": "nic", "network": "bridge", "name": "eth0"},
+			"root":  {"type": "disk", "path": "/", "pool": "local"},
+			"state": {"type": "disk", "path": "/ops-state", "source": "ops-" + r.mode, "pool": "local"},
+		}
+		if r.mode == "reconcile" {
+			entry += " -management-identity " + p.From
+			if from != "" {
+				entry += " " + managementplan.MetricsFlag
+				devices[manifest.IncusMetricsVolume(from)] = map[string]string{"type": "disk", "pool": "local",
+					"source": manifest.IncusMetricsVolume(from), "path": manifest.IncusMetricsMount, "readonly": "false"}
+			}
+		}
+		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
+			Architecture: p.Architecture,
+			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": image, "oci.entrypoint": entry,
+				"boot.autostart": "false", incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
+			Devices: devices,
+		}}
+	}
+	n.owner = p.Owner
+	if p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile"); err != nil {
+		t.Fatal(err)
+	}
+	if p.BrokerSpec, err = roleHash(n.instances[p.Broker], p, "broker"); err != nil {
+		t.Fatal(err)
+	}
+	return p, n
+}
+
+// runHandoff drives the staged plan through fencing, the broker and the
+// successor to completion, as the settings handoff does.
+func runHandoff(t *testing.T, p Plan, n *fakeNative) {
+	t.Helper()
+	epoch := uuid.New()
+	current := policy.Revision{Epoch: epoch, Generation: 3, Hash: strings.Repeat("a", 64)}
+	control := new(fakeControlStatus)
+	setStatus := func(session uuid.UUID) {
+		control.status = &pb.BrokerStatus{Session: session.String(), Accepted: brokercontrol.Revision(current),
+			Active: brokercontrol.Revision(current), Ready: true, ObservedAtUnixNano: time.Now().UnixNano()}
+	}
+	setStatus(uuid.New())
+	root := openTestRoot(t, t.TempDir())
+	if err := policy.WriteFile(root, bootstrap.HandoffFile, marker(p, p.From), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlan(root, p); err != nil {
+		t.Fatal(err)
+	}
+	w := upgradeWorker{Coordinator: Coordinator{Writer: n}, root: root, rpc: control, epoch: epoch}
+	step := func(expected phase) {
+		t.Helper()
+		onDisk, err := ReadPlan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.step(t.Context(), onDisk); err != nil {
+			t.Fatalf("step %s: %v", onDisk.Phase, err)
+		}
+		if onDisk, err = ReadPlan(root); err != nil || onDisk.Phase != expected {
+			t.Fatalf("phase = %s (%v), want %s", onDisk.Phase, err, expected)
+		}
+	}
+	step(fenced)
+	step(broker)
+	time.Sleep(time.Millisecond)
+	setStatus(uuid.New())
+	step(released)
+	step(released)
+	if err := MarkOnline(root, p); err != nil {
+		t.Fatal(err)
+	}
+	step(complete)
+}
+
+// metricsDevices returns the devices of a live role on the metrics mount.
+func metricsDevices(live *api.Instance) map[string]map[string]string {
+	found := make(map[string]map[string]string)
+	for name, device := range live.Devices {
+		if device["path"] == manifest.IncusMetricsMount {
+			found[name] = device
+		}
+	}
+	return found
+}
+
+func TestMetricsConsumerHandoffAddsSwitchAndDevice(t *testing.T) {
+	p, n := metricsFixture(t, "", "exporter")
+	runHandoff(t, p, n)
+	live := n.instances["controller"]
+	volume := manifest.IncusMetricsVolume("exporter")
+	argv, err := managementplan.Args(live, "reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Count(argv, managementplan.MetricsFlag) != 1 {
+		t.Fatalf("reconciler arguments %v do not carry %s once", argv, managementplan.MetricsFlag)
+	}
+	want := map[string]map[string]string{volume: {"type": "disk", "pool": "local", "source": volume,
+		"path": manifest.IncusMetricsMount, "readonly": "false"}}
+	if got := metricsDevices(live); !maps.EqualFunc(got, want, maps.Equal[map[string]string]) {
+		t.Fatalf("metrics devices = %v, want %v", got, want)
+	}
+	broker := n.instances["secrets"]
+	if bargv, _ := managementplan.Args(broker, "broker"); slices.Contains(bargv, managementplan.MetricsFlag) || len(metricsDevices(broker)) != 0 {
+		t.Fatal("broker received the metrics consumer")
+	}
+	if n.rebuilds["controller"] != 0 || live.StatusCode != api.Running {
+		t.Fatalf("reconciler rebuilt or stopped: rebuilds %d, status %s", n.rebuilds["controller"], live.StatusCode)
+	}
+}
+
+func TestMetricsConsumerHandoffRemovesSwitchAndDeviceAndKeepsVolume(t *testing.T) {
+	p, n := metricsFixture(t, "exporter", "")
+	runHandoff(t, p, n)
+	live := n.instances["controller"]
+	argv, err := managementplan.Args(live, "reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(argv, managementplan.MetricsFlag) || len(metricsDevices(live)) != 0 {
+		t.Fatalf("metrics consumer survived removal: %v %v", argv, metricsDevices(live))
+	}
+	if live.Devices["root"]["path"] != "/" || live.Devices["state"]["source"] != "ops-reconcile" {
+		t.Fatal("removal changed the other devices")
+	}
+	if live.Config[incusapi.BootstrapIdentityKey] != p.To {
+		t.Fatalf("identity = %s, want %s", live.Config[incusapi.BootstrapIdentityKey], p.To)
+	}
+}
+
+func TestMetricsConsumerHandoffReplacesTheConsumer(t *testing.T) {
+	p, n := metricsFixture(t, "exporter", "other")
+	runHandoff(t, p, n)
+	live := n.instances["controller"]
+	volume := manifest.IncusMetricsVolume("other")
+	argv, err := managementplan.Args(live, "reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Count(argv, managementplan.MetricsFlag) != 1 {
+		t.Fatalf("reconciler arguments %v do not carry %s once", argv, managementplan.MetricsFlag)
+	}
+	got := metricsDevices(live)
+	if len(got) != 1 || got[volume]["source"] != volume {
+		t.Fatalf("metrics devices after replacement = %v", got)
+	}
+}
+
+func TestMetricsConsumerSettingsAreIdempotent(t *testing.T) {
+	p, n := metricsFixture(t, "", "exporter")
+	runHandoff(t, p, n)
+	live := n.instances["controller"]
+	argv, err := roleArgs(live, "reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := p.Settings["controller"]
+	// Applying the settings again to the completed role changes nothing: the
+	// device and the switch are already in place.
+	again, againArgv, err := applySettings(maps.Clone(live.Config), live.Devices, argv, change.To, change.To)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.EqualFunc(again, live.Devices, maps.Equal[map[string]string]) || !slices.Equal(againArgv, argv) {
+		t.Fatal("repeated settings changed the reconciler")
+	}
+	if !settingsApplied(live, p, role{name: "controller", mode: "reconcile"}) || !metricsApplied(live, "reconcile", "exporter") {
+		t.Fatal("completed metrics handoff is not verified as applied")
+	}
+}
+
+func TestMetricsConsumerSwitchStaysBeforeTheCredentialRoot(t *testing.T) {
+	argv := []string{"/ko-app/incus-ops", "reconcile", "run", "-pool", "local", "-credentials-dir", "/ops-credentials"}
+	on := managementplan.SetMetricsFlag(argv, true)
+	want := []string{"/ko-app/incus-ops", "reconcile", "run", "-pool", "local", managementplan.MetricsFlag, "-credentials-dir", "/ops-credentials"}
+	if !slices.Equal(on, want) || !slices.Equal(managementplan.SetMetricsFlag(on, true), want) {
+		t.Fatalf("switch placed as %v, want %v", on, want)
+	}
+	if off := managementplan.SetMetricsFlag(on, false); !slices.Equal(off, argv) {
+		t.Fatalf("switch removed as %v, want %v", off, argv)
+	}
+	if slices.Contains(argv, managementplan.MetricsFlag) {
+		t.Fatal("input argv was mutated")
+	}
+}
+
+func TestMetricsConsumerPlanAcceptsOnlyTheReconciler(t *testing.T) {
+	p, _ := metricsFixture(t, "", "exporter")
+	if !p.valid() {
+		t.Fatal("reconciler metrics plan rejected")
+	}
+	bad := p
+	bad.Settings = map[string]SettingsChange{"secrets": {From: manifest.RoleSettings{Network: "bridge"},
+		To: manifest.RoleSettings{Network: "bridge", MetricsConsumer: "exporter"}}}
+	if bad.valid() {
+		t.Fatal("metrics consumer admitted for the broker")
+	}
+}
+
+type volumeCall struct {
+	pool, name, identity string
+	owner                uuid.UUID
+	create               bool
+}
+
+// volumeRecorder records the bootstrap volume provisioning of a handoff.
+type volumeRecorder struct {
+	native
+	existing *api.StorageVolume
+	calls    []volumeCall
+}
+
+func (r *volumeRecorder) GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error) {
+	if r.existing == nil {
+		return nil, "", api.StatusErrorf(http.StatusNotFound, "not found")
+	}
+	return r.existing, "", nil
+}
+
+func (r *volumeRecorder) BootstrapVolume(_ context.Context, pool, name string, owner uuid.UUID, identity string, create bool) (incusapi.BootstrapVolume, error) {
+	r.calls = append(r.calls, volumeCall{pool: pool, name: name, identity: identity, owner: owner, create: create})
+	return incusapi.BootstrapVolume{}, nil
+}
+
+func TestMetricsConsumerVolumeIsProvisionedForTheOwner(t *testing.T) {
+	p, n := metricsFixture(t, "", "exporter")
+	devices := n.instances["controller"].Devices
+	volume := manifest.IncusMetricsVolume("exporter")
+
+	created := &volumeRecorder{native: n}
+	if err := ensureMetricsVolume(t.Context(), created, p, devices, "exporter"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []volumeCall{{pool: "local", name: volume, identity: p.To, owner: p.Owner, create: true}}; !slices.Equal(created.calls, want) {
+		t.Fatalf("provisioning = %+v, want %+v", created.calls, want)
+	}
+
+	// An existing volume keeps the identity that created it.
+	kept := strings.Repeat("d", 64)
+	existing := &volumeRecorder{native: n, existing: &api.StorageVolume{Name: volume, Type: "custom", ContentType: "filesystem",
+		StorageVolumePut: api.StorageVolumePut{Config: api.ConfigMap{incusapi.BootstrapIdentityKey: kept}}}}
+	if err := ensureMetricsVolume(t.Context(), existing, p, devices, "exporter"); err != nil {
+		t.Fatal(err)
+	}
+	if len(existing.calls) != 1 || existing.calls[0].identity != kept {
+		t.Fatalf("existing volume provisioned as %+v", existing.calls)
+	}
+
+	if err := ensureMetricsVolume(t.Context(), &volumeRecorder{native: n}, p, nil, "exporter"); err == nil {
+		t.Fatal("metrics volume provisioned without a root pool")
+	}
+}

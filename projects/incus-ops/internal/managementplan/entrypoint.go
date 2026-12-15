@@ -48,6 +48,9 @@ const (
 	// CredentialsFlag names the reconciler's credential root. The credential
 	// cutover and bootstrap put it last.
 	CredentialsFlag = "-credentials-dir"
+	// MetricsFlag makes the reconciler serve its metrics socket on the
+	// metrics volume mount of the consumer. It is a switch.
+	MetricsFlag = "-incus-metrics"
 )
 
 // ErrEntrypoint reports a role entrypoint that is not the expected
@@ -143,4 +146,24 @@ func BeforeClusterSwitch(argv []string, standaloneMember string) []string {
 	argv = slices.Clone(argv)
 	argv[i], argv[i+1] = ClusterMemberFlag, standaloneMember
 	return argv
+}
+
+// SetMetricsFlag returns the reconciler argv with MetricsFlag set to enabled.
+// The switch goes before the credential root, which stays last, so that a
+// credential cutover still recognizes its position. It is idempotent.
+func SetMetricsFlag(argv []string, enabled bool) []string {
+	out := make([]string, 0, len(argv)+1)
+	for _, arg := range argv {
+		if arg != MetricsFlag {
+			out = append(out, arg)
+		}
+	}
+	if !enabled {
+		return out
+	}
+	i := slices.Index(out, CredentialsFlag)
+	if i < 0 {
+		return append(out, MetricsFlag)
+	}
+	return slices.Insert(out, i, MetricsFlag)
 }

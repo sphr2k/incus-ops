@@ -151,11 +151,15 @@ func (set Set) managementProviders() []SecretProvider {
 type RoleSettings struct {
 	Network string            `json:",omitempty"`
 	Config  map[string]string `json:",omitempty"`
+	// MetricsConsumer names the metrics consumer that the reconciler serves
+	// its socket to. Only the reconciler carries it.
+	MetricsConsumer string `json:",omitempty"`
 }
 
-// Equal reports whether both settings select the same network and config.
+// Equal reports whether both settings select the same network, config and
+// metrics consumer.
 func (s RoleSettings) Equal(other RoleSettings) bool {
-	return s.Network == other.Network && maps.Equal(s.Config, other.Config)
+	return s.Network == other.Network && maps.Equal(s.Config, other.Config) && s.MetricsConsumer == other.MetricsConsumer
 }
 
 // ManagementTransition describes an accepted change of the management roles.
@@ -196,9 +200,9 @@ func (set Set) ManagementUpgrade(previous Set) (ImageSpec, error) {
 }
 
 // ManagementTransition recognizes a coordinated management handoff. It
-// accepts a digest change of the shared image, a change of the role network
-// and of handoff configuration keys, a cluster declaration, or any
-// combination. All other bootstrap inputs must remain equivalent, including
+// accepts a digest change of the shared image, a change of the role network,
+// of handoff configuration keys and of the metrics consumer, a cluster
+// declaration, or any combination. All other bootstrap inputs must remain equivalent, including
 // the networks' own specifications.
 func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) {
 	none := errors.New("management handoff requires a digest change on the shared image, a supported role settings change or a cluster declaration")
@@ -232,10 +236,14 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 	t.Cluster = !wasCluster.Equal(isCluster)
 	changed = changed || t.Cluster
 
+	wasMetrics := previous.IncusOps.Spec.MetricsConsumer
 	normalized := set
 	if set.IncusOps != nil {
 		incusOps := *set.IncusOps
 		incusOps.Spec.Cluster = wasCluster
+		// The metrics consumer is a role setting of the reconciler, which
+		// the transition reports, not a bootstrap input.
+		incusOps.Spec.MetricsConsumer = wasMetrics
 		normalized.IncusOps = &incusOps
 	}
 	normalized.Instances = append([]Instance(nil), set.Instances...)
@@ -263,6 +271,9 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 		// where they already run.
 		instance.Spec.Placement = was.Spec.Placement
 		from, to := roleSettings(was.Spec), roleSettings(set.Instances[i].Spec)
+		if name == set.IncusOps.Spec.ReconcilerRef.Name {
+			from.MetricsConsumer, to.MetricsConsumer = metricsConsumerName(previous.IncusOps.Spec), metricsConsumerName(set.IncusOps.Spec)
+		}
 		t.From[name], t.To[name] = from, to
 		changed = changed || !from.Equal(to)
 	}
@@ -280,6 +291,13 @@ func (set Set) ManagementTransition(previous Set) (ManagementTransition, error) 
 		return ManagementTransition{}, none
 	}
 	return t, nil
+}
+
+func metricsConsumerName(spec IncusOpsSpec) string {
+	if spec.MetricsConsumer == nil {
+		return ""
+	}
+	return spec.MetricsConsumer.Name
 }
 
 func roleSettings(spec InstanceSpec) RoleSettings {
