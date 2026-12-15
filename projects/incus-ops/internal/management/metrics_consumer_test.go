@@ -331,16 +331,15 @@ func TestMetricsConsumerVolumeRootIsOwnedByTheReconciler(t *testing.T) {
 		t.Fatalf("provisioning = %+v, want %+v", created.calls, want)
 	}
 
-	// An existing volume keeps the identity that created it, and its root is
-	// provisioned again with the same owner, which is a no-op for a correct root.
+	// An existing volume is left as it is: its root cannot change while it is
+	// attached, which is the case when a removed consumer is added again.
 	kept := strings.Repeat("d", 64)
 	existing := &rootRecorder{native: n, existing: &api.StorageVolume{Name: volume, Type: "custom", ContentType: "filesystem",
 		StorageVolumePut: api.StorageVolumePut{Config: api.ConfigMap{incusapi.BootstrapIdentityKey: kept}}}}
 	if err := ensureMetricsVolume(t.Context(), existing, p, reconciler, "exporter"); err != nil {
 		t.Fatal(err)
 	}
-	if len(existing.calls) != 1 || existing.calls[0].identity != kept || existing.calls[0].uid != 65532 ||
-		existing.calls[0].gid != 65532 || existing.calls[0].mode != 0o755 {
+	if len(existing.calls) != 0 {
 		t.Fatalf("existing volume provisioned as %+v", existing.calls)
 	}
 }
