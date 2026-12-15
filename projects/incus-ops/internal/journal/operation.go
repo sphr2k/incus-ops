@@ -2,84 +2,125 @@ package journal
 
 import (
 	"context"
-	"errors"
-	"slices"
-	"time"
+	"fmt"
 
 	"github.com/google/uuid"
 
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
-	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// Prepare records an intent after planning from fresh native state. Prepare
-// and Submit both fence stale revisions, and only Submit may cross into Incus.
-func (j *Journal) Prepare(ctx context.Context, req Request) (Intent, error) {
-	if !validNativeUUID(req.Key, req.Live.NativeUUID) || !req.DesiredHash.valid() || !req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
-		(req.RootSource != "" && (req.Key.Kind != manifest.InstanceKind || !req.RootSource.valid())) ||
-		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
-		(req.RestartOnCrash != nil && (req.PowerTarget != "Running" || req.StartAt.IsZero())) ||
-		(req.BaseImage != "" && (req.Action != Create || req.Key.Kind != manifest.InstanceKind || !req.BaseImage.valid())) {
-		return Intent{}, ErrUnsafe
-	}
-	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
-	if err != nil {
-		return Intent{}, err
-	}
-	actionID, err := uuid.NewRandom()
-	if err != nil {
-		return Intent{}, ErrUnavailable
-	}
-	var intent Intent
+// NextMarker checks current admission and returns the proposed native ownership
+// marker. A new resource gets an incarnation ID. The store is unchanged.
+func (j *Journal) NextMarker(ctx context.Context, req Request) (Marker, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ready(ctx); err != nil {
-		return Intent{}, err
+		return Marker{}, err
 	}
-	if err := j.checkActive(ctx, req.Revision); err != nil {
-		return Intent{}, err
+	if _, err := ownership.CanonicalFields(req.Key, req.OwnedFields); err != nil {
+		return Marker{}, err
 	}
-	if req.Action == Delete {
-		h, err := j.readHeader(ctx)
+	entry, err := j.readEntry(ctx, req.Key)
+	if err != nil {
+		return Marker{}, err
+	}
+	resource, err := j.checkRequest(ctx, req, &entry)
+	if err != nil {
+		return Marker{}, err
+	}
+	if resource == uuid.Nil {
+		resource, err = uuid.NewRandom()
 		if err != nil {
-			return Intent{}, err
-		}
-		target, authorized := h.pruneTarget(req.Key)
-		if !authorized || target.NativeUUID != req.Live.NativeUUID || target.Resource != req.Live.Marker.Resource {
-			return Intent{}, ErrUnsafe
+			return Marker{}, ErrUnavailable
 		}
 	}
-	err = j.editEntry(ctx, req.Key, func(entry *Entry) error {
-		if entry.Pending != nil {
-			return ErrPending
-		}
-		resourceID, err := j.canPrepare(req, entry.Applied)
+	return Marker{Controller: j.binding.Controller, Source: j.binding.Source, Resource: resource, Desired: req.DesiredHash}, nil
+}
+
+// RecordObserved writes applied ownership from an authoritative native read
+// after the caller verifies the projection and, for an interrupted creation,
+// attributes the native incarnation to this controller.
+func (j *Journal) RecordObserved(ctx context.Context, req Request, marker Marker, observed Live) error {
+	if req.Action == Delete || !observed.Present || marker != observed.Marker ||
+		marker.Controller != j.binding.Controller || marker.Source != j.binding.Source ||
+		marker.Resource == uuid.Nil || marker.Desired != req.DesiredHash ||
+		observed.Fingerprint != req.Postcondition ||
+		!validNativeUUID(req.Key, observed.NativeUUID) || !validVolumeCreatedAt(req.Key, observed.VolumeCreatedAt) {
+		return ErrOwnership
+	}
+	member := req.Member
+	if req.Key.Kind == manifest.StorageVolumeKind {
+		member = req.Key.Member
+	}
+	if observed.Member != member ||
+		(j.enrollment != nil && req.Key.Kind == manifest.InstanceKind && observed.NativeUUID == "") ||
+		(req.Live.NativeUUID != "" && req.Live.NativeUUID != observed.NativeUUID) ||
+		(req.Live.VolumeCreatedAt != "" && req.Live.VolumeCreatedAt != observed.VolumeCreatedAt) {
+		return ErrOwnership
+	}
+	fields, err := ownership.CanonicalFields(req.Key, req.OwnedFields)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.editEntry(ctx, req.Key, func(entry *Entry) error {
+		resource, err := j.checkRequest(ctx, req, entry)
 		if err != nil {
 			return err
 		}
-		if req.RestartOnCrash != nil {
-			if err := admitStart(entry, req.StartAt, *req.RestartOnCrash); err != nil {
-				return err
+		if resource != uuid.Nil && resource != marker.Resource {
+			return ErrOwnership
+		}
+		baseImage := req.BaseImage
+		retained := false
+		if entry.Applied != nil {
+			if req.Action != Rebuild && entry.Applied.BaseImage != "" {
+				baseImage = entry.Applied.BaseImage
 			}
+			// Only resumption or a currently placed application can clear retention.
+			retained = entry.Applied.Retained && req.RevokeBinding
 		}
-		intent = Intent{
-			NativeUUID: req.Live.NativeUUID, PowerTarget: req.PowerTarget,
-			ID: actionID, Revision: req.Revision, Action: req.Action, Phase: Prepared,
-			Marker: Marker{
-				Controller: j.binding.Controller, Source: j.binding.Source,
-				Resource: resourceID, Desired: req.DesiredHash,
-			},
-			Before: req.Live.Fingerprint, Postcondition: req.Postcondition, RootSource: req.RootSource,
-			BaseImage: req.BaseImage, OwnedFields: fields, Lifecycle: req.Lifecycle,
+		entry.Applied = &Applied{
+			Member: req.Member, VolumeCreatedAt: observed.VolumeCreatedAt,
+			Revision: req.Revision, Marker: marker, NativeUUID: observed.NativeUUID,
+			Postcondition: observed.Fingerprint, RootSource: req.RootSource, BaseImage: baseImage,
+			OwnedFields: fields, Lifecycle: req.Lifecycle, Retained: retained,
 		}
-		entry.Pending = &intent
 		return nil
 	})
-	if err != nil {
-		return Intent{}, err
+}
+
+// checkRequest checks the same admission rules before the native action and
+// before recording its readback. The journal mutex protects these checks.
+func (j *Journal) checkRequest(ctx context.Context, req Request, entry *Entry) (uuid.UUID, error) {
+	if !j.validOperationMember(req.Key, req.Member) || !validNativeUUID(req.Key, req.Live.NativeUUID) ||
+		!validVolumeCreatedAt(req.Key, req.Live.VolumeCreatedAt) || !req.DesiredHash.valid() ||
+		!req.Postcondition.valid() || !validLifecycle(req.Key, req.Lifecycle) ||
+		!validInstanceDigest(req.Key, req.RootSource) ||
+		!validInstanceDigest(req.Key, req.BaseImage) ||
+		(req.PowerTarget != "" && (req.Action != Power || (req.PowerTarget != "Running" && req.PowerTarget != "Stopped"))) ||
+		(req.RevokeBinding && (req.Key.Kind != manifest.InstanceKind || (req.Action != Update &&
+			(req.Action != Power || req.PowerTarget != "Stopped")))) {
+		return uuid.Nil, ErrUnsafe
 	}
-	return intent, nil
+	if err := j.checkActive(ctx, req.Revision); err != nil {
+		return uuid.Nil, err
+	}
+	if j.enrollment != nil {
+		h, err := j.readHeader(ctx)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if err := j.checkOperationPlacement(h, req, entry); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	if entry.Applied != nil && entry.Applied.Member != req.Member {
+		return uuid.Nil, ErrOwnership
+	}
+	return j.canPrepare(req, entry.Applied)
 }
 
 func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
@@ -91,24 +132,28 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 	switch req.Action {
 	case Create:
 		if live.Present || applied != nil || req.ConfirmAdopt != "" {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: create over present=%t recorded=%t", ErrOwnership, live.Present, applied != nil)
 		}
 	case Adopt:
-		if !live.Present || applied != nil || live.Marker != (Marker{}) ||
+		if !live.Present || applied != nil ||
+			(live.Marker != (Marker{}) && (live.Marker.Controller != j.binding.Controller || live.Marker.Source != j.binding.Source)) ||
 			!req.AdoptionSubject.valid() || req.ConfirmAdopt != j.AdoptionConfirmation(req) {
-			return zero, ErrOwnership
+			return zero, fmt.Errorf("%w: adoption of present=%t recorded=%t is not confirmed", ErrOwnership, live.Present, applied != nil)
 		}
 	case Delete:
 		if !live.Present || applied == nil || live.Marker != applied.Marker ||
-			req.DesiredHash != applied.Marker.Desired || live.NativeUUID == "" || live.NativeUUID != applied.NativeUUID ||
-			req.Lifecycle != Disposable || applied.Lifecycle != Disposable || applied.RootSource != req.RootSource {
-			return zero, ErrOwnership
+			req.DesiredHash != applied.Marker.Desired || !deletableIncarnation(req.Key, applied, live) ||
+			req.Lifecycle != applied.Lifecycle || applied.RootSource != req.RootSource {
+			return zero, fmt.Errorf("%w: delete does not match the recorded incarnation", ErrOwnership)
 		}
 		return applied.Marker.Resource, nil
 	case Update, Power, Rebuild:
 		if !live.Present || applied == nil || live.Marker != applied.Marker || req.ConfirmAdopt != "" ||
-			(applied.NativeUUID != "" && applied.NativeUUID != live.NativeUUID) {
-			return zero, ErrOwnership
+			(applied.NativeUUID != "" && applied.NativeUUID != live.NativeUUID) ||
+			(applied.VolumeCreatedAt != "" && applied.VolumeCreatedAt != live.VolumeCreatedAt) {
+			return zero, fmt.Errorf("%w: %s of present=%t recorded=%t markerEqual=%t uuidEqual=%t", ErrOwnership, req.Action,
+				live.Present, applied != nil, applied != nil && live.Marker == applied.Marker,
+				applied != nil && (applied.NativeUUID == "" || applied.NativeUUID == live.NativeUUID))
 		}
 		if req.Lifecycle != applied.Lifecycle || (req.Action != Rebuild && req.RootSource != applied.RootSource) ||
 			(req.Action == Rebuild && (applied.Lifecycle != Disposable || !req.RebuildSubject.valid() || req.ConfirmRebuild != RebuildConfirmation(req))) ||
@@ -119,257 +164,34 @@ func (j *Journal) canPrepare(req Request, applied *Applied) (uuid.UUID, error) {
 	default:
 		return zero, ErrUnsafe
 	}
-	id, err := uuid.NewRandom()
-	if err != nil {
-		return zero, ErrUnavailable
-	}
-	return id, nil
+	return zero, nil
+}
+
+func validInstanceDigest(key manifest.Identity, digest Digest) bool {
+	return digest == "" || (key.Kind == manifest.InstanceKind && digest.valid())
 }
 
 func validLifecycle(key manifest.Identity, class Lifecycle) bool {
 	return class == Persistent || (class == Disposable && key.Kind == manifest.InstanceKind)
 }
 
-// Submit durably crosses into Submitting before invoking the native operation.
-// The callback must use fresh native preconditions and honor ctx. A lost
-// response or a restart in this phase requires recovery; Submit will refuse
-// to call the callback again for that intent. Return ErrNotSubmitted only if
-// the request was never sent or Incus conclusively rejected its admission.
-func (j *Journal) Submit(ctx context.Context, key manifest.Identity, id uuid.UUID,
-	call func(context.Context, Intent) (uuid.UUID, error),
-) error {
-	if call == nil {
-		return ErrUnsafe
-	}
-	j.fence.RLock()
-	defer j.fence.RUnlock()
-	intent, err := j.beginSubmission(ctx, key, id)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		j.mu.Lock()
-		delete(j.inFlight, id)
-		j.mu.Unlock()
-	}()
-
-	operation, callErr := call(ctx, intent)
-	rejected := operation == uuid.Nil && errors.Is(callErr, ErrNotSubmitted)
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	// A canceled network call still needs a durable outcome or an
-	// uncertain intent for restart recovery.
-	err = j.editEntry(context.WithoutCancel(ctx), key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Submitting)
-		if err != nil {
-			return err
-		}
-		if rejected {
-			entry.Pending = nil
-			return nil
-		}
-		pending.Operation = operation
-		pending.Phase = Submitted
-		if callErr != nil {
-			pending.Phase = Uncertain
-		}
-		return nil
-	})
-	if rejected && err == nil {
-		return ErrNotSubmitted
-	}
-	if err != nil || callErr != nil {
-		// Native errors can contain resource configuration or credentials.
-		return errors.Join(ErrUncertain, err)
-	}
-	return nil
+// deletableClass reports the lifecycle class whose objects a removal may
+// delete: Disposable instances, and persistent custom volumes.
+func deletableClass(key manifest.Identity, class Lifecycle) bool {
+	return (key.Kind == manifest.InstanceKind && class == Disposable) ||
+		(key.Kind == manifest.StorageVolumeKind && class == Persistent)
 }
 
-// ConfirmRejected clears a known operation after an authoritative terminal
-// rejection before effects and a fresh read of the unchanged precondition.
-// A missing operation or an unchanged GET alone cannot establish rejection.
-func (j *Journal) ConfirmRejected(ctx context.Context, key manifest.Identity, id, operation uuid.UUID, observedBefore Digest) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.inFlight[id] || operation == uuid.Nil {
-		return ErrPending
+// deletableIncarnation requires the identity recorded at creation. An instance
+// is named by its native UUID, a volume by the creation time Incus reports.
+func deletableIncarnation(key manifest.Identity, applied *Applied, live Live) bool {
+	if !deletableClass(key, applied.Lifecycle) {
+		return false
 	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Submitted, Uncertain)
-		if err != nil {
-			return err
-		}
-		if pending.Operation != operation || pending.Before != observedBefore {
-			return ErrUncertain
-		}
-		entry.Pending = nil
-		return nil
-	})
-}
-
-func (j *Journal) beginSubmission(ctx context.Context, key manifest.Identity, id uuid.UUID) (Intent, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	var intent Intent
-	err := j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Prepared)
-		if err != nil {
-			return err
-		}
-		if err := j.checkActive(ctx, pending.Revision); err != nil {
-			return err
-		}
-		pending.Phase = Submitting
-		intent = *pending
-		return nil
-	})
-	if err != nil {
-		return Intent{}, err
+	if key.Kind == manifest.InstanceKind {
+		return live.NativeUUID != "" && live.NativeUUID == applied.NativeUUID
 	}
-	j.inFlight[id] = true
-	return intent, nil
-}
-
-// AbandonPrepared clears an intent that never crossed the submission boundary.
-func (j *Journal) AbandonPrepared(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if _, err := matchIntent(entry, id, Prepared); err != nil {
-			return err
-		}
-		entry.Pending = nil
-		return nil
-	})
-}
-
-// Verify records the exact native ownership marker and postcondition obtained
-// from a fresh read. It can recover an intent with a lost operation ID.
-func (j *Journal) Verify(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest) error {
-	return j.VerifyNative(ctx, key, id, marker, observed, "")
-}
-
-// VerifyNative binds the verified postcondition to the native instance UUID
-// when Incus exposes it. Existing journal entries without a UUID remain valid.
-func (j *Journal) VerifyNative(ctx context.Context, key manifest.Identity, id uuid.UUID, marker Marker, observed Digest, nativeUUID string) error {
-	if !validNativeUUID(key, nativeUUID) {
-		return ErrUnsafe
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.inFlight[id] {
-		return ErrPending
-	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain, Verified)
-		if err != nil {
-			return err
-		}
-		if pending.Action == Delete || pending.Marker != marker || pending.Postcondition != observed ||
-			(pending.NativeUUID != "" && pending.NativeUUID != nativeUUID) ||
-			(entry.Applied != nil && entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != nativeUUID) {
-			return ErrUncertain
-		}
-		pending.NativeUUID = nativeUUID
-		pending.Phase = Verified
-		return nil
-	})
-}
-
-// Commit atomically replaces applied ownership and clears the verified
-// operation. A newer active Git revision can then compute its own plan.
-func (j *Journal) Commit(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if id != uuid.Nil && entry.Pending == nil && entry.Applied != nil && entry.Applied.ID == id {
-			return nil
-		}
-		pending, err := matchIntent(entry, id, Verified)
-		if err != nil {
-			return err
-		}
-		if pending.Action == Rebuild {
-			// A verified replacement may be started even if the old root opted out of crash recovery.
-			recordPower(entry, false)
-		} else if pending.PowerTarget != "" {
-			recordPower(entry, pending.PowerTarget == "Running")
-		}
-		entry.Applied = &Applied{
-			ID: pending.ID, Revision: pending.Revision, Marker: pending.Marker, NativeUUID: pending.NativeUUID,
-			Postcondition: pending.Postcondition, RootSource: pending.RootSource, OwnedFields: pending.OwnedFields,
-			Lifecycle: pending.Lifecycle,
-		}
-		entry.Pending = nil
-		return nil
-	})
-}
-
-// SettleAbsent atomically archives a retired intent after authoritative
-// absence and operation evidence. The active revision fences the caller's proof.
-func (j *Journal) SettleAbsent(ctx context.Context, expected Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.checkActive(ctx, rev); err != nil {
-		return err
-	}
-	before := expected.Pending
-	if before == nil || before.Revision.Generation >= rev.Generation || j.inFlight[before.ID] {
-		return ErrPending
-	}
-	return j.editEntry(ctx, expected.Key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, before.ID, Submitting, Submitted, Uncertain)
-		if err != nil {
-			return err
-		}
-		if pending.Revision != before.Revision || pending.Operation != before.Operation ||
-			pending.Phase != before.Phase || pending.Marker != before.Marker {
-			return ErrUncertain
-		}
-		if (entry.Launch == nil) != (expected.Launch == nil) {
-			return ErrUncertain
-		}
-		if entry.Launch != nil {
-			if *entry.Launch != *expected.Launch || entry.Launch.ResourceID != pending.Marker.Resource {
-				return ErrOwnership
-			}
-			if err := j.checkRetiredLaunch(ctx, entry, rev, ack, maxAckAge); err != nil {
-				return err
-			}
-		}
-		entry.RetiredIntents = append(entry.RetiredIntents, RetiredIntent{
-			IntentID: pending.ID, Operation: pending.Operation, Revision: pending.Revision,
-			SettledAt: rev, Action: pending.Action, Phase: pending.Phase, Marker: pending.Marker,
-		})
-		if entry.Applied != nil {
-			entry.Applied.Retained = true
-		}
-		entry.Pending = nil
-		return nil
-	})
-}
-
-// checkRetiredLaunch runs under the journal mutex, fencing policy rotation
-// across settlement. The launch record and bound identity remain durable.
-func (j *Journal) checkRetiredLaunch(ctx context.Context, entry *Entry, rev Revision, ack policy.Ack, maxAckAge time.Duration) error {
-	h, err := j.readHeader(ctx)
-	if err != nil {
-		return err
-	}
-	if h.Policy == nil || h.Policy.Source != rev || h.Policy.Revision.Generation < entry.Launch.Generation ||
-		!ack.Current(h.Policy.Revision, time.Now(), maxAckAge) || slices.Contains(ack.Ready, entry.Launch.BindingID) {
-		return ErrPending
-	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
-	if err != nil || snapshot.Revision != h.Policy.Revision {
-		return ErrWrongJournal
-	}
-	for _, binding := range snapshot.Bundle.Bindings {
-		if policyTarget(binding) == entry.Key || binding.ID == entry.Launch.BindingID {
-			return ErrPending
-		}
-	}
-	return nil
+	return applied.VolumeCreatedAt != "" && live.VolumeCreatedAt == applied.VolumeCreatedAt
 }
 
 // WithActiveRevision prevents revision activation during a native submission.
@@ -395,9 +217,6 @@ func (j *Journal) Retain(ctx context.Context, key manifest.Identity, revision Re
 		if err := j.checkActive(ctx, revision); err != nil {
 			return err
 		}
-		if entry.Pending != nil {
-			return ErrPending
-		}
 		if entry.Applied == nil || entry.Applied.Marker != marker {
 			return ErrOwnership
 		}
@@ -406,57 +225,8 @@ func (j *Journal) Retain(ctx context.Context, key manifest.Identity, revision Re
 	})
 }
 
-// RecordPower records an already observed desired power state for the crash
-// policy. A deliberate Stopped policy re-arms a later one-shot Running policy.
-func (j *Journal) RecordPower(ctx context.Context, key manifest.Identity, rev Revision, marker Marker, running bool) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.checkActive(ctx, rev); err != nil {
-		return err
-	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		if entry.Pending != nil || entry.Applied == nil || entry.Applied.Marker != marker {
-			return ErrOwnership
-		}
-		recordPower(entry, running)
-		return nil
-	})
-}
-
-func recordPower(entry *Entry, running bool) {
-	entry.Started = running
-	if !running {
-		entry.LastStart = time.Time{}
-		entry.StartAttempts = 0
-	}
-}
-
-func admitStart(entry *Entry, now time.Time, restart bool) error {
-	if entry.Started && !restart {
-		return ErrRestartDisabled
-	}
-	since := now.Sub(entry.LastStart)
-	if since >= 2*time.Minute {
-		entry.StartAttempts = 0
-	}
-	if entry.StartAttempts > 0 {
-		delay := min(60*time.Second, time.Second<<entry.StartAttempts)
-		// If wall time moved backwards, resume with a bounded delay.
-		if since < 0 {
-			entry.LastStart = now
-			return nil
-		}
-		if since < delay {
-			return ErrRestartBackoff
-		}
-	}
-	entry.StartAttempts = min(entry.StartAttempts+1, 6)
-	entry.LastStart = now
-	return nil
-}
-
 func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit func(*Entry) error) error {
-	id, err := keyID(key)
+	id, err := j.entryKeyID(key)
 	if err != nil {
 		return err
 	}
@@ -466,16 +236,4 @@ func (j *Journal) editEntry(ctx context.Context, key manifest.Identity, edit fun
 		}
 		return edit(doc.Entry)
 	})
-}
-
-func matchIntent(entry *Entry, id uuid.UUID, phases ...Phase) (*Intent, error) {
-	pending := entry.Pending
-	if id != uuid.Nil && pending != nil && pending.ID == id {
-		for _, phase := range phases {
-			if pending.Phase == phase {
-				return pending, nil
-			}
-		}
-	}
-	return nil, ErrTransition
 }

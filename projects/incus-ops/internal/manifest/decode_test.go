@@ -1,8 +1,10 @@
 package manifest
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -47,7 +49,7 @@ func TestDocumentedExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.SecretBindings) != 0 {
+	if len(set.Instances) != 2 || len(set.StorageVolumes) != 1 || len(set.Configurations) != 1 {
 		t.Fatal("expected runnable documented container, VM and custom volume")
 	}
 	container := set.Instances[0]
@@ -165,7 +167,7 @@ func TestRejectInvalidManifest(t *testing.T) {
 	tests := []struct {
 		name, input, want string
 	}{
-		{"unknown version", strings.Replace(base, Version, "demo/v9", 1), "unsupported apiVersion"},
+		{"unknown version", strings.Replace(base, Version, "incus-ops.io/v9", 1), "unsupported apiVersion"},
 		{"unknown kind", strings.Replace(base, `kind: "Instance"`, `kind: "Profile"`, 1), "unsupported manifest kind"},
 		{"unknown field and redaction", instanceFixture(sentinel+`: "sample"`, ""), "unknown or duplicate"},
 		{"case mismatch", strings.Replace(base, "apiVersion:", "APIVERSION:", 1), "unknown or duplicate"},
@@ -187,10 +189,16 @@ func TestRejectInvalidManifest(t *testing.T) {
 		{"invalid OCI group", instanceFixture(`config: {oci.gid: "0"}`, ""), "OCI process GID"},
 		{"nonnumeric OCI group", instanceFixture(`config: {oci.gid: "invalid"}`, ""), "OCI process GID"},
 		{"out of range OCI group", instanceFixture(`config: {oci.gid: "4294967295"}`, ""), "OCI process GID"},
+		{"invalid OCI user", instanceFixture(`config: {oci.uid: "0"}`, ""), "OCI process UID"},
+		{"nonnumeric OCI user", instanceFixture(`config: {oci.uid: "invalid"}`, ""), "OCI process UID"},
+		{"out of range OCI user", instanceFixture(`config: {oci.uid: "4294967295"}`, ""), "OCI process UID"},
 		{"literal environment", instanceFixture(`config: {environment.API_KEY: "`+sentinel+`"}`, ""), "unsupported instance config"},
 		{"secret on source", instanceFixture(`source: {type: "image", secret: "`+sentinel+`"}`, ""), "unknown or duplicate"},
 		{"credential URL", instanceFixture(`source: {type: "image", protocol: "oci", alias: "demo", server: "https://test:`+sentinel+`@registry.example"}`, ""), "without credentials"},
-		{"power conflict", instanceFixture(`config: {boot.autostart: "true"}`, `powerState: "Stopped"`), "conflicts"},
+		{"authored boot.autostart", instanceFixture(`config: {boot.autostart: "true"}`, `powerState: "Stopped"`), "boot.autostart is derived from powerState"},
+		{"authored boot.autostart opt-out", instanceFixture(`config: {boot.autostart: "false"}`, ""), "boot.autostart is derived from powerState"},
+		{"authored boot.autorestart", instanceFixture(`config: {boot.autorestart: "true"}`, ""), "boot.autorestart is derived from powerState"},
+		{"authored boot.autostart.priority", instanceFixture(`config: {boot.autostart.priority: "10"}`, ""), "boot.autostart.priority is derived from powerState"},
 		{"unsafe recreation", instanceFixture("", `updatePolicy: "RecreateRoot"`), "requires Disposable"},
 		{"volume reference missing pool", instanceFixture("", `dependsOn: [{kind: "StorageVolume", name: "data"}]`), "valid pool"},
 		{"self cycle", instanceFixture("", `dependsOn: [{kind: "Instance", name: "demo"}]`), "dependency cycle"},
@@ -214,32 +222,37 @@ func TestRejectInvalidManifest(t *testing.T) {
 }
 
 func TestOCIGroupOverride(t *testing.T) {
-	set, err := Decode("demo-project", strings.NewReader(instanceFixture(`config: {oci.gid: "65532"}`, "")))
+	set, err := Decode("demo-project", strings.NewReader(instanceFixture(`config: {oci.gid: "65532", oci.uid: "4242"}`, "")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := (*set.Instances[0].Spec.Incus.Config)["oci.gid"]; got != "65532" {
-		t.Fatalf("OCI group override lost: %q", got)
+	cfg := *set.Instances[0].Spec.Incus.Config
+	if cfg["oci.gid"] != "65532" || cfg["oci.uid"] != "4242" {
+		t.Fatalf("OCI identity overrides lost: %+v", cfg)
 	}
 	vm := strings.Replace(instanceFixture(`config: {oci.gid: "65532"}`, ""), `type: "container"`, `type: "virtual-machine"`, 1)
 	if _, err := Decode("demo-project", strings.NewReader(vm)); err == nil {
 		t.Fatal("OCI group override must not be accepted for VMs")
 	}
+	vmUID := strings.Replace(instanceFixture(`config: {oci.uid: "4242"}`, ""), `type: "container"`, `type: "virtual-machine"`, 1)
+	if _, err := Decode("demo-project", strings.NewReader(vmUID)); err == nil {
+		t.Fatal("OCI user override must not be accepted for VMs")
+	}
 }
 
-func TestRejectSecretReferenceOnVM(t *testing.T) {
-	vm := strings.Replace(instanceFixture("", `secretEnv: {API_KEY: {name: "demo-secret", key: "key"}}`), `type: "container"`, `type: "virtual-machine"`, 1)
-	secret := `{apiVersion: "incus-ops.io/v1alpha1", kind: "Secret", metadata: {name: "demo-secret"}, spec: {provider: "doppler", keys: {key: "DEMO_KEY"}}}`
-	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(secret))
+func TestRejectConfigurationReferenceOnVM(t *testing.T) {
+	vm := strings.Replace(instanceFixture("", `configurationRefs: [{name: "demo-cfg"}]`), `type: "container"`, `type: "virtual-machine"`, 1)
+	cfg := `{apiVersion: "incus-ops.io/v1alpha1", kind: "Configuration", metadata: {name: "demo-cfg"}, spec: {env: {API_KEY: {value: "ok"}}}}`
+	_, err := Decode("project", strings.NewReader(vm), strings.NewReader(cfg))
 	if err == nil || !strings.Contains(err.Error(), "OCI container") {
-		t.Fatalf("unexpected secret reference error: %v", err)
+		t.Fatalf("unexpected configuration reference error: %v", err)
 	}
 }
 
 func TestRejectLegacySecretBindingSource(t *testing.T) {
 	binding := `{apiVersion: "incus-ops.io/v1alpha1", kind: "SecretBinding", metadata: {name: "demo-binding"}, spec: {}}`
 	_, err := Decode("project", strings.NewReader(binding))
-	if err == nil || !strings.Contains(err.Error(), "must migrate") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported manifest kind") {
 		t.Fatalf("unexpected legacy binding error: %v", err)
 	}
 }
@@ -266,4 +279,303 @@ func TestImplicitVolumeDependencyCycle(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "dependency cycle") {
 		t.Fatalf("unexpected dependency error: %v", err)
 	}
+}
+
+func TestBootAutostartDefaults(t *testing.T) {
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	manifests := `
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: localFile
+  localFile: {volume: ops-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: {name: bound-cfg}
+spec:
+  env:
+    API_KEY: {valueFrom: {secretRef: {provider: doppler, key: API_KEY}}}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Configuration
+metadata: {name: static-cfg}
+spec:
+  env:
+    LOG_LEVEL: {value: info}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: unbound-v2}
+spec:
+  incus: {type: container}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: running-v1}
+spec:
+  powerState: Running
+  incus: {type: container}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: unmanaged-v2}
+spec:
+  powerState: Unmanaged
+  incus: {type: container}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: stopped-v2}
+spec:
+  powerState: Stopped
+  incus: {type: container}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: unmanaged-v1}
+spec:
+  incus: {type: container}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: static-bound}
+spec:
+  configurationRefs: [{name: static-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+---
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: secret-bound}
+spec:
+  configurationRefs: [{name: bound-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+---
+apiVersion: incus-ops.io/v1alpha3
+kind: Instance
+metadata: {name: oci-v3}
+spec:
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+---
+apiVersion: incus-ops.io/v1alpha3
+kind: Instance
+metadata: {name: secret-unmanaged-v3}
+spec:
+  powerState: Unmanaged
+  configurationRefs: [{name: bound-cfg}]
+  incus:
+    type: container
+    source: {type: image, protocol: oci, server: "https://registry.example", alias: "demo/app@sha256:` + digest + `"}
+`
+	set, err := Decode("project", strings.NewReader(manifests))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Running fixes both start options, Stopped fixes both off, and a bound
+	// instance keeps both off. An unmanaged instance without options has no
+	// derived keys.
+	want := map[string][2]string{
+		"unbound-v2":          {"true", "true"},
+		"running-v1":          {"true", "true"},
+		"unmanaged-v2":        {"", ""},
+		"stopped-v2":          {"false", "false"},
+		"unmanaged-v1":        {"", ""},
+		"static-bound":        {"true", "true"},
+		"secret-bound":        {"false", "false"},
+		"oci-v3":              {"true", "true"},
+		"secret-unmanaged-v3": {"false", "false"},
+	}
+	for _, decoded := range []Set{set, restored} {
+		for _, inst := range decoded.Instances {
+			var got [2]string
+			if inst.Spec.Incus.Config != nil {
+				got = [2]string{(*inst.Spec.Incus.Config)["boot.autostart"], (*inst.Spec.Incus.Config)["boot.autorestart"]}
+			}
+			if got != want[inst.Metadata.Name] {
+				t.Fatalf("%s: boot.autostart/autorestart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name])
+			}
+		}
+	}
+
+	rawJSON, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jsonRoundtrip Set
+	if err := json.Unmarshal(rawJSON, &jsonRoundtrip); err != nil {
+		t.Fatal(err)
+	}
+	for _, inst := range jsonRoundtrip.Instances {
+		var got string
+		if inst.Spec.Incus.Config != nil {
+			got = (*inst.Spec.Incus.Config)["boot.autostart"]
+		}
+		if got != want[inst.Metadata.Name][0] {
+			t.Fatalf("json roundtrip %s: boot.autostart = %q, want %q", inst.Metadata.Name, got, want[inst.Metadata.Name][0])
+		}
+	}
+
+	implicitUnbound, err := Decode("project", strings.NewReader(`
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: unbound-v2}
+spec:
+  incus: {type: container}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	implicitSnapshot, err := EncodeSnapshot(implicitUnbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A journal snapshot written before ADR-037 may still carry an authored
+	// opt-out. Journal decoding drops it and derives the value again.
+	legacy := bytes.Replace(implicitSnapshot, []byte(`"boot.autostart":"true"`), []byte(`"boot.autostart":"false","boot.autostart.priority":"5"`), 1)
+	if bytes.Equal(legacy, implicitSnapshot) {
+		t.Fatalf("snapshot does not carry the derived boot.autostart: %s", implicitSnapshot)
+	}
+	restoredLegacy, err := DecodeSnapshot(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := *restoredLegacy.Instances[0].Spec.Incus.Config; cfg["boot.autostart"] != "true" || cfg["boot.autostart.priority"] != "" {
+		t.Fatalf("legacy snapshot config = %v, want derived boot.autostart only", cfg)
+	}
+	reencoded, err := EncodeSnapshot(restoredLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(reencoded, implicitSnapshot) {
+		t.Fatalf("legacy snapshot does not normalize to the derived snapshot:\nlegacy: %s\nwant: %s", reencoded, implicitSnapshot)
+	}
+}
+
+func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	manifests := managementRoleManifests(digest)
+	set, err := Decode("project", strings.NewReader(manifests))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := EncodeSnapshot(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := DecodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := restored.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []Instance{plan.Reconciler, plan.Broker} {
+		if role.Spec.Incus.Config == nil || (*role.Spec.Incus.Config)["boot.autostart"] != "true" ||
+			(*role.Spec.Incus.Config)["boot.autorestart"] != "true" {
+			t.Fatalf("%s: config = %v, want boot.autostart and boot.autorestart true", role.Metadata.Name, role.Spec.Incus.Config)
+		}
+	}
+}
+
+func TestManagementIdentityIgnoresReleaseDerivedRestart(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	set, err := Decode("project", strings.NewReader(managementRoleManifests(digest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := set.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A release before ADR-037 derived only boot.autostart for the roles.
+	for i := range set.Instances {
+		if cfg := set.Instances[i].Spec.Incus.Config; cfg != nil && (*cfg)["boot.autorestart"] != "" {
+			clone := maps.Clone(*cfg)
+			delete(clone, "boot.autorestart")
+			set.Instances[i].Spec.Incus.Config = &clone
+		}
+	}
+	previous, err := set.ManagementIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if derived != previous {
+		t.Fatal("derived boot.autorestart changed the management identity")
+	}
+}
+
+func managementRoleManifests(digest string) string {
+	return `
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: reconcile-files}
+spec:
+  type: localFile
+  localFile: {volume: ops-reconcile-keys, directory: keys}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: localFile
+  localFile: {volume: ops-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: IncusOps
+metadata: {name: incus-ops}
+spec:
+  reconcilerRef: {name: incus-ops-reconcile}
+  brokerRef: {name: incus-ops-broker}
+  brokerProviders: [doppler]
+  credentials:
+    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
+    incusClientKey: {provider: reconcile-files, key: incus-client.key}
+    gitToken: {provider: reconcile-files, key: git-token}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: incus-ops-reconcile}
+spec:
+  source:
+    oci: {registry: "https://ghcr.io", repository: "sphr2k/incus-ops", digest: "sha256:` + digest + `"}
+  networkRef: {kind: Network, name: mgmt-net}
+  storagePool: local
+  powerState: Running
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /ko-app/incus-ops reconcile run
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: incus-ops-broker}
+spec:
+  source:
+    oci: {registry: "https://ghcr.io", repository: "sphr2k/incus-ops", digest: "sha256:` + digest + `"}
+  networkRef: {kind: Network, name: mgmt-net}
+  storagePool: local
+  powerState: Running
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /ko-app/incus-ops broker run
+`
 }

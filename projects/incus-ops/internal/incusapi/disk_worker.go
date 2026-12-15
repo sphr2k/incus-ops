@@ -40,7 +40,14 @@ func (cfg DiskWorkerConfig) Enabled() bool {
 }
 
 func (cfg DiskWorkerConfig) Valid() bool {
-	if !ociFingerprint.MatchString(cfg.Fingerprint) || cfg.Pool == "" || cfg.Network == "" || len(cfg.Origins) == 0 {
+	return ociFingerprint.MatchString(cfg.Fingerprint) && cfg.SettingsValid()
+}
+
+// SettingsValid reports whether the worker settings are complete. The
+// fingerprint may still be empty: the runtime derives it from its own
+// instance (see WithReconcilerFingerprint). A set fingerprint must be a digest.
+func (cfg DiskWorkerConfig) SettingsValid() bool {
+	if (cfg.Fingerprint != "" && !ociFingerprint.MatchString(cfg.Fingerprint)) || cfg.Pool == "" || cfg.Network == "" || len(cfg.Origins) == 0 {
 		return false
 	}
 	for _, origin := range cfg.Origins {
@@ -54,25 +61,44 @@ func (cfg DiskWorkerConfig) Valid() bool {
 	return true
 }
 
+// WithReconcilerFingerprint returns cfg with the fingerprint of the release
+// image that the reconciler instance named reconciler runs. An explicit
+// fingerprint is kept. If the instance or its image cannot be read, cfg is
+// returned without a fingerprint, so the worker stays unconfigured.
+func (w *Writer) WithReconcilerFingerprint(ctx context.Context, cfg DiskWorkerConfig, reconciler string) DiskWorkerConfig {
+	if cfg.Fingerprint != "" || reconciler == "" {
+		return cfg
+	}
+	live, _, err := w.GetInstance(ctx, reconciler)
+	if err != nil || live == nil || live.Name != reconciler || !ociFingerprint.MatchString(live.Config["volatile.base_image"]) {
+		return cfg
+	}
+	cfg.Fingerprint = live.Config["volatile.base_image"]
+	return cfg
+}
+
 // PrepareDiskWorker uses a dedicated root volume and no inherited profiles,
 // trusting only the operator-pinned local worker image and egress network.
+// A member-scoped writer runs the worker on its member: the worker is
+// created there with the member as target, and its files, power and
+// removal go to the member's own address.
 func (w *Writer) PrepareDiskWorker(ctx context.Context, cfg DiskWorkerConfig, owner uuid.UUID, image manifest.ImageSpec,
 	authorize func(context.Context) error,
 ) (string, func(), error) {
 	if !cfg.Valid() || owner == uuid.Nil || authorize == nil || image.Source.Disk == nil {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker configuration valid=%t owner set=%t", ErrDiskImage, cfg.Valid(), owner != uuid.Nil)
 	}
 	disk := image.Source.Disk
 	source, err := url.Parse(disk.URL)
 	if err != nil || source.Scheme != "https" || !slices.Contains(cfg.Origins, "https://"+strings.ToLower(source.Host)) {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: download origin %q is not allowed", ErrDiskImage, "https://"+strings.ToLower(source.Host))
 	}
 	if err := w.LocalOCIImage(ctx, cfg.Fingerprint, "", false); err != nil {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker image: %w", ErrDiskImage, err)
 	}
 	network, _, err := w.GetNetwork(ctx, cfg.Network)
 	if err != nil || network == nil || !network.Managed || (network.Type != "bridge" && network.Type != "ovn") {
-		return "", nil, ErrDiskImage
+		return "", nil, fmt.Errorf("%w: worker network %q is not a managed bridge or ovn network (%v)", ErrDiskImage, cfg.Network, err)
 	}
 
 	name, put, err := w.diskWorkerPlan(cfg, owner, image)
@@ -163,7 +189,7 @@ func (w *Writer) diskWorkerPlan(cfg DiskWorkerConfig, owner uuid.UUID, image man
 	args := []string{BootstrapBinary, "prepare-disk", "--worker", "--staging", diskWorkerStage,
 		"--url", disk.URL, "--sha256", disk.SHA256, "--compression", disk.Compression,
 		"--architecture", image.Architecture, "--allowed-origins", strings.Join(cfg.Origins, ",")}
-	identity, err := json.Marshal([]any{w.Project(), owner, cfg, args})
+	identity, err := json.Marshal(w.workerIdentity(owner, cfg, args))
 	if err != nil {
 		return "", api.InstancePut{}, ErrDiskImage
 	}
@@ -182,6 +208,18 @@ func (w *Writer) diskWorkerPlan(cfg DiskWorkerConfig, owner uuid.UUID, image man
 		Profiles: []string{},
 	}
 	return name, put, nil
+}
+
+// workerIdentity names what a worker is for. Instance names are
+// project-wide, so a member-scoped worker also names its member: the same
+// import on two members gets two workers instead of one name that only one
+// member can hold.
+func (w *Writer) workerIdentity(parts ...any) []any {
+	identity := append([]any{w.Project()}, parts...)
+	if w.member != "" {
+		identity = append(identity, w.member)
+	}
+	return identity
 }
 
 func diskWorkerMatches(live *api.Instance, name, fingerprint string, put api.InstancePut) bool {
@@ -262,13 +300,13 @@ func (w *Writer) waitDiskWorker(ctx context.Context, name, fingerprint string, p
 	for {
 		live, _, err := w.GetInstance(ctx, name)
 		if err != nil || !diskWorkerMatches(live, name, fingerprint, put) {
-			return ErrDiskImage
+			return fmt.Errorf("%w: the worker instance changed or disappeared (%v)", ErrDiskImage, err)
 		}
 		if live.StatusCode == api.Stopped {
 			return nil
 		}
 		if live.StatusCode != api.Running {
-			return ErrDiskImage
+			return fmt.Errorf("%w: worker status %s", ErrDiskImage, live.Status)
 		}
 		select {
 		case <-ctx.Done():

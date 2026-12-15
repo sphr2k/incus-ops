@@ -1,6 +1,10 @@
 # Native Manifest API v1alpha1
 
+**Agreed replacement API (not yet implemented):** [ADR-030](../adr/030-modular-control-plane.md) and [Configuration and material delivery](CONFIGURATION-DELIVERY.md) define the clean-break target. Instance.configurationRefs and Configuration replace File, Secret, SecretBinding, Instance.files, secretEnv and secretRefresh; SecretProvider and purpose-bound direct material references replace named Secret indirection in management/DNS/registry. The sections below document current implementation only, not a second supported target API. #309 owns removal of the legacy schema and examples at cutover.
+
 Der lokale v1alpha1-Decoder prüft die Ressourcen der veröffentlichten Version. Die als Zielvertrag oder Entwurf gekennzeichneten Abschnitte beschreiben die Erweiterungen aus [#75](https://github.com/sphr2k/incus-ops/issues/75) und [#77](https://github.com/sphr2k/incus-ops/issues/77).
+
+[Incus-Ops `Ingress`](../adr/036-unified-ingress.md) beschreibt HTTP-, TCP-, UDP- und TLS-Passthrough-Routing an einem vorhandenen Gateway-Listener. Die daraus erzeugten Routen und Policies werden über [ManifestMapping](MANIFEST-MAPPING.md) und `Configuration` zugestellt. Die [Authoring-Beispiele](../adr/examples/036-ingress-authoring.md) zeigen öffentliche und geschützte HTTP-Routen, getrennte Upstream-Credentials und Transport-Routen.
 
 ## 1. Designprinzipien
 
@@ -31,7 +35,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 ### Gemeinsame Spec-Felder
 
 - `dependsOn`: explizite Objektref-Liste; `kind`, `name`, optional `project`, `pool`; harte Existenz-/Konvergenzabhängigkeit, keine implizite App-Readiness.
-- `deletionPolicy`: `Retain` (Standard), `Delete` nur opt-in plus globale Prune-Freigabe. Für VMs, StorageVolumes und andere persistente Ressourcen Retain im MVP fest; Rootdisk-Delete nur manuell. Kein Delete durch Auslassen einer Datei.
+- `deletionPolicy`: Unter `incus-ops.io/v1alpha3` defaulten gewöhnliche disposable OCI-Instanzen auf `Delete`. Deklarierte StorageVolumes defaulten unter `incus-ops.io/v1alpha3` auf `Delete`; `Retain` muss ausdrücklich gesetzt werden, bevor die Deklaration entfällt. Ältere API-Versionen behalten den Default `Retain`, und ein ausdrückliches `Delete` wird dort abgelehnt. Legacy-Instanzen und andere persistente Ressourcen bleiben bei `Retain`, VMs und Systemcontainer sind fest Retain. Rootdisk-Delete nur manuell. Die globale Prune-Freigabe und die übrigen Sicherheitsgates bleiben Pflicht. Die wirksame Richtlinie steht als Schlüssel `user.incus-ops.deletion-policy` am Objekt; eine Änderung wirkt erst nach erfolgreicher Anwendung. Fehlt der Schlüssel, gilt kein Delete.
 - `incus`: typisierter nativer payload, pro Kind erlaubte Felder. Bei Erweiterung neue Felder erst durch Schema-Review hinzufügen.
 - `allowRestart` (nur Instance): explizite Erlaubnis für Cold-Updates; Default false für persistent, true für ausdrücklich disposable OCI. `RecreateRoot` erfordert Disposable und erlaubt den hierfür nötigen geplanten Stop/Start.
 
@@ -40,38 +44,83 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 | Kind | Incus-API-Typen als Basis | MVP-Scope |
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
-| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); Retain |
+| StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); unter v1alpha3 Delete standardmäßig, Retain ausdrücklich; unter älteren Versionen Retain standardmäßig, Delete abgelehnt |
 | IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
-| Profile | `ProfilesPost`, `ProfilePut` | P1; affects many instances, dependencies tracken |
-| Network | `NetworksPost`, `NetworkPut` | P1 managed bridge, keine physische Host-Netzwerkänderung |
-| NetworkACL | `NetworkACLsPost`, `NetworkACLPut` | P2 |
-| Project | `ProjectsPost`, `ProjectPut` | Das eine verwaltete Projekt |
-| StoragePool | `StoragePoolsPost`, `StoragePoolPut` | Serverweite verwaltete Pools, zunächst `dir` und Retain |
-| Network | `NetworksPost` und native NIC | Globale Deklaration mit typabhängigem Spec und Incus-IPAM |
+| Profile | — | Von OpenTofu verwaltet, kein Manifest |
+| NetworkACL | — | Von OpenTofu verwaltet, kein Manifest |
+| Project, StoragePool, Network | — | Kein Manifest; OpenTofu legt sie an, Manifeste referenzieren den nativen Namen |
 
 Die Typnamen der Volume/Profile/Network-Kandidaten basieren auf dem bisherigen ADR und sind vor Code-Freeze gegen den ausgewählten Modulpfad zu prüfen. Native Instance-Typen sind im aktuellen main geprüft: Create enthält Name, Source, Type und Start zusätzlich zu Put; Put enthält auch Restore/DiskOnly. Daher Komposition/Wrapping statt ungefiltertem Embedding. Eigene generierte Allowlist oder explizit getypte Projektion, compile-time Mapping-Tests. Schema nicht automatisch bei Library-Update verbreitern. Ein fehlendes Feld ist nicht dasselbe wie `false` oder `[]`: Pointer/Presence-Mask oder AST-Presence-Tracking erforderlich. Beim Serialisieren nach API natives `ConfigMap` und `DevicesMap` beibehalten, bei YAML durchgehend Strings für Native-Map-Werte.
 
 ### Zielvertrag für ein Projekt
 
-Genau ein `Project`-Manifest legt Identität, Features und Restrictions des verwalteten Incus-Projekts fest. Dieselbe verifizierte Git-Quelle enthält Project, serverweite Pools, das Management-Deployment und Workloads. Projektgebundene Ressourcen übernehmen den Projektnamen aus `Project`. Ein zweites Project, ein abweichendes `metadata.project` oder eine projektübergreifende Referenz blockiert den Snapshot.
+Infrastruktur gehört OpenTofu: Projekt, Pools, Netze, ACLs und Profile legt das private Deployment-Repository mit dem Provider `lxc/incus` an. Die Manifeste deklarieren sie nicht; Dokumente der Arten `Project`, `StoragePool` und `Network` lehnt die Validierung ab. Manifeste referenzieren Pools und Netze über ihren nativen Namen. Der Reconciler prüft vor einem abhängigen Schreibvorgang lesend, dass sie existieren und aus dem Projekt nutzbar sind, und weicht nie auf ein anderes Objekt aus. [ADR-006](../adr/006-ownership.md#amendment-2026-12-12-infrastructure-ownership-boundary) · [#529](https://github.com/sphr2k/incus-ops/issues/529)
 
-`Project.spec.incus.config` akzeptiert `restricted.snapshots` mit `"allow"` oder `"block"`. Die Einstellung gilt für Instanz- und Volume-Snapshots. `restricted.backups` akzeptiert dieselben Werte für das Erstellen nativer Instanz- und Volume-Backups. Ohne diese Einstellung gilt der Incus-Standard `"block"`. `restricted` bleibt aktiviert.
+Das Projekt des Deployments ist das Projekt der `IncusOps`-Ressource. Projektgebundene Ressourcen ohne `metadata.project` übernehmen den konfigurierten Projektnamen. Features und Restrictions des Projekts setzt OpenTofu; was Incus verbietet, lehnt die native API beim Schreiben ab.
 
-`Instance`, `File`, `Secret` und `SecretProvider` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Der Reconciler prüft das effektive native Projekt vor dem Schreiben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. Die Identität eines `StoragePool` besteht aus Server und Name. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
+`Instance`, `File`, `Secret` und `SecretProvider` sind projektgebunden. Incus kann native Images, Profile, Netzwerke und Custom Volumes abhängig von `features.images`, `features.profiles`, `features.networks` und `features.storage.volumes` aus `default` erben. Ein Custom Volume gehört zu seinem Pool und dem effektiven Storage-Projekt. [Issue #75](https://github.com/sphr2k/incus-ops/issues/75)
 
-Ein globales `Network` hat kein `metadata.project`. `spec.type` wählt den Incus-Netztyp und dessen unterstützte Optionen. `spec.project` gibt den nativen Projekt-Scope an und fällt auf `default` zurück. Eine verwaltete Bridge lebt in `default`. Ein Projekt kann sie erben oder explizit über `restricted.networks.access` freigeben. Ein projektlokales verwaltetes Netz verwendet OVN und referenziert einen passenden Uplink. Extern verwaltete Netze können über `existing: true` referenziert werden.
+`Instance.spec.networkRef` ist ein Objekt der Form `{name: services}` und benennt ein natives Incus-Netz; `kind: Network` ist optional. `IncusOps.spec.defaultNetwork` nennt das Netz aller Workload-Instanzen ohne eigenes `networkRef`; feste Adressen und `hostPorts` ohne `networkRef` beziehen sich darauf. Die Managementrollen nennen ihr Netz immer selbst, und das Feld gehört nicht zur Management-Identität. Der Reconciler prüft, dass das Netz existiert und im Zielprojekt sichtbar ist, bevor er die native `eth0`-NIC anlegt. Die optionalen Felder `ipv4Address` und `ipv6Address` geben Reservierungen für diesen Anschluss an. Incus verwaltet Subnetze und DHCP-Leases seiner Netze. Die Netzidentität und bestehende Anschlüsse bleiben bei einem erneuten Apply erhalten. Einen Netzwechsel wie Bridge zu OVN führt OpenTofu aus. Danach ändert eine Revision nur noch `networkRef` der betroffenen Instanzen. [Issue #82](https://github.com/sphr2k/incus-ops/issues/82) `Instance.spec.hostPorts` veröffentlicht Ports eines Containers auf allen IPv4-Adressen des Hosts, auf dem er läuft: `[{protocol: tcp, hostPort: 443, port: 8443}]` (Protokoll `tcp` oder `udp`). Der Verkehr kommt auf `127.0.0.1:<port>` im Container an. Das Feld setzt `networkRef` voraus, und das Projekt muss `restricted.devices.proxy: allow` tragen. Nativ sind das Proxy-Devices `hostport-<protokoll>-<hostPort>`. Jeder Eintrag kann zwei optionale Felder tragen. `nat: true` (Standard `false`) leitet den Port per nftables-DNAT an die Adresse `ipv4Address` des Containers weiter statt über einen `forkproxy`-Prozess von incusd auf `127.0.0.1`; das Feld setzt `ipv4Address` der Instanz voraus, sonst lehnt die Validierung die Revision ab. Weil kein Prozess den Port trägt, sollte er einen Neustart von incusd überleben; das ist noch nicht live belegt. Verbindungen vom Host selbst zur Listen-Adresse nutzen den NAT-Pfad nicht. `hostAddress` (IPv4-Adresse ohne Port, Standard `0.0.0.0`) setzt die Listen-Adresse des Devices, auch ohne `nat`. Im NAT-Modus ist eine konkrete Adresse des Hosts zu setzen: Incus legt das Device mit der Wildcard-Adresse zwar an, dass die DNAT-Regel damit Pakete trifft, ist nicht belegt. Ein geänderter Wert von `nat` oder `hostAddress` ist eine gewöhnliche Device-Änderung; für sie gelten die üblichen Neustartregeln von `allowRestart`.
 
-`Instance.spec.networkRef` ist ein Objekt der Form `{kind: Network, name: services}`. Der Reconciler prüft das deklarierte Netz und seine Sichtbarkeit im Zielprojekt, bevor er die native `eth0`-NIC anlegt. Die optionalen Felder `ipv4Address` und `ipv6Address` geben Reservierungen für diesen Anschluss an. Incus verwaltet Subnetze und DHCP-Leases seiner Netze. Die Netzidentität und bestehende Anschlüsse bleiben bei einem erneuten Apply erhalten. Geänderte Netzdefinitionen oder ein geänderter Anschluss an einer vorhandenen Instanz warten auf eine autorisierte Migration. [Issue #82](https://github.com/sphr2k/incus-ops/issues/82)
-
-Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und Volumes. Die erste Implementierung verwaltet `dir`-Pools ohne explizite Backing-Quelle. Vorhandene Pools erfordern für die Übernahme eine Freigabe. Ein fehlender oder unbestätigter benötigter Pool sperrt die abhängigen Schreibvorgänge. Treiber und Backing-Quelle bleiben nach der Übernahme fest. Beim Entfernen des Manifests bleibt der Pool erhalten.
+Der Reconciler prüft deklarierte Pools vor ihren abhängigen Instanzen und Volumes. Ein fehlender Pool oder ein abweichender Treiber sperrt die abhängigen Schreibvorgänge mit `pool_unavailable`. Das Entfernen des Manifests ändert am Pool nichts.
 
 ### IncusOps und Management-Instanzen
 
 `IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Beide benötigen dieselbe gepinnte, öffentlich abrufbare OCI-Quelle in `spec.source.oci`. Die Pins lassen sich gemeinsam durch Renovate oder einen Renderer wie Helmfile pflegen. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
 
-`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die Provider des Brokers und deren Credential-Abhängigkeiten. Bootstrap stellt diese Zugänge in der jeweiligen Rolle bereit. Secret-Env und Secret-Dateien für Workloads nutzen den Broker-Pfad, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die deklarierten Provider und deren Credential-Abhängigkeiten. Bootstrap stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+
+`IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
+
+### Cluster-Deklaration
+
+`IncusOps.spec.cluster` meldet die Mitglieder eines Cluster-Deployments an. Kein Feld ist geheim, und kein Wert muss von Hand erzeugt werden.
+
+- `standaloneMember` nennt das Mitglied, auf dem das Deployment läuft. Es behält die Managementrollen, seinen Broker am Control-Socket und alle Einträge des Standalone-Journals.
+- `members[].name` und `members[].pools` binden ein Incus-Mitglied an seine freigegebenen lokalen Pools.
+- `members[].enrollment` ist optional. Ohne Angabe übernimmt incus-ops die Markierung `user.incus-ops.enrollment` des Mitglieds oder erzeugt eine UUID und schreibt sie dort hin; die Markierung hält die Anmeldung über Neustarts stabil. Eine angegebene UUID muss einer vorhandenen Markierung gleichen; eine abweichende Markierung überschreibt incus-ops nie, der Handoff bricht vorher ab.
+- Jedes andere Mitglied deklariert `broker.address`: `ip:port` des privaten mTLS-Endpunkts seines Brokers, eine IP-Adresse im OVN-Netz der Broker-Rolle (liegt im `ipv4.address`-Subnetz, falls deklariert). Die Epoch leitet incus-ops aus der Anmeldung ab, die Pins lernt der Reconciler selbst ([#500](https://github.com/sphr2k/incus-ops/issues/500)). Das Standalone-Mitglied deklariert keinen Broker.
+
+Ein Manifestsatz mit Deklaration ist ein Cluster-Manifest: Jede Instance und jedes StorageVolume braucht `spec.placement.member` auf einem angemeldeten Mitglied, die Managementrollen auf `standaloneMember`. Der Pool eines lokalen Volumes muss auf dessen Mitglied freigegeben sein, und ein IncusOps `v1alpha3` setzt `prune: false`. Eine Laufzeit im Cluster-Modus lehnt eine Deklaration anderer Mitglieder oder Anmeldungen ab.
+
+Die Deklaration gehört zur Management-Identität. Fügt eine Revision sie einem Deployment hinzu, das mit `--cluster-member` gebootstrapt wurde, schaltet der Management-Handoff den Reconciler ohne manuellen Schritt in den Cluster-Modus: Er markiert die Mitglieder, legt `cluster-config.json` im Handoff-Verzeichnis ab und ersetzt `-cluster-member` durch `-cluster-config`; der Reconciler migriert sein Journal beim ersten Start. In der Umschalt-Revision bleiben alle bestehenden Instances und Volumes auf `standaloneMember`; eine Revision, die eines davon verschiebt, lehnt der Reconciler vor dem Handoff ab. Die laufende Version muss das Feld bereits kennen, ein Image-Wechsel gehört deshalb in eine eigene Revision. Spätere Handoffs übernehmen geänderte Pools und Broker-Adressen; Entfernen, Hinzufügen oder Neuanmelden von Mitgliedern lehnen sie ab. Ein frischer Bootstrap mit `--cluster-member <standaloneMember>` startet den Reconciler direkt im Cluster-Modus. [Vertrag](CLUSTER-DEPLOYMENT.md#5-transition-upgrades-and-observability)
+
+Beispiel: Das Deployment läuft auf `xps` und meldet `oci` an. Die Broker-Rolle hängt am OVN-Netz `mesh` (`ipv4.address: 10.20.0.1/24`).
+
+```yaml
+apiVersion: incus-ops.io/v1alpha3
+kind: IncusOps
+metadata: {name: incus-ops, project: ops}
+spec:
+  # reconcilerRef, brokerRef, brokerProviders, credentials wie bisher
+  prune: false
+  cluster:
+    standaloneMember: xps
+    members:
+      - name: xps
+        pools: [local]
+      - name: oci
+        pools: [local]
+        broker:
+          address: 10.20.0.12:7443
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: ops-reconciler, project: ops}
+spec:
+  placement: {member: xps}
+  networkRef: {kind: Network, name: mesh}
+  # übrige Felder unverändert; ebenso die Broker-Rolle auf xps
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: Instance
+metadata: {name: edge, project: ops}
+spec:
+  placement: {member: oci}
+  storagePool: local
+```
 
 ### Zielvertrag für Mounts und Dateien
 
@@ -83,7 +132,7 @@ Der Reconciler konvergiert deklarierte Pools vor ihren abhängigen Instanzen und
 
 `incus-ops.io/v1alpha3` ist für Instance und IncusOps verfügbar. Instances ermitteln ihre Quellart vor der Normalisierung. Eine Instance kann auch `spec.imageRef: {name: image}` auf ein gleichprojektiges Image v1alpha1 setzen. Das Image enthält `spec.architecture` und dieselbe `spec.source` wie eine Inline-Quelle. `imageRef` schließt eine weitere Quelle aus.
 
-IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine zuvor akzeptierte Instance v1alpha3 mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
+IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert Prune. Nur eine Instance oder ein StorageVolume mit effektivem Delete kann nach Entfernen ihres Manifests in den Prune-Pfad gelangen. Maßgeblich ist der zuletzt angewendete, am Objekt gespeicherte Schlüssel `user.incus-ops.deletion-policy`, nicht der aktuelle Git-Stand. Die [Defaults-Referenz](DEFAULTS.md) und die [Migrationsvorschau](LIFECYCLE-MIGRATION.md) dokumentieren Werte und Versionswechsel.
 
 ## 3. Instance API
 
@@ -101,10 +150,7 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
     rootLifecycle: "Disposable",
     updatePolicy: "RecreateRoot",
     deletionPolicy: "Retain",
-    secretEnv: {
-      API_KEY: {name: "demo-secrets", key: "api-key"},
-      DATABASE_URL: {name: "demo-secrets", key: "database-url"},
-    },
+    configurationRefs: [{name: "demo-config"}],
     incus: {
       type: "container",
       source: {
@@ -119,7 +165,6 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
       config: {
         limits.cpu: "1",
         limits.memory: "256MiB",
-        boot.autostart: "true",
         oci.entrypoint: "/bin/sleep infinity",
       },
       devices: {
@@ -142,7 +187,27 @@ IncusOps v1alpha3 aktiviert Prune standardmäßig. `spec.prune: false` pausiert 
 
 Beispiel-Registry-URL und OCI-Source-Übersetzung vor Deployment mit echtem API-Client prüfen; für reproduzierbare Produktion Digest-Referenz statt Tag. `type` ist Incus `container` oder `virtual-machine`, nicht `oci`; OCI ergibt sich aus der Image-Quelle und dem beobachteten Image-Typ. Nicht `protocol: oci` für Systemcontainer verwenden. Für HAOS ist `source` entweder beim manuellen Import angelegt oder per vorab importiertem nativen Image adressiert; keine hypothetische HAOS-Registry erfinden.
 
-`powerState`: `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. Native Autostart-Optionen nicht gleichzeitig widersprüchlich zur Power Policy setzen; bei `Stopped` und explizitem `boot.autostart=true` Validierungsfehler. Kein automatischer Resume eines manuell gesetzten Frozen/Paused-Status ohne definierte Policy. Wartungsstop über Git oder Reconcile-Pause, nicht über manuelles Stoppen eines verwalteten Running-Objekts.
+**Heutige Manifestversionen.** `powerState` akzeptiert `Running`, `Stopped` oder `Unmanaged` (Standard in v1alpha1: Unmanaged, in v1alpha2: Running). `Running` ist gewünschter Incus-Status, nicht App-Gesundheit; darf bei Init-Fehler erst nach Backoff erneut versucht werden. `powerState` ist die einzige Angabe der Laufabsicht, auch für den Host-Start ([ADR-037](../adr/037-power-policy-host-start.md)).
+
+#### Startoptionen im Zielmodell
+
+Die folgende Tabelle beschreibt den [Zielvertrag](../adr/043-resource-lifecycle.md#betriebszustand). Die Felder `autoStart` und `autoRestart` gelten nur für `incus-ops.io/v1alpha3`. `restartOnCrash` ist entfallen und wird abgelehnt.
+
+`spec.powerState` beschreibt den gewünschten Betriebszustand. `spec.autoStart` bezeichnet den automatischen Start beim Start des Hosts oder Incus-Daemons. `spec.autoRestart` bezeichnet den Wiederanlauf nach einem unerwarteten Prozessende. Beide Optionen sind boolesch. Bei einer Secret-Bindung führt incus-ops die angeforderten Starts nach bestätigter Bereitstellung aus. Beide nativen Incus-Schalter bleiben dabei deaktiviert.
+
+| `spec.powerState` | `spec.autoStart` | `spec.autoRestart` | Wenn die Instanz steht |
+| --- | --- | --- | --- |
+| `Running` | fest `true` | fest `true` | Start nach Erfüllung der Voraussetzungen, unabhängig vom Anlass |
+| `Stopped` | fest `false` | fest `false` | Gestoppt lassen |
+| `Unmanaged` | frei, Standard `false` | frei, Standard `false` | Nur bei einem passenden aktivierten Startanlass starten |
+
+Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widerspruch ist ein Fehler dieser Deklaration. Bei Unmanaged sind beide Optionen unabhängig. Bei einer Secret-Bindung lehnt die Deklaration `autoStart: true` und `autoRestart: true` ab, weil der Reconciler für solche Instanzen noch keinen Start- oder Absturzanlass belegen kann. Ein manueller Stopp ist kein Absturz. Der Neustart des Reconcilers allein ist kein Hoststart.
+
+#### Native Startoptionen im Manifest
+
+In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
+
+**Heutige Umsetzung.** Bei `Running` setzt incus-ops für Management-Rollen und andere Workloads die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Bei `Stopped` stehen beide auf `"false"`. Für Workloads mit Secret-Bindung stehen beide Optionen unabhängig vom `powerState` auf `"false"`. Bei `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte. Der Reconciler startet Secret-gebundene Instanzen nur nach aktueller Broker-Freigabe. Bleibt ein Start unbestätigt, wird er nach einer wachsenden Wartezeit erneut autorisiert. Das Starten von `Unmanaged`-Instanzen mit Startvorgaben über den Reconciler ist noch nicht umgesetzt.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige
@@ -151,15 +216,9 @@ Eine Umstellung auf v1alpha2 ist eine explizite Manifeständerung. Für ein
 bisher unverwaltetes Objekt muss dabei `powerState: "Unmanaged"` gesetzt werden,
 wenn es unverwaltet bleiben soll.
 
-Bei v1alpha2 und `Running` startet der Reconciler nach einem Prozessende
-erneut. Der Abstand zwischen schnellen Startversuchen wächst von zwei
-Sekunden auf höchstens eine Minute. Nach zwei Minuten ohne Startversuch
-beginnt der Backoff wieder von vorn. Die Versuche und die Information über
-den bereits beobachteten Start liegen im Journal. Mit
-`restartOnCrash: false` bleibt ein einmal gestarteter und danach beendeter
-Dienst gestoppt. Ein expliziter Wechsel auf `Stopped` und anschließend
-zurück auf `Running` erlaubt wieder einen Start. Secret-gebundene
-Instanzen verwenden bei jedem Start die aktuelle Broker-Freigabe.
+`Running` ist ein dauerhafter Laufwunsch. Nach einem Prozessende oder einem manuellen Stopp startet der Reconciler die Instanz beim nächsten zulässigen Abgleich. Er speichert keine Startversuche. Für Wartung gilt `Stopped` oder eine Reconcile-Pause.
+
+**Inkompatible Änderung.** Das Feld `restartOnCrash` entfällt. Manifeste, die es angeben, werden abgelehnt. Ein Workload, der bisher mit `restartOnCrash: false` lief, muss `powerState: Unmanaged` angeben, wenn er ohne Startvorgaben bleiben soll. Ein explizites `Stopped` bleibt wirksam.
 
 `health.mode` ist in v1alpha2 standardmäßig `Instance`. Die Probe prüft
 den nativen Incus-Status unter einem aktuell verifizierten Sollstand.
@@ -235,7 +294,6 @@ Aus dem geprüften Download entsteht per Import ein nativer Incus-Fingerprint f�
       config: {
         limits.cpu: "2",
         limits.memory: "4GiB",
-        boot.autostart: "true",
         security.protection.delete: "true",
       },
     },
@@ -299,7 +357,7 @@ Der Snapshot validiert die Referenz auf das `RegistryAuth`-Secret im Projekt der
 }
 ```
 
-Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Keine automatische Löschung, kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
+Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipulieren. `content_type`, pool, project, name immutable. Resize nur wenn Capability/Storage-Treiber sicher unterstützt, kein Shrink im MVP. Löschung nur durch Pruning: der zuletzt angewendete Schlüssel `user.incus-ops.deletion-policy` muss `Delete` sein, das Volume darf keine nativen Nutzer (`used_by`) und keinen Löschschutz haben, und Marker sowie Erstellungszeit müssen unverändert sein. Snapshots blockieren die Löschung. Kein implizites Copy/Import. Referenzen aus `devices` automatisch auf managed Volume im selben effektiven Projekt auflösen; externes existierendes Volume als Referenz zulässig und nicht adoptieren. Volume `used_by` vor jeder riskanten Operation prüfen. Keine automatische Initialkopie (`initial.copy`) für Secret-Socket- oder Wrapper-Volumes.
 
 ## 5. Secret API
 
@@ -307,16 +365,48 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
 ---
 {
   apiVersion: "incus-ops.io/v1alpha1",
-  kind: "Secret",
+  kind: "SecretProvider",
   metadata: {
-    name: "demo-secrets",
+    name: "bootstrap-tokens",
     project: "home",
   },
   spec: {
-    provider: "doppler",
-    keys: {
-      "api-key": "DEMO_API_KEY",
-      "database-url": "DEMO_DATABASE_URL",
+    type: "localFile",
+    localFile: {
+      volume: "ops-broker-tokens",
+      directory: "tokens",
+    },
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "SecretProvider",
+  metadata: {
+    name: "doppler",
+    project: "home",
+  },
+  spec: {
+    type: "doppler",
+    doppler: {
+      project: "home",
+      config: "prod",
+      tokenRef: {provider: "bootstrap-tokens", key: "doppler.token"},
+    },
+  },
+}
+---
+{
+  apiVersion: "incus-ops.io/v1alpha1",
+  kind: "Configuration",
+  metadata: {
+    name: "demo-config",
+    project: "home",
+  },
+  spec: {
+    env: {
+      API_KEY: {valueFrom: {secretRef: {provider: "doppler", key: "DEMO_API_KEY"}}},
+      DATABASE_URL: {valueFrom: {secretRef: {provider: "doppler", key: "DEMO_DATABASE_URL"}}},
     },
   },
 }
@@ -394,7 +484,13 @@ incus-ops reconcile validate -project example manifest.yaml binding.json
 
 Der Befehl prüft die angegebenen Dateien als gemeinsamen Satz ohne Serververbindung. `-project` liefert den Standard für ein fehlendes `metadata.project`. Er prüft deklarierte Identitäten, Referenzform und Zyklen im Satz. Effektive Projektzuordnung und Existenz externer Abhängigkeiten erfordern einen Server. Für ein Binding an eine bestehende Instanz ohne `source` muss der spätere Preflight den tatsächlichen OCI-Typ bestätigen.
 
-Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `boot.autostart`, `security.protection.delete`, `oci.entrypoint`, `oci.cwd` und die numerische, nicht root zugeordnete `oci.gid` bei OCI-Containern sowie `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
+Der erste Decoder akzeptiert Retain, Custom-Volumes vom Typ `filesystem` und Image-Quellen per lokalem Fingerprint oder HTTPS-OCI-Registry. Die statische Allowlist für native Config umfasst `limits.cpu`, `limits.memory`, `security.protection.delete`, `oci.entrypoint`, `oci.cwd` sowie die numerischen, nicht root zugeordneten `oci.uid` und `oci.gid` bei OCI-Containern und `size` bei Volumes. Explizite Geräte sind auf Disks aus Storage-Pools begrenzt. Umgebungswerte in `incus.config` sind in diesem Stand nicht freigegeben. Für Secrets gibt es Referenzen über `SecretBinding`. Explizites `null` ablehnen, stattdessen Felder auslassen. Der lokale Befehl liest bis zu 128 Dateien mit zusammen höchstens 1 MiB und 1024 Dokumenten.
+
+### Non-root OCI-Workloads
+
+Unprivilegierte Incus-Container und der Prozess-UID/GID innerhalb des Containers sind getrennt. Image-Defaults aus dem OCI-`User` bleiben erhalten, solange Git keine Override setzt. Explizite `oci.uid`/`oci.gid` dürfen nur nicht-root numerische Identitäten setzen; `0` und der Incus-Sentinel `4294967295` sind abgelehnt. Der Reconciler darf nur ein Image-Default durch ein deklariertes Identity-Feld ersetzen, niemals eine fremde Override. Laufende Identity-Wechsel sind nicht live-updatable und erfordern gestoppte Workloads mit erlaubtem Restart.
+
+Persistente Volumes deklarieren `initial.uid`/`initial.gid` bei der Erstellung; spätere Änderungen an diesen Keys sind unsupported, damit vorhandene Daten nicht still umgestellt werden. Secret-Sockets bleiben exklusiv gemountet; bei abweichender Image-GID erlaubt `oci.gid` den Beitritt zur Broker-Gruppe ohne Socket-Mode-Erweiterung. Images, die root benötigen, behalten ihr Image-Default, bis ein geprüfter Override oder ein separates Migrationsthema entschieden ist. Bestehende Root-Workloads und ihre Daten werden nicht still auf eine andere Identity umgestellt.
 
 `incus-ops reconcile render` zeigt lokal gerenderte und validierte Ressourcenmanifeste; `plan` zeigt create/update/no-op/block/prune mit redacted Diff, niemals secret-bearing Felder oder komplette native GETs ausgeben. Später `import` native Instance/Volume in Manifest (nur lesend; Credentials/volatile/image/restore entfernen; explizite Adoption separat). Optionaler Compose-Importer als Übersetzer, keine Runtime-Abhängigkeit und kein eigener Stack-Kind im MVP. Verzeichnisse als Gruppierung, Source-Pfad explizit. Kustomize später nur ohne ausführbare Plugins.
 
@@ -419,7 +515,7 @@ Der Target-Typ bestimmt A, AAAA oder CNAME. Pro Zone und Hostname können A und 
 
 `tokenRef: {name: cf-dns, key: token}` wählt den einzelnen Output eines `DNSAuth`-Secrets. Sein SecretProvider muss im Broker freigegeben sein. Der Token braucht Zone Read und DNS Write für diese Zone. Der Reconciler erhält ihn über die bestätigte Broker-Policy und einen Unix-Socket auf dem bestehenden ACK-Volume. Ein `DNSAuth`-Secret kann denselben Token mit `spec.instanceRefs` gezielt für die Umgebung ausgewählter Instanzen desselben Projekts freigeben. Die Instanz wählt den Output über `spec.secretEnv`. So kann etwa Caddy ACME-DNS-Challenges ausführen. Eine Allowlist des `DNSProvider` begrenzt dessen Records. Die direkt autorisierte Instanz erhält die Berechtigungen des Cloudflare-Tokens.
 
-Der DNS-Controller läuft nach dem Handoff im bestehenden Reconciler. Er plant anhand der frischen Git-Revision und prüft Zone und Ownership vor Schreibzugriffen. Ein Cloudflare-Kommentar bindet den Record an Owner, Projekt und Instance. Fremde oder mehrdeutige Einträge blockieren den betroffenen Provider. Bei Opt-out bleibt der Record erhalten. Ein fehlender Token oder ein Cloudflare-Fehler blockiert den DNS-Abgleich für den betroffenen Provider.
+Der DNS-Controller läuft nach dem Handoff im bestehenden Reconciler. Er plant anhand der frischen Git-Revision und prüft Zone und Ownership vor Schreibzugriffen. Ein Cloudflare-Kommentar `incus-ops:<hash>` bindet den Record an Owner und Projekt. Fremde oder mehrdeutige Einträge blockieren den betroffenen Provider. Verschwindet ein Hostname aus den Manifesten, löscht der Provider den Record, sofern er den Kommentar eines Projekts des Deployments trägt und ein A-, AAAA- oder CNAME-Record innerhalb der erlaubten Domains ist. Records anderer Owner, anderer Projekte und Records ohne diesen Kommentar bleiben unberührt. Ein fehlender Token oder ein Cloudflare-Fehler blockiert den DNS-Abgleich für den betroffenen Provider.
 
 Für manuelle Inspektion und Änderungen unterstützt `cf dns records` die DNS-Operationen. Die CLI stellt keinen einbettbaren Go-Provider bereit. Der Reconciler muss den Token aus dem Broker pro Client übergeben und den Cloudflare-Aufruf innerhalb derselben revisionsgebundenen Schreibfreigabe abbrechen können. Dafür verwendet er den gepinnten ExternalDNS-Cloudflare-Provider mit dem offiziellen Cloudflare Go SDK. Im Verzeichnis `projects/incus-ops` reproduziert `go run ./internal/instancedns/cloudflaregen ./third_party/external-dns-cloudflare` den DST-Patch.
 
@@ -444,3 +540,29 @@ project. Application labels cannot override these or internal scrape labels.
 same-project scraper container. The reconciler creates and verifies a dedicated
 owned volume per consumer and mounts it read-only on that consumer. It writes
 the same discovery JSON to every authorized volume. See the [examples](../../projects/incus-ops/examples/monitoring/scrape-discovery/).
+
+### Pre-start initialization (`Instance.spec.preStart`)
+
+Broker-bound OCI containers may declare up to 8 shell-free `preStart` steps executed sequentially by `incus-ops-init` after materializing configuration files and environment variables, before replacing the process with the workload entrypoint:
+
+```text
+spec:
+  preStart:
+    - name: "certgen"
+      argv:
+        - "envoy-gateway"
+        - "certgen"
+        - "--local"
+        - "--config-home"
+        - "/var/lib/envoy-gateway"
+      unlessExists: "/var/lib/envoy-gateway/certs/envoy-gateway/tls.crt"
+      timeout: "30s"
+      passWorkloadEnv: false
+```
+
+- `name` (required, unique per Instance) identifies the step in launch contracts and failure errors.
+- `argv` (required, 1–64 entries) executes directly without a shell, supporting distroless OCI images.
+- `workingDir`, `unlessExists` (skip if path exists via `Lstat`), and `onlyIfExists` (run only if path exists via `Lstat`) require canonical absolute paths; `unlessExists` and `onlyIfExists` cannot be identical.
+- `timeout` accepts whole-second Go durations from `1s` to `90s` (default `30s`, total across all steps at most `90s` to stay within the broker's startup confirmation window) and terminates the step's process group on expiry.
+- `env` adds step-scoped static overrides; `passWorkloadEnv` defaults to `true` and can be set to `false` to isolate the step from injected workload secret environment variables.
+- Any step failure fails closed, cleans up materialized startup files, and aborts container start. `preStart` never runs during `Live` file materialization, and changing `preStart` invalidates the launch contract so the container restarts cleanly.

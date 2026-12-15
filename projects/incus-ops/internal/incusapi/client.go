@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -28,6 +29,7 @@ const requestTimeout = 30 * time.Second
 type Config struct {
 	Endpoint      string
 	Project       string
+	ClusterMember string
 	ServerCertPEM string
 	ClientCertPEM string
 	ClientKeyPEM  string
@@ -36,11 +38,28 @@ type Config struct {
 // Client provides concurrent, cancellable reads in one project. Close it once
 // the caller no longer needs it and cancel subscriptions through their contexts.
 type Client struct {
-	server        *incus.ProtocolIncus
-	dial          func(context.Context) (*incus.ProtocolIncus, error)
+	server *incus.ProtocolIncus
+	dial   func(context.Context) (*incus.ProtocolIncus, error)
+	// dialAt opens the same pinned identity at another address of the cluster.
+	dialAt func(context.Context, string) (*incus.ProtocolIncus, error)
+	// memberURL is the scoped member's own API address when the endpoint is
+	// another member. Everything but inventory reads goes there directly:
+	// Incus imports images on the member that receives the request, and
+	// volume files and instance operations live on that member.
+	memberURL     string
 	project       string
 	clustered     bool
+	serverName    string
+	member        string
+	inventory     *incus.ProtocolIncus
 	architectures []string
+	// shared marks a member client of a Cluster. The project spans several
+	// members, so inventory lists keep this member's entries only, and the
+	// Cluster owns the connections.
+	shared bool
+
+	defaultsMu    sync.Mutex
+	imageDefaults map[string]api.ConfigMap
 }
 
 // Connect verifies the pinned server and checks that Incus trusts the client.
@@ -58,8 +77,66 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		client.Close()
 		return nil, errors.New("client identity was not authenticated by Incus")
 	}
-	client.clustered, client.architectures = info.Environment.ServerClustered, info.Environment.Architectures
-	return client, nil
+	client.clustered, client.serverName, client.architectures = info.Environment.ServerClustered, info.Environment.ServerName, info.Environment.Architectures
+	if config.ClusterMember == "" {
+		return client, nil
+	}
+	member := config.ClusterMember
+	if !validMember.MatchString(member) || !client.clustered {
+		client.Close()
+		return nil, ErrClusterMember
+	}
+	// The endpoint may be any member, for example the database leader,
+	// which answers inventory reads from its local database. Writes and
+	// single reads go to the scoped member's own address.
+	var address string
+	if client.serverName != member {
+		own, _, err := client.server.WithContext(ctx).GetClusterMember(member)
+		if err != nil || own == nil || own.URL == "" {
+			client.Close()
+			return nil, errors.Join(ErrClusterMember, err)
+		}
+		address = own.URL
+	}
+	scoped, err := client.scope(ctx, member, address)
+	if err != nil {
+		client.Close()
+		return nil, errors.Join(ErrClusterMember, err)
+	}
+	return scoped, nil
+}
+
+// scope derives the client for one member from a verified, unscoped endpoint
+// client. Inventory reads stay on the endpoint. Everything else goes to
+// address, the member's own API URL, or through the endpoint when address is
+// empty because the endpoint is that member. The member must answer as
+// itself: a wrong answer is ErrClusterMember, no answer ErrMemberUnavailable.
+func (c *Client) scope(ctx context.Context, member, address string) (*Client, error) {
+	scoped := &Client{dial: c.dial, dialAt: c.dialAt, project: c.project, clustered: true, member: member, inventory: c.server}
+	scoped.server, _ = c.server.UseTarget(member).(*incus.ProtocolIncus)
+	if address != "" {
+		direct, err := c.dialAt(ctx, address)
+		if err != nil {
+			return nil, errors.Join(ErrMemberUnavailable, err)
+		}
+		scoped.memberURL = address
+		scoped.server, _ = direct.UseTarget(member).(*incus.ProtocolIncus)
+	}
+	target, _, err := scoped.server.WithContext(ctx).GetServer()
+	switch {
+	case err != nil:
+		err = errors.Join(ErrMemberUnavailable, err)
+	case target == nil || target.Environment.ServerName != member:
+		err = ErrClusterMember
+	}
+	if err != nil {
+		if address != "" {
+			scoped.server.Disconnect()
+		}
+		return nil, err
+	}
+	scoped.serverName, scoped.architectures = target.Environment.ServerName, target.Environment.Architectures
+	return scoped, nil
 }
 
 func connectProject(ctx context.Context, config Config) (*Client, error) {
@@ -92,7 +169,12 @@ func connectProject(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{server: server, dial: dial, project: config.Project}, nil
+	dialAt := func(ctx context.Context, endpoint string) (*incus.ProtocolIncus, error) {
+		at := config
+		at.Endpoint = endpoint
+		return newProjectClient(ctx, at, pin)
+	}
+	return &Client{server: server, dial: dial, dialAt: dialAt, project: config.Project}, nil
 }
 
 type pinnedTransport struct{ base *http.Transport }
@@ -152,13 +234,25 @@ func newProjectClient(ctx context.Context, config Config, pin *x509.Certificate)
 }
 
 func (c *Client) Close() {
+	if c.shared {
+		return
+	}
 	c.server.Disconnect()
+	if c.memberURL != "" {
+		c.inventory.Disconnect()
+	}
 }
 
 // Project returns the project attached to every request made by this client.
 func (c *Client) Project() string { return c.project }
 
+// MemberScoped reports whether Connect verified an explicit cluster member.
+func (c *Client) MemberScoped() bool { return c.member != "" }
+
 func (c *Client) Clustered() bool { return c.clustered }
+
+// ServerName returns the Incus server name reported by /1.0.
+func (c *Client) ServerName() string { return c.serverName }
 
 func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
 	project, _, err := c.server.WithContext(ctx).GetProject(c.project)
@@ -166,7 +260,33 @@ func (c *Client) GetProject(ctx context.Context) (*api.Project, error) {
 }
 
 func (c *Client) ListInstances(ctx context.Context) ([]api.Instance, error) {
-	return listInventory[api.Instance](ctx, c, "/1.0/instances", true)
+	items, err := listInventory[api.Instance](ctx, c, "/1.0/instances", true)
+	if err != nil {
+		return nil, err
+	}
+	return memberItems(c, items, func(item api.Instance) string { return item.Location })
+}
+
+// memberItems applies the member scope to a project-wide inventory. In a
+// single-member project a foreign entry is a scope violation, not an absence
+// that permits a duplicate create. In a project that spans several members
+// (a Cluster) the other members' entries are expected and left out. An entry
+// without a valid location is a violation in both.
+func memberItems[T any](c *Client, items []T, location func(T) string) ([]T, error) {
+	if c.member == "" {
+		return items, nil
+	}
+	kept := make([]T, 0, len(items))
+	for _, item := range items {
+		switch at := location(item); {
+		case at == c.member:
+			kept = append(kept, item)
+		case c.shared && validMember.MatchString(at):
+		default:
+			return nil, ErrClusterMember
+		}
+	}
+	return kept, nil
 }
 
 func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, string, error) {
@@ -174,6 +294,9 @@ func (c *Client) GetInstance(ctx context.Context, name string) (*api.Instance, s
 	// Incus can return EOF if the response ends as the caller cancels.
 	if cause := ctx.Err(); err != nil && cause != nil {
 		return nil, "", cause
+	}
+	if err == nil && c.member != "" && (instance == nil || instance.Location != c.member) {
+		return nil, "", ErrClusterMember
 	}
 	return instance, etag, err
 }
@@ -190,11 +313,19 @@ func (c *Client) ListCustomVolumes(ctx context.Context, pool string) ([]api.Stor
 	if !c.server.HasExtension("storage") {
 		return nil, errors.New("server is missing the Incus storage API extension")
 	}
-	return listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
+	items, err := listInventory[api.StorageVolume](ctx, c, "/1.0/storage-pools/"+url.PathEscape(pool)+"/volumes/custom", true)
+	if err != nil {
+		return nil, err
+	}
+	return memberItems(c, items, func(item api.StorageVolume) string { return item.Location })
 }
 
 func (c *Client) GetCustomVolume(ctx context.Context, pool, name string) (*api.StorageVolume, string, error) {
-	return c.server.WithContext(ctx).GetStoragePoolVolume(pool, "custom", name)
+	volume, etag, err := c.server.WithContext(ctx).GetStoragePoolVolume(pool, "custom", name)
+	if err == nil && c.member != "" && (volume == nil || volume.Location != c.member) {
+		return nil, "", ErrClusterMember
+	}
+	return volume, etag, err
 }
 
 func (c *Client) ListProfiles(ctx context.Context) ([]api.Profile, error) {
@@ -238,7 +369,17 @@ func listInventory[T any](ctx context.Context, c *Client, path string, recursive
 	if recursive {
 		query.Set("recursion", "1")
 	}
-	response, _, err := c.server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
+	server := c.server
+	// For a member-scoped project, a foreign entry is a scope violation,
+	// not an absence that permits a duplicate create.
+	if c.inventory != nil {
+		server = c.inventory
+	}
+	return queryInventory[T](ctx, server, path, query)
+}
+
+func queryInventory[T any](ctx context.Context, server *incus.ProtocolIncus, path string, query url.Values) ([]T, error) {
+	response, _, err := server.WithContext(ctx).RawQuery(http.MethodGet, path+"?"+query.Encode(), nil, "")
 	if err != nil {
 		return nil, err
 	}

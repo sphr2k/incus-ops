@@ -54,6 +54,17 @@ func isManifestFile(name string) bool {
 // RenderSource expands an immutable deployment input. The output contains
 // only resource documents, sorted by source path for consistent diagnostics.
 func RenderSource(ctx context.Context, files []SourceFile) ([][]byte, error) {
+	return renderSource(ctx, files, nil)
+}
+
+// RenderIncludedSource marks failed individual templates as unknown declarations.
+func RenderIncludedSource(ctx context.Context, files []SourceFile) ([][]byte, Inclusion, error) {
+	var evidence Inclusion
+	docs, err := renderSource(ctx, files, &evidence)
+	return docs, evidence, err
+}
+
+func renderSource(ctx context.Context, files []SourceFile, evidence *Inclusion) ([][]byte, error) {
 	if len(files) > MaxSourceFiles {
 		return nil, errors.New("too many deployment source files")
 	}
@@ -100,7 +111,11 @@ func RenderSource(ctx context.Context, files []SourceFile) ([][]byte, error) {
 			var err error
 			data, err = r.render(name)
 			if err != nil {
-				return nil, err
+				if evidence == nil || ctx.Err() != nil {
+					return nil, err
+				}
+				evidence.Unknown = true
+				continue
 			}
 		}
 		remaining -= len(data)
@@ -142,11 +157,20 @@ func decodePlatform(data []byte, platform *map[string]any) error {
 // DecodeFiles validates pre-rendered resource documents through the same
 // decoder used by explicit manifest inputs.
 func DecodeFiles(project string, files [][]byte) (Set, error) {
+	return Decode(project, fileReaders(files)...)
+}
+
+// DecodeClusterFiles validates pre-rendered documents using explicit member enrollment.
+func DecodeClusterFiles(project string, members []string, files [][]byte) (Set, error) {
+	return DecodeCluster(project, members, fileReaders(files)...)
+}
+
+func fileReaders(files [][]byte) []io.Reader {
 	inputs := make([]io.Reader, 0, len(files))
 	for _, data := range files {
 		inputs = append(inputs, bytes.NewReader(data))
 	}
-	return Decode(project, inputs...)
+	return inputs
 }
 
 type sourceRenderer struct {

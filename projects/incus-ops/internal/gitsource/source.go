@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,10 +23,17 @@ const defaultTimeout = 30 * time.Second
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type Config struct {
+	// CheckSnapshot checks local deployment scope before replacing the cache.
+	CheckSnapshot func(manifest.Set) error
+	// CachePath enables durable runtime snapshots. CacheOwner scopes the local artifact to a deployment.
+	CachePath           string
+	CacheOwner          string
 	URL                 string
 	Ref                 string
 	Path                string
+	AssetRoot           string
 	Project             string
+	ClusterMembers      []string
 	TokenFile           string
 	CAFile              string
 	Timeout             time.Duration
@@ -37,14 +45,45 @@ type Config struct {
 // Snapshot holds an immutable, statically validated tree. The zero snapshot
 // represents the absence of an accepted revision.
 type Snapshot struct {
-	Revision string
-	project  string
-	files    [][]byte
+	Revision       string
+	project        string
+	clusterMembers []string
+	assetRoot      string
+	files          [][]byte
+	assets         map[string]manifest.AssetEntry
+	normalized     []byte
+	ancestors      []string
 }
 
-// Manifests returns an independent copy of the validated manifests.
+// SnapshotFromFiles constructs a Snapshot from raw manifest files for testing.
+func SnapshotFromFiles(revision, project string, files [][]byte) Snapshot {
+	return Snapshot{Revision: revision, project: project, files: files}
+}
+
+// ClusterSnapshotFromFiles is SnapshotFromFiles validated against enrolled
+// member names, for testing cluster admission.
+func ClusterSnapshotFromFiles(revision, project string, members []string, files [][]byte) Snapshot {
+	return Snapshot{Revision: revision, project: project, clusterMembers: members, files: files}
+}
+
+// Manifests returns an independent copy of the validated manifests with bound assets.
 func (snapshot Snapshot) Manifests() (manifest.Set, error) {
-	return manifest.DecodeFiles(snapshot.project, snapshot.files)
+	if snapshot.IsRuntimeSnapshot() {
+		if snapshot.clusterMembers != nil {
+			return manifest.DecodeClusterSnapshot(snapshot.normalized, snapshot.clusterMembers)
+		}
+		return manifest.DecodeSnapshot(snapshot.normalized)
+	}
+	set, err := decodeFiles(snapshot.project, snapshot.clusterMembers, snapshot.files)
+	if err != nil {
+		return manifest.Set{}, err
+	}
+	if len(snapshot.assets) > 0 || len(set.ReferencedGitPaths()) > 0 {
+		if err := set.BindAssets(snapshot.assetRoot, snapshot.assets); err != nil {
+			return manifest.Set{}, err
+		}
+	}
+	return set, nil
 }
 
 type Result struct {
@@ -56,7 +95,7 @@ type Result struct {
 	Changed         bool
 }
 
-// Source serializes fetches and holds the last statically verified snapshot in memory.
+// Source serializes fetches and keeps the last statically admitted snapshot.
 type Source struct {
 	gate         chan struct{}
 	config       Config
@@ -76,7 +115,12 @@ func New(ctx context.Context, config Config) (*Source, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &Source{gate: make(chan struct{}, 1), config: config}, nil
+	config.ClusterMembers = slices.Clone(config.ClusterMembers)
+	source := &Source{gate: make(chan struct{}, 1), config: config}
+	if config.CachePath != "" {
+		source.snapshot = source.loadCache()
+	}
+	return source, nil
 }
 
 func (config Config) validate() error {
@@ -99,6 +143,12 @@ func (config Config) validate() error {
 	}
 	if !fs.ValidPath(config.Path) || strings.ContainsAny(config.Path, "\\:\x00\r\n") {
 		return errors.New("source path must be a clean relative path or the repository root")
+	}
+	if !manifest.ValidAssetRoot(config.AssetRoot) {
+		return errors.New("asset root must be a clean repo-relative prefix")
+	}
+	if config.CachePath != "" && (!filepath.IsAbs(config.CachePath) || config.CacheOwner == "") {
+		return errors.New("git cache requires an absolute path and deployment owner")
 	}
 	if config.Timeout < 0 {
 		return errors.New("source timeout cannot be negative")
@@ -149,17 +199,22 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 		previous = ""
 	}
 
-	revision, files, err := source.candidate(ctx, previous)
+	candidate, err := source.candidate(ctx, previous)
 	result.CheckedAt = time.Now().UTC()
-	result.FetchedRevision = revision
+	result.FetchedRevision = candidate.Revision
 	if err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if revision != source.snapshot.Revision {
-		source.snapshot = Snapshot{Revision: revision, project: source.config.Project, files: files}
+	if candidate.Revision != source.snapshot.Revision {
+		if source.config.CachePath != "" {
+			if err := source.persist(candidate); err != nil {
+				return result, errors.New("unable to persist Git snapshot cache")
+			}
+		}
+		source.snapshot = candidate
 		result.Changed = true
 	}
 
@@ -171,42 +226,87 @@ func (source *Source) poll(ctx context.Context, accepted *string) (Result, error
 	return result, nil
 }
 
-func (source *Source) candidate(ctx context.Context, previous string) (string, [][]byte, error) {
+func (source *Source) candidate(ctx context.Context, previous string) (Snapshot, error) {
 	if source.closed {
-		return "", nil, errors.New("source is closed")
+		return Snapshot{}, errors.New("source is closed")
 	}
 	var verifiedRevision string
-	if source.snapshot.Revision == previous || source.verifiedFrom == previous {
+	if source.snapshot.Revision == previous || source.snapshot.DescendsFrom(previous) && source.verifiedFrom == previous {
 		verifiedRevision = source.snapshot.Revision
 	}
 	fetched, err := source.fetch(ctx, verifiedRevision)
 	if err != nil {
-		return "", nil, err
+		return Snapshot{}, err
 	}
-	revision := fetched.revision
-	if revision == verifiedRevision {
-		return revision, nil, nil
+	if fetched.revision == verifiedRevision {
+		return source.snapshot, nil
 	}
-	ancestor, err := fetched.verifyHistory(ctx, previous)
+	cfg := source.config
+	candidate := Snapshot{Revision: fetched.revision, project: cfg.Project, clusterMembers: cfg.ClusterMembers, assetRoot: cfg.AssetRoot}
+	candidate.ancestors, err = fetched.history(ctx)
 	if err != nil {
-		return revision, nil, err
+		return candidate, err
 	}
-	if !ancestor {
-		return revision, nil, errors.New("fetched revision does not descend from its history anchor")
+	if !candidate.DescendsFrom(previous) {
+		return candidate, errors.New("fetched revision does not descend from its history anchor")
 	}
-
-	inputs, err := fetched.readTree(ctx, source.config.Path)
+	inputs, err := fetched.readTree(ctx, cfg.Path)
 	if err != nil {
-		return revision, nil, err
+		return candidate, err
 	}
-	files, err := manifest.RenderSource(ctx, inputs)
+	var set manifest.Set
+	if cfg.CachePath == "" {
+		candidate.files, err = manifest.RenderSource(ctx, inputs)
+		if err == nil {
+			set, err = decodeFiles(cfg.Project, cfg.ClusterMembers, candidate.files)
+		}
+	} else {
+		var inclusion manifest.Inclusion
+		candidate.files, inclusion, err = manifest.RenderIncludedSource(ctx, inputs)
+		if err == nil {
+			set, err = fetched.decodeIncluded(ctx, cfg, candidate.files, inclusion)
+		}
+	}
 	if err != nil {
-		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+		return candidate, fmt.Errorf("invalid Git manifest snapshot: %w", err)
 	}
-	if _, err := manifest.DecodeFiles(source.config.Project, files); err != nil {
-		return revision, nil, fmt.Errorf("invalid Git manifest snapshot: %w", err)
+	// The journal remains authoritative for placement at activation.
+	if cfg.ClusterMembers != nil && previous != "" && source.snapshot.Revision == previous {
+		prior, err := source.snapshot.Manifests()
+		if err != nil {
+			return candidate, err
+		}
+		if err := manifest.CheckPlacementTransition(prior, set); err != nil {
+			return candidate, err
+		}
 	}
-	return revision, files, nil
+	paths := set.ReferencedGitPaths()
+	if cfg.CachePath == "" && len(paths) > 0 {
+		candidate.assets, err = fetched.readAssets(ctx, cfg.AssetRoot, paths)
+		if err != nil {
+			return candidate, fmt.Errorf("invalid Git configuration assets: %w", err)
+		}
+		if err := set.BindAssets(cfg.AssetRoot, candidate.assets); err != nil {
+			return candidate, fmt.Errorf("invalid Git configuration assets: %w", err)
+		}
+	}
+	if cfg.CachePath != "" {
+		if cfg.CheckSnapshot != nil {
+			if err := cfg.CheckSnapshot(set); err != nil {
+				return candidate, err
+			}
+		}
+		if cfg.ClusterMembers != nil {
+			candidate.normalized, err = manifest.EncodeClusterSnapshot(set, cfg.ClusterMembers)
+		} else {
+			candidate.normalized, err = manifest.EncodeSnapshot(set)
+		}
+		if err != nil {
+			return candidate, err
+		}
+		candidate.files, candidate.assets = nil, nil
+	}
+	return candidate, nil
 }
 
 func (source *Source) Close() error {
@@ -214,4 +314,11 @@ func (source *Source) Close() error {
 	defer func() { <-source.gate }()
 	source.closed = true
 	return nil
+}
+
+func decodeFiles(project string, members []string, files [][]byte) (manifest.Set, error) {
+	if members != nil {
+		return manifest.DecodeClusterFiles(project, members, files)
+	}
+	return manifest.DecodeFiles(project, files)
 }

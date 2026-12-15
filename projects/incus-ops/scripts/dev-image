@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Build an unreleased management image and CLI from a commit, locally on the
+# build sprite. The sprite builds, assembles the image with crane and pushes it
+# as ghcr.io/sphr2k/incus-ops:dev-<sha7>; only the CLI for this machine comes
+# back, into ~/.local/share/incus-ops-dev/. Prints the version, the image index
+# digest to pin and the local CLI. Dev builds never go through CI and are never
+# signed.
+#
+#   scripts/dev-image [git-ref]          (default: HEAD)
+#
+# INCUS_OPS_DEV_CLI_ALL=1 also brings the linux/arm64 and linux/amd64 CLIs.
+# Needs: sprite (logged in), gh (with write:packages). The sprite builds from a
+# local git archive, so the commit need not be pushed.
+set -euo pipefail
+
+ref=${1:-HEAD}
+sprite_name=${INCUS_OPS_BUILD_SPRITE:-incus-ops-build}
+registry=${INCUS_OPS_DEV_REGISTRY:-ghcr.io/sphr2k/incus-ops}
+base=cgr.dev/chainguard/static@sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44
+
+top=$(git rev-parse --show-toplevel)
+rev=$(git -C "$top" rev-parse "$ref^{commit}")
+short=${rev:0:7}
+last=$(git -C "$top" describe --tags --abbrev=0 --match 'v*' "$rev" 2>/dev/null || echo v0.0.0)
+version="$last-dev.$short"
+tag="dev-$short"
+local_platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+clis="$local_platform"
+if [[ "${INCUS_OPS_DEV_CLI_ALL:-}" == 1 ]]; then
+    clis="$local_platform linux-arm64 linux-amd64"
+fi
+
+remote=/tmp/incus-ops-dev-image/$rev
+echo "building $version on $sprite_name" >&2
+git -C "$top" archive "$rev" projects/incus-ops | sprite exec --stdin -s "$sprite_name" -- bash -c "
+set -e
+rm -rf $remote && mkdir -p $remote/src && tar -x -C $remote/src
+cd $remote/src/projects/incus-ops
+export GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false RELEASE_SOURCE_REVISION=$rev
+pids=()
+for arch in arm64 amd64; do
+    GOOS=linux GOARCH=\$arch ./scripts/build-runtime-payload $version $remote/out/\$arch/ko-app >&2 & pids+=(\$!)
+done
+for platform in $(printf '%s\n' $clis | sort -u | tr '\n' ' '); do
+    GOOS=\${platform%-*} GOARCH=\${platform#*-} ./scripts/build $version $remote/cli/incus-ops-\$platform incus-ops >&2 & pids+=(\$!)
+done
+for pid in \${pids[@]}; do wait \$pid; done
+cp cmd/incus-ops/kodata/third-party-notices.tar.gz $remote/out/
+"
+
+# The registry credential goes to the sprite for this push only.
+{ gh api user --jq .login; gh auth token; } | sprite exec --stdin -s "$sprite_name" -- bash -c "
+umask 077; mkdir -p $remote/auth; head -c 1048576 > $remote/auth/ghcr"
+
+# The image layout matches the released management image: the runtime, its
+# compatible /ko-app/incus-ops entry, the init with its digest and the notices.
+digest=$(sprite exec --no-stdin -s "$sprite_name" -- bash -c "
+set -e
+trap 'rm -rf $remote/auth' EXIT
+export DOCKER_CONFIG=$remote/auth/docker
+crane=\$(go env GOPATH)/bin/crane
+[[ -x \$crane ]] || go install github.com/google/go-containerregistry/cmd/crane@v0.20.2
+crane() { \$crane \"\$@\"; }
+{ sed -n 2p $remote/auth/ghcr | crane auth login ghcr.io -u \"\$(sed -n 1p $remote/auth/ghcr)\" --password-stdin; } >/dev/null 2>&1
+python3 -I - $remote/out <<'EOF'
+import os, sys, tarfile
+out = sys.argv[1]
+for arch in ('arm64', 'amd64'):
+    with tarfile.open(f'{out}/{arch}.tar', 'w') as t:
+        def directory(name):
+            info = tarfile.TarInfo(name); info.type = tarfile.DIRTYPE; info.mode = 0o755; t.addfile(info)
+        def file(name, source, mode):
+            info = tarfile.TarInfo(name); info.size = os.path.getsize(source); info.mode = mode
+            with open(source, 'rb') as handle:
+                t.addfile(info, handle)
+        directory('ko-app')
+        file('ko-app/incus-ops-runtime', f'{out}/{arch}/ko-app/incus-ops-runtime', 0o755)
+        link = tarfile.TarInfo('ko-app/incus-ops'); link.type = tarfile.LNKTYPE
+        link.linkname = 'ko-app/incus-ops-runtime'; link.mode = 0o755; t.addfile(link)
+        file('ko-app/incus-ops-init', f'{out}/{arch}/ko-app/incus-ops-init', 0o755)
+        file('ko-app/incus-ops-init.sha256', f'{out}/{arch}/ko-app/incus-ops-init.sha256', 0o644)
+        for name in ('var', 'var/run', 'var/run/ko'):
+            directory(name)
+        file('var/run/ko/third-party-notices.tar.gz', f'{out}/third-party-notices.tar.gz', 0o644)
+EOF
+for arch in arm64 amd64; do
+    crane append --platform linux/\$arch -b $base -f $remote/out/\$arch.tar -t $registry:$tag-\$arch >/dev/null 2>&1
+    crane mutate $registry:$tag-\$arch --entrypoint /ko-app/incus-ops-runtime --user 65532:65532 --workdir / \
+        -l org.opencontainers.image.version=$version -l org.opencontainers.image.revision=$rev \
+        -l org.opencontainers.image.source=https://github.com/sphr2k/incus-ops -t $registry:$tag-\$arch >/dev/null 2>&1
+done
+crane index append -m $registry:$tag-arm64 -m $registry:$tag-amd64 -t $registry:$tag >/dev/null 2>&1
+crane digest $registry:$tag
+" | tail -n 1)
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "image push failed" >&2; exit 1; }
+
+dev_dir="${INCUS_OPS_DEV_DIR:-$HOME/.local/share/incus-ops-dev}"
+cli_dir="$dev_dir/$version"
+mkdir -p "$cli_dir"
+for platform in $clis; do
+    sprite file pull -s "$sprite_name" "$remote/cli/incus-ops-$platform" "$cli_dir/incus-ops-$platform" >/dev/null
+    chmod 755 "$cli_dir/incus-ops-$platform"
+done
+ln -sfn "$cli_dir/incus-ops-$local_platform" "$dev_dir/incus-ops"
+sprite exec --no-stdin -s "$sprite_name" -- rm -rf "$remote" >/dev/null 2>&1 || true
+echo "$version $registry:$tag"
+echo "$registry@$digest"
+echo "cli $dev_dir/incus-ops"

@@ -4,16 +4,26 @@ package incusops.brokercontrol.v1;
 
 option go_package = "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1;controlpb";
 
-// Management metadata only. Never include secret values or rendered digests.
+// Management metadata only on policy, status, and claim RPCs.
+// PushMaterial carries bounded, authorized workload material values to the
+// intended enrolled broker; receipts and status remain metadata-only.
 service BrokerControl {
   rpc ApplyPolicy(PolicyRequest) returns (PolicyReceipt);
   rpc ClaimRefresh(ClaimRequest) returns (ClaimReceipt);
   rpc PrepareStartup(StartupRequest) returns (StartupReceipt);
   rpc GetStatus(StatusRequest) returns (BrokerStatus);
   rpc WatchStatus(StatusRequest) returns (stream BrokerStatus);
+  rpc PushMaterial(PushMaterialRequest) returns (PushMaterialReceipt);
 }
 
-message StatusRequest {}
+message Scope {
+  string deployment = 1;
+  string member = 2;
+}
+
+message StatusRequest {
+  Scope scope = 1;
+}
 
 message Revision {
   string epoch = 1;
@@ -29,12 +39,43 @@ enum RefreshState {
   REFRESH_STATE_CHANGED = 4;
 }
 
+// Only opaque issuance IDs keyed by declared certificate name.
+message CertificateGenerations {
+  map<string, string> restart = 1;
+  map<string, string> live = 2;
+}
+
 message RefreshResult {
   string startup = 1;
   string event = 2;
   RefreshState state = 3;
   int64 checked_at_unix_nano = 4;
   string armed_startup = 5;
+  // Which activation scopes differ from the confirmed baseline. Set only when
+  // state is REFRESH_STATE_CHANGED.
+  bool restart_changed = 6;
+  bool live_changed = 7;
+  // Per-scope generation counters of this broker session. A scope's published
+  // generation advances whenever its outputs change; its applied generation is
+  // the one the workload confirmed. Counters carry no content.
+  uint64 restart_applied_generation = 8;
+  uint64 restart_published_generation = 9;
+  uint64 live_applied_generation = 10;
+  uint64 live_published_generation = 11;
+  CertificateGenerations applied_certificates = 12;
+  // When OCI Init confirmed startup for the applied outputs.
+  int64 startup_confirmed_at_unix_nano = 13;
+}
+
+// Metadata-only material readiness per binding. Never carries secret bytes.
+message MaterialStatus {
+  string incarnation = 1;
+  uint64 material_revision = 2;
+  string material_generation = 3;
+  int64 issued_at_unix_nano = 4;
+  int64 fresh_until_unix_nano = 5;
+  bool ready = 6;
+  CertificateGenerations certificates = 7;
 }
 
 message BrokerStatus {
@@ -45,6 +86,8 @@ message BrokerStatus {
   map<string, RefreshResult> refresh = 5;
   int64 observed_at_unix_nano = 6;
   bool ready = 7;
+  Scope scope = 8;
+  map<string, MaterialStatus> material = 9;
 }
 
 // The canonical policy bundle encoding is shared with the durable journal.
@@ -52,6 +95,7 @@ message BrokerStatus {
 message PolicyRequest {
   Revision revision = 1;
   bytes canonical_bundle = 2;
+  Scope scope = 3;
 }
 message PolicyReceipt {
   Revision accepted = 1;
@@ -63,6 +107,10 @@ message ClaimRequest {
   string startup = 4;
   string event = 5;
   string claim = 6;
+  Scope scope = 7;
+  // Reports that the materializer applied the Live outputs delivered for this
+  // already claimed event. The broker then advances its Live baseline.
+  bool applied = 8;
 }
 message ClaimReceipt {
   bool claimed = 1;
@@ -73,7 +121,35 @@ message StartupRequest {
   string binding = 3;
   string startup = 4;
   string previous_startup = 5;
+  Scope scope = 6;
 }
 message StartupReceipt {
   string startup = 1;
+}
+
+// Bounded typed workload material push bound to deployment, member, policy
+// revision, broker session, workload incarnation, destinations, and freshness.
+message PushMaterialRequest {
+  Scope scope = 1;
+  Revision revision = 2;
+  string session = 3;
+  string binding = 4;
+  string material_generation = 5;
+  string incarnation = 6;
+  uint64 material_revision = 7;
+  int64 issued_at_unix_nano = 8;
+  int64 fresh_until_unix_nano = 9;
+  map<string, string> env = 10;
+  map<string, string> files = 11;
+  CertificateGenerations certificates = 12;
+}
+message PushMaterialReceipt {
+  Scope scope = 1;
+  Revision revision = 2;
+  string session = 3;
+  string binding = 4;
+  string material_generation = 5;
+  bool accepted = 6;
+  string incarnation = 7;
+  uint64 material_revision = 8;
 }

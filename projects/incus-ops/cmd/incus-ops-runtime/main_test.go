@@ -18,6 +18,7 @@ func TestRuntimeDispatch(t *testing.T) {
 		{[]string{"reconcile", "run", "-ack-dir", "/ops-ack"}, 2, "flag provided but not defined: -ack-dir"},
 		{[]string{"reconcile", "run", "--plan-adoption", "--apply"}, 2, "adoption requires regular apply to be paused"},
 		{[]string{"reconcile", "validate"}, 2, "unexpected argument"},
+		{[]string{"reconcile", "run", "-log-level", "verbose"}, 2, `invalid log level "verbose" in the -log-level flag`},
 	}
 	for _, test := range tests {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
@@ -33,5 +34,14 @@ func TestRuntimeDispatch(t *testing.T) {
 				t.Fatalf("stdout = %q, stderr = %q, want %q on the expected stream only", &stdout, &stderr, test.want)
 			}
 		})
+	}
+}
+
+func TestReconcileRejectsInvalidLogLevelEnvironment(t *testing.T) {
+	t.Setenv("INCUS_OPS_LOG_LEVEL", "trace")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"reconcile", "run"}, &stdout, &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), `invalid log level "trace" in INCUS_OPS_LOG_LEVEL`) || stdout.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
 }

@@ -18,9 +18,6 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 		(&orphanEvidence{project: q.project, source: active}).activeInstance(key) {
 		return reconcile.ErrGuard
 	}
-	if _, allowed, err := q.store.PruneTarget(ctx, rev, key); err != nil || !allowed {
-		return reconcile.ErrGuard
-	}
 	for _, pool := range q.filePools {
 		if !q.covered(ctx, observer.Scope{Kind: observer.VolumeType, Project: q.project, Pool: pool}) {
 			return reconcile.ErrGuard
@@ -29,29 +26,36 @@ func (q *workQueue) pruneGuard(ctx context.Context, key manifest.Identity, rev j
 	return nil
 }
 
+// prune deletes a removed instance or custom volume only when the global prune
+// switch is on and its observed incarnation carries the Delete policy last
+// applied to it. It reports false when the caller should retain the object.
 func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.Revision) (bool, error) {
-	if entry.Pending != nil && entry.Pending.Action == journal.Delete {
-		phase := entry.Pending.Phase
-		recovered, err := q.retainer.Recover(ctx, entry.Key, rev)
-		if phase != journal.Prepared || err != nil {
-			return true, err
-		}
-		// Prepared intents have not crossed the submission boundary.
-		entry = recovered
-	}
-	if q.pruner == nil || entry.Key.Kind != manifest.InstanceKind {
+	if q.pruner == nil || (entry.Key.Kind != manifest.InstanceKind && entry.Key.Kind != manifest.StorageVolumeKind) {
 		return false, nil
-	}
-	target, allowed, err := q.store.PruneTarget(ctx, rev, entry.Key)
-	if err != nil || !allowed {
-		return false, err
-	}
-	if err := q.pruneGuard(ctx, entry.Key, rev); err != nil {
-		return true, err
 	}
 	active, err := readSource(ctx, q.st)
 	if err != nil || !active.Fresh || active.Revision != rev || active.graph == nil {
 		return true, reconcile.ErrGuard
+	}
+	if !active.graph.prune {
+		return false, nil
+	}
+	pruner, err := q.on(ctx, q.pruner, entryMember(entry))
+	if err != nil {
+		return true, err
+	}
+	deletable, err := pruner.Deletable(ctx, entry.Key, rev)
+	if err != nil {
+		return true, err
+	}
+	if !deletable {
+		return false, nil
+	}
+	if err := q.pruneGuard(ctx, entry.Key, rev); err != nil {
+		return true, err
+	}
+	if entry.Key.Kind == manifest.StorageVolumeKind {
+		return true, pruner.PruneVolume(ctx, entry.Key, rev)
 	}
 	retained := make(map[manifest.Identity]bool)
 	for _, node := range active.graph.nodes {
@@ -59,9 +63,15 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 			retained[node.key] = true
 		}
 	}
-	return true, q.pruner.Prune(ctx, target, rev, retained, func() error {
-		if entry.Launch != nil && q.launch == nil {
-			return errBinding
+	return true, pruner.Prune(ctx, entry.Key, rev, retained, func() error {
+		if entry.Launch != nil {
+			launch, err := q.launcherFor(entryMember(entry))
+			if err != nil {
+				return err
+			}
+			if launch == nil {
+				return errBinding
+			}
 		}
 		_, err := q.revokeBound(ctx, entry.Key, rev, false)
 		return err

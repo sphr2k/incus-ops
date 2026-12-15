@@ -1,5 +1,7 @@
 # ADR-020 — Typisierte Broker-Control-Plane über Unix Domain Sockets
 
+> [ADR-032](032-central-material-delivery.md) supersedes the shared management Unix transport in the target design. Existing deployments use this ADR until the coordinated migration. Workload Unix sockets remain local.
+
 **Status:** Accepted. Implementiert in [PR #99](https://github.com/sphr2k/incus-ops/pull/99). Bootstrap, Betrieb und Management-Upgrades verwenden ausschließlich RPC. Der Dateitransport wurde aus der Laufzeit entfernt. Der explizite einmalige Import aus dem Dateimodus bleibt für bestehende Installationen verfügbar.
 
 **Bezug:** [Issue #97](https://github.com/sphr2k/incus-ops/issues/97); ersetzt den dateibasierten IPC-Transport aus ADR-010. Die Sicherheits- und Recovery-Invarianten aus ADR-010 und die Entscheidungen ADR-004, ADR-008, ADR-009 und ADR-011 gelten weiter.

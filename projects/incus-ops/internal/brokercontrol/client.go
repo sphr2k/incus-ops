@@ -20,10 +20,13 @@ import (
 
 const SocketName = "control.sock"
 const maxMessageBytes = policy.MaxBundleSize + 4096
+const maxAuthenticatedObservationLead = 100 * time.Millisecond
 
 type Client struct {
-	http *http.Client
-	wire controlpbconnect.BrokerControlClient
+	http  *http.Client
+	wire  controlpbconnect.BrokerControlClient
+	scope Scope
+	trust *PeerTrust
 }
 
 func NewClient(socketPath string) (*Client, error) {
@@ -36,23 +39,50 @@ func NewClient(socketPath string) (*Client, error) {
 		},
 		MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second,
 	}
-	h := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := &http.Client{
+		Transport:     wireVersionTransport{base: transport, version: WireVersion},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	wire := connect.NewClient(connecthttp.NewTransport(h, "http://broker.local", connecthttp.WithReadMaxBytes(maxMessageBytes)))
 	return &Client{http: h, wire: controlpbconnect.NewBrokerControlClient(wire)}, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+func (c *Client) Scope() Scope { return c.scope }
+
+func (c *Client) Trust() *PeerTrust { return c.trust }
+
 func (c *Client) GetStatus(ctx context.Context) (*pb.BrokerStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return c.wire.GetStatus(ctx, &pb.StatusRequest{})
+	status, err := c.wire.GetStatus(ctx, &pb.StatusRequest{Scope: c.scope.Proto()})
+	if err != nil {
+		return nil, err
+	}
+	if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
+		return nil, AckRejection{Reason: "scope_mismatch"}
+	}
+	if c.trust != nil && c.scope.Valid() {
+		capAuthenticatedObservationLead(status, time.Now())
+	}
+	return status, nil
+}
+
+// The broker samples a unary response after receiving the TLS request. Small
+// wall-clock differences can still put its timestamp ahead of the receiver.
+// Cap that lead when bounding age in the receiver's clock domain.
+func capAuthenticatedObservationLead(status *pb.BrokerStatus, receivedAt time.Time) {
+	lead := time.Unix(0, status.GetObservedAtUnixNano()).Sub(receivedAt)
+	if lead > 0 && lead <= maxAuthenticatedObservationLead {
+		status.ObservedAtUnixNano = receivedAt.UnixNano()
+	}
 }
 
 // Watch delivers an initial full snapshot on every connection. It returns on
 // disconnect; the consumer owns retry and invalidation of observed readiness.
 func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) error {
-	stream, err := c.wire.WatchStatus(ctx, &pb.StatusRequest{})
+	stream, err := c.wire.WatchStatus(ctx, &pb.StatusRequest{Scope: c.scope.Proto()})
 	if err != nil {
 		return err
 	}
@@ -61,6 +91,9 @@ func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) erro
 		status, err := stream.Receive()
 		if err != nil {
 			return err
+		}
+		if c.scope.Valid() && !c.scope.Matches(status.GetScope()) {
+			return ErrInvalidStatus
 		}
 		receive(status)
 	}
@@ -71,7 +104,11 @@ func (c *Client) Watch(ctx context.Context, receive func(*pb.BrokerStatus)) erro
 func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.Revision) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	receipt, err := c.wire.ApplyPolicy(ctx, &pb.PolicyRequest{Revision: Revision(expected), CanonicalBundle: data})
+	receipt, err := c.wire.ApplyPolicy(ctx, &pb.PolicyRequest{
+		Revision:        Revision(expected),
+		CanonicalBundle: data,
+		Scope:           c.scope.Proto(),
+	})
 	if err != nil {
 		return err
 	}
@@ -81,10 +118,30 @@ func (c *Client) ApplyPolicy(ctx context.Context, data []byte, expected policy.R
 	return nil
 }
 
+// ClaimRefresh claims one changed event for activation.
 func (c *Client) ClaimRefresh(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
+	return c.claim(ctx, revision, session, binding, startup, event, claim, false)
+}
+
+// ConfirmLiveApplied reports that the materializer applied the Live outputs
+// delivered for an event this claim already holds.
+func (c *Client) ConfirmLiveApplied(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID) (bool, error) {
+	return c.claim(ctx, revision, session, binding, startup, event, claim, true)
+}
+
+func (c *Client) claim(ctx context.Context, revision policy.Revision, session uuid.UUID, binding string, startup, event, claim uuid.UUID, applied bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), Event: event.String(), Claim: claim.String()})
+	receipt, err := c.wire.ClaimRefresh(ctx, &pb.ClaimRequest{
+		Revision: Revision(revision),
+		Session:  session.String(),
+		Binding:  binding,
+		Startup:  startup.String(),
+		Event:    event.String(),
+		Claim:    claim.String(),
+		Scope:    c.scope.Proto(),
+		Applied:  applied,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +158,14 @@ func (c *Client) PrepareStartup(ctx context.Context, revision policy.Revision, s
 	if _, err := Ack(status, revision, time.Now(), 20*time.Second); err != nil || status.Session != session.String() || status.Refresh[binding] == nil {
 		return ErrInvalidStatus
 	}
-	receipt, err := c.wire.PrepareStartup(ctx, &pb.StartupRequest{Revision: Revision(revision), Session: session.String(), Binding: binding, Startup: startup.String(), PreviousStartup: status.Refresh[binding].ArmedStartup})
+	receipt, err := c.wire.PrepareStartup(ctx, &pb.StartupRequest{
+		Revision:        Revision(revision),
+		Session:         session.String(),
+		Binding:         binding,
+		Startup:         startup.String(),
+		PreviousStartup: status.Refresh[binding].ArmedStartup,
+		Scope:           c.scope.Proto(),
+	})
 	if err != nil {
 		return err
 	}
@@ -109,6 +173,20 @@ func (c *Client) PrepareStartup(ctx context.Context, revision policy.Revision, s
 		return ErrInvalidStatus
 	}
 	return nil
+}
+
+// PushMaterial calls the reserved material-push RPC on this same endpoint (#332).
+func (c *Client) PushMaterial(ctx context.Context, req *pb.PushMaterialRequest) (*pb.PushMaterialReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	call := proto.CloneOf(req)
+	if call == nil {
+		call = &pb.PushMaterialRequest{}
+	}
+	if c.scope.Valid() {
+		call.Scope = c.scope.Proto()
+	}
+	return c.wire.PushMaterial(ctx, call)
 }
 
 // RefreshReport is a typed translation of a current observation. Secret
@@ -140,8 +218,27 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
 		}
+		result.Generations = policy.RefreshGenerations{
+			RestartApplied: r.RestartAppliedGeneration, RestartPublished: r.RestartPublishedGeneration,
+			LiveApplied: r.LiveAppliedGeneration, LivePublished: r.LivePublishedGeneration,
+		}
+		if g := result.Generations; g.RestartPublished < g.RestartApplied || g.LivePublished < g.LiveApplied ||
+			(g != (policy.RefreshGenerations{}) && result.Startup == uuid.Nil) {
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
+		result.AppliedCertificates, err = ParseCertificateGenerations(r.GetAppliedCertificates())
+		if err != nil || (len(result.AppliedCertificates.Restart) != 0 && result.Generations.RestartApplied == 0) ||
+			(len(result.AppliedCertificates.Live) != 0 && result.Generations.LiveApplied == 0) {
+			return policy.RefreshReport{}, ErrInvalidStatus
+		}
 		if r.CheckedAtUnixNano != 0 {
 			result.CheckedAt = time.Unix(0, r.CheckedAtUnixNano)
+		}
+		if r.StartupConfirmedAtUnixNano != 0 {
+			if result.Startup == uuid.Nil {
+				return policy.RefreshReport{}, ErrInvalidStatus
+			}
+			result.StartupConfirmedAt = time.Unix(0, r.StartupConfirmedAtUnixNano)
 		}
 		switch r.State {
 		case pb.RefreshState_REFRESH_STATE_UNCONFIRMED:
@@ -162,6 +259,7 @@ func RefreshReport(status *pb.BrokerStatus, expected policy.Revision, now time.T
 			if result.Startup == uuid.Nil || result.Event == uuid.Nil {
 				return policy.RefreshReport{}, ErrInvalidStatus
 			}
+			result.Restart, result.Live = r.RestartChanged, r.LiveChanged
 		default:
 			return policy.RefreshReport{}, ErrInvalidStatus
 		}

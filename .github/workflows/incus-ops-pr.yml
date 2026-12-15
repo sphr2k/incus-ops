@@ -19,7 +19,7 @@ permissions:
 jobs:
   product:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CGO_ENABLED: '0'
     defaults:
@@ -38,6 +38,10 @@ jobs:
         run: |
           go build ./...
           go test -short ./...
+      - name: Stage a management handoff with the previous release and execute it
+        run: bash .ci/cross-release/run.sh
+      - name: Verify generated Ingress traffic on pinned standalone Envoy
+        run: bash .ci/ingress/run.sh
       - name: Run a native Incus scenario for runtime changes
         run: |
           set -euo pipefail
@@ -49,4 +53,6 @@ jobs:
           scripts/build "$(git rev-parse HEAD)" "$RUNNER_TEMP/incus-ops-runtime" incus-ops-runtime
           go build -trimpath -o "$RUNNER_TEMP/apply-policy" .ci/broker-control-rpc/apply.go
           go build -trimpath -o "$RUNNER_TEMP/probe-broker" .ci/broker-control-rpc/probe.go
-          SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
+          RUN_VOLUME_LIFECYCLE=1 SCENARIO=fresh bash .ci/broker-control-rpc/shifted-volume.sh
+          # ADR-037 host start: runs last because it restarts the Incus daemon.
+          INCUS_HOST_START_FIXTURE=1 go test -count=1 -run '^TestHostStartOnIncus$' -v ./internal/engine

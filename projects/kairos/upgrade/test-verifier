@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Exercise the reader offline with content-addressed OCI responses and a stub verifier.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export FIXTURES=$work PATH="$work:$PATH"
+image=ghcr.io/sphr2k/incus-ops/kairos
+digest() { sha256sum "$1" | awk '{print "sha256:" $1}'; }
+printf '{}' > "$work/index"
+hash=$(digest "$work/index")
+signer=24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0
+type=application/vnd.dev.sigstore.bundle.v0.3+json
+printf '{"subject":{"digest":"%s"},"artifactType":"%s","layers":[{"digest":"%s","mediaType":"%s"}]}' \
+    "$hash" "$type" "$hash" "$type" > "$work/ref.json"
+printf '{"digest":"%s","referrers":[{"digest":"%s"}]}' "$hash" "$(digest "$work/ref.json")" > "$work/refs"
+cat > "$work/oras" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == discover ]]; then cat "$FIXTURES/refs"
+elif [[ $4 == ref.json ]]; then cp "$FIXTURES/ref.json" "$4"
+else cp "$FIXTURES/index" "$4"; fi
+STUB
+cat > "$work/gh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == *"--deny-self-hosted-runners"* && "$*" == *"--bundle bundles.jsonl"* ]] || exit 1
+[[ "$*" == *"kairos-approve.yml --signer-digest 24d8a7b7a12dfab261b9ec3f9261ff061e8d7be0"* ]] || exit 1
+jq -n --arg hash "$HASH" --arg image "$IMAGE" --arg run "$RUN" --arg type "${@: -3:1}" '
+    [{verificationResult:{signature:{certificate:{runInvocationURI:"https://github.com/sphr2k/incus-ops/actions/runs/1/attempts/1"}},
+      statement:{predicateType:$type,subject:[{name:$image,digest:{sha256:$hash}}],predicate:{approvalRun:$run}}}}]'
+STUB
+chmod +x "$work/gh" "$work/oras"
+export HASH=${hash#sha256:} IMAGE=$image RUN=https://github.com/sphr2k/incus-ops/actions/runs/1
+reader=$(dirname -- "$0")/verify-kairos
+verify() { "$reader" "$image" "$hash" "$signer" approve >/dev/null; }
+verify
+if RUN=${RUN}2 verify || IMAGE="$image-ingress" verify || HASH=bad verify; then exit 1; fi
+
+# Both profiles of one release run share the approval predicate; only the subject name differs.
+ingress=ghcr.io/sphr2k/incus-ops/kairos-ingress
+IMAGE=$ingress "$reader" "$ingress" "$hash" "$signer" approve >/dev/null
+if IMAGE=$image "$reader" "$ingress" "$hash" "$signer" approve >/dev/null 2>&1; then exit 1; fi
+if IMAGE=$ingress "$reader" "$image" "$hash" "$signer" approve >/dev/null 2>&1; then exit 1; fi
+
+# Both profiles read the combined release workflow; signer pins stay unchanged.
+updater=$(dirname -- "$0")/kairos-upgrade
+[[ $(grep -c '^        workflow=kairos-release.yml$' "$updater") == 2 ]]
+if "$reader" "$image" "$hash" "$signer" release >/dev/null; then exit 1; fi
+printf ' ' >> "$work/ref.json"
+if verify 2>/dev/null; then exit 1; fi

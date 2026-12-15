@@ -2,7 +2,6 @@ package journal
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/google/uuid"
@@ -10,111 +9,49 @@ import (
 	"github.com/sphr2k/incus-ops/internal/manifest"
 )
 
-// PruneTarget binds a removed declaration to the exact previously owned incarnation.
+// PruneTarget is a legacy removal authorization derived from a previous Git
+// snapshot. Pruning now follows the deletion policy observed on the incarnation
+// (ADR-043). Only cluster migration still reads it to report dropped entries.
 type PruneTarget struct {
 	Key        manifest.Identity
 	Resource   uuid.UUID
 	NativeUUID string
 }
 
-func (j *Journal) updatePruneTargets(ctx context.Context, h *header, snapshot json.RawMessage) error {
-	if len(snapshot) == 0 {
-		h.PruneEnabled = false
-		return nil
-	}
-	next, err := manifest.DecodeSnapshot(snapshot)
-	if err != nil {
-		return err
-	}
-	h.PruneEnabled = next.PruneEnabled()
-	declared := make(map[manifest.Identity]bool, len(next.Instances))
-	for _, instance := range next.Instances {
-		declared[instanceKey(instance)] = true
-	}
-
-	// Do not revive an old removal authorization once the name is declared again.
-	targets := make([]PruneTarget, 0, len(h.PruneTargets))
-	for _, target := range h.PruneTargets {
-		if !declared[target.Key] {
-			targets = append(targets, target)
-		}
-	}
-	if len(h.Snapshot) > 0 {
-		previous, err := manifest.DecodeSnapshot(h.Snapshot)
-		if err != nil {
-			return err
-		}
-		for _, instance := range previous.Instances {
-			key := instanceKey(instance)
-			if declared[key] || instance.APIVersion != manifest.LifecycleVersion || instance.Spec.DeletionPolicy != "Delete" {
-				continue
-			}
-			entry, err := j.readEntry(ctx, key)
-			if err != nil {
-				return err
-			}
-			if applied := entry.Applied; applied != nil && applied.NativeUUID != "" && applied.Lifecycle == Disposable {
-				targets = append(targets, PruneTarget{key, applied.Marker.Resource, applied.NativeUUID})
-			}
-		}
-	}
-	h.PruneTargets = targets
-	return nil
-}
-
 func instanceKey(instance manifest.Instance) manifest.Identity {
 	return manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
 }
 
-func (j *Journal) PruneTarget(ctx context.Context, revision Revision, key manifest.Identity) (PruneTarget, bool, error) {
+// CommitPruned removes ownership after the caller verifies native absence.
+// The request must have matched the recorded incarnation at admission.
+func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, rev Revision, marker Marker) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.ready(ctx); err != nil {
-		return PruneTarget{}, false, err
+		return err
+	}
+	if err := j.checkActive(ctx, rev); err != nil {
+		return err
 	}
 	h, err := j.readHeader(ctx)
 	if err != nil {
-		return PruneTarget{}, false, err
+		return err
 	}
-	if h.Active != revision {
-		return PruneTarget{}, false, ErrStale
+	granted, err := h.grantsKey(key)
+	if err != nil {
+		return err
 	}
-	target, exists := h.pruneTarget(key)
-	return target, exists, nil
-}
-
-func (h *header) pruneTarget(key manifest.Identity) (PruneTarget, bool) {
-	if h.PruneEnabled {
-		for _, target := range h.PruneTargets {
-			if target.Key == key {
-				return target, true
-			}
-		}
-	}
-	return PruneTarget{}, false
-}
-
-// CommitPruned removes applied ownership only after the reconciler proves native
-// absence and the operation is terminal. A later create gets a fresh marker.
-func (j *Journal) CommitPruned(ctx context.Context, key manifest.Identity, id uuid.UUID) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.inFlight[id] {
+	if granted {
 		return ErrPending
 	}
-	return j.editEntry(ctx, key, func(entry *Entry) error {
-		pending, err := matchIntent(entry, id, Submitting, Submitted, Uncertain)
-		if err != nil {
-			return err
-		}
-		if pending.Action != Delete || entry.Applied == nil ||
-			entry.Applied.NativeUUID != pending.NativeUUID || entry.Applied.Marker != pending.Marker {
-			return ErrOwnership
-		}
-		entry.Pending, entry.Applied, entry.Launch = nil, nil, nil
-		recordPower(entry, false)
-		return nil
-	})
+	entry, err := j.readEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	if entry.Applied == nil || entry.Applied.Marker != marker || !deletableClass(key, entry.Applied.Lifecycle) {
+		return ErrOwnership
+	}
+	return j.destroyEntry(ctx, key)
 }
 
 // AdoptLifecycle records an explicitly versioned policy for an existing
@@ -138,7 +75,7 @@ func (j *Journal) AdoptLifecycle(ctx context.Context, key manifest.Identity, rev
 			continue
 		}
 		return j.editEntry(ctx, key, func(entry *Entry) error {
-			if entry.Pending != nil || entry.Applied == nil || !live.Present || live.Marker != entry.Applied.Marker ||
+			if entry.Applied == nil || !live.Present || live.Marker != entry.Applied.Marker ||
 				live.NativeUUID == "" || (entry.Applied.NativeUUID != "" && entry.Applied.NativeUUID != live.NativeUUID) {
 				return ErrOwnership
 			}

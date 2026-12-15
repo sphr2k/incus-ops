@@ -1,0 +1,8 @@
+package management
+
+import "github.com/sphr2k/incus-ops/internal/manifest"
+
+// stageFixture uses the release's own staging function.
+func stageFixture(set manifest.Set) (Plan, error) {
+	return StagePlan(set)
+}
