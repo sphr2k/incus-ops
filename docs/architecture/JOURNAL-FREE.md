@@ -1,6 +1,14 @@
 # Reconciliation ohne Operationsjournal
 
-Fachliche Prüfung des [Zielmodells](../adr/043-resource-lifecycle.md). Die Beispiele sind Gedankenexperimente anhand des heutigen Codes. Sie belegen weder das Laufzeitverhalten von Incus noch eine bereits beschlossene Architektur.
+Fachliche Prüfung des [Zielmodells](../adr/043-resource-lifecycle.md). Das Modell ist angenommen und mit #610 umgesetzt (Journal entfernt in #624, v0.51.0). Die Beispiele erläutern die Entscheidung und bleiben Prüfmaßstab. Sie belegen aber nicht das Laufzeitverhalten unter Störung.
+
+## Noch nicht belegte Garantien
+
+Der Ausfall vom 15. Dezember 2026 in #633 belegt die Konvergenz nach Wiederkehr. Nicht belegt sind:
+
+- **Unabhängiger Fortschritt während einer Störung:** Ob Ressourcen ohne Abhängigkeit zur gestörten Quelle während eines Git- oder Incus-Ausfalls weiter konvergieren, ist nicht gezeigt.
+- **Berechtigungen über Inkarnationen hinweg:** Dass Freigaben einer Inkarnation nicht auf eine Kopie übergehen, ist nicht gezeigt.
+- **Verlässliche Kopieerkennung:** Wie eine Kopie sicher als neue Inkarnation erkannt wird, lässt [ADR-043](../adr/043-resource-lifecycle.md) offen.
 
 ## Prüfmaßstab
 

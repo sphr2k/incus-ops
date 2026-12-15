@@ -1,6 +1,6 @@
 # ADR-043 — Identität und Lebenszyklus deklarierter Ressourcen
 
-**Status** Fachliches Zielmodell vom 13. Dezember 2026. Die Umsetzung steht aus.
+**Status** Angenommen am 13. Dezember 2026, umgesetzt mit #610 (Journal entfernt in #624, v0.51.0). Ausfallnachweis in #633.
 
 Als Maßstab dienen die getrennte [Quellenermittlung](https://fluxcd.io/flux/components/source/gitrepositories/) und [wiederholte Anwendung bei Flux](https://fluxcd.io/flux/components/kustomize/kustomizations/) sowie die Unterscheidung von [Synchronisation](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/) und [Gesundheit bei Argo CD](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/). incus-ops entscheidet pro Ressource und behält die Selbstheilung bei Git-Ausfall bei.
 
