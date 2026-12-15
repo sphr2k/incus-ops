@@ -207,7 +207,7 @@ Feste Werte können entfallen oder übereinstimmend angegeben werden. Ein Widers
 
 In `spec.incus.config` sind `boot.autostart`, `boot.autostart.*` und `boot.autorestart` unabhängig vom Wert verboten. Auch bei Instanzen mit Secret-Bindung müssen die Schlüssel fehlen. Ein explizites `"false"` ist ungültig.
 
-**Heutige Umsetzung.** Bei `Running` setzt incus-ops für Management-Rollen und andere Workloads die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Bei `Stopped` stehen beide auf `"false"`. Für Workloads mit Secret-Bindung stehen beide Optionen unabhängig vom `powerState` auf `"false"`. Bei `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte. Der Reconciler startet Secret-gebundene Instanzen nur nach aktueller Broker-Freigabe. Das Starten von `Unmanaged`-Instanzen mit Startvorgaben über den Reconciler ist noch nicht umgesetzt.
+**Heutige Umsetzung.** Bei `Running` setzt incus-ops für Management-Rollen und andere Workloads die nativen Optionen `boot.autostart` und `boot.autorestart` auf `"true"`. Bei `Stopped` stehen beide auf `"false"`. Für Workloads mit Secret-Bindung stehen beide Optionen unabhängig vom `powerState` auf `"false"`. Bei `Unmanaged` ohne Startvorgaben entfallen die abgeleiteten Boot-Werte. Der Reconciler startet Secret-gebundene Instanzen nur nach aktueller Broker-Freigabe. Bleibt ein Start unbestätigt, wird er nach einer wachsenden Wartezeit erneut autorisiert. Das Starten von `Unmanaged`-Instanzen mit Startvorgaben über den Reconciler ist noch nicht umgesetzt.
 
 Nur `kind: Instance` unterstützt `incus-ops.io/v1alpha2`. Bestehende
 `v1alpha1`-Dokumente und gespeicherte Snapshots behalten ihre bisherige

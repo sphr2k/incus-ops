@@ -152,10 +152,14 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			refresh.StaticTreeFiles, refresh.LiveTreeRoots = n.binding.StaticTreeFiles, n.binding.LiveTreeRoots
 		}
 		if grant.RefreshInterval > 0 || len(n.certificates) > 0 {
-			manager := secretRefreshControl{rpc: launch.rpc, store: q.store, source: rev, binding: grant.ID, revision: publication, liveOnly: liveOnly(grant)}
+			manager := secretRefreshControl{node: n, native: launch.native, rpc: launch.rpc, store: q.store, source: rev,
+				binding: grant.ID, revision: publication, liveOnly: liveOnly(grant), pacer: q.startPacer(n.key)}
 			refresh.BeforeStart = manager.prepare
+			refresh.Pacer = manager.pacer
+			manager.settle(ctx)
 			if grant.RefreshInterval > 0 {
 				refresh.Changed, refresh.Consume = manager.changed, manager.consume
+				refresh.RecoverStartup = manager.recoverStartup
 				refresh.ValidateLive, refresh.LiveApplied = manager.liveCurrent, manager.liveApplied
 			}
 		}
@@ -276,4 +280,10 @@ func (q *workQueue) launchApplier(ctx context.Context, launch *boundLauncher, me
 		return q.on(ctx, applier, member)
 	}
 	return reconcile.New(launch.native, q.store, guard, launch.options)
+}
+
+// startPacer is the start pacing of one bound instance.
+func (q *workQueue) startPacer(key manifest.Identity) *reconcile.StartPacer {
+	pacer, _ := q.startPacers.LoadOrStore(key, &reconcile.StartPacer{})
+	return pacer.(*reconcile.StartPacer)
 }
