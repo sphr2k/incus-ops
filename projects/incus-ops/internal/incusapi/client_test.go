@@ -28,13 +28,47 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) Config {
 
 func newTestMethodServer(t *testing.T, extraMethod string, handler http.HandlerFunc) Config {
 	t.Helper()
+	cfg, _ := newTestMethodServers(t, extraMethod, handler)
+	return cfg
+}
+
+// newTestMethodServers starts one server per handler, like the members of a
+// cluster: all present the same pinned certificate and trust the same client.
+// The config's endpoint is the first server.
+func newTestMethodServers(t *testing.T, extraMethod string, handlers ...http.HandlerFunc) (Config, []string) {
+	t.Helper()
 	certPEM, keyPEM := newTestIdentity(t)
 	clientCAs := x509.NewCertPool()
 	if !clientCAs.AppendCertsFromPEM(certPEM) {
 		t.Fatal("could not load synthetic client certificate")
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method != http.MethodGet && r.Method != extraMethod) || r.URL.Query().Get("project") != testProject ||
+	var shared []tls.Certificate
+	var urls []string
+	var pin []byte
+	for _, handler := range handlers {
+		server := startTestServer(t, extraMethod, handler)
+		server.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, Certificates: shared}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		shared, pin = server.TLS.Certificates, server.Certificate().Raw
+		urls = append(urls, server.URL)
+	}
+	return Config{
+		Endpoint:      urls[0],
+		Project:       testProject,
+		ServerCertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pin})),
+		ClientCertPEM: string(certPEM),
+		ClientKeyPEM:  string(keyPEM),
+	}, urls
+}
+
+func startTestServer(t *testing.T, extraMethod string, handler http.HandlerFunc) *httptest.Server {
+	return httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		project := r.URL.Query().Get("project")
+		// Server configuration is global; a raw PATCH /1.0 carries no project.
+		serverConfig := r.URL.Path == "/1.0" && (project == testProject || project == "")
+		poolRead := r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/1.0/storage-pools/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/1.0/storage-pools/"), "/") && (project == "default" || project == "")
+		if (r.Method != http.MethodGet && r.Method != extraMethod) || (project != testProject && !poolRead && !serverConfig) ||
 			r.URL.Query().Has("all-projects") || r.Header.Get("X-Incus-authenticated") != "true" {
 			t.Errorf("unexpected request: %s %s (auth required: %q)", r.Method, r.URL, r.Header.Get("X-Incus-authenticated"))
 			w.WriteHeader(http.StatusBadRequest)
@@ -42,17 +76,6 @@ func newTestMethodServer(t *testing.T, extraMethod string, handler http.HandlerF
 		}
 		handler(w, r)
 	}))
-	server.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-
-	return Config{
-		Endpoint:      server.URL,
-		Project:       testProject,
-		ServerCertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
-		ClientCertPEM: string(certPEM),
-		ClientKeyPEM:  string(keyPEM),
-	}
 }
 
 func newTestIdentity(t *testing.T) ([]byte, []byte) {

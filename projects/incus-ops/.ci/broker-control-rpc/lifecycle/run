@@ -54,6 +54,13 @@ incus config trust add-certificate "$fixture/client.crt"
 printf 'dp.st.%s' "$(openssl rand -hex 21)" > "$fixture/doppler-token"
 chmod 0600 "$fixture/doppler-token" "$fixture/client.key"
 stat -c 'Candidate binary mode=%a and size=%s' "$RUNNER_TEMP/incus-ops"
+# The upgrade and status scenarios start from a deployment bootstrapped before
+# the reconciler took over provider credentials: its broker still mounts the
+# provider token. The management upgrade to the candidate must move it.
+bootstrap_cli="$RUNNER_TEMP/incus-ops"
+if [[ "$scenario" != fresh ]]; then
+  bootstrap_cli="$RUNNER_TEMP/incus-ops-pre-cutover"
+fi
 for artifact in incus-ops-before incus-ops-runtime incus-ops-init fixture-workload; do
   cp "$RUNNER_TEMP/$artifact" "$fixture/$artifact"
 done
@@ -65,10 +72,10 @@ for try in $(seq 1 30); do
   sleep 1
 done
 readarray -t digests < "$fixture/digests"
-[[ ${#digests[@]} == 4 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" ]]
+[[ ${#digests[@]} == 5 && ${digests[0]} != "${digests[1]}" && ${digests[1]} != "${digests[3]}" && ${digests[2]} != "${digests[4]}" ]]
 if [[ "$scenario" == status ]]; then
   INCUS_PRUNE_FIXTURE_DIR="$fixture" INCUS_PRUNE_FIXTURE_ENDPOINT="$endpoint" INCUS_PRUNE_FIXTURE_REGISTRY="$origin" \
-    go test -count=1 -run '^TestPruneLifecycleOnIncus$' -v ./internal/engine
+    go test -count=1 -run '^TestPruneLifecycleOnIncus$|^TestJournalRecoveryOnIncus$' -v ./internal/engine
 fi
 initial_digest=${digests[0]}
 initial_app=legacy-app
@@ -76,27 +83,18 @@ if [[ "$scenario" == fresh ]]; then
   initial_digest=${digests[1]}
   initial_app=split-app
 fi
+nonroot_digest=${digests[4]}
 
 git init -q --initial-branch=main "$fixture/desired"
 cd "$fixture/desired"
 git config user.name "Incus CI fixture"
 git config user.email "fixture@example.test"
-cat > project.yaml <<YAML
-apiVersion: incus-ops.io/v1alpha1
-kind: Project
-metadata: {name: $project}
-spec:
-  incus:
-    config:
-      restricted.devices.disk: managed
-      restricted.networks.access: $bridge
----
-apiVersion: incus-ops.io/v1alpha1
-kind: StoragePool
-metadata: {name: rpc-lifecycle-pool}
-spec:
-  incus: {driver: dir}
-YAML
+# OpenTofu provisions project and pool in a deployment; the fixture
+# creates them itself before bootstrap.
+incus project create "$project" -c features.images=true -c features.profiles=true \
+  -c features.storage.volumes=true -c restricted=true -c restricted.devices.disk=managed \
+  -c restricted.networks.access="$bridge"
+incus storage create rpc-lifecycle-pool dir
 sed -e 's/project: monitoring/project: fixture/' -e 's/config: example/config: test/' \
   -e '/^    git-token: git-token$/d' "$root_dir/examples/monitoring/gitops/providers.yaml" > providers.yaml
 sed -e 's@https://ghcr.io@'"$origin"'@g' -e 's@sphr2k/incus-ops@fixture/management@g' \
@@ -133,11 +131,11 @@ git commit -qm bootstrap
 revision=$(git rev-parse HEAD)
 git push -q "$fixture/repos/desired.git" main
 
-bootstrap_args=(-url "$origin/git/desired.git" -ref refs/heads/main
-  -ca-file "$fixture/ca.crt" -revision "$revision" -state-dir "$fixture/checkpoint" -network "$bridge"
-  -endpoint "$endpoint" -server-cert "$fixture/incus.crt" -client-cert "$fixture/client.crt"
-  -client-key "$fixture/client.key" -broker-token-file "doppler=$fixture/doppler-token")
-bootstrap_plan() { "$RUNNER_TEMP/incus-ops" plan bootstrap "${bootstrap_args[@]}" -o json; }
+bootstrap_args=(--url "$origin/git/desired.git" --ref refs/heads/main
+  --ca-file "$fixture/ca.crt" --revision "$revision" --state-dir "$fixture/checkpoint" --network "$bridge"
+  --endpoint "$endpoint" --server-cert "$fixture/incus.crt" --client-cert "$fixture/client.crt"
+  --client-key "$fixture/client.key" --broker-token-file "doppler=$fixture/doppler-token")
+bootstrap_plan() { "$bootstrap_cli" plan bootstrap "${bootstrap_args[@]}" -o json; }
 plan=$(bootstrap_plan)
 jq -e --arg revision "$revision" '
   .revision == $revision and
@@ -152,7 +150,7 @@ if incus project show "$project" >/dev/null 2>&1 || incus storage show rpc-lifec
   echo "The bootstrap plan mutated Incus." >&2
   exit 1
 fi
-human_plan=$("$RUNNER_TEMP/incus-ops" plan bootstrap "${bootstrap_args[@]}")
+human_plan=$("$bootstrap_cli" plan bootstrap "${bootstrap_args[@]}")
 for expected in "$endpoint" "$revision" "$(jq -er .digest <<<"$plan")" "rpc-lifecycle-pool" create unchanged; do
   grep -Fq -- "$expected" <<<"$human_plan"
 done
@@ -160,7 +158,7 @@ reviewed=$(jq -er .digest <<<"$plan")
 incus storage create rpc-lifecycle-pool dir
 blocked=$(bootstrap_plan)
 jq -e '.resources[] | select(.kind == "StoragePool" and .action == "blocked") | .approval' <<<"$blocked" >/dev/null
-if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+if "$bootstrap_cli" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
   echo "Bootstrap applied a stale plan." >&2
   exit 1
 fi
@@ -172,15 +170,15 @@ fi
 incus storage delete rpc-lifecycle-pool
 git commit --allow-empty -qm "change reviewed ref"
 git push -q "$fixture/repos/desired.git" main
-if "$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
+if "$bootstrap_cli" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" >"$fixture/stale.out" 2>"$fixture/stale.err"; then
   echo "Bootstrap applied a stale Git revision." >&2
   exit 1
 fi
 grep -Fq 'Git snapshot does not match the authorized bootstrap revision' "$fixture/stale.err"
 revision=$(git rev-parse HEAD)
-bootstrap_args+=(-revision "$revision")
+bootstrap_args+=(--revision "$revision")
 reviewed=$(bootstrap_plan | jq -er .digest)
-"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" -plan-digest "$reviewed" -o json |
+"$bootstrap_cli" apply bootstrap "${bootstrap_args[@]}" --yes --plan-digest "$reviewed" -o json |
   jq -e --arg revision "$revision" '.revision == $revision and .status == "handed-off"' >/dev/null
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 
@@ -212,7 +210,7 @@ verify_split_init() {
 verify_first_binding_rollout() {
   local app=first-binding original_pid original_uuid revision
   workload_manifest "$app"
-  sed -i '/^  secretEnv:/d; s@/v1alpha1$@/v1alpha2@; /^  powerState:/a\  restartOnCrash: false\n  allowRestart: false' "$app.yaml"
+  sed -i '/^  secretEnv:/d; s@/v1alpha1$@/v1alpha2@; /^  powerState:/a\  allowRestart: false' "$app.yaml"
   cat >> "$app.yaml" <<'YAML'
     config:
       oci.entrypoint: /fixture-workload allow-unbound
@@ -276,6 +274,134 @@ wait_binding_status() {
   done
   return 1
 }
+# Image identity 4242:4242 differs from the broker. Declare oci.uid/oci.gid so the
+# process keeps a non-root UID, joins the broker group for its socket, writes a
+# persistent volume, and restarts without losing data or broadening mounts.
+verify_nonroot_broker_socket() {
+  local primary=nonroot-a sibling=nonroot-b revision primary_binding sibling_binding primary_pid
+  cat > nonroot-data.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha1
+kind: StorageVolume
+metadata: {name: nonroot-data}
+spec:
+  pool: rpc-lifecycle-pool
+  deletionPolicy: Retain
+  incus:
+    content_type: filesystem
+    config:
+      initial.uid: "4242"
+      initial.gid: "4242"
+YAML
+  cat > "$sibling.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: $sibling}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  allowRestart: true
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.uid: "4242"
+      oci.gid: "65532"
+YAML
+  cat > "$primary.yaml" <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: $primary}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "$nonroot_digest"}
+  storagePool: rpc-lifecycle-pool
+  powerState: Running
+  allowRestart: true
+  secretEnv: {FIXTURE_SECRET: {name: fixture-workload, key: value}}
+  dependsOn: [{kind: StorageVolume, name: nonroot-data, pool: rpc-lifecycle-pool}]
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.uid: "4242"
+      oci.gid: "65532"
+    devices:
+      data: {type: disk, pool: rpc-lifecycle-pool, source: nonroot-data, path: /data}
+YAML
+  git add nonroot-data.yaml "$primary.yaml" "$sibling.yaml"
+  git commit -qm "start non-root workloads with volumes and explicit identities"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_app "$primary" >/dev/null
+  wait_app "$sibling" >/dev/null
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  wait_binding_status "$sibling" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project config get "$sibling" oci.uid)" = 4242
+  test "$(incus_project config get "$sibling" oci.gid)" = 65532
+  test "$(incus_project file pull "$primary/fixture-version" -)" = nonroot
+  test "$(incus_project file pull "$sibling/fixture-version" -)" = nonroot
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
+
+  primary_binding=$(incus_project config device get "$primary" ops-socket source)
+  sibling_binding=$(incus_project config device get "$sibling" ops-socket source)
+  test -n "$primary_binding"
+  test -n "$sibling_binding"
+  test "$primary_binding" != "$sibling_binding"
+  case "$primary_binding" in */*) ;; *) echo "primary socket mount is not an exclusive binding path" >&2; return 1 ;; esac
+  case "$sibling_binding" in */*) ;; *) echo "sibling socket mount is not an exclusive binding path" >&2; return 1 ;; esac
+
+  # Exclusive subpath mounts: each guest only has its binding directory at /ops-socket.
+  primary_listing=$(incus_project file list "$primary/ops-socket/" --format=json)
+  sibling_listing=$(incus_project file list "$sibling/ops-socket/" --format=json)
+  jq -e --arg sock s.sock '[.[].name] == [$sock]' <<<"$primary_listing" >/dev/null
+  jq -e --arg sock s.sock '[.[].name] == [$sock]' <<<"$sibling_listing" >/dev/null
+  if incus_project file list "$primary/ops-socket/../$(basename "$sibling_binding")/" --format=json >/dev/null 2>&1; then
+    echo "primary workload reached the sibling binding path" >&2
+    return 1
+  fi
+  if incus_project file list "$sibling/ops-socket/../$(basename "$primary_binding")/" --format=json >/dev/null 2>&1; then
+    echo "sibling workload reached the primary binding path" >&2
+    return 1
+  fi
+
+  primary_pid=$(app_pid "$primary")
+  # Live limit update must not rewrite identity or wipe the volume.
+  sed -i '/oci.gid: "65532"/a\      limits.cpu: "1"' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "reconcile a live limit on the non-root workload"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project config get "$primary" limits.cpu)" = 1
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
+  test "$(app_pid "$primary")" = "$primary_pid"
+
+  # Authorized stop/start keeps the volume contents and non-root identity.
+  sed -i 's/powerState: Running/powerState: Stopped/' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "stop the non-root workload through Git"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Stopped"'
+  sed -i 's/powerState: Stopped/powerState: Running/' "$primary.yaml"
+  git add "$primary.yaml"
+  git commit -qm "restart the non-root workload through Git"
+  revision=$(git rev-parse HEAD)
+  git push -q "$fixture/repos/desired.git" main
+  wait_app "$primary" >/dev/null
+  wait_binding_status "$primary" "$revision" '.reconciliation.state == "Verified" and .observed.power == "Running"'
+  test "$(incus_project config get "$primary" oci.uid)" = 4242
+  test "$(incus_project config get "$primary" oci.gid)" = 65532
+  test "$(incus_project file pull "$primary/data/proof" -)" = nonroot-volume
+}
 wait_app "$initial_app" >/dev/null
 if [[ "$scenario" == fresh ]]; then
   for role in "$reconciler" "$broker"; do
@@ -284,7 +410,8 @@ if [[ "$scenario" == fresh ]]; then
   done
   verify_split_init "$initial_app"
   verify_first_binding_rollout
-  echo "Verified direct CLI bootstrap of both split roles and dedicated init for a new workload."
+  verify_nonroot_broker_socket
+  echo "Verified direct CLI bootstrap, dedicated init, and non-root identity, volume and socket isolation."
   exit 0
 fi
 old_app_pid=$(app_pid legacy-app)
@@ -296,13 +423,28 @@ jq -e --arg broker "$broker" '
   ([.resources[] | select(.kind=="Instance" and .name==$broker and .action=="update") |
     .fields[] | select(.field=="power" and .before=="stopped" and .after=="running")] | length == 1)
 ' <<<"$resume_plan" >/dev/null
-"$RUNNER_TEMP/incus-ops" apply bootstrap "${bootstrap_args[@]}" \
-  -plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
+"$bootstrap_cli" apply bootstrap "${bootstrap_args[@]}" \
+  --yes --plan-digest "$(jq -er .digest <<<"$resume_plan")" -o json |
   jq -e --arg broker "$broker" '.plan.resources[] | select(.name==$broker and .action=="update")' >/dev/null
 bootstrap_plan | jq -e '[.resources[].action] | all(. == "unchanged")' >/dev/null
 status() {
   incus_project file push "$RUNNER_TEMP/apply-policy" "$reconciler/fixture-status" --mode=0755
-  incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
+  local live
+  live=$(incus_project query "/1.0/instances/$reconciler")
+  if jq -e '.devices["ops-broker-control"] | .type=="disk" and .path=="/ops-broker-control" and .readonly=="true"' <<<"$live" >/dev/null; then
+    incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status /ops-broker-control/control.sock "$epoch" status
+    return
+  fi
+  local address owner pin
+  address=$(incus_project query "/1.0/instances/$broker/state" | jq -er '
+    [.network.eth0.addresses[]? | select(.family=="inet" and .scope=="global") | .address] |
+    select(length==1) | .[0]
+  ')
+  owner=$(jq -er .Owner "$fixture/checkpoint/bootstrap.json")
+  incus_project file pull "$broker/ops-broker-tls/broker/cert.pem" "$fixture/broker-public.pem"
+  pin=$("$RUNNER_TEMP/apply-policy" pin "$fixture/broker-public.pem" "$owner" "$owner")
+  incus_project exec "$reconciler" --user 65532 --group 65532 -- /fixture-status tcp \
+    "https://$address:7443" "$owner" "$owner" /ops-certs/incus-ops-control/reconciler.key "$pin" "$epoch" status
 }
 read -r old_session old_generation old_hash <<<"$(status)"
 old_image=$(incus_project config get "$reconciler" volatile.base_image)
@@ -352,6 +494,22 @@ if [[ "$new_generation" == "$old_generation" ]]; then
   test "$new_hash" = "$old_hash"
 fi
 test "$(app_pid legacy-app)" = "$old_app_pid"
+# The upgrade moved the provider token volume from the broker to the
+# reconciler, which names its credential root; the broker holds no credential.
+token_volume=ops-broker-keys
+test "$(incus_project config device get "$reconciler" "$token_volume" path)" = "/ops-credentials/$token_volume"
+test "$(incus_project config device get "$reconciler" "$token_volume" readonly)" = true
+if incus_project config device get "$broker" "$token_volume" path >/dev/null 2>&1; then
+  echo "The broker still mounts the provider token volume after the upgrade." >&2
+  exit 1
+fi
+[[ "$(incus_project config get "$reconciler" oci.entrypoint)" == *" -credentials-dir /ops-credentials" ]]
+# The fixture images hold no shell tools; read through the Incus file API.
+incus_project file pull "$reconciler/ops-credentials/$token_volume/private/doppler-token" - | cmp "$fixture/doppler-token"
+if incus_project file pull "$broker/ops-credentials/$token_volume/private/doppler-token" - >/dev/null 2>&1; then
+  echo "The broker can still read a provider token after the upgrade." >&2
+  exit 1
+fi
 if [[ "$scenario" == status ]]; then
   bash "$root_dir/.ci/broker-control-rpc/lifecycle/check-status" "$fixture" "$project" "$endpoint" "$upgrade" "${digests[1]}"
   exit 0
@@ -377,6 +535,79 @@ test "$(app_pid legacy-app)" != "$old_app_pid"
 incus_project file pull legacy-app/ops-init/incus-ops - | cmp "$fixture/incus-ops-before"
 wait_app split-app >/dev/null
 verify_split_init split-app
+# ADR-037: powerState owns host start. Management roles and unbound workloads
+# start natively; bound workloads start through the reconciler after a fresh
+# broker ACK. No start ordering between broker and reconciler is configured.
+cat > boot-unbound.yaml <<YAML
+apiVersion: incus-ops.io/v1alpha2
+kind: Instance
+metadata: {name: boot-unbound}
+spec:
+  source:
+    oci: {registry: $origin, repository: fixture/app, digest: "${digests[2]}"}
+  storagePool: rpc-lifecycle-pool
+  incus:
+    type: container
+    architecture: x86_64
+    config:
+      oci.entrypoint: /fixture-workload allow-unbound
+YAML
+git add boot-unbound.yaml
+git commit -qm "add an unbound workload for host-start acceptance"
+git push -q "$fixture/repos/desired.git" main
+for _ in $(seq 1 90); do
+  [[ $(incus_project file pull boot-unbound/fixture-ready/unbound - 2>/dev/null) == ready ]] && break
+  sleep 2
+done
+test "$(incus_project file pull boot-unbound/fixture-ready/unbound -)" = ready
+expect_boot() {
+  local name=$1 autostart=$2 autorestart=$3
+  for _ in $(seq 1 60); do
+    if [[ $(incus_project config get "$name" boot.autostart) == "$autostart" &&
+      $(incus_project config get "$name" boot.autorestart) == "$autorestart" ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Unexpected derived boot settings on $name" >&2
+  incus_project config show "$name" | grep -E '^  boot\.' >&2 || true
+  return 1
+}
+expect_boot "$reconciler" true true
+expect_boot "$broker" true true
+expect_boot boot-unbound true ""
+expect_boot legacy-app false false
+expect_boot split-app false false
+for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+  test -z "$(incus_project config get "$name" boot.autostart.priority)"
+done
+declare -A before_host_start
+for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+  before_host_start[$name]=$(app_pid "$name")
+done
+# Simulate a host shutdown and start on the disposable fixture daemon.
+incus_project stop --all --force
+sudo systemctl restart incus
+incus admin waitready --timeout 60
+host_started() {
+  local name pid
+  for name in "$reconciler" "$broker" boot-unbound legacy-app split-app; do
+    pid=$(app_pid "$name" 2>/dev/null) || return 1
+    [[ "$pid" != "${before_host_start[$name]}" ]] || return 1
+  done
+}
+for _ in $(seq 1 120); do
+  host_started && break
+  sleep 2
+done
+if ! host_started; then
+  echo "Host start did not bring back every Running instance under ADR-037." >&2
+  incus_project list >&2 || true
+  exit 1
+fi
+wait_app legacy-app >/dev/null
+wait_app split-app >/dev/null
+echo "Verified ADR-037 host start: both management roles and an unbound workload started natively, bound workloads restarted through the reconciler."
 split_pid=$(app_pid split-app)
 legacy_pid=$(app_pid legacy-app)
 broker_pid=$(app_pid "$broker")

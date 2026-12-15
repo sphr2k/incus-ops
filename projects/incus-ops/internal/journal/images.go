@@ -3,7 +3,7 @@ package journal
 import "context"
 
 // StagedImage obtains the last verified native fingerprint for an immutable
-// OCI registry reference and architecture in this project.
+// image source. The key must distinguish source type and include its scope.
 func (j *Journal) StagedImage(ctx context.Context, source Digest) (Digest, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

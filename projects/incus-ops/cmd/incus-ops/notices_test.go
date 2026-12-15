@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"runtime"
 	"slices"
@@ -23,6 +24,14 @@ const (
 	dopplerSourcePath = "third_party/eso-doppler/client/client.go"
 	dopplerNotice     = "generated-sources/external-secrets-doppler/NOTICE"
 	dopplerLicense    = "generated-sources/external-secrets-doppler/LICENSE"
+)
+
+const (
+	certManagerModule  = "github.com/cert-manager/cert-manager/incus-ops-pki@v0.0.0"
+	certManagerSource  = "https://proxy.golang.org/github.com/cert-manager/cert-manager/@v/v1.21.3.zip"
+	certManagerRoot    = "third_party/cert-manager-pki/"
+	certManagerNotice  = "generated-sources/cert-manager-pki/NOTICE"
+	certManagerLicense = "generated-sources/cert-manager-pki/LICENSE"
 )
 
 type generatedSourceNotice struct {
@@ -151,6 +160,9 @@ func checkDistributionNotices(t *testing.T, binaries []string) {
 				}
 			}
 			generated[item.Module] = "./third_party/external-dns-cloudflare"
+		case item.Module == certManagerModule:
+			checkCertManagerNotice(t, item)
+			generated[item.Module] = "./third_party/cert-manager-pki"
 		default:
 			t.Fatalf("unrecognized generated module %s", item.Module)
 		}
@@ -158,7 +170,7 @@ func checkDistributionNotices(t *testing.T, binaries []string) {
 			t.Fatalf("generated module listed twice: %s", item.Module)
 		}
 	}
-	if len(generated) != 2 {
+	if len(generated) != 3 {
 		t.Fatal("missing generated module notices")
 	}
 	initModules := []string{"github.com/google/uuid", "golang.org/x/sys", "sigs.k8s.io/json"}
@@ -218,5 +230,34 @@ func checkDopplerNotice(t *testing.T, generated generatedSourceNotice, notice, l
 	if !slices.Equal(generated.NoticeFiles, []string{dopplerNotice, dopplerLicense}) ||
 		!bytes.HasPrefix(notice, []byte(generated.Source+"\n\nCopyright")) || !bytes.Equal(license, upstreamLicense) {
 		t.Fatal("distribution notices must carry the upstream Doppler notice and license")
+	}
+}
+
+// checkCertManagerNotice verifies the copied cert-manager PKI helpers: the
+// recorded hash of every copied Go file matches the tree, no copied file is
+// missing from the record, and the notice names the upstream source.
+func checkCertManagerNotice(t *testing.T, generated generatedSourceNotice) {
+	t.Helper()
+	if generated.Source != certManagerSource || generated.Path != strings.TrimSuffix(certManagerRoot, "/") ||
+		!slices.Equal(generated.NoticeFiles, []string{certManagerNotice, certManagerLicense}) {
+		t.Fatal("distribution notices must identify the copied cert-manager source")
+	}
+	var copied []string
+	if err := fs.WalkDir(os.DirFS("../.."), strings.TrimSuffix(certManagerRoot, "/"), func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".go") {
+			copied = append(copied, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(copied) == 0 || len(copied) != len(generated.SourceFiles) {
+		t.Fatalf("notices record %d copied cert-manager files, the tree has %d", len(generated.SourceFiles), len(copied))
+	}
+	for _, path := range copied {
+		data, err := os.ReadFile("../../" + path)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != generated.SourceFiles[path] {
+			t.Fatalf("stale cert-manager source hash: %s", path)
+		}
 	}
 }

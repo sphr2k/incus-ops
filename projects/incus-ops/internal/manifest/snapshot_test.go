@@ -49,7 +49,7 @@ func TestSnapshotRejectsInvalidOrSecretBearingFields(t *testing.T) {
 func TestSnapshotTranslatesLegacyImageReference(t *testing.T) {
 	const image = `{"apiVersion":"incus-ops.io/v1alpha1","kind":"Image","metadata":{"name":"base","project":"sandbox"},"spec":{"architecture":"x86_64","source":{"disk":{"url":"https://images.example.org/vm.qcow2","format":"qcow2","compression":"none","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}}`
 	const instance = `{"apiVersion":"incus-ops.io/v1alpha1","kind":"Instance","metadata":{"name":"demo","project":"sandbox"},"spec":{"imageRef":{"name":"base"},"incus":{"type":"virtual-machine"}}}`
-	set, err := DecodeSnapshot([]byte("[" + instance + "," + image + "]"))
+	set, err := DecodeSnapshot([]byte(`{"resources":[` + instance + `,` + image + `]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

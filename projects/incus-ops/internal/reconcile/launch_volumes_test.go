@@ -21,10 +21,10 @@ func TestLaunchVolumePublishesImmutablePerBindingContract(t *testing.T) {
 	t.Cleanup(func() { _ = volumes.Close() })
 	data := []byte("synthetic contract fixture")
 	launch := journal.Launch{BindingID: "b-" + strings.Repeat("a", 32), Contract: journal.Hash(data)}
-	if err := volumes.publish(launch, data); err != nil {
+	if err := volumes.publish(t.Context(), launch, data); err != nil {
 		t.Fatal(err)
 	}
-	if err := volumes.publish(launch, data); err != nil {
+	if err := volumes.publish(t.Context(), launch, data); err != nil {
 		t.Fatal("an identical retry failed")
 	}
 	path := filepath.Join(directory, contractDirectory(launch), contractFile)
@@ -38,7 +38,7 @@ func TestLaunchVolumePublishesImmutablePerBindingContract(t *testing.T) {
 	if err := os.WriteFile(path, []byte("external change"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := volumes.publish(launch, data); !errors.Is(err, ErrLaunch) {
+	if err := volumes.publish(t.Context(), launch, data); !errors.Is(err, ErrLaunch) {
 		t.Fatal("an existing contract was silently replaced")
 	}
 	forged := launch
@@ -46,7 +46,7 @@ func TestLaunchVolumePublishesImmutablePerBindingContract(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(path), filepath.Join(directory, contractDirectory(forged))); err != nil {
 		t.Fatal(err)
 	}
-	if err := volumes.publish(forged, data); !errors.Is(err, ErrLaunch) {
+	if err := volumes.publish(t.Context(), forged, data); !errors.Is(err, ErrLaunch) {
 		t.Fatal("a symlink selected another binding directory")
 	}
 }

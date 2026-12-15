@@ -77,9 +77,9 @@ func TestPolicyRevokesRemovedBindingWhenAnotherReadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := state.WrapCore(inmem.NewState())
-	targetNode := node{key: b, binding: &manifest.SecretBinding{Spec: manifest.SecretBindingSpec{
-		Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}},
-	}}}
+	targetNode := node{key: b, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}}
 	active := sourceSpec{Revision: next, Fresh: true, graph: &graph{nodes: map[resource.ID]node{nativeID(b): targetNode}}}
 	if err := cache.Create(ctx, typed.NewResource[sourceSpec, sourceExtension](metadata(sourceType, sourceID), active)); err != nil {
 		t.Fatal(err)
@@ -104,18 +104,20 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = ownedPolicyGrant(t, store, revision, key)
+	nativeUUID := uuid.NewString()
+	grant := ownedPolicyGrantForUUID(t, store, revision, key, nativeUUID)
 	entry, err := store.Get(ctx, key)
 	if err != nil || entry.Applied == nil {
 		t.Fatal("owned fixture was not journaled")
 	}
 	config := entry.Applied.Marker.Values()
+	config["volatile.uuid"] = nativeUUID
 	config["image.type"] = "oci"
 	config["boot.autostart"] = "false"
 	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
 		Name: key.Name, Project: key.Project, Type: "container", StatusCode: api.Stopped}
-	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.SecretBinding{
-		Spec: manifest.SecretBindingSpec{Provider: policy.Doppler, Env: []manifest.SecretRef{{Name: "APP_KEY", Key: "FIXTURE_KEY"}}},
+	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
 	}}}}
 	c := policyController{store: store, native: policyReaderFixture{live: live, launchErr: incusapi.ErrOCINativeInit}}
 	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 0 || reason != "policy_launch_unavailable" {
@@ -124,6 +126,56 @@ func TestPolicyRequiresReadableOCILaunchForNewGrant(t *testing.T) {
 	c.native = policyReaderFixture{live: live}
 	if grants, reason, err := c.grants(ctx, desired, nil); err != nil || len(grants) != 1 || reason != "" {
 		t.Fatalf("valid OCI launch did not receive a grant: %v", err)
+	}
+	for _, other := range []string{uuid.NewString(), ""} {
+		config["volatile.uuid"] = other
+		if grants, _, err := c.grants(ctx, desired, []policy.Binding{grant}); err != nil || len(grants) != 0 || markerMatches(config, entry) {
+			t.Fatalf("a copied marker qualified for an old grant or in-sync status: %v", err)
+		}
+	}
+}
+
+func TestPolicyRefreshKeepsUnchangedBindingForSameNativeIncarnation(t *testing.T) {
+	ctx := t.Context()
+	key := manifest.Identity{Kind: manifest.InstanceKind, Project: "example", Name: "workload"}
+	store := newPolicyJournal(t)
+	revision, err := store.ActivateSnapshotWithBindings(ctx, journal.Revision{}, strings.Repeat("a", 40), 1, []manifest.Identity{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := uuid.New()
+	nativeUUID := uuid.NewString()
+	grant := ownedPolicyGrantForUUID(t, store, revision, key, nativeUUID)
+	previous, err := store.PreparePolicy(ctx, revision, epoch, []policy.Binding{grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := policy.DecodeBundle(previous.Data)
+	if err != nil || len(snapshot.Bundle.Bindings) != 1 {
+		t.Fatalf("expected a published binding: %v", err)
+	}
+	entry, err := store.Get(ctx, key)
+	if err != nil || entry.Applied == nil {
+		t.Fatalf("expected an applied workload: %v", err)
+	}
+	config := entry.Applied.Marker.Values()
+	config["volatile.uuid"] = nativeUUID
+	config["image.type"] = "oci"
+	config["boot.autostart"] = "false"
+	live := &api.Instance{InstancePut: api.InstancePut{Config: config}, ExpandedConfig: config,
+		Name: key.Name, Project: key.Project, Type: "container", StatusCode: api.Stopped}
+	desired := &graph{nodes: map[resource.ID]node{nativeID(key): {key: key, binding: &manifest.InstanceBinding{
+		Provider: policy.Doppler, Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}}}}
+	controller := &policyController{store: store, native: policyReaderFixture{live: live}}
+	grants, reason, err := controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+	if err != nil || reason != "" || len(grants) != 1 {
+		t.Errorf("refresh dropped the unchanged grant: %q, %v", reason, err)
+	}
+	config["volatile.uuid"] = uuid.NewString()
+	grants, _, err = controller.grants(ctx, desired, snapshot.Bundle.Bindings)
+	if err != nil || len(grants) != 0 {
+		t.Errorf("refresh kept the grant for a foreign native incarnation: %v", err)
 	}
 }
 
@@ -198,27 +250,35 @@ func newPolicyJournal(t *testing.T) *journal.Journal {
 
 func ownedPolicyGrant(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity) policy.Binding {
 	t.Helper()
-	ctx := t.Context()
-	plan, err := store.Prepare(ctx, journal.Request{
+	return ownedPolicyGrantForUUID(t, store, rev, key, "")
+}
+
+func ownedPolicyGrantForUUID(t *testing.T, store *journal.Journal, rev journal.Revision, key manifest.Identity, nativeUUID string) policy.Binding {
+	t.Helper()
+	req := journal.Request{
 		Key: key, Revision: rev, Action: journal.Create, Lifecycle: journal.Disposable,
 		DesiredHash: journal.Hash([]byte("desired fixture")), Postcondition: journal.Hash([]byte("native fixture")),
-	})
+	}
+	marker := recordFixtureObservation(t, store, req, nativeUUID)
+	return policy.Binding{
+		Project: key.Project, Instance: key.Name, ResourceID: marker.Resource, Provider: policy.Doppler,
+		Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
+	}
+}
+
+func recordFixtureObservation(t *testing.T, store *journal.Journal, req journal.Request, nativeUUID string) journal.Marker {
+	t.Helper()
+	ctx := t.Context()
+	marker, err := store.NextMarker(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Submit(ctx, key, plan.ID, func(context.Context, journal.Intent) (uuid.UUID, error) {
-		return uuid.New(), nil
-	}); err != nil {
+	observed := journal.Live{Present: true, Marker: marker, Fingerprint: req.Postcondition, NativeUUID: nativeUUID, Member: req.Member}
+	if req.Key.Member != "" {
+		observed.Member = req.Key.Member
+	}
+	if err := store.RecordObserved(ctx, req, marker, observed); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Verify(ctx, key, plan.ID, plan.Marker, plan.Postcondition); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Commit(ctx, key, plan.ID); err != nil {
-		t.Fatal(err)
-	}
-	return policy.Binding{
-		Project: key.Project, Instance: key.Name, ResourceID: plan.Marker.Resource, Provider: policy.Doppler,
-		Env: map[string]string{"APP_KEY": "FIXTURE_KEY"},
-	}
+	return marker
 }

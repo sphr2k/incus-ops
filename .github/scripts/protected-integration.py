@@ -1,11 +1,8 @@
 """Verify applicable workflow results on the exact pull request head."""
 
 import json
-import os
-from pathlib import Path
 import re
 import subprocess
-import time
 
 INCUS = ".github/workflows/incus-ops-pr.yml"
 INCUS_INPUTS = {
@@ -57,51 +54,3 @@ def required_workflows(paths):
             if path.startswith(f"projects/{project}/") or path == workflow:
                 workflows.add(workflow)
     return workflows
-
-
-def wait_for_workflows(repo, head, number, expected):
-    until = time.monotonic() + 42 * 60
-    while time.monotonic() < until:
-        result = api(f"repos/{repo}/actions/runs?head_sha={head}&event=pull_request&per_page=100")
-        current = {}
-        for run in sorted(result["workflow_runs"], key=lambda run: (run["created_at"], run["run_number"])):
-            if run["head_sha"] == head and any(pr["number"] == number for pr in run["pull_requests"]):
-                current[run["path"].split("@", 1)[0]] = run
-        failed = sorted(path for path in expected & current.keys()
-                        if current[path]["status"] == "completed" and current[path]["conclusion"] != "success")
-        if failed:
-            raise ValueError(f"Unsuccessful validation: {', '.join(failed)}")
-        if all(current.get(path, {}).get("conclusion") == "success" for path in expected):
-            return
-        time.sleep(20)
-    raise ValueError("Timed out waiting for all required workflows on this PR head.")
-
-
-def main():
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    repo = os.environ["GITHUB_REPOSITORY"]
-    number = int(event["number"])
-    head = event["pull_request"]["head"]["sha"]
-    if re.fullmatch(r"[a-f0-9]{40}", head) is None:
-        raise ValueError("Invalid pull request SHA.")
-    pr = api(f"repos/{repo}/pulls/{number}")
-    if pr["head"]["sha"] != head or pr["base"]["ref"] != "main":
-        raise ValueError("The pull request head or base changed.")
-    if CONVENTIONAL.fullmatch(pr["title"]) is None:
-        raise ValueError("Use a Conventional Commit pull request title.")
-    pages = api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
-    files = [file for page in pages for file in page]
-    if len(files) != pr["changed_files"] or not files:
-        raise ValueError("Could not verify the entire pull request file list.")
-    paths = {file[key] for file in files for key in ("filename", "previous_filename") if key in file}
-    expected = required_workflows(paths)
-    if expected:
-        wait_for_workflows(repo, head, number, expected)
-    current = api(f"repos/{repo}/pulls/{number}")
-    if current["head"]["sha"] != head or current["base"]["ref"] != "main":
-        raise ValueError("The pull request head or base changed during verification.")
-    print("All applicable workflows passed for this PR head." if expected else "Documentation-only change verified.")
-
-
-if __name__ == "__main__":
-    main()

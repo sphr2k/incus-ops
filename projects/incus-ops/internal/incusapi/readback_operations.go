@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 )
 
@@ -23,24 +24,43 @@ func (c *Client) Operation(ctx context.Context, id uuid.UUID) (*api.Operation, e
 // NoActiveProjectOperations proves that the project operation index contains
 // only terminal results. Incus 7.7 silently filters its index by authorization,
 // so an empty result from a fine-grained identity is insufficient.
+//
+// A member client asks the unscoped cluster endpoint, without a target, so
+// the index covers the operations of every member: a member's write may be
+// tracked by the member that received it or by the one it was forwarded to.
 func (c *Client) NoActiveProjectOperations(ctx context.Context) bool {
 	if !c.AuthoritativeInventory(ctx) {
 		return false
 	}
-	server := c.server.WithContext(ctx)
+	server := c.inventoryServer().WithContext(ctx)
 	query := url.Values{"project": {c.project}, "recursion": {"1"}}
 	response, _, err := server.RawQuery(http.MethodGet, "/1.0/operations?"+query.Encode(), nil, "")
 	return err == nil && response != nil && terminalOperationInventory(response.Metadata)
 }
 
-// AuthoritativeInventory verifies the caller can see the complete native inventory.
+// AuthoritativeInventory verifies the caller can see the complete native
+// inventory where its project-wide lists are answered: the server itself, or
+// the unscoped endpoint of a cluster member client, which must report itself
+// clustered.
 func (c *Client) AuthoritativeInventory(ctx context.Context) bool {
-	server := c.server.WithContext(ctx)
+	return authoritativeInventory(c.inventoryServer().WithContext(ctx), c.clustered)
+}
+
+// inventoryServer answers project-wide inventory: the unscoped endpoint for a
+// member client, else the client's own server.
+func (c *Client) inventoryServer() *incus.ProtocolIncus {
+	if c.inventory != nil {
+		return c.inventory
+	}
+	return c.server
+}
+
+func authoritativeInventory(server incus.InstanceServer, clustered bool) bool {
 	// Incus omits the config ETag when the caller cannot view the full
 	// server configuration. Any public user.ui.* settings are insufficient.
 	info, configETag, err := server.GetServer()
 	if err != nil || info == nil || info.Auth != "trusted" || info.Public ||
-		info.Environment.ServerClustered || info.AuthUserMethod != api.AuthenticationMethodTLS ||
+		info.Environment.ServerClustered != clustered || info.AuthUserMethod != api.AuthenticationMethodTLS ||
 		info.Config == nil || configETag == "" || !unrestrictedTLSRoute(info.Config) ||
 		!validCertificateFingerprint(info.AuthUserName) {
 		return false
@@ -90,4 +110,42 @@ func terminalOperationInventory(data json.RawMessage) bool {
 // TerminalOperationStatus excludes invalid and unrecognized status codes.
 func TerminalOperationStatus(status api.StatusCode) bool {
 	return status == api.Success || status == api.Failure || status == api.Cancelled
+}
+
+// ProveProjectInstanceAbsent checks the project-wide name, not just its former
+// cluster member. A filtered inventory or an inaccessible endpoint is not proof.
+func (c *Client) ProveProjectInstanceAbsent(ctx context.Context, name string) bool {
+	server := c.server
+	if c.clustered {
+		if c.inventory == nil {
+			return false
+		}
+		server = c.inventory
+	}
+	scoped := server.WithContext(ctx)
+	if !authoritativeInventory(scoped, c.clustered) {
+		return false
+	}
+	instance, _, err := scoped.GetInstance(name)
+	return ctx.Err() == nil && instance == nil && api.StatusErrorCheck(err, http.StatusNotFound)
+}
+
+// ProveProjectInstanceIdentityAbsent excludes a rename or a lingering copy
+// before a caller discards the journal association. The native name check
+// proves visibility; the project-wide list proves the identity is unclaimed.
+func (c *Client) ProveProjectInstanceIdentityAbsent(ctx context.Context, name, incarnation, trackingID string) bool {
+	if (incarnation == "" && trackingID == "") || !c.ProveProjectInstanceAbsent(ctx, name) {
+		return false
+	}
+	items, err := c.ListIdentityInstances(ctx)
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.Name == name || (incarnation != "" && item.Config["volatile.uuid"] == incarnation) ||
+			(trackingID != "" && item.Config["user.incus-ops.resource-id"] == trackingID) {
+			return false
+		}
+	}
+	return true
 }

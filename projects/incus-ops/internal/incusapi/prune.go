@@ -3,7 +3,6 @@ package incusapi
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/google/uuid"
 )
@@ -25,14 +24,31 @@ func (w *Writer) CheckPruneInventory(ctx context.Context, name string) error {
 // DeleteWorkload sends the name-based DELETE after the reconciler's final
 // same-project UUID check. Incus 7.7 requires a single-writer project.
 func (w *Writer) DeleteWorkload(ctx context.Context, name string) (uuid.UUID, error) {
+	if w.member != "" {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrClusterMember)
+	}
 	return operationID(w.server.WithContext(ctx).DeleteInstance(name))
 }
 
-func (w *Writer) CheckPruneProjection(ctx context.Context, pool, source string, owner uuid.UUID) bool {
-	name, found := strings.CutSuffix(source, fileProjectionContent)
-	if !found || !strings.HasPrefix(name, "ops-file-") || strings.Contains(name, "/") {
-		return false
+// CheckVolumePruneInventory rejects snapshots that a custom volume DELETE would
+// remove with it.
+func (w *Writer) CheckVolumePruneInventory(ctx context.Context, pool, name string) error {
+	snapshots, err := w.server.WithContext(ctx).GetStoragePoolVolumeSnapshotNames(pool, "custom", name)
+	if err != nil || len(snapshots) != 0 {
+		return errors.Join(ErrUnsafeMutation, err)
 	}
-	volume, _, err := w.GetCustomVolume(ctx, pool, name)
-	return err == nil && volume != nil && volume.Name == name && ownedProjection(*volume, owner)
+	return nil
+}
+
+// DeleteVolume sends the name-based DELETE for a custom volume. The native
+// call has no precondition, so the reconciler proves the incarnation at its
+// last read before calling it.
+func (w *Writer) DeleteVolume(ctx context.Context, pool, name string) (uuid.UUID, error) {
+	if w.member != "" {
+		return uuid.Nil, errors.Join(ErrNotDispatched, ErrClusterMember)
+	}
+	if err := w.CheckVolumeProject(ctx); err != nil {
+		return uuid.Nil, errors.Join(ErrNotDispatched, err)
+	}
+	return uuid.Nil, w.server.WithContext(ctx).DeleteStoragePoolVolume(pool, "custom", name)
 }

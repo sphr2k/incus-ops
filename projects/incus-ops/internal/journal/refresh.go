@@ -16,7 +16,10 @@ type RefreshClaim struct {
 	Startup  uuid.UUID
 	Event    uuid.UUID
 	ID       uuid.UUID
-	Consumed bool
+	// Activation records what the claim was admitted for:
+	// policy.ActivationRestart or policy.ActivationLive.
+	Activation string
+	Consumed   bool
 }
 
 func (c RefreshClaim) valid() bool {
@@ -24,10 +27,15 @@ func (c RefreshClaim) valid() bool {
 }
 
 func checkRefreshBinding(h *header, source Revision, expected policy.Revision, binding string) error {
-	if h == nil || h.Policy == nil || h.Active != source || h.Policy.Source != source || h.Policy.Revision != expected {
+	if h == nil {
 		return ErrStale
 	}
-	snapshot, err := policy.DecodeBundle(h.Policy.Data)
+	// The expected revision names the broker: epochs are unique per broker.
+	current := h.policyByEpoch(expected.Epoch)
+	if current == nil || h.Active != source || current.Source != source || current.Revision != expected {
+		return ErrStale
+	}
+	snapshot, err := policy.DecodeBundle(current.Data)
 	if err != nil {
 		return ErrWrongJournal
 	}
@@ -40,9 +48,9 @@ func checkRefreshBinding(h *header, source Revision, expected policy.Revision, b
 }
 
 // PrepareRefreshClaim durably reserves the same ID for retries of one event.
-func (j *Journal) PrepareRefreshClaim(ctx context.Context, source Revision, binding string, expected policy.Revision, session, startup, event uuid.UUID) (RefreshClaim, error) {
-	claim := RefreshClaim{Revision: expected, Session: session, Startup: startup, Event: event, ID: uuid.New()}
-	if !claim.valid() || !policy.ValidBindingID(binding) {
+func (j *Journal) PrepareRefreshClaim(ctx context.Context, source Revision, binding string, expected policy.Revision, session, startup, event uuid.UUID, activation string) (RefreshClaim, error) {
+	claim := RefreshClaim{Revision: expected, Session: session, Startup: startup, Event: event, ID: uuid.New(), Activation: activation}
+	if !claim.valid() || (activation != policy.ActivationRestart && activation != policy.ActivationLive) || !policy.ValidBindingID(binding) {
 		return RefreshClaim{}, ErrUnsafe
 	}
 	j.mu.Lock()

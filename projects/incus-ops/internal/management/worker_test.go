@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"maps"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -15,8 +16,56 @@ import (
 	"github.com/sphr2k/incus-ops/internal/brokercontrol"
 	pb "github.com/sphr2k/incus-ops/internal/brokercontrol/wire/v1"
 	"github.com/sphr2k/incus-ops/internal/incusapi"
+	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
+
+func TestTCPHandoffWorkerMountsBrokerTrustReadOnly(t *testing.T) {
+	p := Plan{Owner: uuid.New(), Architecture: "x86_64", ToImage: strings.Repeat("a", 64)}
+	live := &api.Instance{InstancePut: api.InstancePut{
+		Config: api.ConfigMap{"oci.entrypoint": incusapi.RuntimeBinary + " reconcile run" +
+			" -client-cert /ops-inputs/client.crt -client-key /ops-inputs/client.key" +
+			" -server-cert /ops-inputs/server.crt -control-url https://broker.example.test:8443" +
+			" -control-tls-cert /ops-broker-tls/client.crt -control-tls-key /ops-broker-tls/client.key" +
+			" -control-server-ca /ops-broker-tls/ca.crt"},
+		Devices: api.DevicesMap{
+			"root":    {"type": "disk", "path": "/", "pool": "local"},
+			"eth0":    {"type": "nic", "name": "eth0", "network": "private"},
+			"handoff": {"type": "disk", "path": "/ops-handoff", "pool": "local", "source": "handoff"},
+			"inputs":  {"type": "disk", "path": "/ops-inputs", "pool": "local", "source": "inputs"},
+			"trust":   {"type": "disk", "path": "/ops-broker-tls", "pool": "local", "source": "trust"},
+			"control": {"type": "disk", "path": "/ops-broker-control", "pool": "local", "source": "control"},
+			"journal": {"type": "disk", "path": "/ops-journal", "pool": "local", "source": "journal"},
+		},
+	}}
+	worker, err := workerPayload(live, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.Devices["trust"]["readonly"] != "true" || worker.Devices["control"] != nil || worker.Devices["journal"] != nil {
+		t.Fatalf("unexpected worker devices: %v", worker.Devices)
+	}
+	if live.Devices["trust"]["readonly"] != "" || !strings.Contains(worker.Config["oci.entrypoint"], "-control-url") {
+		t.Fatal("worker planning changed the live role or dropped the broker endpoint")
+	}
+	delete(live.Devices, "trust")
+	if _, err := workerPayload(live, p); err == nil {
+		t.Fatal("TCP handoff admitted without its pinned broker trust")
+	}
+
+	live.Config["oci.entrypoint"] = strings.Replace(live.Config["oci.entrypoint"],
+		"-control-tls-cert /ops-broker-tls/client.crt -control-tls-key /ops-broker-tls/client.key -control-server-ca /ops-broker-tls/ca.crt",
+		"-control-self-signed-key /ops-certs/incus-ops-control/reconciler.key", 1)
+	live.Devices["certs"] = map[string]string{"type": "disk", "path": "/ops-certs", "pool": "local", "source": "ops-certs"}
+	worker, err = workerPayload(live, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device := worker.Devices["certs"]; device["readonly"] != "true" || device["path"] != "/ops-certs/incus-ops-control" ||
+		device["source"] != "ops-certs/incus-ops-control" {
+		t.Fatalf("worker needs only the pinned control key directory: %v", device)
+	}
+}
 
 func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 	ctx := t.Context()
@@ -24,8 +73,16 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		Owner: uuid.New(), Bootstrap: strings.Repeat("a", 40), PreviousCommit: strings.Repeat("b", 40),
 		Commit: strings.Repeat("c", 40), From: strings.Repeat("a", 64), To: strings.Repeat("b", 64),
 		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
-		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Snapshot: []byte("[]"), Phase: staged,
+		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Phase: staged,
 	}
+	// The desired management declares its provider credentials on the volume
+	// ops-broker-inputs, which this deployment still mounts in the broker.
+	snapshot, err := manifest.EncodeSnapshot(decodeSet(t, managementYAML("bridge", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Snapshot = snapshot
+	const credentials = "ops-broker-inputs"
 	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
@@ -42,9 +99,11 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
 			Devices: api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}},
 		}}
+		if r.mode == "broker" {
+			n.instances[r.name].Devices[credentials] = credentialDevice("local", credentials)
+		}
 	}
 	n.owner = p.Owner
-	var err error
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +178,16 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			t.Fatalf("role %s did not converge", r.name)
 		}
 	}
+	// The upgrade moved the provider credentials to the reconciler, which
+	// names its credential root; the broker mounts none.
+	reconciler, secrets := n.instances[p.Reconciler], n.instances[p.Broker]
+	if !maps.Equal(reconciler.Devices[credentials], credentialDevice("local", credentials)) ||
+		!strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir /ops-credentials") {
+		t.Fatalf("reconciler did not receive the provider credentials: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
+	}
+	if _, mounted := secrets.Devices[credentials]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
+		t.Fatalf("broker still holds provider credentials: %v", secrets.Devices)
+	}
 	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
 		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||
 		!strings.Contains(n.instances[p.Broker].Config["oci.entrypoint"], "-bootstrap-identity "+p.From) {
@@ -137,14 +206,29 @@ func openTestRoot(t *testing.T, dir string) *os.Root {
 }
 
 type fakeNative struct {
-	native
+	native    //nolint:unused // promotes the methods these tests leave unstubbed
 	instances map[string]*api.Instance
 	rebuilds  map[string]int
 	owner     uuid.UUID
 	interrupt bool
+	usable    bool
+	// markers are the cluster members' enrollment markers; members lists
+	// the members of the cluster and pools its pools.
+	markers      map[string]uuid.UUID
+	members      []string
+	pools        []string
+	markerWrites int
+	// startupErr fails the successor's startup check on a member.
+	startupErr error
+	startups   []string
+	// imported is the fingerprint ImportOCIImage returns.
+	imported string
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {
+	if n.instances[name] == nil {
+		return nil, "", api.StatusErrorf(http.StatusNotFound, "not found")
+	}
 	live := *n.instances[name]
 	live.Config = maps.Clone(live.Config)
 	return &live, "observed", nil

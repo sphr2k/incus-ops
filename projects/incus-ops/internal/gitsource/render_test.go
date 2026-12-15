@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestPollRenderedPlatformSnapshot(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(localSet, firstSet) {
 		t.Fatalf("local and Git desired states differ: %v", err)
 	}
-	if len(firstSet.StorageVolumes) != 1 || firstSet.StorageVolumes[0].Metadata.Name != "data" {
+	if len(firstSet.StorageVolumes) != 2 || !slices.ContainsFunc(firstSet.StorageVolumes, func(v manifest.StorageVolume) bool { return v.Metadata.Name == "data" }) {
 		t.Fatal("plain manifest was lost")
 	}
 
@@ -65,9 +66,9 @@ func TestPollRenderedPlatformSnapshot(t *testing.T) {
 		}
 		caddy := set.Instances[0].Spec
 		if caddy.Incus.Description == nil || *caddy.Incus.Description != "Caddy ingress for *."+test.domain ||
-			caddy.Files["/etc/caddy/Caddyfile"].FileRef != set.Files[0].Metadata.Name ||
-			!strings.Contains(*set.Files[0].Spec.Content, "https://*."+test.domain+" {") ||
-			!strings.Contains(*set.Files[0].Spec.Content, "{env.CLOUDFLARE_DNS_TOKEN}") {
+			len(caddy.ConfigurationRefs) != 1 || caddy.ConfigurationRefs[0].Name != set.Configurations[0].Metadata.Name ||
+			!strings.Contains(*set.Configurations[0].Spec.Files["/etc/caddy/Caddyfile"].Value, "https://*."+test.domain+" {") ||
+			!strings.Contains(*set.Configurations[0].Spec.Files["/etc/caddy/Caddyfile"].Value, "{env.CLOUDFLARE_DNS_TOKEN}") {
 			t.Fatalf("snapshot did not resolve both manifest and file content for %s", test.domain)
 		}
 	}
