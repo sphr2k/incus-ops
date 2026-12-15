@@ -94,4 +94,4 @@ Jede **verwaltete Ressource** kann ihren Sollzustand erreichen und spätere Änd
 
 **Management-Zugangsdaten**
 
-Die Zugangsdaten, mit denen incus-ops selbst Incus, Git und externe Secret-Provider erreicht. Sie sind Bootstrap-Eingabe und kein Teil des Sollzustands. Ihr Ablageort gehört zur Reconciler-Instanz ([ADR-044](docs/adr/044-management-credentials-bootstrap-input.md)).
+Die Zugangsdaten, mit denen incus-ops selbst Incus, Git und externe Secret-Provider erreicht. Sie sind Bootstrap-Eingabe und kein Teil des Sollzustands. OpenTofu verwaltet sie an einem festen Ablageort ([ADR-044](docs/adr/044-management-credentials-bootstrap-input.md)).
