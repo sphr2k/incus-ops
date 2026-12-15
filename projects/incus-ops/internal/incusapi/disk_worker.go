@@ -40,7 +40,14 @@ func (cfg DiskWorkerConfig) Enabled() bool {
 }
 
 func (cfg DiskWorkerConfig) Valid() bool {
-	if !ociFingerprint.MatchString(cfg.Fingerprint) || cfg.Pool == "" || cfg.Network == "" || len(cfg.Origins) == 0 {
+	return ociFingerprint.MatchString(cfg.Fingerprint) && cfg.SettingsValid()
+}
+
+// SettingsValid reports whether the worker settings are complete. The
+// fingerprint may still be empty: the runtime derives it from its own
+// instance (see WithReconcilerFingerprint). A set fingerprint must be a digest.
+func (cfg DiskWorkerConfig) SettingsValid() bool {
+	if (cfg.Fingerprint != "" && !ociFingerprint.MatchString(cfg.Fingerprint)) || cfg.Pool == "" || cfg.Network == "" || len(cfg.Origins) == 0 {
 		return false
 	}
 	for _, origin := range cfg.Origins {
@@ -52,6 +59,22 @@ func (cfg DiskWorkerConfig) Valid() bool {
 		}
 	}
 	return true
+}
+
+// WithReconcilerFingerprint returns cfg with the fingerprint of the release
+// image that the reconciler instance named reconciler runs. An explicit
+// fingerprint is kept. If the instance or its image cannot be read, cfg is
+// returned without a fingerprint, so the worker stays unconfigured.
+func (w *Writer) WithReconcilerFingerprint(ctx context.Context, cfg DiskWorkerConfig, reconciler string) DiskWorkerConfig {
+	if cfg.Fingerprint != "" || reconciler == "" {
+		return cfg
+	}
+	live, _, err := w.GetInstance(ctx, reconciler)
+	if err != nil || live == nil || live.Name != reconciler || !ociFingerprint.MatchString(live.Config["volatile.base_image"]) {
+		return cfg
+	}
+	cfg.Fingerprint = live.Config["volatile.base_image"]
+	return cfg
 }
 
 // PrepareDiskWorker uses a dedicated root volume and no inherited profiles,
