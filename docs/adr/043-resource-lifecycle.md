@@ -32,7 +32,7 @@ Eine Kopie ist eine neue Inkarnation. Durch das Kopieren der Metadaten erbt sie 
 
 incus-ops behandelt eine erkannte Kopie wie jede andere unverwaltete Ressource. Die mitkopierte Tracking-ID löst weder Driftkorrektur noch Pruning aus. Eine eigenständige Adoption folgt den üblichen Regeln. Die Berechtigung zum Bezug von Secrets muss sich aus der eigenen Zuordnung ergeben.
 
-Ist die Zuordnung mehrdeutig, reicht die Tracking-ID allein für keine dieser Entscheidungen. Wie Incus eine Inkarnation zuverlässig erkennen lässt, bleibt Gegenstand des Architektur-Reviews.
+Ist die Zuordnung mehrdeutig, reicht die Tracking-ID allein für keine dieser Entscheidungen. Wie Incus eine Inkarnation zuverlässig erkennen lässt, ist offen.
 
 ## Betriebszustand
 
