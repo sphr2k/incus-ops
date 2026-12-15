@@ -23,7 +23,7 @@ The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the De
 
 The Ingress image is published by the same release run to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. The approval for that run covers it; there is no separate Ingress approval. Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the networkd and nftables configuration through the deployment repository.
 
-The `kairos-ingress-release.yml` workflow runs the pull-request smoke test for Ingress inputs. After a successful release run on `main`, it copies the Ingress candidate tag to its own run ID (`candidate-<mirror-run>-<attempt>`). It builds nothing. Installed Ingress updaters read this workflow's runs, so the mirror keeps them on the same approved digests during the transition. Remove it after the Ingress host runs an updater that reads `kairos-release.yml`.
+The `kairos-ingress-release.yml` workflow only runs the pull-request smoke test for Ingress inputs. Both host images are built and published by `kairos-release.yml`, which the XPS and Ingress updaters read.
 
 The Ingress image has no AppArmor package. The shared base stage fails the build if `/etc/init.d/apparmor`, `/usr/lib/systemd/system/apparmor.service` or the `apparmor` package appears, so a stray SysV script cannot start `apparmor.service` after boot.
 
@@ -87,12 +87,11 @@ on existing hosts. The previous signer remains accepted only for the existing
 standalone release history; cluster maintenance remains blocked by this updater.
 
 The single release run and the pair approval keep the same signer pins. The
-`cf03332` revision is already in both profiles' lists, so no pin changes on
-installed hosts. Installed XPS updaters see the new run in `kairos-release.yml`.
-The installed Ingress updater reads `kairos-ingress-release.yml`, which receives
-the mirrored candidate and the approval of its digest. Neither host is
-reinstalled. The mirror is a transition aid and is removed once the Ingress host
-runs an updater that reads `kairos-release.yml`.
+`cf03332` revision is in both profiles' lists. A host whose installed updater
+predates this change does not know that signer and needs one operator-verified
+`kairos-agent upgrade` to the approved digest; the new image then carries the
+updater, and `install.sh` records the booted digest. Both hosts of this
+deployment made that step on 2026-12-15 and read `kairos-release.yml` since.
 
 The shared Incus version is 7.7. Debian package build revisions are pinned
 separately for AMD64 and ARM64 because the repository publishes architecture
