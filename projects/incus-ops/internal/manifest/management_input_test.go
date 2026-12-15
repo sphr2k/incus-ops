@@ -99,6 +99,19 @@ spec:
     architecture: x86_64
 `
 
+func TestWorkloadHostPortsKeepManagementIdentity(t *testing.T) {
+	base := managementRoleManifests(strings.Repeat("a", 64))
+	current := identityOf(t, decodeManagement(t, base+readerInstance), ManagementIdentityScheme)
+	workload := strings.Replace(readerInstance, "  storagePool: local\n",
+		"  storagePool: local\n  networkRef: {name: services}\n  ipv4Address: 10.0.0.5\n  hostPorts: [{protocol: tcp, hostPort: 443, port: 8443, nat: true, hostAddress: 192.0.2.10}]\n", 1)
+	if workload == readerInstance {
+		t.Fatal("fixture did not add hostPorts")
+	}
+	if got := identityOf(t, decodeManagement(t, base+workload), ManagementIdentityScheme); got != current {
+		t.Fatal("workload hostPorts changed the management identity")
+	}
+}
+
 func TestSnapshotCarriesTheAuthoredIdentity(t *testing.T) {
 	set := decodeManagement(t, managementRoleManifests(strings.Repeat("a", 64)))
 	current := identityOf(t, set, ManagementIdentityScheme)
