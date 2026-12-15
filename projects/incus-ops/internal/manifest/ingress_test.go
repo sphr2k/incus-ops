@@ -267,8 +267,8 @@ func TestIngressStandaloneFixture(t *testing.T) {
 				t.Fatal(err)
 			}
 			content, err := plan.RenderStructured(func(_ string, input policy.Projection) (string, error) {
-				local := input.Source.LocalFile
-				if local == nil || local.Volume != "ops-fixture-secrets" || input.Key != "jwt-audience" ||
+				doppler := input.Source.Doppler
+				if doppler == nil || doppler.Provider != "fixture-values" || input.Key != "JWT_AUDIENCE" ||
 					input.Pointer != "/allowedEmail" {
 					t.Fatalf("unexpected JWT secret input: %+v", input)
 				}

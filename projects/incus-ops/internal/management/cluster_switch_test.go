@@ -126,6 +126,7 @@ func clusterFixture(t *testing.T, block string) (Plan, *fakeNative, Coordinator,
 		}}
 	}
 	n.owner = p.Owner
+	withLegacyCredentials(n, n.instances[p.Reconciler])
 	if p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile"); err != nil {
 		t.Fatal(err)
 	}

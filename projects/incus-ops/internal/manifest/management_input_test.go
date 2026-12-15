@@ -9,8 +9,11 @@ import (
 )
 
 // scheme1Golden is the identity that releases up to v0.30 compute for
-// managementRoleManifests(a…a). Changing it breaks staged handoffs.
-const scheme1Golden = "13739e71e1a383becb0865d5d436f6b28e59221273e0302511de8813925c5b13"
+// managementRoleManifests(a…a). Changing it breaks staged handoffs. The broker
+// provider became a Doppler provider whose token tokenRef selects a legacy
+// localFile volume: a localFile broker provider on an ops- volume is refused
+// since ADR-044, and the identity of the encoding for legacy revisions is kept.
+const scheme1Golden = "a9eb4549b2280f17e84e15bff9a58a073a32c725b45acebeb6fd598a863261fd"
 
 func decodeManagement(t *testing.T, doc string) Set {
 	t.Helper()

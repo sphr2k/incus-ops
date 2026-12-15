@@ -285,7 +285,7 @@ spec:
           requiredClaims:
             email:
               - valueFrom:
-                  secretRef: {provider: fixture-values, key: jwt-audience, pointer: /allowedEmail}
+                  secretRef: {provider: fixture-values, key: JWT_AUDIENCE, pointer: /allowedEmail}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Ingress

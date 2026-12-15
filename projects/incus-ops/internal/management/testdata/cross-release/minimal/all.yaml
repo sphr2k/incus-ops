@@ -13,6 +13,16 @@ spec:
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "SecretProvider"
 metadata:
+  name: "tokens"
+spec:
+  type: "localFile"
+  localFile:
+    volume: "ops-broker-keys"
+    directory: "keys"
+---
+apiVersion: "incus-ops.io/v1alpha1"
+kind: "SecretProvider"
+metadata:
   name: "secrets"
 spec:
   type: "doppler"
@@ -20,7 +30,7 @@ spec:
     project: "ops"
     config: "prod"
     tokenRef:
-      provider: "files"
+      provider: "tokens"
       key: "doppler-token"
 ---
 apiVersion: "incus-ops.io/v1alpha1"

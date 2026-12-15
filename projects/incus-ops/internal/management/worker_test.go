@@ -109,6 +109,7 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
 			Architecture: p.Architecture,
 			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": p.FromImage, "oci.entrypoint": entry,
+				"oci.uid": "65532", "oci.gid": "65532",
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
 			Devices: devices,
 		}}
@@ -255,11 +256,30 @@ func (n *fakeNative) ReadRetainedBootstrapFile(_ context.Context, _, volume stri
 	return bytes.Clone(data), nil
 }
 
+// withLegacyCredentials gives a reconciler the credential arguments, mounts and
+// files of a deployment that declares its credentials in the legacy form (see
+// managementYAML), which is the state a handoff migrates.
+func withLegacyCredentials(n *fakeNative, live *api.Instance) {
+	live.Config["oci.uid"], live.Config["oci.gid"] = "65532", "65532"
+	live.Config["oci.entrypoint"] += " -client-cert /ops-credentials/ops-inputs/management/client.crt" +
+		" -client-key /ops-credentials/ops-inputs/management/client.key -credentials-dir /ops-credentials"
+	live.Devices["ops-inputs"] = credentialDevice("local", "ops-inputs")
+	live.Devices["ops-broker-inputs"] = credentialDevice("local", "ops-broker-inputs")
+	n.legacy = map[string][]byte{
+		"ops-inputs/management/client.crt":       []byte("certificate"),
+		"ops-inputs/management/client.key":       []byte("key"),
+		"ops-broker-inputs/secrets/broker-token": []byte("doppler"),
+	}
+}
+
 // PublishCredentials stores the files of the layout. An existing file with
 // other content is a collision.
 func (n *fakeNative) PublishCredentials(_ context.Context, _ string, owner uuid.UUID, _ string, _, _ uint32, files []incusapi.CredentialFile) error {
 	if owner != n.owner {
 		return errors.New("credentials volume owner mismatch")
+	}
+	if n.published == nil {
+		n.published = make(map[string][]byte)
 	}
 	for _, file := range files {
 		if existing, ok := n.published[file.Name]; ok {

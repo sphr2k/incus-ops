@@ -441,7 +441,7 @@ func selectorCredentials(t *testing.T) string {
 // environment variable compiles to.
 func testSecretBinding(t *testing.T) func(manifest.Identity) *manifest.InstanceBinding {
 	t.Helper()
-	projection := policy.Projection{Source: policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-workload", Directory: "app"}}, Key: "TOKEN"}
+	projection := policy.Projection{Source: policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "workload", Directory: "app"}}, Key: "TOKEN"}
 	return func(key manifest.Identity) *manifest.InstanceBinding {
 		return &manifest.InstanceBinding{Project: key.Project, Instance: key.Name, Provider: policy.Doppler,
 			Env: map[string]string{"TOKEN": projection.Selector()}, Outputs: map[string]policy.Projection{projection.Selector(): projection}}

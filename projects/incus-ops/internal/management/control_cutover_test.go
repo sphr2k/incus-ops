@@ -79,6 +79,7 @@ func TestLegacyBrokerHandoffRequiresPinnedPolicyBeforeReleasingWriter(t *testing
 			},
 		}}
 	}
+	withLegacyCredentials(n, n.instances[p.Reconciler])
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
 	if err != nil {
 		t.Fatal(err)

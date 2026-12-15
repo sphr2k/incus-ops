@@ -82,7 +82,7 @@ func TestSnapshotBlocksUnwiredSecretBinding(t *testing.T) {
 		Providers: []manifest.SecretProvider{{
 			Metadata: manifest.Metadata{Project: "test", Name: "local"},
 			Spec: manifest.SecretProviderSpec{
-				Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-workload-secrets", Directory: "private"},
+				Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "workload-secrets", Directory: "private"},
 			},
 		}},
 		Configurations: []manifest.Configuration{{

@@ -106,7 +106,7 @@ func (b *materialBroker) pushed() []*pb.PushMaterialRequest {
 func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	ctx := t.Context()
 	credentials := t.TempDir()
-	secretDir := filepath.Join(credentials, "ops-workload", "app")
+	secretDir := filepath.Join(credentials, "workload", "app")
 	if err := os.MkdirAll(secretDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	delivery := newMaterialDelivery(authority)
 	delivery.now = func() time.Time { return clock }
 
-	source := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-workload", Directory: "app"}}
+	source := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "workload", Directory: "app"}}
 	binding := func(id, key string) policy.Binding {
 		projection := policy.Projection{Source: source, Key: key}
 		return policy.Binding{ID: id, ResourceID: uuid.New(), Project: "example", Instance: strings.ToLower(key),
