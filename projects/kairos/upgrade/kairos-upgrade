@@ -24,7 +24,7 @@ case "${KAIROS_UPGRADE_PROFILE:-}" in
         ;;
     ingress)
         package=kairos-ingress
-        workflow=kairos-ingress-release.yml
+        workflow=kairos-release.yml
         signers=(cf03332027602f07ffc397a3436e947c1f5ff45b bbce0117aeaaee457b2bd44e36d9d6c057f18e31 a34481acc41aea87f2c33cf0a60a565511c16186)
         ;;
     *) fail 'Set KAIROS_UPGRADE_PROFILE to xps or ingress.' ;;

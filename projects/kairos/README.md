@@ -1,15 +1,15 @@
 # Kairos installation media
 
-**Kairos OCI release** currently builds and smoke-tests amd64 via the pinned shared workflow. The local Incus Bake target declares both `linux/amd64` and `linux/arm64`; protected ARM64 CI and publication remain blocked on updating the shared workflow. This is not ARM64 build or boot evidence. The image is built with Debian, Kairos Core and the pinned Incus packages. It smoke-tests the archive and publishes the same tested digest to `ghcr.io/sphr2k/incus-ops/kairos` with build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The separate in-toto approval is bound to the same image. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
+**Kairos OCI release** builds both host images in one run from the shared Dockerfile: the XPS image (`kairos`, amd64 and arm64) and the Ingress image (`kairos-ingress`, amd64). Both targets are smoke-tested, published under the same run ID as `candidate-<run>-<attempt>`, and carry build provenance. Update `KAIROS_VERSION` in the Dockerfile when changing the OS release. The local Incus Bake target declares both `linux/amd64` and `linux/arm64`; protected ARM64 CI and publication remain blocked on updating the shared workflow. This is not ARM64 build or boot evidence. The image is built with Debian, Kairos Core and the pinned Incus packages. [Release evidence contract](https://github.com/sphr2k/ci/blob/main/docs/evidence.md#kairos-deployment-approval-v1)
 
-From the repository root, use `mise`, `uv`, and the repository owner's `gh` login on GitHub.com to approve a candidate.
+From the repository root, use `mise`, `uv`, and the repository owner's `gh` login on GitHub.com to approve a release run. One approval covers both digests of that run.
 
 ```sh
-mise run kairos:approve                       # Select a GHCR candidate, newest first
-mise run kairos:approve -- "$digest"           # Use the exact sha256 digest from a release run
+mise run kairos:approve                  # Select a release run with both candidates, newest first
+mise run kairos:approve -- 123456        # Approve the candidates of release run 123456
 ```
 
-Selecting a candidate dispatches **Approve Kairos release** on `main`. Escape cancels the selection. The task waits for the run returned by GitHub and verifies that the approval attestation for the selected digest is readable in GHCR and references that run.
+Selecting a run dispatches **Approve Kairos release** on `main` with both digests. The workflow first verifies that both provenance attestations name the same release run attempt. It then approves the XPS digest and, only after that succeeds, the Ingress digest. Escape cancels the selection. The task waits for the run returned by GitHub and verifies that each approval attestation is readable in GHCR and references that run. If the Ingress approval fails after the XPS approval, run the approval again for the same release run; it publishes new approvals for both digests.
 
 Run **Kairos install media** on `main` with the approved digest. For an image approved under the previous signer (`24d8a7b`), select `historical` explicitly. A failed verification never retries with a different media workflow. The public workflow verifies both attestations, builds the generic USB ISO from that OCI image, and uploads `kairos-debian13-incus-amd64` with `OCI_IMAGE` and `SHA256SUMS`. The `OCI_IMAGE` reference is also the digest-pinned `oci:` source for `kairos-agent upgrade`. [ADR-024](../../docs/adr/024-kairos-host-updates.md)
 
@@ -21,18 +21,15 @@ An HTTPS redirect can point to the raw YAML. Use a URL with a direct file respon
 
 The `image` and `ingress` targets in [Docker Bake](docker-bake.hcl) share the Debian and Kairos Core base. The common base supplies nftables, jq, GitHub CLI, ORAS, and the complete OCI updater. The Ingress target uses that base directly. The Incus target adds Incus, WireGuard tools, Open vSwitch, OVN Host and OVN Central packages. `ovn-central` and `ovn-northd` are disabled in the image; activating Central is explicit host configuration, not a default on every member. APT architecture, the QEMU executable check and checksum-pinned verification tools follow the target architecture. The Ingress target remains AMD64-only. It checks the networkd executables and verifies that Podman and its Quadlet generator are absent. CI runs `nft --version` from the exact amd64 OCI archive before publishing it.
 
-**Kairos Ingress OCI release** publishes to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. Use the same approval task and select the Ingress image explicitly.
+The Ingress image is published by the same release run to `ghcr.io/sphr2k/incus-ops/kairos-ingress` with build provenance. The approval for that run covers it; there is no separate Ingress approval. Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the networkd and nftables configuration through the deployment repository.
 
-```sh
-mise run kairos:approve -- --image ingress
-mise run kairos:approve -- --image ingress "$digest"
-```
+The `kairos-ingress-release.yml` workflow runs the pull-request smoke test for Ingress inputs. After a successful release run on `main`, it copies the Ingress candidate tag to its own run ID (`candidate-<mirror-run>-<attempt>`). It builds nothing. Installed Ingress updaters read this workflow's runs, so the mirror keeps them on the same approved digests during the transition. Remove it after the Ingress host runs an updater that reads `kairos-release.yml`.
 
-Use the approved Ingress reference by digest for Kairos upgrades on the Oracle host. Provision the networkd and nftables configuration through the deployment repository.
+The Ingress image has no AppArmor package. The shared base stage fails the build if `/etc/init.d/apparmor`, `/usr/lib/systemd/system/apparmor.service` or the `apparmor` package appears, so a stray SysV script cannot start `apparmor.service` after boot.
 
 ## Nightly host upgrades
 
-The [systemd units and installer](upgrade/) use the same release policy for the XPS and Ingress. On an already running AMD64 or ARM64 Kairos Incus host (Ingress remains AMD64-only), run the installer as root with the approved digest that is currently booted in `COS_ACTIVE`.
+The [systemd units and installer](upgrade/) use the same release policy for the XPS and Ingress. Both profiles read the runs of **Kairos OCI release** on `main` and verify each candidate against its own pinned signer. On an already running AMD64 or ARM64 Kairos Incus host (Ingress remains AMD64-only), run the installer as root with the approved digest that is currently booted in `COS_ACTIVE`.
 
 ```sh
 sudo ./projects/kairos/upgrade/install.sh xps "$(hostname)" "$installed_digest"
@@ -88,6 +85,14 @@ and approval against the reviewed workflow revision before the first upgrade.
 Do not disable verification or claim that publishing a new image updates trust
 on existing hosts. The previous signer remains accepted only for the existing
 standalone release history; cluster maintenance remains blocked by this updater.
+
+The single release run and the pair approval keep the same signer pins. The
+`cf03332` revision is already in both profiles' lists, so no pin changes on
+installed hosts. Installed XPS updaters see the new run in `kairos-release.yml`.
+The installed Ingress updater reads `kairos-ingress-release.yml`, which receives
+the mirrored candidate and the approval of its digest. Neither host is
+reinstalled. The mirror is a transition aid and is removed once the Ingress host
+runs an updater that reads `kairos-release.yml`.
 
 The shared Incus version is 7.7. Debian package build revisions are pinned
 separately for AMD64 and ARM64 because the repository publishes architecture
