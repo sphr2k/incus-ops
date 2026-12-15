@@ -33,10 +33,12 @@ ACME-CA und Konto-E-Mail bleiben Bootstrap-Argumente.
 
 Ein Release entfernt die alte Form. Danach lehnen Git-Admission, `incus-ops validate` und `render` eine Revision mit `IncusOps.spec.credentials`, `tokenRef` oder einem `localFile`-Provider auf ein `ops-`-Volume ab. Ein Lesepfad für die alte Form im Journal oder im Handoff-Plan entsteht nicht. [#486](https://github.com/sphr2k/incus-ops/issues/486) entfällt damit.
 
-Der laufende Reconciler stagt einen Handoff nur für eine Revision, die er dekodiert (ADR-039). Er kann die Revision ohne alte Felder daher nicht selbst übergeben. **Offen ist, wie bestehende Deployments wechseln:**
+Der laufende Reconciler stagt einen Handoff nur für eine Revision, die er dekodiert (ADR-039). Er kann die Revision ohne alte Felder daher nicht selbst übergeben. **Bestehende Deployments wechseln über ein Vorbereitungs-Release** (Entscheidung vom 15. Dezember 2026, ersetzt den harten Schnitt vom 11. Dezember 2026):
 
-- **Vorbereitungs-Release (empfohlen).** Ein Release davor macht die alten Felder optional. Seine Handoffs schreiben `-provider-token` aus dem aktiven Manifest an die Rolle. Danach reicht ein Git-Commit, der das Image auf das brechende Release hebt und die alten Felder entfernt. Es gibt keinen manuellen Schritt und keine Reihenfolge zweier Commits. Das hebt die Entscheidung vom 11. Dezember 2026 für einen echten harten Schnitt auf: Ein Release lang sind beide Formen gültig.
-- **Recovery-Pfad.** Das brechende Release kommt ohne Vorbereitung. Bestehende Deployments wechseln mit `incus-ops bootstrap` gegen die vorhandenen Volumes. Das ist ein Betreiberschritt, den die Projektregeln ausschließen.
+1. Das Vorbereitungs-Release macht die alten Felder optional. Seine Handoffs schreiben `-provider-token` aus dem aktiven Manifest an die Rolle.
+2. Ein einziger Git-Commit hebt das Image auf das brechende Release und entfernt die alten Felder. Das Vorbereitungs-Release dekodiert diese Revision und übergibt sie mit dem normalen Handoff.
+
+Ein Release lang sind beide Formen gültig. Es gibt keinen manuellen Schritt und keine Reihenfolge zweier Commits. Der Recovery-Pfad mit `incus-ops bootstrap` wäre ein Betreiberschritt und scheidet deshalb aus.
 
 **Bricht:** jede Git-Revision mit der alten Form und jede private Konfiguration, die Management-Provider vom Typ `localFile` deklariert. Die Management-Identität ändert sich einmalig, weil die alten Felder aus der Eingabe entfallen. Die Dateien in den Volumes behalten Ort und Inhalt.
 
