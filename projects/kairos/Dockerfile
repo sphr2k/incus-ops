@@ -26,7 +26,8 @@ test ! -e /usr/lib/systemd/system-generators/podman-system-generator
 test ! -e /etc/init.d/apparmor
 test ! -e /usr/lib/systemd/system/apparmor.service
 test ! -e /lib/apparmor
-! dpkg-query -W apparmor >/dev/null 2>&1
+# dpkg lists referenced but never installed packages with exit 0, so match the installed state.
+! dpkg-query -W -f='${Status}\n' apparmor 2>/dev/null | grep -q ' installed$'
 SH
 
 COPY --chmod=0755 upgrade/kairos-upgrade /usr/libexec/kairos-upgrade
