@@ -153,6 +153,17 @@ func runHandoff(t *testing.T, p Plan, n *fakeNative) {
 	step(complete)
 }
 
+// countArg counts the occurrences of arg in argv.
+func countArg(argv []string, arg string) int {
+	count := 0
+	for _, a := range argv {
+		if a == arg {
+			count++
+		}
+	}
+	return count
+}
+
 // metricsDevices returns the devices of a live role on the metrics mount.
 func metricsDevices(live *api.Instance) map[string]map[string]string {
 	found := make(map[string]map[string]string)
@@ -173,7 +184,7 @@ func TestMetricsConsumerHandoffAddsSwitchAndDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Count(argv, managementplan.MetricsFlag) != 1 {
+	if countArg(argv, managementplan.MetricsFlag) != 1 {
 		t.Fatalf("reconciler arguments %v do not carry %s once", argv, managementplan.MetricsFlag)
 	}
 	want := map[string]map[string]string{volume: {"type": "disk", "pool": "local", "source": volume,
@@ -218,7 +229,7 @@ func TestMetricsConsumerHandoffReplacesTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Count(argv, managementplan.MetricsFlag) != 1 {
+	if countArg(argv, managementplan.MetricsFlag) != 1 {
 		t.Fatalf("reconciler arguments %v do not carry %s once", argv, managementplan.MetricsFlag)
 	}
 	got := metricsDevices(live)
