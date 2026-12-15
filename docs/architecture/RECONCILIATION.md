@@ -109,7 +109,7 @@ Ist eine Zuordnung zu mehreren Incus-Objekten mehrdeutig, bleiben die betroffene
 
 Ist `powerState` gleich `Running`, startet der Reconciler eine nicht laufende Instanz bei jedem Durchlauf. Ist `Stopped` gesetzt, stoppt er eine laufende Instanz. Power-Änderungen erfordern `-allow-power`.
 
-Fehlen `autoStart` oder `autoRestart`, setzt incus-ops beide auf `true`. Ein ausdrücklicher Wert `false` bei `Running` ist ungültig.
+Bei `Running` gelten `autoStart` und `autoRestart` als `true`, bei `Stopped` als `false`. Ein widersprechender Wert ist ungültig.
 
 Bei `Unmanaged` startet der Reconciler nichts. Start beim Hochfahren des Hosts und Neustart nach einem Absturz übernimmt Incus über `boot.autostart` und `boot.autorestart`.
 
@@ -143,7 +143,7 @@ Die Secret-Start-Reihenfolge beschreibt [Secret-Bereitstellung](SECRETS.md#7-sta
 
 ## Entfernen aus Git
 
-Pruning ist nur aktiv, wenn das IncusOps-Dokument `incus-ops.io/v1alpha3` verwendet und `prune` fehlt oder `true` ist. Ohne IncusOps-Dokument werden entfallene Ressourcen nicht gelöscht. Eine Instanz gilt als Retain, sofern nicht anders angegeben. Ein StorageVolume gilt unter v1alpha3 als Delete, sonst als Retain.
+Pruning ist nur aktiv, wenn das IncusOps-Dokument `incus-ops.io/v1alpha3` verwendet und `prune` fehlt oder `true` ist. Ohne IncusOps-Dokument werden entfallene Ressourcen nicht gelöscht. Ohne Angabe gilt unter v1alpha3 für eine Instanz mit Disposable-Root und für ein StorageVolume `Delete`, sonst `Retain`.
 
 Eine Ressource wird nur gelöscht, wenn alle Bedingungen erfüllt sind:
 
