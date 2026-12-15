@@ -4,7 +4,7 @@
 
 Die [Prüfung ohne Operationsjournal](JOURNAL-FREE.md) trennt bestätigte Invarianten von offenen Garantien. Das [Architektur-Review](RECONCILIATION-REVIEW.md) verglich den damaligen Code mit diesem Modell und empfiehlt einen gemeinsamen Abgleich für Normalbetrieb und Wiederanlauf.
 
-Die folgenden Beispiele erläutern [ADR-043](../adr/043-resource-lifecycle.md) für deklarierte Instanzen und StorageVolumes. Die folgenden Abschnitte ab „Git-Source und Commit-Aktivierung“ dokumentieren den bisherigen Stand. Insbesondere gelten die neuen Löschregeln noch nicht im laufenden System. Begriffe stehen im [Glossar](../../GLOSSARY.md).
+Die folgenden Beispiele erläutern [ADR-043](../adr/043-resource-lifecycle.md) für deklarierte Instanzen und StorageVolumes. Die folgenden Abschnitte ab „Git-Source und Commit-Aktivierung“ dokumentieren den bisherigen Stand. Begriffe stehen im [Glossar](../../GLOSSARY.md).
 
 Git bestimmt die deklarierbare Konfiguration. Incus zeigt, welche Ressourcen vorhanden sind und wie sie tatsächlich konfiguriert sind. Der deklarierte Name gehört zur Identität. Die Tracking-ID erlaubt die Zuordnung auch bei abweichendem Incus-Namen.
 
