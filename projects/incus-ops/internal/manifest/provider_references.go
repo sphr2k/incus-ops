@@ -67,6 +67,10 @@ func (set Set) providerReferences() (map[MetadataKey]SecretProviderSpec, map[pro
 	// migration source (ADR-044). Only these may live on a reserved volume.
 	legacy := make(map[MetadataKey]bool)
 	for key, provider := range providers {
+		if provider.Doppler != nil && (!policy.ValidFileKey(key.Name) || set.IncusOps != nil && key.Project != set.IncusOps.Metadata.Project) {
+			// A Doppler token is read by provider name from the deployment's layout.
+			return nil, nil, errors.New("a Doppler provider must belong to the deployment project and have a name of at most 128 characters")
+		}
 		if provider.Doppler != nil && provider.Doppler.TokenRef != nil {
 			if !protectLocal(key.Project, *provider.Doppler.TokenRef) {
 				return nil, nil, errors.New("the Doppler tokenRef must select a direct same-project localFile key")

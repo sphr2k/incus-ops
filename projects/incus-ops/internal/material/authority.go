@@ -723,7 +723,8 @@ func (a *Authority) readSource(
 		token := strings.TrimSpace(string(tokenRaw))
 		clear(tokenRaw)
 		if token == "" {
-			return nil, time.Time{}, ErrSourceDenied
+			// An empty token file is a missing token: only its provider waits.
+			return nil, time.Time{}, ErrSourceMissing
 		}
 		resolved, err := a.doppler.Resolve(ctx, cfg.Project, cfg.Config, token, missing)
 		if err != nil {

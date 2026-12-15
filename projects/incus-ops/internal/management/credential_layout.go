@@ -2,12 +2,15 @@ package management
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strings"
 
+	"github.com/kballard/go-shellquote"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
@@ -197,6 +200,23 @@ func restoreLegacyCredentials(mode string, argv []string, devices api.DevicesMap
 	return argv, devices, nil
 }
 
+// migratedRoleMatches proves before fencing that the migrated role hashes as
+// the staged plan does. The hash of a migrated role is taken over the
+// declaration of the target revision; a changed credential reference cannot
+// be reversed to the staged form, so the migration is refused while the roles
+// are still untouched.
+func migratedRoleMatches(live *api.Instance, p Plan, r role, argv []string, devices api.DevicesMap) error {
+	probe := *live
+	probe.Config = maps.Clone(live.Config)
+	probe.Config["oci.entrypoint"] = shellquote.Join(argv...)
+	probe.Devices = devices
+	hash, err := roleHash(&probe, p, r.mode)
+	if err != nil || hash != r.hash {
+		return fmt.Errorf("%w: role %s would not hash as staged after the credential migration", errUpgrade, r.name)
+	}
+	return nil
+}
+
 // credentialsMigrated verifies the migration on a live role: the migration
 // changes nothing further.
 func credentialsMigrated(live *api.Instance, mode string, set manifest.Set) bool {
@@ -281,8 +301,10 @@ func stageCredentials(ctx context.Context, w native, p Plan, set manifest.Set, l
 		data, err := read(volume, file)
 		if err != nil {
 			// Only the broker's providers are required: the old reconciler
-			// mounted their tokens. Another provider reports its own state.
-			if slices.Contains(set.IncusOps.Spec.BrokerProviders, name) {
+			// mounted their tokens. Another provider whose token is absent
+			// reports its own state; any other failure is retried.
+			absent := api.StatusErrorCheck(err, http.StatusNotFound) || errors.Is(err, incusapi.ErrBootstrapResource)
+			if slices.Contains(set.IncusOps.Spec.BrokerProviders, name) || !absent {
 				return fmt.Errorf("%w: token of provider %s: %v", errUpgrade, name, err)
 			}
 			continue

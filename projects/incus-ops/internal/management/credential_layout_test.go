@@ -211,3 +211,48 @@ func assertLegacyMigrates(t *testing.T, set manifest.Set) {
 		t.Fatalf("the legacy form does not restore: %v", err)
 	}
 }
+
+// A migration whose target declaration moves a credential is refused before
+// fencing: the migrated role would not hash as the staged plan.
+func TestMigrationRefusesAChangedDeclarationBeforeFencing(t *testing.T) {
+	owner := uuid.New()
+	devices, argv, set := legacyReconciler(t, owner)
+	live := &api.Instance{Name: "controller", InstancePut: api.InstancePut{Devices: devices,
+		Config: api.ConfigMap{"oci.entrypoint": shellquoteJoin(argv), incusapi.BootstrapIdentityKey: strings.Repeat("a", 64),
+			incusapi.BootstrapOwnerKey: owner.String()}}}
+	// The moved target declares the Incus credentials in another directory.
+	moved := set
+	moved.Providers = slices.Clone(set.Providers)
+	for i := range moved.Providers {
+		if local := moved.Providers[i].Spec.LocalFile; local != nil && local.Volume == "ops-inputs" {
+			relocated := *local
+			relocated.Directory = "management2"
+			moved.Providers[i].Spec.LocalFile = &relocated
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		target manifest.Set
+		refuse bool
+	}{
+		{"the unchanged declaration", set, false},
+		{"a moved credential directory", moved, true},
+	} {
+		snapshot, err := manifest.EncodeSnapshot(tc.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := Plan{Owner: owner, From: strings.Repeat("a", 64), To: strings.Repeat("b", 64), Snapshot: snapshot}
+		r := role{name: "controller", mode: "reconcile"}
+		if r.hash, err = roleHash(live, p, "reconcile"); err != nil {
+			t.Fatal(err)
+		}
+		migrated, migratedDevices, err := migrateCredentials("reconcile", argv, devices, tc.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migratedRoleMatches(live, p, r, migrated, migratedDevices); (err != nil) != tc.refuse {
+			t.Fatalf("%s: refused = %t, want %t: %v", tc.name, err != nil, tc.refuse, err)
+		}
+	}
+}

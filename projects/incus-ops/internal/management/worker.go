@@ -232,10 +232,15 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			if err != nil {
 				return p.Phase, err
 			}
-			target := *live
-			if _, target.Devices, err = migrateCredentials(r.mode, argv, live.Devices, set); err != nil {
+			migrated, devices, err := migrateCredentials(r.mode, argv, live.Devices, set)
+			if err != nil {
 				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be migrated", errUpgrade, r.name)
 			}
+			if err := migratedRoleMatches(live, p, r, migrated, devices); err != nil {
+				return p.Phase, err
+			}
+			target := *live
+			target.Devices = devices
 			if err := verifyVolumes(ctx, w.Writer, p, &target); err != nil {
 				return p.Phase, err
 			}
