@@ -217,7 +217,7 @@ func TestPowerRechecksIncarnationAfterPreflight(t *testing.T) {
 		f.change(func(s *fixture) { s.workload.Config["volatile.uuid"] = uuid.NewString() })
 		return nil
 	}
-	if err := a.applyPower(ctx, instanceKey, rev, "Running", nil, before, false); !errors.Is(err, journal.ErrStale) {
+	if err := a.applyPower(ctx, instanceKey, rev, "Running", nil, before, false, false); !errors.Is(err, journal.ErrStale) {
 		t.Fatalf("start after replacement: %v", err)
 	}
 	f.change(func(s *fixture) {

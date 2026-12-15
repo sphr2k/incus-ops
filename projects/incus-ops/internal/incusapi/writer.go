@@ -121,6 +121,18 @@ func (w *Writer) ChangePower(ctx context.Context, name, action string) (uuid.UUI
 	}, ""))
 }
 
+// ForceStop kills an instance whose guest ignored the clean stop. The caller
+// sends it only after a clean stop of the same incarnation ended without an
+// effect.
+func (w *Writer) ForceStop(ctx context.Context, name string) (uuid.UUID, error) {
+	if err := w.checkInstanceMember(ctx, name); err != nil {
+		return uuid.Nil, err
+	}
+	return operationID(w.server.WithContext(ctx).UpdateInstanceState(name, api.InstanceStatePut{
+		Action: "stop", Force: true,
+	}, ""))
+}
+
 func (w *Writer) CreateVolume(ctx context.Context, pool string, payload api.StorageVolumesPost) (uuid.UUID, error) {
 	if payload.Type != "custom" || payload.Restore != "" || (payload.Source.Type != "" && payload.Source.Type != "none") {
 		return uuid.Nil, ErrUnsafeMutation

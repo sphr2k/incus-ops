@@ -248,7 +248,7 @@ Nach Timeout oder Neustart plant der Reconciler aus der aktiven Revision, gespei
 
 Die über `-journal` geöffnete Datenbank speichert die aktive Revision mit Sollsnapshot, bestätigte Ownership und Projektion, bestätigte Image-Fingerprints sowie Bindungs- und Trust-Zustand. Der Dateipfad bleibt erhalten. Alte Operationsphasen und Startversuche werden nicht ausgewertet. Die CLI entfernt den Befehl `journal` und die Control-API entfernt `ListJournal`. `status`, `get` und `describe` zeigen den aktuellen Abgleich.
 
-Für Start und Stop auf Incus 7.7 gilt eine ausdrückliche Single-Writer-Freigabe mit einem frischen Abgleich der nativen Identität und der Power-State-Vorbedingung. Ephemere Instanzen sind von diesem Pfad ausgeschlossen.
+Für Start und Stop auf Incus 7.7 gilt eine ausdrückliche Single-Writer-Freigabe mit einem frischen Abgleich der nativen Identität und der Power-State-Vorbedingung. Ephemere Instanzen sind von diesem Pfad ausgeschlossen. Ein sauberer Stop, der die Instanz nicht beendet, wird im nächsten Durchlauf für dieselbe Inkarnation als erzwungener Stop wiederholt, sofern `allowRestart` gesetzt ist, die Instanz nicht Unmanaged und keine Management-Rolle ist; dieser Fehlschlag wird nur im Speicher des laufenden Reconcilers gehalten und nach einem Neustart vergessen.
 
 Bei Custom Volumes unter Incus 7.7 deckt der native ETag Name, Typ und Konfiguration ab. Der letzte native GET prüft zusätzlich die Beschreibung. Weicht sie vom Plan ab, verwirft der Reconciler den Plan vor dem PUT und plant erneut. Änderungen an Volume-Beschreibungen durch andere Writer erfordern einen pausierten Reconciler, da der Server diese Änderungen zwischen dem letzten GET und dem PUT nicht über `If-Match` abgleicht.
 
