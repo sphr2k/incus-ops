@@ -201,7 +201,9 @@ func ensureMetricsVolume(ctx context.Context, w native, p Plan, reconciler *api.
 	volume, _, err := w.GetCustomVolume(ctx, pool, name)
 	switch {
 	case err == nil && volume != nil:
-		identity = volume.Config[incusapi.BootstrapIdentityKey]
+		// An existing volume keeps its identity and root. Its root cannot be
+		// changed while it is attached, which a re-added consumer's volume is.
+		return nil
 	case !api.StatusErrorCheck(err, http.StatusNotFound):
 		return fmt.Errorf("%w: metrics volume %s: %v", errUpgrade, name, err)
 	}
