@@ -57,8 +57,20 @@ type Binding struct {
 	Provider        string                `json:"provider"`
 	Env             map[string]string     `json:"env"`
 	Files           map[string]string     `json:"files,omitempty"`
+	FileActivations map[string]string     `json:"fileActivations,omitempty"`
+	MountRoots      []string              `json:"mountRoots,omitempty"`
 	Outputs         map[string]Projection `json:"outputs,omitempty"`
 	RefreshInterval time.Duration         `json:"refreshInterval,omitempty"`
+}
+
+// HasCertificateOutputs controls startup evidence independently of refresh.
+func (b Binding) HasCertificateOutputs() bool {
+	for _, projection := range b.Outputs {
+		for range projection.CertificateNames {
+			return true
+		}
+	}
+	return false
 }
 
 type Revision struct {
@@ -100,6 +112,12 @@ func (binding Binding) Fingerprint() string {
 	return hash(data)
 }
 
+// SameGrant compares two complete grants without their assigned policy ID.
+func (binding Binding) SameGrant(other Binding) bool {
+	binding.ID, other.ID = "", ""
+	return binding.RefreshInterval == other.RefreshInterval && binding.Fingerprint() == other.Fingerprint()
+}
+
 func hash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -135,6 +153,16 @@ func (bundle Bundle) validate() error {
 		}
 		for target, key := range binding.Files {
 			if !ValidSecretFile(target) || !ValidSecretKey(key) {
+				return ErrMalformed
+			}
+		}
+		for target, mode := range binding.FileActivations {
+			if _, ok := binding.Files[target]; !ok || !ValidActivation(mode) {
+				return ErrMalformed
+			}
+		}
+		for _, rootDir := range binding.MountRoots {
+			if !ValidSecretFile(rootDir) {
 				return ErrMalformed
 			}
 		}

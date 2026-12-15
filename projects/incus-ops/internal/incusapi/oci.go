@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -16,7 +17,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/kballard/go-shellquote"
@@ -27,19 +27,65 @@ import (
 const (
 	maxImageMetadataBytes = 1 << 20
 	maxOCIConfigBytes     = 256 << 10
-	ociMetadataTimeout    = 5 * time.Second
+	// The first part of an export from a member across a WAN link can take
+	// longer than a LAN read; a short limit made each pass fail and retry.
+	ociMetadataTimeout = requestTimeout
 )
 
 var (
-	ociFingerprint   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	ErrOCILaunch     = errors.New("OCI launch arguments are unavailable or invalid")
-	ErrOCINativeInit = errors.New("OCI application uses the native PID 1 path")
+	ociFingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrOCIImageMissing = errors.New("OCI image metadata is no longer available")
+	ErrOCILaunch       = errors.New("OCI launch arguments are unavailable or invalid")
+	ErrOCINativeInit   = errors.New("OCI application uses the native PID 1 path")
 )
+
+// OCIImageDefaults reuses successful reads of immutable image metadata
+// within this project client. Profiles, instance state and image availability
+// for a rebuild are always checked separately.
+func (c *Client) OCIImageDefaults(ctx context.Context, fingerprint string) (api.ConfigMap, error) {
+	c.defaultsMu.Lock()
+	cached := c.imageDefaults[fingerprint]
+	c.defaultsMu.Unlock()
+	if cached != nil {
+		return maps.Clone(cached), nil
+	}
+	process, err := c.OCIImageProcess(ctx, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	defaults := process.Defaults()
+	c.defaultsMu.Lock()
+	defer c.defaultsMu.Unlock()
+	if c.imageDefaults == nil {
+		c.imageDefaults = make(map[string]api.ConfigMap)
+	}
+	// Bound memory across successive rollouts of a long-lived client.
+	if len(c.imageDefaults) >= 64 {
+		for key := range c.imageDefaults {
+			delete(c.imageDefaults, key)
+			break
+		}
+	}
+	c.imageDefaults[fingerprint] = maps.Clone(defaults)
+	return defaults, nil
+}
 
 // OCIArgv reads the original launch arguments from an instance fetched before
 // attaching the wrapper. Incus overrides the image arguments with the expanded
 // oci.entrypoint when a profile or the instance supplies that setting.
 func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string, error) {
+	return ociArgv(ctx, instance, func() (OCIProcess, error) {
+		return c.OCIImageProcess(ctx, instance.Config["volatile.base_image"])
+	})
+}
+
+// LaunchArgs validates the instance entrypoint against already-read immutable
+// process metadata for its image.
+func (p OCIProcess) LaunchArgs(ctx context.Context, instance *api.Instance) ([]string, error) {
+	return ociArgv(ctx, instance, func() (OCIProcess, error) { return p, nil })
+}
+
+func ociArgv(ctx context.Context, instance *api.Instance, imageProcess func() (OCIProcess, error)) ([]string, error) {
 	if instance == nil || instance.Type != string(api.InstanceTypeContainer) ||
 		(instance.Config["image.type"] != "oci" && !util.IsTrue(instance.ExpandedConfig["volatile.container.oci"])) {
 		return nil, ErrOCILaunch
@@ -53,7 +99,7 @@ func (c *Client) OCIArgv(ctx context.Context, instance *api.Instance) ([]string,
 		argv, err = shellquote.Split(entrypoint)
 	} else {
 		var process OCIProcess
-		process, err = c.OCIImageProcess(ctx, instance.Config["volatile.base_image"])
+		process, err = imageProcess()
 		argv = process.Args
 	}
 	if err != nil || len(argv) == 0 || argv[0] == "" {
@@ -118,6 +164,9 @@ func (c *Client) OCIImageProcess(ctx context.Context, fingerprint string) (OCIPr
 		return OCIProcess{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return OCIProcess{}, errors.Join(ErrOCILaunch, ErrOCIImageMissing)
+	}
 	if response.StatusCode != http.StatusOK || response.Header.Get("X-Incus-Type") != "oci" {
 		return OCIProcess{}, ErrOCILaunch
 	}

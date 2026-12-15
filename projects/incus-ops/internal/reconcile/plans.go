@@ -2,10 +2,10 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -22,11 +22,17 @@ import (
 // The staging guard never authorizes a start.
 func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance, rev journal.Revision) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if !a.placedHere(instance.Spec.Placement) {
+		return ErrGuard
+	}
+	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: true}, rev)
+	}
 	if err != nil {
 		return err
 	}
-	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
+	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry), a.options.AllowPower); err != nil {
 		return err
 	}
 	if entry.Applied != nil && entry.Applied.Retained {
@@ -55,8 +61,8 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 		}
 	}
 	if live.instance != nil {
-		if request.RootSource != "" && entry.Applied.RootSource != request.RootSource {
-			_, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
+		if request.RootSource != "" && (entry.Applied.RootSource != request.RootSource || changedRoot(entry, live)) {
+			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, true)
 			if err != nil {
 				return err
 			}
@@ -66,22 +72,27 @@ func (a *Applier) StageInstance(ctx context.Context, instance manifest.Instance,
 	if spec.Source == nil {
 		return ErrUnsupported
 	}
+	instance.Spec.Incus = heldFields(spec)
+	request.DesiredHash, err = digest(instance.Spec)
+	if err != nil {
+		return err
+	}
+	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget, instance.Spec.DeletionPolicy)
+	if err != nil {
+		return err
+	}
+	return a.execute(ctx, created)
+}
+
+func heldFields(spec manifest.InstanceFields) manifest.InstanceFields {
 	config := make(map[string]string)
 	if spec.Config != nil {
 		maps.Copy(config, *spec.Config)
 	}
 	config["boot.autostart"] = "false"
 	config["boot.autorestart"] = "false"
-	instance.Spec.Incus.Config = &config
-	request.DesiredHash, err = digest(instance.Spec)
-	if err != nil {
-		return err
-	}
-	created, err := a.instanceCreate(ctx, request, instance.Spec.Incus, instance.Spec.RegistryTarget)
-	if err != nil {
-		return err
-	}
-	return a.execute(ctx, created)
+	spec.Config = &config
+	return spec
 }
 
 // HeldOCIInstance identifies the safe pre-launch state for a policy grant.
@@ -113,10 +124,16 @@ func (a *Applier) DiskInstance(ctx context.Context, instance manifest.Instance, 
 }
 
 func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Instance, rev journal.Revision, wrapped bool,
-	disk *manifest.ImageSpec,
+	disk *manifest.ImageSpec, imageDefaults ...api.ConfigMap,
 ) error {
 	key := manifest.Identity{Kind: manifest.InstanceKind, Project: instance.Metadata.Project, Name: instance.Metadata.Name}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+	if !a.placedHere(instance.Spec.Placement) {
+		return ErrGuard
+	}
+	entry, live, err := a.readDeclaredInstance(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Instance: &instance, Bound: wrapped, disk: disk}, rev)
+	}
 	if err != nil {
 		return err
 	}
@@ -136,8 +153,10 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if instance.Spec.RootLifecycle == "Disposable" {
 		lifecycle = journal.Disposable
 	}
-	if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry)); err != nil {
-		return err
+	if !wrapped {
+		if err := checkNetworkChange(live.instance, instance.Spec, appliedFields(entry), a.options.AllowPower); err != nil {
+			return err
+		}
 	}
 	spec := instance.Spec.Incus
 	if err := a.checkFileTargets(ctx, live.instance, spec, appliedFields(entry)); err != nil {
@@ -148,14 +167,11 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if err != nil {
 		return err
 	}
+	request.RootSource, err = InstanceRootSource(instance, disk)
+	if err != nil {
+		return err
+	}
 	if disk != nil {
-		request.RootSource, err = digest(struct {
-			Project string
-			Image   manifest.ImageSpec
-		}{key.Project, *disk})
-		if err != nil {
-			return err
-		}
 		if live.instance != nil && request.RootSource != entry.Applied.RootSource {
 			return ErrImageChanged
 		}
@@ -167,15 +183,9 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			spec.Source = &manifest.ImageSource{Type: "image", Fingerprint: fingerprint}
 			request.BaseImage = journal.Digest(fingerprint)
 		}
-	} else if spec.Source != nil {
-		request.RootSource, err = digest(spec.Source)
-		if err != nil {
-			return err
-		}
 	}
-	restart := instance.Spec.RestartOnCrash
 	if live.instance == nil {
-		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget)
+		created, err := a.instanceCreate(ctx, request, spec, instance.Spec.RegistryTarget, instance.Spec.DeletionPolicy)
 		if err != nil {
 			return err
 		}
@@ -198,7 +208,8 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 				return err
 			}
 		}
-		if request.RootSource != entry.Applied.RootSource {
+		request.Live = live.live()
+		if request.RootSource != entry.Applied.RootSource || changedRoot(entry, live) {
 			entry, live, err = a.rebuild(ctx, instance, key, rev, entry, live, request.RootSource, wrapped)
 			if err != nil {
 				return err
@@ -208,42 +219,37 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 		if live.instance.Ephemeral || (live.instance.StatusCode != api.Running && live.instance.StatusCode != api.Stopped) {
 			return ErrUnsupported
 		}
-		if wrapped {
-			live, err = a.planWrappedEntrypoint(ctx, live, entry)
+		var defaults api.ConfigMap
+		if len(imageDefaults) > 0 {
+			defaults = imageDefaults[0]
+		} else {
+			nativeDefaults, err := InstanceImageDefaults(ctx, a.native.Client, live.instance, spec, false)
 			if err != nil {
 				return err
 			}
+			defaults = nativeDefaults.Local
 		}
-		live, err = a.planOCIGroup(ctx, live, spec, entry)
+		netChanged := !wrapped && networkChanged(live.instance, instance.Spec, appliedFields(entry))
+		stop, err := planConfigurationStop(live.instance, instance.Spec, appliedFields(entry), a.liveFiles, a.options.AllowPower, netChanged, false)
 		if err != nil {
 			return err
 		}
-		if live.instance.StatusCode == api.Running && fileDevicesChanged(live.instance, spec, appliedFields(entry)) {
-			if state == "Unmanaged" || !a.options.AllowPower || (state != "Stopped" &&
-				(instance.Spec.AllowRestart == nil || !*instance.Spec.AllowRestart)) {
-				return ErrFileUpdatePending
-			}
-			if _, _, _, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry)); err != nil {
+		_, stop, err = planInstanceConfiguration(*live.instance, spec, appliedFields(entry), stop,
+			configurationStopAllowed(instance.Spec, a.options.AllowPower), defaults)
+		if err != nil {
+			return err
+		}
+		if stop {
+			if err := a.powerDeclared(ctx, key, rev, instance.Spec, "Stopped"); err != nil {
 				return err
 			}
-			if !sameRootPool(*live.instance, spec) {
-				return ErrUnsupported
-			}
-			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
-				return err
-			}
-			restart = nil // The explicit file update authorizes this restart.
 			entry, live, err = a.entryAndRead(ctx, key, rev)
 			if err != nil {
 				return err
 			}
 			request.Live = live.live()
-			live, err = a.planOCIGroup(ctx, live, spec, entry)
-			if err != nil {
-				return err
-			}
 		}
-		updated, changed, err := instanceUpdate(request, live, spec, entry, a)
+		updated, changed, err := instanceUpdate(request, live, spec, entry, a, instance.Spec.DeletionPolicy, defaults)
 		if err != nil {
 			return err
 		}
@@ -256,46 +262,10 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.powerWithPolicy(ctx, key, rev, state, nil, nil, restart)
+	return a.powerDeclared(ctx, key, rev, instance.Spec, state)
 }
 
-// planOCIGroup may replace only an Incus-supplied image default, never a
-// foreign override. The journal's original live precondition remains intact.
-func (a *Applier) planOCIGroup(ctx context.Context, live resourceState, spec manifest.InstanceFields, entry journal.Entry) (resourceState, error) {
-	if spec.Config == nil || live.instance == nil || !OwnedOCIInstance(live.instance) {
-		return live, nil
-	}
-	wanted, requested := (*spec.Config)["oci.gid"]
-	current := live.instance.Config["oci.gid"]
-	if requested && live.instance.StatusCode == api.Running && live.instance.ExpandedConfig["oci.gid"] != wanted {
-		// OCI group changes are not live-updatable. Never imply that a running
-		// process has acquired the new identity before an explicit stop/start.
-		return live, ErrUnsupported
-	}
-	if !requested || current == "" || current == wanted || slices.Contains(appliedFields(entry), ownership.Field{Kind: ownership.Config, Name: "oci.gid"}) {
-		return live, nil
-	}
-	process, err := a.native.OCIImageProcess(ctx, live.instance.Config["volatile.base_image"])
-	if err != nil {
-		return live, err
-	}
-	live.instance = planOCIGroupDefault(live.instance, process.Defaults()["oci.gid"])
-	return live, nil
-}
-
-func planOCIGroupDefault(instance *api.Instance, imageGroup string) *api.Instance {
-	if imageGroup != instance.Config["oci.gid"] {
-		return instance // The ownership planner rejects the foreign value.
-	}
-	planning := *instance
-	planning.Config = maps.Clone(planning.Config)
-	planning.ExpandedConfig = maps.Clone(planning.ExpandedConfig)
-	delete(planning.Config, "oci.gid")
-	delete(planning.ExpandedConfig, "oci.gid")
-	return &planning
-}
-
-func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget) (plan, error) {
+func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget, deletion string) (plan, error) {
 	payload, ok := spec.CreatePayload(request.Key.Name)
 	if !ok || !immutableImage(payload.Source) {
 		return plan{}, ErrUnsupported
@@ -344,47 +314,65 @@ func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, s
 			if err != nil {
 				return plan{}, err
 			}
+			request.BaseImage = journal.Digest(fingerprint)
 			payload.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		}
 	}
-	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	return plan{request: request, preflight: a.privateOCIAdmission(request.Revision, private), submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.CreateInstance(ctx, payload)
 	}}, nil
 }
 
-func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier) (plan, bool, error) {
-	payload, next, changed, err := ownership.PlanManagedInstance(*live.instance, spec, appliedFields(entry))
+func instanceUpdate(request journal.Request, live resourceState, spec manifest.InstanceFields, entry journal.Entry, a *Applier, deletion string, imageDefaults ...api.ConfigMap) (plan, bool, error) {
+	planned, err := planInstanceUpdate(*live.instance, spec, appliedFields(entry), imageDefaults...)
+	if err == nil && planned.Changed && !safeInstanceUpdate(*live.instance, planned.Payload) {
+		return plan{}, false, ErrUnsupported
+	}
 	if err != nil {
 		return plan{}, false, err
 	}
-	if changed && (!safeInstanceUpdate(*live.instance, payload) || !sameRootPool(*live.instance, spec)) {
-		return plan{}, false, ErrUnsupported
-	}
 	request.Action = journal.Update
-	request.OwnedFields = next
-	fields := ownership.ProjectionFields(appliedFields(entry), next)
-	raw, err := ownership.InstanceProjection(payload, fields)
+	request.OwnedFields = planned.Fields
+	fields := ownership.ProjectionFields(appliedFields(entry), planned.Fields)
+	raw, err := ownership.InstanceProjection(planned.Payload, fields)
 	if err != nil {
 		return plan{}, false, err
 	}
 	request.Postcondition = journal.Hash(raw)
-	if !changed && live.marker.Desired == request.DesiredHash &&
-		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+	// The deletion key is drift too: an update writes a missing or different
+	// value even when nothing else changed.
+	if !planned.Changed && live.marker.Desired == request.DesiredHash &&
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained &&
+		live.instance.Config[deletionPolicyKey] == deletion {
 		return plan{}, false, nil
 	}
-	return plan{request: request, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	payload := planned.Payload
+	return plan{request: request, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.UpdateInstance(ctx, request.Key.Name, live.etag, payload)
 	}}, true, nil
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
-	return a.powerWithPolicy(ctx, key, rev, desired, check, nil, nil)
+	return a.applyPower(ctx, key, rev, desired, check, nil, false, false)
 }
 
-func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, restart *bool,
+// powerDeclared applies the declared power state. A stop that a clean request
+// left running is forced by a later pass when forcedStopAllowed holds.
+func (a *Applier) powerDeclared(ctx context.Context, key manifest.Identity, rev journal.Revision, spec manifest.InstanceSpec, desired string) error {
+	return a.applyPower(ctx, key, rev, desired, nil, nil, false, forcedStopAllowed(key, spec, a.options.AllowPower))
+}
+
+// forcedStopAllowed reports whether a clean stop that left the instance running
+// may be followed by a forced stop: the declaration must permit a restart, and
+// a management role is never forced.
+func forcedStopAllowed(key manifest.Identity, spec manifest.InstanceSpec, allowPower bool) bool {
+	return networkChangeAllowed(spec, allowPower) && !manifest.ManagementName(key.Name)
+}
+
+func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
+	check func(resourceState) bool, before func(context.Context) error, revokeBinding, forceable bool,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -402,9 +390,7 @@ func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, re
 	}
 	current := live.instance.StatusCode
 	if current == target {
-		if restart != nil && (entry.Started != (target == api.Running) || (target == api.Stopped && !entry.LastStart.IsZero())) {
-			return a.journal.RecordPower(ctx, key, rev, live.marker, target == api.Running)
-		}
+		a.stops.forget(key)
 		return nil
 	}
 	if current != api.Running && current != api.Stopped {
@@ -416,27 +402,22 @@ func (a *Applier) powerWithPolicy(ctx context.Context, key manifest.Identity, re
 		return err
 	}
 	request := journal.Request{
-		Key: key, Revision: rev, Live: live.live(), Action: journal.Power,
+		Key: key, Revision: rev, Live: live.live(), Action: journal.Power, RevokeBinding: revokeBinding,
 		Lifecycle: entry.Applied.Lifecycle, DesiredHash: entry.Applied.Marker.Desired,
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
-	if restart != nil {
-		request.PowerTarget = desired
-		if target == api.Running {
-			request.RestartOnCrash, request.StartAt = restart, time.Now()
+	request.PowerTarget = desired
+	// A clean stop that ended without an effect for this incarnation is
+	// retried once as a forced stop, when the declaration permits it.
+	force := forceable && desired == "Stopped" && a.stops.failedStop(key, live.marker)
+	err = a.execute(ctx, plan{request: request, priorPower: current, preflight: before, check: check, submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
+		if force {
+			return a.native.ForceStop(ctx, key.Name)
 		}
-	}
-	if before != nil {
-		if err := a.authorize(ctx, key, rev); err != nil {
-			return err
-		}
-		if err := before(ctx); err != nil {
-			return err
-		}
-	}
-	return a.execute(ctx, plan{request: request, priorPower: current, check: check, submit: func(ctx context.Context, _ journal.Intent) (uuid.UUID, error) {
 		return a.native.ChangePower(ctx, key.Name, action)
 	}})
+	a.stops.noteStop(key, live.marker, desired == "Stopped", err)
+	return err
 }
 
 func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
@@ -447,8 +428,11 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 		return false
 	}
 	hot := func(key string) bool {
+		if strings.HasPrefix(key, "user.") {
+			return true
+		}
 		switch key {
-		case "boot.autostart", "boot.autorestart", "security.protection.delete":
+		case "boot.autostart", "boot.autostart.priority", "boot.autostart.delay", "boot.autorestart", "security.protection.delete":
 			return true
 		default:
 			return live.Type == string(api.InstanceTypeContainer) && ownership.InstanceLimit(key)
@@ -470,51 +454,68 @@ func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
 // Volume applies a retained custom volume. Existing volume size changes are
 // limited to an explicitly verifiable increase.
 func (a *Applier) Volume(ctx context.Context, volume manifest.StorageVolume, rev journal.Revision) error {
+	// In cluster mode the local volume is keyed by the member it is placed
+	// on, which is this applier's member.
 	key := manifest.Identity{Kind: manifest.StorageVolumeKind, Project: volume.Metadata.Project,
-		Pool: volume.Spec.Pool, Name: volume.Metadata.Name}
-	entry, live, err := a.entryAndRead(ctx, key, rev)
+		Pool: volume.Spec.Pool, Name: volume.Metadata.Name, Member: a.memberID()}
+	if !a.placedHere(volume.Spec.Placement) {
+		return ErrGuard
+	}
+	entry, live, err := a.workloadRead(ctx, key, rev)
+	if errors.Is(err, journal.ErrOwnership) {
+		entry, live, err = a.adoptDeclared(ctx, Adoption{Key: key, Volume: &volume}, rev)
+	}
 	if err != nil {
 		return err
 	}
+	// The scoped read verifies the marker and recorded creation time. A
+	// no-op needs no pool scan. execute checks inventory before dispatch.
 	spec := volume.Spec.Incus
+	deletion := volume.Spec.DeletionPolicy
 	desired, err := digest(volume.Spec)
 	if err != nil {
 		return err
 	}
 	req := journal.Request{Key: key, Revision: rev, Live: live.live(), DesiredHash: desired, Lifecycle: journal.Persistent}
-	if live.volume == nil {
-		payload := spec.CreatePayload(key.Name)
+	planned, err := PlanVolume(live.volume, key.Name, spec, appliedFields(entry))
+	if err != nil {
+		return err
+	}
+	if planned.Action == PlanCreate {
+		payload := planned.Create
 		req.Action = journal.Create
-		req.OwnedFields = createFields(payload.Config, nil, spec.Description != nil, false)
+		req.OwnedFields = planned.Fields
 		raw, err := ownership.VolumeProjection(payload.StorageVolumePut, req.OwnedFields)
 		if err != nil {
 			return err
 		}
 		req.Postcondition = journal.Hash(raw)
-		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-			payload.Config = withMarker(payload.Config, intent.Marker)
+		return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+			payload.Config = withMarker(payload.Config, marker, deletion)
 			return a.native.CreateVolume(ctx, key.Pool, payload)
 		}})
 	}
-	payload, next, changed, err := ownership.PlanVolume(*live.volume, spec, appliedFields(entry))
-	if err != nil {
-		return err
-	}
-	if changed && !safeVolumeSize(live.volume.Config["size"], payload.Config["size"]) {
-		return ErrUnsupported
-	}
-	if !changed && live.marker.Desired == req.DesiredHash &&
-		slices.Equal(next, entry.Applied.OwnedFields) && !entry.Applied.Retained {
+	// A key that differs from the declared policy is drift, not a no-op.
+	keyed := live.volume.Config[deletionPolicyKey] == deletion
+	if !planned.Changed && live.marker.Desired == req.DesiredHash &&
+		slices.Equal(planned.Fields, entry.Applied.OwnedFields) && !entry.Applied.Retained && keyed {
 		return nil
 	}
-	req.Action, req.OwnedFields = journal.Update, next
-	raw, err := ownership.VolumeProjection(payload, ownership.ProjectionFields(appliedFields(entry), next))
+	if entry.Applied.VolumeCreatedAt == "" {
+		return journal.ErrOwnership
+	}
+	payload := planned.Update
+	req.Action, req.OwnedFields = journal.Update, planned.Fields
+	raw, err := ownership.VolumeProjection(payload, ownership.ProjectionFields(appliedFields(entry), planned.Fields))
 	if err != nil {
 		return err
 	}
 	req.Postcondition = journal.Hash(raw)
-	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, intent journal.Intent) (uuid.UUID, error) {
-		payload.Config = withMarker(payload.Config, intent.Marker)
+	if !planned.Changed && live.marker.Desired == req.DesiredHash && !entry.Applied.Retained && keyed {
+		return a.recordObserved(ctx, req, live, req.Postcondition)
+	}
+	return a.execute(ctx, plan{request: req, submit: func(ctx context.Context, marker journal.Marker) (uuid.UUID, error) {
+		payload.Config = withMarker(payload.Config, marker, deletion)
 		return a.native.UpdateVolume(ctx, key.Pool, key.Name, live.etag, payload)
 	}})
 }
@@ -548,12 +549,20 @@ func createFields(config api.ConfigMap, devices api.DevicesMap, description, pro
 	return fields
 }
 
-func withMarker(config api.ConfigMap, marker journal.Marker) api.ConfigMap {
+// withMarker writes the ownership marker and the deletion policy that the
+// write applies. An empty policy keeps the object without the key, which grants
+// no deletion.
+func withMarker(config api.ConfigMap, marker journal.Marker, deletion string) api.ConfigMap {
 	config = maps.Clone(config)
 	if config == nil {
 		config = make(api.ConfigMap)
 	}
 	maps.Copy(config, marker.Values())
+	if deletion == "" {
+		delete(config, deletionPolicyKey)
+	} else {
+		config[deletionPolicyKey] = deletion
+	}
 	return config
 }
 

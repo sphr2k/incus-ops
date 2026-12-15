@@ -1,6 +1,5 @@
 name: Kairos Ingress OCI release
 on:
-  workflow_dispatch:
   pull_request:
     # Keep these paths aligned with the required protected integration check.
     paths:
@@ -8,24 +7,52 @@ on:
       - projects/kairos/Dockerfile
       - projects/kairos/docker-bake.hcl
       - projects/kairos/upgrade/**
-  push:
+  # The Ingress image is built and published by Kairos OCI release. This run only mirrors
+  # its candidate tag under its own run ID for installed Ingress updaters that read this workflow.
+  workflow_run:
+    workflows: [Kairos OCI release]
+    types: [completed]
     branches: [main]
-    paths:
-      - .github/workflows/kairos-ingress-release.yml
-      - projects/kairos/Dockerfile
-      - projects/kairos/docker-bake.hcl
-      - projects/kairos/upgrade/**
 concurrency:
-  group: kairos-ingress-release-caller-${{ github.event.pull_request.number || github.run_id }}
+  group: kairos-ingress-release-caller-${{ github.event.pull_request.number || github.event.workflow_run.id || github.run_id }}
   cancel-in-progress: true
 permissions: {}
 jobs:
   release:
-    uses: sphr2k/ci/.github/workflows/kairos-release.yml@a34481acc41aea87f2c33cf0a60a565511c16186
+    if: github.event_name == 'pull_request'
+    uses: sphr2k/ci/.github/workflows/kairos-release.yml@cf03332027602f07ffc397a3436e947c1f5ff45b
     with:
       ingress: true
     permissions:
       contents: read
       packages: write
-      attestations: write
       id-token: write
+  mirror-candidate:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Mirror the Ingress candidate tag of the release run
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          TARGET_RUN: ${{ github.run_id }}
+          TARGET_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/sphr2k/incus-ops/kairos-ingress
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$REGISTRY_USER" --password-stdin ghcr.io
+          digest=$(skopeo inspect --format '{{.Digest}}' "docker://$image:candidate-$SOURCE_RUN-$SOURCE_ATTEMPT")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          skopeo copy --all --preserve-digests "docker://$image@$digest" "docker://$image:candidate-$TARGET_RUN-$TARGET_ATTEMPT"
+          test "$(skopeo inspect --format '{{.Digest}}' "docker://$image:candidate-$TARGET_RUN-$TARGET_ATTEMPT")" = "$digest"
+          printf 'Mirrored %s to candidate-%s-%s.\n' "$digest" "$TARGET_RUN" "$TARGET_ATTEMPT"

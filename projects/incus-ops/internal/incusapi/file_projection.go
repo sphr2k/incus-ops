@@ -183,6 +183,17 @@ func managementVolume(volume api.StorageVolume) bool {
 		(strings.HasPrefix(name, "ops-") && !strings.HasPrefix(name, "ops-file-"))
 }
 
+// CheckFileProjection verifies the backing volume of a generated file mount.
+func (w *Writer) CheckFileProjection(ctx context.Context, pool, source string, owner uuid.UUID) bool {
+	name, found := strings.CutSuffix(source, fileProjectionContent)
+	if owner == uuid.Nil || !found || !strings.HasPrefix(name, "ops-file-") || strings.Contains(name, "/") {
+		return false
+	}
+	volume, _, err := w.GetCustomVolume(ctx, pool, name)
+	return err == nil && volume != nil && volume.Name == name &&
+		(volume.Project == "" || volume.Project == w.Project()) && ownedProjection(*volume, owner)
+}
+
 func ownedProjection(volume api.StorageVolume, owner uuid.UUID) bool {
 	if managementVolume(volume) || volume.Config["user.incus-ops.resource-id"] != "" {
 		return false

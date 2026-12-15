@@ -86,15 +86,15 @@ VictoriaMetrics and Grafana run as separate OCI workloads with retained volumes.
 A logical controller in the reconciler combines verified `ScrapeTarget`
 declarations with the Incus observer's runtime network projection. It publishes
 standard file-SD JSON. Scrapers supply their own configuration and transport
-credentials. The existing Incus metrics socket and direct mTLS pull continue
-independently.
+credentials. Management roles are ordinary application targets. The existing
+Incus metrics socket and direct mTLS pull continue independently.
 
 The publisher owns one project-local discovery volume per explicitly authorized
 scraper. Each consumer receives a read-only mount of its volume. The publisher
 uses the native custom-volume SFTP endpoint and requires atomic POSIX rename.
 Broker state, policy, control sockets and credentials are outside this volume.
 Removed consumers receive an empty discovery file even if their instance is
-retained.
+retained. No scraper receives Incus administrative credentials.
 
 Publication retries independently of workload reconciliation. A failed
 replacement leaves the previous complete file visible and marks the discovery
@@ -103,3 +103,17 @@ publisher can replace that file. If publication itself is unavailable, the
 scraper can keep using old addresses and could reach a reassigned IP. The
 scraper's access and TLS policy must account for that possibility. The
 controller reinitializes owned discovery volumes to empty on startup.
+
+The scraper owns scrape jobs, authentication/TLS, metric relabeling, storage
+and alerts. VictoriaMetrics remains the reference deployment, not an API
+dependency. Prometheus and VictoriaMetrics consume the same discovery output;
+interval, timeout, path and scheme overrides are part of the portable subset
+verified against pinned versions. Non-goals: automatic network exposure, a
+general management API, a full scrape-configuration generator, HTTP service
+discovery, Unix-socket targets, or an additional operator. Static scrape YAML
+remains possible but requires manual address maintenance.
+
+Runtime and Homelab acceptance remain under
+[#153](https://github.com/sphr2k/incus-ops/issues/153); operational
+instrumentation under [#17](https://github.com/sphr2k/incus-ops/issues/17).
+Observer coverage semantics come from [ADR-004](004-cosi-gitops.md).

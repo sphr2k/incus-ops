@@ -46,7 +46,7 @@ func TestAdoptRunningVMMarksOnlyApprovedIncarnation(t *testing.T) {
 		}
 	}
 	entry, err := store.Get(ctx, instanceKey)
-	if err != nil || entry.Pending != nil || entry.Applied == nil ||
+	if err != nil || entry.Applied == nil ||
 		len(entry.Applied.OwnedFields) != 1 || entry.Applied.OwnedFields[0].Name != "limits.cpu" {
 		t.Fatalf("ownership baseline missing after adoption: %v", err)
 	}

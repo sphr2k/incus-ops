@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,22 +35,21 @@ type LifecycleMigration struct {
 }
 
 type lifecycleSources struct {
-	images []Object[ImageSpec]
-	refs   map[int]NamedReference
+	images   []Object[ImageSpec]
+	refs     map[int]NamedReference
+	authored map[authoredKey]json.RawMessage
 }
 
 func (sources lifecycleSources) normalize(set Set, project string) error {
-	if set.Project != nil {
-		project = set.Project.Metadata.Name
-	}
 	if len(sources.images) > 0 && len(sources.refs) == 0 {
-		return errors.New("image declarations require a v1alpha3 instance imageRef")
+		return invalidDeclaration("Image", Metadata{Project: defaultString(sources.images[0].Metadata.Project, project), Name: sources.images[0].Metadata.Name},
+			errors.New("image declarations require a v1alpha3 instance imageRef"))
 	}
 	images := make(map[MetadataKey]ImageSpec, len(sources.images))
 	for _, image := range sources.images {
 		scope := defaultString(image.Metadata.Project, project)
 		key := MetadataKey{scope, image.Metadata.Name}
-		if !validName(scope) || (set.Project != nil && scope != project) || images[key].Architecture != "" {
+		if !validName(scope) || images[key].Architecture != "" {
 			return fmt.Errorf("image %s has invalid scope or duplicate identity", image.Metadata.Name)
 		}
 		images[key] = image.Spec
@@ -62,19 +62,22 @@ func (sources lifecycleSources) normalize(set Set, project string) error {
 		if ref, ok := sources.refs[i]; ok {
 			image, present := images[MetadataKey{item.Metadata.Project, ref.Name}]
 			if !present || !resolveImageSource(&item.Spec, image) {
-				return fmt.Errorf("Instance %s has an unresolved or conflicting Image reference", item.Metadata.Name)
+				return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s has an unresolved or conflicting Image reference", item.Metadata.Name))
 			}
 		}
 		config := set.IncusOps
 		management := config != nil && config.Metadata.Project == item.Metadata.Project &&
 			(config.Spec.ReconcilerRef.Name == item.Metadata.Name || config.Spec.BrokerRef.Name == item.Metadata.Name)
-		if !management || item.Spec.Health != nil || item.Spec.RestartOnCrash != nil {
+		if !management || item.Spec.Health != nil || item.Spec.AutoStart != nil || item.Spec.AutoRestart != nil {
 			if err := item.Spec.normalizeInstancePolicy(item.APIVersion); err != nil {
-				return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+				return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 			}
 		}
 		if err := item.Spec.normalize(true, management); err != nil {
-			return fmt.Errorf("Instance %s: %w", item.Metadata.Name, err)
+			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
+		}
+		if err := item.Spec.validateStartPolicy(); err != nil {
+			return invalidDeclaration(InstanceKind, item.Metadata, fmt.Errorf("Instance %s: %w", item.Metadata.Name, err))
 		}
 	}
 	return nil

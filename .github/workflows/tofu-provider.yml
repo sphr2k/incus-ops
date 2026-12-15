@@ -11,6 +11,9 @@ on:
     paths:
       - '.github/workflows/tofu-provider.yml'
 
+concurrency:
+  group: tofu-provider-caller-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: {}
 
 jobs:
@@ -19,11 +22,10 @@ jobs:
       contents: read
       packages: write
       id-token: write
-      attestations: write
-    uses: sphr2k/ci/.github/workflows/tofu-provider.yml@683eb8b6351f233bba5ac2c2d4b9959d2f7c05e8
+    uses: sphr2k/ci/.github/workflows/tofu-provider.yml@c5da2b491e67f310af9aa100fd521a92e1523e7d
     with:
       directory: projects/incus-ops
       target: ./cmd/terraform-provider-incusops
       provider: incusops
-      version: '0.1.0'
+      version: '0.2.2-rc.1'
       publish: ${{ github.event_name == 'push' }}

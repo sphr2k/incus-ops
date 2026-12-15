@@ -16,24 +16,26 @@ import (
 
 	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
-	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
 const maxInput = 1 << 20
 
 const (
-	brokerControlVolume = "ops-broker-control"
+	brokerControlVolume = "ops-broker-control" // reserved for migration from earlier deployments
 	brokerState         = "ops-broker-state"
 	sockets             = "ops-sockets"
 	journalVolume       = "ops-journal"
+	certStorageVolume   = "ops-certs"
+	certExportVolume    = "ops-cert-export"
 	contracts           = "ops-launch-contracts"
 	wrapper             = "ops-launch-wrapper"
 	handoff             = manifest.HandoffVolume
 	inputs              = "ops-bootstrap-inputs"
 	credentialTarget    = "/ops-credentials"
+	handoffMount        = "/ops-handoff"
 )
 
-var controlVolumes = []string{brokerControlVolume, brokerState, sockets, journalVolume, contracts, wrapper, handoff, inputs}
+var controlVolumes = []string{incusapi.BrokerExchangeVolume, brokerState, sockets, journalVolume, certStorageVolume, contracts, wrapper, handoff, inputs}
 
 type credential struct {
 	local manifest.LocalFileSpec
@@ -54,19 +56,22 @@ type stagedFile struct {
 }
 
 type layout struct {
-	pool      string
-	roles     [2]api.InstancesPost
-	image     manifest.ImageSpec
-	files     [2][]stagedFile
-	providers []policy.DopplerSource
+	pool  string
+	roles [2]api.InstancesPost
+	image manifest.ImageSpec
+	files [2][]stagedFile
 }
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
 	var l layout
+	cluster := set.Cluster()
+	if cluster != nil && cfg.ClusterMember != cluster.StandaloneMember {
+		return l, fmt.Errorf("a cluster manifest bootstraps on its standalone member: use --cluster-member %s", cluster.StandaloneMember)
+	}
 	for i, instance := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		image, _ := instance.Spec.ImportImage()
 		oci := image.Source.OCI
-		if oci == nil || oci.PullSecretRef != nil || oci.Digest == "sha256:"+strings.Repeat("0", 64) {
+		if oci == nil || oci.PullAuth != nil || oci.Digest == "sha256:"+strings.Repeat("0", 64) {
 			return l, errors.New("bootstrap requires a published, digest-pinned public management image")
 		}
 		if i == 0 {
@@ -75,7 +80,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 			return l, errors.New("both bootstrap roles must use the same release image and architecture")
 		}
 		fields := instance.Spec.Incus
-		if len(instance.Spec.DependsOn) != 0 || len(instance.Spec.Files) != 0 || len(instance.Spec.Mounts) != 0 {
+		if len(instance.Spec.DependsOn) != 0 || len(instance.Spec.ConfigurationRefs) != 0 || len(instance.Spec.Mounts) != 0 {
 			return l, errors.New("management bootstrap does not support additional instance dependencies or file mounts")
 		}
 		fields.Source = oci.NativePublicSource()
@@ -115,10 +120,15 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		}
 		l.roles[i] = req
 	}
+	// The launch artifacts and every management volume live in the
+	// bootstrap pool, which cluster mode admits only as an approved pool.
+	if cluster != nil && !slices.Contains(cluster.Member(cluster.StandaloneMember).Pools, l.pool) {
+		return l, fmt.Errorf("the management pool %s is not an approved pool of the standalone member %s", l.pool, cluster.StandaloneMember)
+	}
 
 	spec := set.IncusOps.Spec
 	for _, input := range []struct {
-		ref      manifest.SecretReference
+		ref      manifest.DirectSecretRef
 		filename string
 		private  bool
 	}{
@@ -149,15 +159,11 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		if doppler == nil {
 			return l, errors.New("bootstrap currently requires Doppler as the broker provider")
 		}
-		if err := l.addCredential(1, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
-			return l, fmt.Errorf("broker provider %s: %w", name, err)
+		// Provider credentials belong to the reconciler, which resolves all
+		// material itself. The broker receives none.
+		if err := l.addCredential(0, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
+			return l, fmt.Errorf("provider %s: %w", name, err)
 		}
-		token, err := findCredential(set, doppler.TokenRef)
-		if err != nil {
-			return l, err
-		}
-		l.providers = append(l.providers, policy.DopplerSource{Project: doppler.Project, Config: doppler.Config,
-			Token: policy.LocalSource(token.local), TokenKey: token.key})
 	}
 	for alias := range cfg.BrokerTokens {
 		if !slices.Contains(spec.BrokerProviders, alias) {
@@ -167,14 +173,14 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	return l, nil
 }
 
-func (l *layout) addCredential(role int, set manifest.Set, ref manifest.SecretReference, filename string, private bool) error {
+func (l *layout) addCredential(role int, set manifest.Set, ref manifest.DirectSecretRef, filename string, private bool) error {
 	destination, err := findCredential(set, ref)
 	if err != nil {
 		return err
 	}
 	data, err := readInput(filename, private)
 	if err != nil {
-		return fmt.Errorf("input for %s/%s: %w", ref.Name, ref.Key, err)
+		return fmt.Errorf("input for %s/%s: %w", ref.Provider, ref.Key, err)
 	}
 	for _, existing := range l.files[1-role] {
 		if existing.local.Volume == destination.local.Volume {
@@ -197,21 +203,15 @@ func (l *layout) addCredential(role int, set manifest.Set, ref manifest.SecretRe
 	return nil
 }
 
-func findCredential(set manifest.Set, ref manifest.SecretReference) (credential, error) {
-	for _, secret := range set.Secrets {
-		if secret.Metadata.Name != ref.Name {
-			continue
-		}
-		output := secret.Spec.Keys[ref.Key]
-		for _, provider := range set.Providers {
-			local := provider.Spec.LocalFile
-			if provider.Metadata.Name == secret.Spec.Provider && local != nil && output.Key != "" &&
-				output.Template == "" && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
-				return credential{local: *local, key: output.Key}, nil
-			}
+func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential, error) {
+	for _, provider := range set.Providers {
+		local := provider.Spec.LocalFile
+		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
+			local.Volume != brokerControlVolume && local.Volume != certExportVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
+			return credential{local: *local, key: ref.Key}, nil
 		}
 	}
-	return credential{}, errors.New("bootstrap inputs require a direct localFile output in a dedicated credential volume")
+	return credential{}, errors.New("bootstrap inputs require a direct localFile key in a dedicated credential volume")
 }
 
 func readInput(filename string, private bool) ([]byte, error) {

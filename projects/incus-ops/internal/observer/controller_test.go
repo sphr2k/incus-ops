@@ -28,7 +28,7 @@ import (
 
 const projectName = "observer-test"
 
-var instanceScope = Scope{projectName, InstanceType, ""}
+var instanceScope = Scope{Project: projectName, Kind: InstanceType, Pool: ""}
 var service = Key{instanceScope, "service"}
 
 type mappedProbe struct{ keys chan resource.ID }
@@ -105,6 +105,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/1.0/networks/isolated":
 		nativeReply(w, api.Network{Name: "isolated", Type: "bridge", Managed: true}, http.StatusOK)
 	case "/1.0/events":
+		// Count the subscription before the handshake completes: the client
+		// may list the inventory as soon as it has the upgrade response.
+		f.streamCount.Add(1)
 		upgrader := websocket.Upgrader{}
 		socket, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -112,7 +115,6 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer func() { _ = socket.Close() }()
-		f.streamCount.Add(1)
 		select {
 		case f.streams <- socket:
 		case <-r.Context().Done():
@@ -217,12 +219,19 @@ func startObserver(t *testing.T, f *fixture, options Options) (state.State, <-ch
 	}
 	t.Cleanup(client.Close)
 
-	observations := state.WrapCore(inmem.NewState())
-	engine, err := cosi.NewRuntime(observations, zap.NewNop())
+	obs, err := New(client, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := New(client, options)
+	return runObserver(t, ctx, cancel, obs)
+}
+
+// runObserver runs the controller and a probe of its instance outputs until
+// the test ends.
+func runObserver(t *testing.T, ctx context.Context, cancel context.CancelFunc, obs *Controller) (state.State, <-chan resource.ID) {
+	t.Helper()
+	observations := state.WrapCore(inmem.NewState())
+	engine, err := cosi.NewRuntime(observations, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,10 +348,10 @@ func TestObserverBootstrapTargetedReadsAndRecovery(t *testing.T) {
 		return coverageOf(t, st, instanceScope).Complete && powerOf(t, st, service) == api.Running
 	})
 	await(t, func() bool {
-		report := coverageOf(t, st, Scope{projectName, NetworkType, ""})
+		report := coverageOf(t, st, Scope{Project: projectName, Kind: NetworkType, Pool: ""})
 		return report.Connected && !report.Complete && report.Reason == "inherited_scope"
 	})
-	for _, scope := range []Scope{{projectName, ProfileType, ""}, {projectName, VolumeType, "test-pool"}} {
+	for _, scope := range []Scope{{Project: projectName, Kind: ProfileType}, {Project: projectName, Kind: VolumeType, Pool: "test-pool"}} {
 		await(t, func() bool { return coverageOf(t, st, scope).Complete })
 	}
 	// The first inventory or the subsequent event must enqueue the mapped
@@ -456,9 +465,9 @@ func TestObserverRejectsPartialInventoryAfterAmbiguousEvent(t *testing.T) {
 func TestObserverRejectsNullInventory(t *testing.T) {
 	for _, key := range []Key{
 		service,
-		{Scope{projectName, ProfileType, ""}, "default"},
-		{Scope{projectName, VolumeType, "test-pool"}, "scratch"},
-		{Scope{projectName, NetworkType, ""}, "isolated"},
+		{Scope{Project: projectName, Kind: ProfileType, Pool: ""}, "default"},
+		{Scope{Project: projectName, Kind: VolumeType, Pool: "test-pool"}, "scratch"},
+		{Scope{Project: projectName, Kind: NetworkType, Pool: ""}, "isolated"},
 	} {
 		t.Run(key.Kind, func(t *testing.T) {
 			f := newFixture(t)
@@ -509,8 +518,8 @@ func TestFileReadDoesNotInvalidateInventory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys, resync := controller.route(api.Event{Type: api.EventTypeLifecycle, Project: projectName, Metadata: metadata})
-		if resync || len(keys) != 0 {
+		keys, lists, resync := controller.route(api.Event{Type: api.EventTypeLifecycle, Project: projectName, Metadata: metadata})
+		if resync || len(keys) != 0 || len(lists) != 0 {
 			t.Fatalf("%s invalidated inventory", tc.action)
 		}
 	}
@@ -579,4 +588,29 @@ func TestObserverRuntimeAddressRefreshAndFailureIsolation(t *testing.T) {
 	f.mu.Unlock()
 	send(t, stream, api.EventLifecycleInstanceStopped, "service", nil)
 	await(t, func() bool { return current().Network.State == NetworkNotRunning })
+}
+
+func TestObserverRequiresExplicitClusterMember(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nativeReply(w, map[string]any{"auth": "trusted", "environment": map[string]any{"server_clustered": true, "server_name": "node-a"}}, http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	cert := server.TLS.Certificates[0]
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := incusapi.Config{Endpoint: server.URL, Project: projectName, ServerCertPEM: certPEM, ClientCertPEM: certPEM, ClientKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))}
+	for _, member := range []string{"", "node-a"} {
+		cfg.ClusterMember = member
+		client, err := incusapi.Connect(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if _, err := New(client, Options{}); (err == nil) != (member != "") {
+			t.Fatalf("member %q: %v", member, err)
+		}
+	}
 }

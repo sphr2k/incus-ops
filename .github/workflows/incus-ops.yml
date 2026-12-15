@@ -11,6 +11,7 @@ on:
       - 'LICENSE'
   push:
     branches: [main]
+    paths-ignore: ['.agents/skills/**']
   schedule:
     - cron: '19,49 * * * *'
   workflow_dispatch:

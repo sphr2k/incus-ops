@@ -1,5 +1,7 @@
 # ADR-007 — Native Lifecycle mit expliziter Rootdisk-Policy
 
+> Für die Löschvorgaben für deklarierte Instanzen gilt im Zielmodell [ADR-043](043-resource-lifecycle.md). Die folgende Entscheidung dokumentiert den bisherigen Stand.
+
 **Status:** Proposed.
 
 **Entscheidung:** `incus-ops.io/v1alpha3` aktiviert für gewöhnliche OCI-Instanzen die Defaults Running, Disposable, RecreateRoot und Delete. Persistent OCI, Systemcontainer, VMs und Managementrollen behalten geschützte Root- und Löschrichtlinien. Die bisherigen Versionen behalten ihre effektiven Defaults und Freigabewege. Vor der Migration vergleicht der [Lifecycle-Plan](../architecture/LIFECYCLE-MIGRATION.md) die beiden Git-Stände.

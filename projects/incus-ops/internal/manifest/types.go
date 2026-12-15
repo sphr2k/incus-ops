@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -17,18 +18,19 @@ const InstanceVersion = "incus-ops.io/v1alpha2"
 type Kind string
 
 const (
-	InstanceKind       Kind = "Instance"
-	StorageVolumeKind  Kind = "StorageVolume"
-	SecretBindingKind  Kind = "SecretBinding"
-	SecretKind         Kind = "Secret"
-	FileKind           Kind = "File"
-	StoragePoolKind    Kind = "StoragePool"
-	ProjectKind        Kind = "Project"
-	SecretProviderKind Kind = "SecretProvider"
-	IncusOpsKind       Kind = "IncusOps"
-	DNSProviderKind    Kind = "DNSProvider"
-	NetworkKind        Kind = "Network"
-	ScrapeTargetKind   Kind = "ScrapeTarget"
+	InstanceKind        Kind = "Instance"
+	StorageVolumeKind   Kind = "StorageVolume"
+	ConfigurationKind   Kind = "Configuration"
+	CertificateKind     Kind = "Certificate"
+	StoragePoolKind     Kind = "StoragePool"
+	ProjectKind         Kind = "Project"
+	SecretProviderKind  Kind = "SecretProvider"
+	IncusOpsKind        Kind = "IncusOps"
+	DNSProviderKind     Kind = "DNSProvider"
+	NetworkKind         Kind = "Network"
+	ScrapeTargetKind    Kind = "ScrapeTarget"
+	ManifestMappingKind Kind = "ManifestMapping"
+	IngressKind         Kind = "Ingress"
 )
 
 type Metadata struct {
@@ -44,6 +46,7 @@ type Identity struct {
 	Project string
 	Pool    string
 	Name    string
+	Member  string
 }
 
 // IsNativeResource reports whether the key addresses an instance or a
@@ -67,6 +70,7 @@ type Reference struct {
 	Name    string `json:"name"`
 	Project string `json:"project,omitempty"`
 	Pool    string `json:"pool,omitempty"`
+	Member  string `json:"member,omitempty"`
 }
 
 type Object[S any] struct {
@@ -78,60 +82,67 @@ type Object[S any] struct {
 
 type Instance = Object[InstanceSpec]
 type StorageVolume = Object[StorageVolumeSpec]
-type SecretBinding = Object[SecretBindingSpec]
-type Secret = Object[SecretSpec]
-type File = Object[FileSpec]
-type StoragePool = Object[StoragePoolSpec]
+type Configuration = Object[ConfigurationSpec]
+type Certificate = Object[CertificateSpec]
 
-type SecretSpec struct {
-	Type         string                   `json:"type,omitempty"`
-	Provider     string                   `json:"provider"`
-	Keys         map[string]SecretOutput  `json:"keys"`
-	Extract      map[string]SecretExtract `json:"extract,omitempty"`
-	Scope        *RegistrySecretScope     `json:"scope,omitempty"`
-	InstanceRefs []NamedReference         `json:"instanceRefs,omitempty"`
+// DirectSecretRef selects one key from a declared same-project SecretProvider
+// with an optional RFC 6901 JSON Pointer into a JSON object/array value.
+type DirectSecretRef struct {
+	Provider string `json:"provider"`
+	Key      string `json:"key"`
+	Pointer  string `json:"pointer,omitempty"`
 }
 
-type SecretOutput struct {
-	Key      string `json:"key,omitempty"`
-	Template string `json:"template,omitempty"`
-}
-
-type SecretExtract struct {
-	Key string `json:"key"`
-}
-
-type RegistrySecretScope struct {
-	Registry     string   `json:"registry"`
-	Repositories []string `json:"repositories"`
-}
-
-type FileSpec struct {
-	Content *string `json:"content"`
-}
-
-type StoragePoolSpec struct {
-	DeletionPolicy string            `json:"deletionPolicy"`
-	Incus          StoragePoolFields `json:"incus"`
-}
-
-type StoragePoolFields struct {
-	Driver string `json:"driver"`
-}
-
-type SecretReference struct {
+// CertificateRef selects Chain or PrivateKey from a declared same-project Certificate.
+type CertificateRef struct {
 	Name string `json:"name"`
-	Key  string `json:"key"`
+	Part string `json:"part"`
 }
 
-type FileMount struct {
-	FileRef   string           `json:"fileRef,omitempty"`
-	SecretRef *SecretReference `json:"secretRef,omitempty"`
+// ValueFrom selects exactly one external source for an env or file projection.
+type ValueFrom struct {
+	GitPath        string           `json:"gitPath,omitempty"`
+	SecretRef      *DirectSecretRef `json:"secretRef,omitempty"`
+	CertificateRef *CertificateRef  `json:"certificateRef,omitempty"`
+	Encoding       string           `json:"encoding,omitempty"`
 }
 
-type SecretFileRef struct {
-	Path string `json:"path"`
-	Key  string `json:"key"`
+// EnvProjection projects one environment variable (always Restart activation).
+type EnvProjection struct {
+	Value     *string    `json:"value,omitempty"`
+	ValueFrom *ValueFrom `json:"valueFrom,omitempty"`
+}
+
+// FileProjection projects one outer absolute file or directory tree.
+type FileProjection struct {
+	Value              *string              `json:"value,omitempty"`
+	ValueFrom          *ValueFrom           `json:"valueFrom,omitempty"`
+	YAML               json.RawMessage      `json:"yaml,omitempty"`
+	JSON               json.RawMessage      `json:"json,omitempty"`
+	Tree               map[string]TreeEntry `json:"tree,omitempty"`
+	ManifestMappingRef *NamedReference      `json:"manifestMappingRef,omitempty"`
+	Activation         string               `json:"activation,omitempty"`
+}
+
+// TreeEntry projects one relative child inside a directory tree (no child activation).
+type TreeEntry struct {
+	Value              *string                 `json:"value,omitempty"`
+	ValueFrom          *ValueFrom              `json:"valueFrom,omitempty"`
+	YAML               json.RawMessage         `json:"yaml,omitempty"`
+	JSON               json.RawMessage         `json:"json,omitempty"`
+	Tree               map[string]TreeEntry    `json:"tree,omitempty"`
+	ManifestMappingRef *NamedReference         `json:"manifestMappingRef,omitempty"`
+	IngressPolicyRef   *IngressPolicyReference `json:"ingressPolicyRef,omitempty"`
+}
+
+type ConfigurationSpec struct {
+	Env   map[string]EnvProjection  `json:"env,omitempty"`
+	Files map[string]FileProjection `json:"files,omitempty"`
+}
+
+type CertificateSpec struct {
+	DNSNames       []string       `json:"dnsNames"`
+	DNSProviderRef NamedReference `json:"dnsProviderRef"`
 }
 
 // InstanceHealth describes which observations count as application health.
@@ -140,27 +151,42 @@ type InstanceHealth struct {
 	Port uint16 `json:"port,omitempty"`
 }
 
+// PreStartStep declares one bounded, shell-free initialization command run by
+// incus-ops-init before replacing the process with the workload entrypoint.
+type PreStartStep struct {
+	Name            string            `json:"name"`
+	Argv            []string          `json:"argv"`
+	WorkingDir      string            `json:"workingDir,omitempty"`
+	UnlessExists    string            `json:"unlessExists,omitempty"`
+	OnlyIfExists    string            `json:"onlyIfExists,omitempty"`
+	Timeout         string            `json:"timeout,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	PassWorkloadEnv *bool             `json:"passWorkloadEnv,omitempty"`
+}
+
 type InstanceSpec struct {
-	Health         *InstanceHealth            `json:"health,omitempty"`
-	RestartOnCrash *bool                      `json:"restartOnCrash,omitempty"`
-	DNS            []DNSPublication           `json:"dns,omitempty"`
-	PowerState     string                     `json:"powerState"`
-	RootLifecycle  string                     `json:"rootLifecycle"`
-	UpdatePolicy   string                     `json:"updatePolicy"`
-	DeletionPolicy string                     `json:"deletionPolicy"`
-	AllowRestart   *bool                      `json:"allowRestart,omitempty"`
-	DependsOn      []Reference                `json:"dependsOn,omitempty"`
-	StoragePool    string                     `json:"storagePool,omitempty"`
-	Mounts         map[string]VolumeMount     `json:"mounts,omitempty"`
-	Files          map[string]FileMount       `json:"files,omitempty"`
-	SecretEnv      map[string]SecretReference `json:"secretEnv,omitempty"`
-	SecretRefresh  *SecretRefreshSpec         `json:"secretRefresh,omitempty"`
-	RegistryTarget *policy.RegistryTarget     `json:"-"` // Resolved only from an accepted graph.
-	Source         *ImageSourceSpec           `json:"source,omitempty"`
-	NetworkRef     *NetworkReference          `json:"networkRef,omitempty"`
-	IPv4Address    string                     `json:"ipv4Address,omitempty"`
-	IPv6Address    string                     `json:"ipv6Address,omitempty"`
-	Incus          InstanceFields             `json:"incus"`
+	Placement         *Placement             `json:"placement,omitempty"`
+	Health            *InstanceHealth        `json:"health,omitempty"`
+	AutoStart         *bool                  `json:"autoStart,omitempty"`
+	AutoRestart       *bool                  `json:"autoRestart,omitempty"`
+	DNS               []DNSPublication       `json:"dns,omitempty"`
+	PowerState        string                 `json:"powerState"`
+	RootLifecycle     string                 `json:"rootLifecycle"`
+	UpdatePolicy      string                 `json:"updatePolicy"`
+	DeletionPolicy    string                 `json:"deletionPolicy"`
+	AllowRestart      *bool                  `json:"allowRestart,omitempty"`
+	DependsOn         []Reference            `json:"dependsOn,omitempty"`
+	StoragePool       string                 `json:"storagePool,omitempty"`
+	Mounts            map[string]VolumeMount `json:"mounts,omitempty"`
+	ConfigurationRefs []NamedReference       `json:"configurationRefs,omitempty"`
+	PreStart          []PreStartStep         `json:"preStart,omitempty"`
+	RegistryTarget    *policy.RegistryTarget `json:"-"` // Resolved only from an accepted graph.
+	Source            *ImageSourceSpec       `json:"source,omitempty"`
+	NetworkRef        *NetworkReference      `json:"networkRef,omitempty"`
+	IPv4Address       string                 `json:"ipv4Address,omitempty"`
+	IPv6Address       string                 `json:"ipv6Address,omitempty"`
+	HostPorts         []HostPort             `json:"hostPorts,omitempty"`
+	Incus             InstanceFields         `json:"incus"`
 }
 
 type VolumeMount struct {
@@ -189,6 +215,7 @@ type ImageSource struct {
 }
 
 type StorageVolumeSpec struct {
+	Placement      *Placement          `json:"placement,omitempty"`
 	Pool           string              `json:"pool"`
 	DeletionPolicy string              `json:"deletionPolicy"`
 	DependsOn      []Reference         `json:"dependsOn,omitempty"`
@@ -199,21 +226,6 @@ type StorageVolumeFields struct {
 	ContentType string             `json:"content_type"`
 	Description *string            `json:"description,omitempty"`
 	Config      *map[string]string `json:"config,omitempty"`
-}
-
-type SecretBindingSpec struct {
-	InstanceRef    Reference                    `json:"instanceRef"`
-	Provider       string                       `json:"provider"`
-	Env            []SecretRef                  `json:"env"`
-	Files          []SecretFileRef              `json:"-"`
-	Outputs        map[string]policy.Projection `json:"-"`
-	DependsOn      []Reference                  `json:"dependsOn,omitempty"`
-	DeletionPolicy string                       `json:"deletionPolicy"`
-}
-
-type SecretRef struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
 }
 
 // CreatePayload maps validated fields to create intent. Update intent must

@@ -8,8 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/lxc/incus/v7/shared/api"
 	"time"
 
+	"github.com/sphr2k/incus-ops/internal/incusapi"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
@@ -34,21 +38,25 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.files[0]) != 3 || len(l.files[1]) != 1 || len(l.providers) != 1 {
-		t.Fatalf("unexpected input assignment: %d reconciler, %d broker, %d providers", len(l.files[0]), len(l.files[1]), len(l.providers))
+	// Every credential, the provider token included, belongs to the
+	// reconciler. The broker receives none.
+	if len(l.files[0]) != 4 || len(l.files[1]) != 0 {
+		t.Fatalf("unexpected input assignment: %d reconciler, %d broker", len(l.files[0]), len(l.files[1]))
 	}
 	d := deployment{layout: l}
 	d.commands(cfg, set, strings.Repeat("b", 64))
 	reconciler := d.layout.roles[0]
 	broker := d.layout.roles[1]
-	if reconciler.Devices["ops-reconcile-keys"]["readonly"] != "true" || broker.Devices["ops-broker-keys"]["readonly"] != "true" {
-		t.Fatal("management credential mounts must be read only")
+	for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys"} {
+		if mount := reconciler.Devices[volume]; mount["readonly"] != "true" || mount["path"] != credentialTarget+"/"+volume {
+			t.Fatalf("reconciler must mount %s read only under its credential root, got %v", volume, mount)
+		}
+		if _, found := broker.Devices[volume]; found {
+			t.Fatalf("credential volume %s was attached to the broker", volume)
+		}
 	}
-	if _, found := broker.Devices["ops-reconcile-keys"]; found {
-		t.Fatal("reconciler credentials were attached to the broker")
-	}
-	if _, found := reconciler.Devices["ops-broker-keys"]; found {
-		t.Fatal("broker credentials were attached to the reconciler")
+	if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+credentialTarget) {
+		t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
 	}
 	if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
 		t.Fatalf("wrong assigned network: %s", got)
@@ -65,7 +73,7 @@ func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
 	}
 }
 
-func TestRPCBootstrapLayout(t *testing.T) {
+func TestBootstrapWiresPinnedControlWithoutUnixVolume(t *testing.T) {
 	set := monitoringSnapshot(t)
 	plan, err := set.PlanBootstrap(true)
 	if err != nil {
@@ -74,52 +82,65 @@ func TestRPCBootstrapLayout(t *testing.T) {
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"), BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
+	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
 	l, err := makeLayout(set, plan, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := deployment{layout: l}
+	id := uuid.New()
+	d := deployment{layout: l, state: checkpoint{Owner: id, Broker: plan.Broker.Metadata.Name}}
 	d.commands(cfg, set, strings.Repeat("b", 64))
 	for i, role := range d.layout.roles {
-		for _, name := range []string{"ops-policy", "ops-broker-ack"} {
+		for _, name := range []string{"ops-policy", "ops-broker-ack", brokerControlVolume} {
 			if _, ok := role.Devices[name]; ok {
-				t.Fatal("legacy IPC volume in RPC bootstrap")
+				t.Fatalf("legacy IPC volume %s on role %d", name, i)
 			}
 		}
-		device := role.Devices[brokerControlVolume]
-		want := "true"
-		if i == 1 {
-			want = "false"
+		if strings.Contains(role.Config["oci.entrypoint"], "-control-dir") {
+			t.Fatalf("legacy control flag on role %d", i)
 		}
-		if device["readonly"] != want || device["path"] != "/ops-broker-control" || !strings.Contains(role.Config["oci.entrypoint"], "-control-dir /ops-broker-control") {
-			t.Fatalf("wrong RPC role configuration: %d", i)
-		}
+	}
+	reconciler, broker := d.layout.roles[0], d.layout.roles[1]
+	if device := broker.Devices[incusapi.BrokerExchangeVolume]; device["path"] != incusapi.BrokerExchangeMount ||
+		reconciler.Devices[incusapi.BrokerExchangeVolume] != nil {
+		t.Fatal("only the broker should mount the pin exchange volume")
+	}
+	probe, err := liveBrokerControlProbe(reconciler.Config["oci.entrypoint"], id)
+	if err != nil || probe == nil || !probe.SelfSigned || probe.broker != broker.Name || probe.Member != id {
+		t.Fatalf("bootstrap did not wire a managed broker probe: %v, %v", probe, err)
+	}
+	if !strings.Contains(broker.Config["oci.entrypoint"], "-control-interface "+incusapi.BrokerControlInterface) ||
+		!strings.Contains(broker.Config["oci.entrypoint"], "-control-member "+id.String()) {
+		t.Fatal("broker did not receive the matching pinned interface and identity")
 	}
 }
 
 func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
-	set := monitoringSnapshot(t)
-	original, err := set.ManagementIdentity()
+	original, err := monitoringSnapshot(t).ManagementIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range set.Instances {
-		instance := &set.Instances[i]
-		if instance.Metadata.Name == set.IncusOps.Spec.ReconcilerRef.Name ||
-			instance.Metadata.Name == set.IncusOps.Spec.BrokerRef.Name {
-			continue
+	// The identity binds authored input, so each change edits the manifests.
+	edited := func(file, old, replacement string) string {
+		t.Helper()
+		set := monitoringSnapshotWith(t, map[string]func(string) string{file: func(doc string) string {
+			if !strings.Contains(doc, old) {
+				t.Fatalf("%s does not contain %q", file, old)
+			}
+			return strings.Replace(doc, old, replacement, 1)
+		}})
+		id, err := set.ManagementIdentity()
+		if err != nil {
+			t.Fatal(err)
 		}
-		instance.Spec.PowerState = "Stopped"
+		return id
 	}
-	current, err := set.ManagementIdentity()
-	if err != nil || current != original {
+	if edited("victoriametrics.yaml", "powerState: Running", "powerState: Stopped") != original {
 		t.Fatal("workload changes must keep the management authorization")
 	}
-	set.IncusOps.Spec.Credentials.GitToken = nil
-	current, err = set.ManagementIdentity()
-	if err != nil || current == original {
+	if edited("management.yaml", "    gitToken: {provider: reconcile-files, key: git-token}\n", "") == original {
 		t.Fatal("management credential changes must require a new authorization")
 	}
 }
@@ -130,7 +151,7 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false})
+	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "first", PlanOnly: false}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +159,11 @@ func TestCheckpointKeepsStateAndRejectsDifferentTarget(t *testing.T) {
 	if err := saveStoredCheckpoint(t.Context(), fileCheckpointStore{root}, first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false})
+	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "first", PlanOnly: false}})
 	if err != nil || first != second {
 		t.Fatal("retry changed bootstrap identities or authorization")
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "other", PlanOnly: false}); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "other", PlanOnly: false}}); err == nil {
 		t.Fatal("checkpoint was accepted for a different target")
 	}
 }
@@ -153,22 +174,22 @@ func TestBootstrapPreviewCheckpointCanReplanBeforeWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: true})
+	first, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "first", PlanOnly: true}})
 	if err != nil || !first.PlanOnly {
 		t.Fatalf("reserve initial plan: %v", err)
 	}
-	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "second", PlanOnly: true})
+	second, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "second", PlanOnly: true}})
 	if err != nil || !second.PlanOnly || second.Owner == first.Owner {
 		t.Fatalf("replan before apply: %v", err)
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "first", PlanOnly: false}); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "first", PlanOnly: false}}); err == nil {
 		t.Fatal("apply accepted the plan replaced by a later review")
 	}
 	second.PlanOnly = false
 	if err := saveStoredCheckpoint(t.Context(), fileCheckpointStore{root}, second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpoint{Binding: "third", PlanOnly: true}); err == nil {
+	if _, err := loadStoredCheckpoint(t.Context(), fileCheckpointStore{root}, checkpointExpectation{state: checkpoint{Binding: "third", PlanOnly: true}}); err == nil {
 		t.Fatal("a new plan replaced a checkpoint already in use for apply")
 	}
 }
@@ -223,6 +244,12 @@ func TestHandoffRequiresExactAuthorization(t *testing.T) {
 
 func monitoringSnapshot(t *testing.T) manifest.Set {
 	t.Helper()
+	return monitoringSnapshotWith(t, nil)
+}
+
+// monitoringSnapshotWith decodes the example after editing named files.
+func monitoringSnapshotWith(t *testing.T, edits map[string]func(string) string) manifest.Set {
+	t.Helper()
 	root := "../../examples/monitoring/gitops"
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -236,6 +263,9 @@ func monitoringSnapshot(t *testing.T) manifest.Set {
 		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if edit := edits[entry.Name()]; edit != nil {
+			data = []byte(edit(string(data)))
 		}
 		docs = append(docs, bytes.NewReader(data))
 	}
@@ -253,4 +283,114 @@ func testInput(t *testing.T, data string) string {
 		t.Fatal(err)
 	}
 	return filename
+}
+
+func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
+	set := monitoringSnapshot(t)
+	plan, err := set.PlanBootstrap(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
+		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+	}
+	cfg := Options{
+		ClientCert:   testInput(t, "synthetic-pem-data"),
+		ClientKey:    testInput(t, "synthetic-key-data"),
+		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")},
+	}
+	cfg.Git.TokenFile = testInput(t, "synthetic-git-token")
+	l, err := makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+
+	reconciler := d.layout.roles[0]
+	broker := d.layout.roles[1]
+
+	certStorage := reconciler.Devices[certStorageVolume]
+	if certStorage["path"] != "/ops-certs" || certStorage["readonly"] != "false" {
+		t.Fatalf("reconciler must mount ops-certs read-write, got %v", certStorage)
+	}
+	if !strings.Contains(reconciler.Config["oci.entrypoint"], "-cert-storage-dir /ops-certs") {
+		t.Fatalf("reconciler missing certificate storage: %s", reconciler.Config["oci.entrypoint"])
+	}
+	if strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-ca") || strings.Contains(reconciler.Config["oci.entrypoint"], "-acme-email") {
+		t.Fatalf("unexpected ACME override flags when unset: %s", reconciler.Config["oci.entrypoint"])
+	}
+
+	if _, leaked := broker.Devices[certStorageVolume]; leaked {
+		t.Fatal("broker must never mount reconciler-private ops-certs volume")
+	}
+	for _, role := range []api.InstancesPost{reconciler, broker} {
+		if role.Devices[certExportVolume] != nil || strings.Contains(role.Config["oci.entrypoint"], "-cert-export-dir") {
+			t.Fatalf("role %s still carries certificate export settings", role.Name)
+		}
+	}
+
+	if strings.Contains(reconciler.Config["oci.entrypoint"], "-cluster-member") {
+		t.Fatalf("unexpected member scope: %s", reconciler.Config["oci.entrypoint"])
+	}
+	scoped := cfg
+	scoped.ClusterMember = "node-b"
+	d3 := deployment{layout: l}
+	d3.commands(scoped, set, strings.Repeat("b", 64))
+	if entry := d3.layout.roles[0].Config["oci.entrypoint"]; !strings.Contains(entry, "-cluster-member node-b ") ||
+		!strings.HasSuffix(entry, "-credentials-dir "+credentialTarget) {
+		t.Fatalf("reconciler is not scoped to the member: %s", entry)
+	}
+	if strings.Contains(d3.layout.roles[1].Config["oci.entrypoint"], "-cluster-member") {
+		t.Fatal("the broker takes no member scope")
+	}
+
+	// Verify optional ACME overrides are forwarded when set.
+	cfg.ACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
+	cfg.ACMEEmail = "ops@example.test"
+	d2 := deployment{layout: l}
+	d2.commands(cfg, set, strings.Repeat("b", 64))
+	entry := d2.layout.roles[0].Config["oci.entrypoint"]
+	if !strings.Contains(entry, "-acme-ca "+cfg.ACMECA) || !strings.Contains(entry, "-acme-email "+cfg.ACMEEmail) {
+		t.Fatalf("expected optional ACME flags in reconciler entrypoint: %s", entry)
+	}
+
+	// Verify credential providers cannot collide with ops-certs or ops-cert-export.
+	for _, reserved := range []string{certStorageVolume, certExportVolume} {
+		colliding := monitoringSnapshot(t)
+		for i := range colliding.Providers {
+			if colliding.Providers[i].Spec.LocalFile != nil {
+				colliding.Providers[i].Spec.LocalFile.Volume = reserved
+				break
+			}
+		}
+		plan2, err := colliding.PlanBootstrap(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []manifest.Instance{plan2.Reconciler, plan2.Broker} {
+			role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
+		}
+		if _, err := makeLayout(colliding, plan2, cfg); err == nil {
+			t.Fatalf("expected collision with reserved volume %s to fail", reserved)
+		}
+	}
+}
+
+func TestBootstrapRoleMatchesIgnoresManagedBootDrift(t *testing.T) {
+	expected := api.InstancesPost{Name: "incus-ops-reconcile", Type: api.InstanceTypeContainer,
+		Source: api.InstanceSource{Type: "image", Fingerprint: "image"},
+		InstancePut: api.InstancePut{Architecture: "x86_64", Profiles: []string{}, Devices: api.DevicesMap{},
+			Config: api.ConfigMap{"boot.autostart": "true", "boot.autorestart": "true", "oci.entrypoint": "/ko-app/incus-ops reconcile run"}}}
+	live := &api.Instance{Name: "incus-ops-reconcile", Type: string(api.InstanceTypeContainer),
+		InstancePut: api.InstancePut{Architecture: "x86_64", Profiles: []string{}, Devices: api.DevicesMap{},
+			Config: api.ConfigMap{"volatile.base_image": "image", "boot.autostart": "false", "oci.entrypoint": "/ko-app/incus-ops reconcile run"}}}
+	// The reconciler repairs derived boot settings on a handed-off role.
+	if !bootstrapRoleMatches(live, expected, "") {
+		t.Fatal("derived boot drift must not change the handed-off role identity")
+	}
+	live.Config["oci.entrypoint"] = "/bin/other"
+	if bootstrapRoleMatches(live, expected, "") {
+		t.Fatal("a changed entrypoint still matched the bootstrap role")
+	}
 }

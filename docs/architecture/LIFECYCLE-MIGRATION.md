@@ -49,5 +49,5 @@ the same name between that read and the delete request. Pruning must verify the 
 before dispatch, and during recovery. The native endpoint leaves a check-to-use
 window under concurrent out-of-band writers, so the trusted single-writer
 project boundary is required. A reviewed migration must also establish how to roll back
-with pending operations. Rolling back manifests cannot restore a deleted root.
+while native operations are active. Rolling back manifests cannot restore a deleted root.
 Track these gates in [issue #158](https://github.com/sphr2k/incus-ops/issues/158).

@@ -34,7 +34,6 @@
       type: "container",
       profiles: ["monitoring-private"],
       config: {
-        boot.autostart: "false",
         oci.entrypoint: "/victoria-metrics-prod -promscrape.config=/vm-config/scrape.yaml -storageDataPath=/vm-data -retentionPeriod=90d",
       },
       devices: {
@@ -67,7 +66,6 @@
       type: "container",
       profiles: ["monitoring-private"],
       config: {
-        boot.autostart: "false",
         oci.entrypoint: "/usr/bin/env -u GF_PATHS_DATA -u GF_PATHS_LOGS -u GF_PATHS_PLUGINS -u GF_PATHS_PROVISIONING /usr/share/grafana/bin/grafana server --homepath=/usr/share/grafana --config=/grafana-config/grafana.ini",
       },
       devices: {

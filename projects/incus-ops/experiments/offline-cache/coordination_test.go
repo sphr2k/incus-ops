@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sphr2k/incus-ops/internal/broker"
+	"github.com/sphr2k/incus-ops/internal/material"
 )
 
 func TestProviderDenialFencesInFlightFetches(t *testing.T) {
-	for _, denial := range []error{broker.ErrProviderDenied, broker.ErrSecretMissing} {
+	for _, denial := range []error{material.ErrSourceDenied, material.ErrSourceMissing} {
 		t.Run(denial.Error(), func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "cache.db")
@@ -41,7 +41,7 @@ func TestProviderDenialFencesInFlightFetches(t *testing.T) {
 				t.Fatalf("fresh online success could not populate the cache: %v", err)
 			}
 			got, err = oldOutage.fallback(ctx, deniedID, denied.Authority, now,
-				denied.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
+				denied.FetchedAt, time.Minute, true, true, errTransientOutage)
 			if got != nil || !errors.Is(err, errUnavailable) {
 				t.Fatal("obsolete fetch used a cache record after the denial")
 			}
@@ -50,13 +50,13 @@ func TestProviderDenialFencesInFlightFetches(t *testing.T) {
 			}
 			db = openFixture(t, path, key)
 			got, err = beginFixtureFetch(t, db).fallback(ctx, id, value.Authority, now,
-				value.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
+				value.FetchedAt, time.Minute, true, true, errTransientOutage)
 			if got != nil || !errors.Is(err, errUnavailable) {
 				t.Fatal("restart revived records from before the denial")
 			}
 
 			got, err = beginFixtureFetch(t, db).fallback(ctx, deniedID, denied.Authority, now,
-				denied.FetchedAt, time.Minute, true, true, broker.ErrProviderTransient)
+				denied.FetchedAt, time.Minute, true, true, errTransientOutage)
 			if err != nil || !maps.Equal(got, denied.Values) {
 				t.Fatal("fresh cache record was unavailable in a subsequent outage")
 			}
