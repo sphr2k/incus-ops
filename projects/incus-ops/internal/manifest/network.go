@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"strconv"
@@ -56,23 +57,38 @@ func (set Set) validateNetworks() error {
 	return nil
 }
 
-// HostPort publishes one port of a container on every IPv4 address of the
-// host it runs on. The traffic arrives on the container's loopback.
+// HostPort publishes one port of a container on the IPv4 address of the host
+// it runs on (hostAddress, default every address). By default the traffic
+// arrives on the container's loopback through a forkproxy process. With nat
+// the traffic goes to the instance's ipv4Address through nftables DNAT, which
+// does not depend on a proxy process of incusd.
 type HostPort struct {
-	Protocol string `json:"protocol"`
-	HostPort uint16 `json:"hostPort"`
-	Port     uint16 `json:"port"`
+	Protocol    string `json:"protocol"`
+	HostPort    uint16 `json:"hostPort"`
+	Port        uint16 `json:"port"`
+	HostAddress string `json:"hostAddress,omitempty"`
+	NAT         bool   `json:"nat,omitempty"`
 }
 
 const hostPortPrefix = "hostport-"
 
-func (p HostPort) device() (string, map[string]string) {
+// device renders the proxy device. instanceAddress is the instance's reserved
+// IPv4 address; only nat connects to it.
+func (p HostPort) device(instanceAddress string) (string, map[string]string) {
 	port := strconv.Itoa(int(p.HostPort))
-	return hostPortPrefix + p.Protocol + "-" + port, map[string]string{
-		"type":    "proxy",
-		"listen":  p.Protocol + ":0.0.0.0:" + port,
-		"connect": p.Protocol + ":127.0.0.1:" + strconv.Itoa(int(p.Port)),
+	listen := p.HostAddress
+	if listen == "" {
+		listen = "0.0.0.0"
 	}
+	connect := "127.0.0.1"
+	device := map[string]string{"type": "proxy"}
+	if p.NAT {
+		connect = instanceAddress
+		device["nat"] = "true"
+	}
+	device["listen"] = p.Protocol + ":" + listen + ":" + port
+	device["connect"] = p.Protocol + ":" + connect + ":" + strconv.Itoa(int(p.Port))
+	return hostPortPrefix + p.Protocol + "-" + port, device
 }
 
 func (spec InstanceSpec) validateHostPorts() error {
@@ -84,11 +100,19 @@ func (spec InstanceSpec) validateHostPorts() error {
 	}
 	seen := make(map[string]bool, len(spec.HostPorts))
 	for _, port := range spec.HostPorts {
-		name, _ := port.device()
+		name, _ := port.device(spec.IPv4Address)
 		if (port.Protocol != "tcp" && port.Protocol != "udp") || port.HostPort == 0 || port.Port == 0 || seen[name] {
 			return errors.New("hostPorts need protocol tcp or udp, nonzero ports and a unique host port per protocol")
 		}
 		seen[name] = true
+		if port.HostAddress != "" {
+			if addr, err := netip.ParseAddr(port.HostAddress); err != nil || !addr.Is4() {
+				return fmt.Errorf("hostPorts[%d/%s]: hostAddress needs a plain IPv4 address", port.HostPort, port.Protocol)
+			}
+		}
+		if port.NAT && spec.IPv4Address == "" {
+			return fmt.Errorf("hostPorts[%d/%s]: nat needs ipv4Address on the instance", port.HostPort, port.Protocol)
+		}
 	}
 	if spec.Incus.Devices != nil {
 		for name := range *spec.Incus.Devices {
@@ -120,7 +144,7 @@ func (spec InstanceSpec) WithNetwork() InstanceFields {
 	}
 	devices["eth0"] = nic
 	for _, port := range spec.HostPorts {
-		name, device := port.device()
+		name, device := port.device(spec.IPv4Address)
 		devices[name] = device
 	}
 	fields.Devices = &devices
