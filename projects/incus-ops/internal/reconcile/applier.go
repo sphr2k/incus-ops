@@ -57,13 +57,59 @@ type Applier struct {
 	// member is the enrollment native is scoped to in cluster mode. It is
 	// zero for a standalone applier.
 	member manifest.MemberEnrollment
+	// stops is shared by every copy made with OnMember.
+	stops *stopLedger
+}
+
+// stopLedger remembers, in process memory only, which instance incarnation
+// had a clean stop end without an effect. A reconciler restart forgets it, so
+// the first stop after a restart is clean again.
+type stopLedger struct {
+	mu     sync.Mutex
+	failed map[manifest.Identity]journal.Marker
+}
+
+// failedStop reports whether the clean stop of key's incarnation marker ended
+// without an effect and no power change has succeeded since.
+func (s *stopLedger) failedStop(key manifest.Identity, marker journal.Marker) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recorded, ok := s.failed[key]
+	return ok && recorded == marker
+}
+
+// noteStop records the outcome of a power change. A stop that ended without an
+// effect is remembered, including a forced one, so the next pass forces again.
+// A successful power change forgets the record. Any other error leaves it as it was.
+func (s *stopLedger) noteStop(key manifest.Identity, marker journal.Marker, stop bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case err == nil:
+		delete(s.failed, key)
+	case stop && errors.Is(err, ErrOperation):
+		s.failed[key] = marker
+	}
+}
+
+// forget drops the record once the instance is observed in the requested
+// power state, so the next stop starts with a clean request again.
+func (s *stopLedger) forget(key manifest.Identity) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.failed, key)
+}
+
+func newStopLedger() *stopLedger {
+	return &stopLedger{failed: make(map[manifest.Identity]journal.Marker)}
 }
 
 func New(native *incusapi.Writer, operations *journal.Journal, guard Guard, options Options) (*Applier, error) {
 	if native == nil || operations == nil || guard == nil {
 		return nil, ErrGuard
 	}
-	return &Applier{diskMu: new(sync.Mutex), native: native, journal: operations, guard: guard, options: options}, nil
+	return &Applier{diskMu: new(sync.Mutex), native: native, journal: operations, guard: guard, options: options,
+		stops: newStopLedger()}, nil
 }
 
 // NewForMembers returns a cluster-mode applier without a writer. It
@@ -73,7 +119,8 @@ func NewForMembers(operations *journal.Journal, guard Guard, options Options) (*
 	if operations == nil || guard == nil {
 		return nil, ErrGuard
 	}
-	return &Applier{diskMu: new(sync.Mutex), journal: operations, guard: guard, options: options}, nil
+	return &Applier{diskMu: new(sync.Mutex), journal: operations, guard: guard, options: options,
+		stops: newStopLedger()}, nil
 }
 
 // OnMember returns a copy that writes through native, the writer scoped to

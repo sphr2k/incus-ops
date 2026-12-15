@@ -240,7 +240,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 			return err
 		}
 		if stop {
-			if err := a.power(ctx, key, rev, "Stopped", nil); err != nil {
+			if err := a.powerDeclared(ctx, key, rev, instance.Spec, "Stopped"); err != nil {
 				return err
 			}
 			entry, live, err = a.entryAndRead(ctx, key, rev)
@@ -262,7 +262,7 @@ func (a *Applier) instanceWithImage(ctx context.Context, instance manifest.Insta
 	if state == "Unmanaged" {
 		return nil
 	}
-	return a.power(ctx, key, rev, state, nil)
+	return a.powerDeclared(ctx, key, rev, instance.Spec, state)
 }
 
 func (a *Applier) instanceCreate(ctx context.Context, request journal.Request, spec manifest.InstanceFields, private *policy.RegistryTarget, deletion string) (plan, error) {
@@ -355,11 +355,24 @@ func instanceUpdate(request journal.Request, live resourceState, spec manifest.I
 }
 
 func (a *Applier) power(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string, check func(resourceState) bool) error {
-	return a.applyPower(ctx, key, rev, desired, check, nil, false)
+	return a.applyPower(ctx, key, rev, desired, check, nil, false, false)
+}
+
+// powerDeclared applies the declared power state. A stop that a clean request
+// left running is forced by a later pass when forcedStopAllowed holds.
+func (a *Applier) powerDeclared(ctx context.Context, key manifest.Identity, rev journal.Revision, spec manifest.InstanceSpec, desired string) error {
+	return a.applyPower(ctx, key, rev, desired, nil, nil, false, forcedStopAllowed(key, spec, a.options.AllowPower))
+}
+
+// forcedStopAllowed reports whether a clean stop that left the instance running
+// may be followed by a forced stop: the declaration must permit a restart, and
+// a management role is never forced.
+func forcedStopAllowed(key manifest.Identity, spec manifest.InstanceSpec, allowPower bool) bool {
+	return networkChangeAllowed(spec, allowPower) && !manifest.ManagementName(key.Name)
 }
 
 func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev journal.Revision, desired string,
-	check func(resourceState) bool, before func(context.Context) error, revokeBinding bool,
+	check func(resourceState) bool, before func(context.Context) error, revokeBinding, forceable bool,
 ) error {
 	entry, live, err := a.entryAndRead(ctx, key, rev)
 	if err != nil {
@@ -377,6 +390,7 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 	}
 	current := live.instance.StatusCode
 	if current == target {
+		a.stops.forget(key)
 		return nil
 	}
 	if current != api.Running && current != api.Stopped {
@@ -393,9 +407,17 @@ func (a *Applier) applyPower(ctx context.Context, key manifest.Identity, rev jou
 		Postcondition: postcondition, OwnedFields: fields, RootSource: entry.Applied.RootSource,
 	}
 	request.PowerTarget = desired
-	return a.execute(ctx, plan{request: request, priorPower: current, preflight: before, check: check, submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
+	// A clean stop that ended without an effect for this incarnation is
+	// retried once as a forced stop, when the declaration permits it.
+	force := forceable && desired == "Stopped" && a.stops.failedStop(key, live.marker)
+	err = a.execute(ctx, plan{request: request, priorPower: current, preflight: before, check: check, submit: func(ctx context.Context, _ journal.Marker) (uuid.UUID, error) {
+		if force {
+			return a.native.ForceStop(ctx, key.Name)
+		}
 		return a.native.ChangePower(ctx, key.Name, action)
 	}})
+	a.stops.noteStop(key, live.marker, desired == "Stopped", err)
+	return err
 }
 
 func safeInstanceUpdate(live api.Instance, payload api.InstancePut) bool {
