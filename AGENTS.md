@@ -37,5 +37,4 @@ Use [Operations](docs/architecture/OPERATIONS.md#verify-delivery) for Incus vali
 - Never commit actual credentials, deployment-specific endpoints, personal data or private configuration. Use synthetic fixtures; redact evidence and logs. Review public diffs for disclosure before push.
 - Cloudflare work: prefer the official cf CLI; if unsupported, document the specific limitation and use a reviewed supported path. No unapproved resource or routing changes.
 - Documentation-only commits include [skip ci]; code, manifests and CI changes do not. `docs/architecture/MANIFESTS.md` is a build input: a commit touching it never carries [skip ci], also not in the body.
-- The reconciler is being redesigned from a minimal domain model (branch `docs/domain-model`: `GLOSSARY.md`, ADR-043, `docs/architecture/RECONCILIATION.md`). Until that model is merged, add no features, fixes or safeguards to the current reconciler, broker protocol or journal. Record a defect as a short issue with symptom and location. Changes needed to keep an existing deployment running are exempt.
 - Work to verifiable acceptance or a concrete blocker; never claim unrun checks.
