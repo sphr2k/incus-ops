@@ -60,7 +60,7 @@ func TestProtectedCredentialsFollowTheSourceNotTheAlias(t *testing.T) {
 		{"the same key name in another config", dopplerSource("dev"), "CLOUDFLARE_TOKEN", false},
 		{"a provider token file", localSource("ops-tokens", "tokens"), "prd-token", true},
 		{"the alias's token file", localSource("ops-tokens", "tokens"), "alias-token", true},
-		{"an unclaimed file beside the tokens", localSource("ops-tokens", "tokens"), "app-public", false},
+		{"any file of an ops- volume, which belongs to incus-ops", localSource("ops-tokens", "tokens"), "app-public", true},
 		{"a management credential", localSource("ops-management", "private"), "client.key", true},
 		{"another file on the management volume", localSource("ops-management", "private"), "anything", true},
 		{"another directory of the management volume", localSource("ops-management", "elsewhere"), "anything", true},

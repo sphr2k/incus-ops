@@ -124,6 +124,17 @@ spec:
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
+  name: broker-tokens
+  project: test
+spec:
+  type: localFile
+  localFile:
+    volume: ops-broker-inputs
+    directory: secrets
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
   name: broker-files
   project: test
 spec:
@@ -131,7 +142,7 @@ spec:
   doppler:
     project: fixture
     config: dev
-    tokenRef: {provider: local-files, key: broker-token}
+    tokenRef: {provider: broker-tokens, key: broker-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps

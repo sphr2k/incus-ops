@@ -203,10 +203,17 @@ spec:
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: doppler}
+metadata: {name: broker-tokens}
 spec:
   type: localFile
   localFile: {volume: ops-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: fixture, config: dev, tokenRef: {provider: broker-tokens, key: doppler.token}}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration

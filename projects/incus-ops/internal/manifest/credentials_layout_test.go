@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,17 @@ spec:
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
+  name: broker-tokens
+  project: test
+spec:
+  type: localFile
+  localFile:
+    volume: ops-broker-inputs
+    directory: secrets
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
   name: doppler
   project: test
 spec:
@@ -81,7 +93,7 @@ spec:
   doppler:
     project: monitoring
     config: example
-    tokenRef: {provider: local-files, key: doppler-token}
+    tokenRef: {provider: broker-tokens, key: doppler-token}
 `
 
 const legacyCredentials = `
@@ -130,8 +142,8 @@ func TestLegacyRevisionStillDecodes(t *testing.T) {
 	if set.IncusOps.Spec.Credentials == nil || set.IncusOps.Spec.Credentials.IncusClientKey.Key != "client.key" {
 		t.Fatal("the legacy declaration was lost")
 	}
-	// The Incus credentials and the Doppler token share one legacy volume.
-	if got := set.LegacyCredentialVolumes(); len(got) != 1 || got[0] != "ops-inputs" {
+	// The Incus credentials and the Doppler token live on two legacy volumes.
+	if got := set.LegacyCredentialVolumes(); !slices.Equal(got, []string{"ops-broker-inputs", "ops-inputs"}) {
 		t.Fatalf("legacy volumes = %v", got)
 	}
 	sources := set.DopplerSources()

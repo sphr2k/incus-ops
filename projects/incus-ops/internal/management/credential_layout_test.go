@@ -23,10 +23,11 @@ func legacyReconciler(t *testing.T, owner uuid.UUID) (api.DevicesMap, []string, 
 		"-client-cert", "/ops-credentials/ops-inputs/management/client.crt",
 		"-client-key", "/ops-credentials/ops-inputs/management/client.key", "-credentials-dir", "/ops-credentials"}
 	devices := api.DevicesMap{
-		"root":        {"type": "disk", "path": "/", "pool": "local"},
-		"eth0":        {"type": "nic", "network": "bridge", "name": "eth0"},
-		"ops-journal": {"type": "disk", "path": "/ops-journal", "pool": "local", "source": "ops-journal"},
-		"ops-inputs":  credentialDevice("local", "ops-inputs"),
+		"root":              {"type": "disk", "path": "/", "pool": "local"},
+		"eth0":              {"type": "nic", "network": "bridge", "name": "eth0"},
+		"ops-journal":       {"type": "disk", "path": "/ops-journal", "pool": "local", "source": "ops-journal"},
+		"ops-inputs":        credentialDevice("local", "ops-inputs"),
+		"ops-broker-inputs": credentialDevice("local", "ops-broker-inputs"),
 	}
 	return devices, argv, set
 }
@@ -131,9 +132,9 @@ func TestStageCredentialsCopiesLegacyFilesIntoLayout(t *testing.T) {
 	devices, argv, set := legacyReconciler(t, owner)
 	n := &fakeNative{instances: map[string]*api.Instance{}, owner: owner, published: map[string][]byte{},
 		legacy: map[string][]byte{
-			"ops-inputs/management/client.crt":   []byte("certificate"),
-			"ops-inputs/management/client.key":   []byte("key"),
-			"ops-inputs/management/broker-token": []byte("doppler"),
+			"ops-inputs/management/client.crt":       []byte("certificate"),
+			"ops-inputs/management/client.key":       []byte("key"),
+			"ops-broker-inputs/secrets/broker-token": []byte("doppler"),
 		}}
 	live := &api.Instance{Name: "controller", InstancePut: api.InstancePut{Devices: devices,
 		Config: api.ConfigMap{"oci.entrypoint": shellquoteJoin(argv), "oci.uid": "65532", "oci.gid": "65532"}}}
@@ -151,7 +152,7 @@ func TestStageCredentialsCopiesLegacyFilesIntoLayout(t *testing.T) {
 		t.Fatal("a collision with another credential was overwritten")
 	}
 	n.legacy["ops-inputs/management/client.key"] = []byte("key")
-	delete(n.legacy, "ops-inputs/management/broker-token")
+	delete(n.legacy, "ops-broker-inputs/secrets/broker-token")
 	if err := stageCredentials(ctx, n, p, set, live); err == nil {
 		t.Fatal("a missing required credential was accepted")
 	}

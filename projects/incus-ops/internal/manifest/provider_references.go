@@ -334,7 +334,8 @@ func (p ProtectedCredentials) Protects(source policy.ProviderSource, key string)
 	if canonical == "" {
 		return false
 	}
-	if source.LocalFile != nil && p.volumes[source.LocalFile.Volume] {
+	// Every ops- volume belongs to incus-ops, not only the management ones.
+	if source.LocalFile != nil && (ManagementName(source.LocalFile.Volume) || p.volumes[source.LocalFile.Volume]) {
 		return true
 	}
 	return p.sources[canonical] || p.keys[[2]string{canonical, key}]

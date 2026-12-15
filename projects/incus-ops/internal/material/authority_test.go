@@ -296,9 +296,10 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 			}
 		}
 	}
-	// A key that no purpose claims on a non-management volume stays available.
-	if err := resolve(tokens, "app-public"); err != nil {
-		t.Fatalf("unprotected workload key failed: %v", err)
+	// Every ops- volume belongs to incus-ops: even a key that no purpose claims
+	// is not available to a workload.
+	if err := resolve(tokens, "app-public"); !errors.Is(err, ErrProtectedSource) {
+		t.Fatalf("a key of an ops- volume was available to a workload: %v", err)
 	}
 }
 

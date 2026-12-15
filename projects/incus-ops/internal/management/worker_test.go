@@ -90,7 +90,7 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		legacy: map[string][]byte{
 			credentials + "/management/client.crt":   []byte("certificate"),
 			credentials + "/management/client.key":   []byte("key"),
-			credentials + "/management/broker-token": []byte("doppler"),
+			"ops-broker-inputs/secrets/broker-token": []byte("doppler"),
 		}, published: make(map[string][]byte)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
@@ -102,6 +102,7 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 				" -client-key /ops-credentials/ops-inputs/management/client.key -credentials-dir /ops-credentials"
 			devices["state"]["source"] = "ops-journal"
 			devices[credentials] = credentialDevice("local", credentials)
+			devices["ops-broker-inputs"] = credentialDevice("local", "ops-broker-inputs")
 		} else {
 			entry += " -bootstrap-identity " + p.From
 		}

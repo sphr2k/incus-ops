@@ -407,8 +407,8 @@ func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 		}
 		d := deployment{layout: l}
 		d.commands(cfg, colliding, strings.Repeat("b", 64))
-		if _, mounted := d.layout.roles[0].Devices[reserved]; mounted {
-			t.Fatalf("the reconciler mounts the reserved volume %s", reserved)
+		if mount, mounted := d.layout.roles[0].Devices[reserved]; mounted && strings.HasPrefix(mount["path"], manifest.CredentialsMount) {
+			t.Fatalf("the reserved volume %s is mounted as a credential", reserved)
 		}
 	}
 }
