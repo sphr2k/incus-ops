@@ -20,6 +20,13 @@ test -x /usr/lib/systemd/systemd-networkd
 test -x /usr/lib/systemd/systemd-networkd-wait-online
 test -z "$(command -v podman || true)"
 test ! -e /usr/lib/systemd/system-generators/podman-system-generator
+
+# The image ships no AppArmor package. A stray SysV script makes systemd run apparmor.service without
+# its initscript functions and drop haveged.service through an ordering cycle, so keep both absent.
+test ! -e /etc/init.d/apparmor
+test ! -e /usr/lib/systemd/system/apparmor.service
+test ! -e /lib/apparmor
+! dpkg-query -W apparmor >/dev/null 2>&1
 SH
 
 COPY --chmod=0755 upgrade/kairos-upgrade /usr/libexec/kairos-upgrade
