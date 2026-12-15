@@ -106,28 +106,42 @@ func (b *materialBroker) pushed() []*pb.PushMaterialRequest {
 func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	ctx := t.Context()
 	credentials := t.TempDir()
-	secretDir := filepath.Join(credentials, "workload", "app")
-	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+	// The Doppler service token of the provider, in the fixed credentials layout.
+	tokenDir := filepath.Join(credentials, "providers")
+	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(tokenDir, "workload"), []byte("dp.st.synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The Doppler config holds the values; a key removed from it is missing.
+	values := map[string]string{}
 	write := func(key, value string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(secretDir, key), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		values[key] = value
 	}
 	write("DB_PASS", "db-secret-1")
 	write("API_KEY", "api-secret-1")
 
 	clock := time.Now()
-	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock },
+		Doppler: material.DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
+			out := make(map[string]string, len(keys))
+			for _, key := range keys {
+				value, ok := values[key]
+				if !ok {
+					return nil, material.ErrSourceMissing
+				}
+				out[key] = value
+			}
+			return out, nil
+		})})
 	if err != nil {
 		t.Fatal(err)
 	}
 	delivery := newMaterialDelivery(authority)
 	delivery.now = func() time.Time { return clock }
 
-	source := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "workload", Directory: "app"}}
+	source := policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "example", Config: "app", Provider: "workload"}}
 	binding := func(id, key string) policy.Binding {
 		projection := policy.Projection{Source: source, Key: key}
 		return policy.Binding{ID: id, ResourceID: uuid.New(), Project: "example", Instance: strings.ToLower(key),
@@ -212,9 +226,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	}
 
 	// A missing source fences its own binding and leaves the other alone.
-	if err := os.Remove(filepath.Join(secretDir, "API_KEY")); err != nil {
-		t.Fatal(err)
-	}
+	delete(values, "API_KEY")
 	advance(6 * time.Minute)
 	if reason := deliver(db, api); reason != materialDenied {
 		t.Fatalf("missing source: %s", reason)

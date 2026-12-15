@@ -281,7 +281,11 @@ func TestClusterSwitchFailsClosedBeforeFencing(t *testing.T) {
 			reconciler.Config["oci.entrypoint"] = strings.Replace(reconciler.Config["oci.entrypoint"], "-cluster-member xps", "-cluster-member oci", 1)
 		}},
 		{"management pool not approved", switchBlock, func(n *fakeNative, _ *Coordinator) {
-			n.instances["controller"].Devices["state"]["pool"] = "other"
+			for _, device := range n.instances["controller"].Devices {
+				if strings.HasPrefix(device["source"], "ops-") {
+					device["pool"] = "other"
+				}
+			}
 		}},
 		{"runtime rejects the config", switchBlock, func(_ *fakeNative, c *Coordinator) {
 			c.CheckClusterConfig = func([]byte) error { return errors.New("broker of cluster member oci has no certificate pin") }

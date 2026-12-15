@@ -82,14 +82,14 @@ func TestSnapshotBlocksUnwiredSecretBinding(t *testing.T) {
 		Providers: []manifest.SecretProvider{{
 			Metadata: manifest.Metadata{Project: "test", Name: "local"},
 			Spec: manifest.SecretProviderSpec{
-				Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "workload-secrets", Directory: "private"},
+				Type: "doppler", Doppler: &manifest.DopplerSpec{Project: "fixture", Config: "dev"},
 			},
 		}},
 		Configurations: []manifest.Configuration{{
 			Metadata: manifest.Metadata{Project: "test", Name: "workload-cfg"},
 			Spec: manifest.ConfigurationSpec{
 				Env: map[string]manifest.EnvProjection{
-					"APP_KEY": {ValueFrom: &manifest.ValueFrom{SecretRef: &manifest.DirectSecretRef{Provider: "local", Key: "app.key"}}},
+					"APP_KEY": {ValueFrom: &manifest.ValueFrom{SecretRef: &manifest.DirectSecretRef{Provider: "local", Key: "APP_KEY"}}},
 				},
 			},
 		}},

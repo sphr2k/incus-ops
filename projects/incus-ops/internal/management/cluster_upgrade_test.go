@@ -67,7 +67,7 @@ func TestClusterModeReleaseUpgradeSchedulesAndCompletes(t *testing.T) {
 			continue
 		}
 		live.Config["oci.entrypoint"] = strings.Replace(live.Config["oci.entrypoint"], "/ops-handoff", dir, 1) +
-			" -control-dir /ops-broker-control -client-cert /ops-inputs/client.crt -client-key /ops-inputs/client.key -server-cert /ops-inputs/server.crt"
+			" -control-dir /ops-broker-control -server-cert /ops-inputs/server.crt"
 		live.Devices["handoff"] = map[string]string{"type": "disk", "path": "/ops-handoff", "source": "ops-handoff", "pool": "local"}
 		live.Devices["inputs"] = map[string]string{"type": "disk", "path": "/ops-inputs", "source": "ops-inputs", "pool": "local"}
 		live.Devices["control"] = map[string]string{"type": "disk", "path": "/ops-broker-control", "source": "ops-broker-control", "pool": "local"}
