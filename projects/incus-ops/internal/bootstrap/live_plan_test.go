@@ -312,11 +312,9 @@ func TestBootstrapReviewIsSecretSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, files := range f.d.layout.files {
-		for _, file := range files {
-			if strings.Contains(string(raw), string(file.data)) {
-				t.Fatal("the bootstrap plan contains credential material")
-			}
+	for _, file := range f.d.layout.credentials {
+		if strings.Contains(string(raw), string(file.data)) {
+			t.Fatal("the bootstrap plan contains credential material")
 		}
 	}
 }

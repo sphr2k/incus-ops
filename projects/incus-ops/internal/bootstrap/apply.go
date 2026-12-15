@@ -89,10 +89,8 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	}
 	l, err := makeLayout(set, plan, cfg)
 	defer func() {
-		for _, files := range l.files {
-			for _, file := range files {
-				clear(file.data)
-			}
+		for _, file := range l.credentials {
+			clear(file.data)
 		}
 	}()
 	if err != nil {
@@ -102,15 +100,12 @@ func Apply(ctx context.Context, cfg Options, source *gitsource.Source, result gi
 	if err != nil {
 		return fmt.Errorf("read the Incus server pin: %w", err)
 	}
-	spec := set.IncusOps.Spec.Credentials
-	cert, _ := findCredential(set, spec.IncusClientCertificate)
-	key, _ := findCredential(set, spec.IncusClientKey)
 	tls := incusapi.Config{Endpoint: cfg.Endpoint, Project: project, ServerCertPEM: string(pin), ClusterMember: cfg.ClusterMember}
-	for _, file := range l.files[0] {
-		switch file.credential {
-		case cert:
+	for _, file := range l.credentials {
+		switch file.name {
+		case manifest.IncusClientCertFile:
 			tls.ClientCertPEM = string(file.data)
-		case key:
+		case manifest.IncusClientKeyFile:
 			tls.ClientKeyPEM = string(file.data)
 		}
 	}

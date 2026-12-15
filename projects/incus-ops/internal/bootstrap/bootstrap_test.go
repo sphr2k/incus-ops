@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,53 +19,81 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-func TestBootstrapLayoutUsesOnlyRoleCredentialVolumes(t *testing.T) {
-	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+// withoutLegacyDeclarations is the manifest as the fixed layout admits it:
+// IncusOps.spec.credentials and every tokenRef are removed (ADR-044).
+func withoutLegacyDeclarations(set manifest.Set) manifest.Set {
+	spec := *set.IncusOps
+	spec.Spec.Credentials = nil
+	set.IncusOps = &spec
+	set.Providers = slices.Clone(set.Providers)
+	for i := range set.Providers {
+		if doppler := set.Providers[i].Spec.Doppler; doppler != nil {
+			copied := *doppler
+			copied.TokenRef = nil
+			set.Providers[i].Spec.Doppler = &copied
+		}
+	}
+	return set
+}
+
+func TestBootstrapLayoutUsesTheFixedCredentialVolume(t *testing.T) {
+	legacy := monitoringSnapshot(t)
+	plan, err := legacy.PlanBootstrap(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
 		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
-	if _, err := makeLayout(set, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
+	if _, err := makeLayout(legacy, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
 		t.Fatalf("placeholder must be rejected, got %v", err)
 	}
 
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	l, err := makeLayout(set, plan, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Every credential, the provider token included, belongs to the
-	// reconciler. The broker receives none.
-	if len(l.files[0]) != 4 || len(l.files[1]) != 0 {
-		t.Fatalf("unexpected input assignment: %d reconciler, %d broker", len(l.files[0]), len(l.files[1]))
-	}
-	d := deployment{layout: l}
-	d.commands(cfg, set, strings.Repeat("b", 64))
-	reconciler := d.layout.roles[0]
-	broker := d.layout.roles[1]
-	for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys"} {
-		if mount := reconciler.Devices[volume]; mount["readonly"] != "true" || mount["path"] != credentialTarget+"/"+volume {
-			t.Fatalf("reconciler must mount %s read only under its credential root, got %v", volume, mount)
+	// The layout is the same with and without the legacy declarations.
+	for _, set := range []manifest.Set{legacy, withoutLegacyDeclarations(legacy)} {
+		l, err := makeLayout(set, plan, cfg)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, found := broker.Devices[volume]; found {
-			t.Fatalf("credential volume %s was attached to the broker", volume)
+		// Every credential, the provider token included, belongs to the
+		// reconciler's credentials volume. The broker receives none.
+		var names []string
+		for _, file := range l.credentials {
+			names = append(names, file.name)
 		}
-	}
-	if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+credentialTarget) {
-		t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
-	}
-	if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
-		t.Fatalf("wrong assigned network: %s", got)
-	}
-	for _, role := range d.layout.roles {
-		command := role.Config["oci.entrypoint"]
-		for _, files := range l.files {
-			for _, file := range files {
+		if want := []string{"incus-client.crt", "incus-client.key", "git-token", "providers/doppler"}; !slices.Equal(names, want) {
+			t.Fatalf("credential files = %v, want %v", names, want)
+		}
+		d := deployment{layout: l}
+		d.commands(cfg, set, strings.Repeat("b", 64))
+		reconciler := d.layout.roles[0]
+		broker := d.layout.roles[1]
+		if mount := reconciler.Devices[manifest.CredentialsVolume]; mount["readonly"] != "true" || mount["path"] != manifest.CredentialsMount {
+			t.Fatalf("reconciler must mount the credentials volume read only, got %v", mount)
+		}
+		for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys", manifest.CredentialsVolume} {
+			if _, found := broker.Devices[volume]; found {
+				t.Fatalf("credential volume %s was attached to the broker", volume)
+			}
+		}
+		for _, flag := range []string{"-client-cert /ops-credentials/incus-client.crt", "-client-key /ops-credentials/incus-client.key",
+			"-token-file /ops-credentials/git-token"} {
+			if !strings.Contains(reconciler.Config["oci.entrypoint"], " "+flag+" ") {
+				t.Fatalf("reconciler arguments miss %q: %s", flag, reconciler.Config["oci.entrypoint"])
+			}
+		}
+		if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+manifest.CredentialsMount) {
+			t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
+		}
+		if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
+			t.Fatalf("wrong assigned network: %s", got)
+		}
+		for _, role := range d.layout.roles {
+			command := role.Config["oci.entrypoint"]
+			for _, file := range l.credentials {
 				if strings.Contains(command, string(file.data)) {
 					t.Fatal("bootstrap included a credential value in an entrypoint")
 				}
@@ -338,7 +367,7 @@ func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 	d3 := deployment{layout: l}
 	d3.commands(scoped, set, strings.Repeat("b", 64))
 	if entry := d3.layout.roles[0].Config["oci.entrypoint"]; !strings.Contains(entry, "-cluster-member node-b ") ||
-		!strings.HasSuffix(entry, "-credentials-dir "+credentialTarget) {
+		!strings.HasSuffix(entry, "-credentials-dir "+manifest.CredentialsMount) {
 		t.Fatalf("reconciler is not scoped to the member: %s", entry)
 	}
 	if strings.Contains(d3.layout.roles[1].Config["oci.entrypoint"], "-cluster-member") {
@@ -355,7 +384,8 @@ func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 		t.Fatalf("expected optional ACME flags in reconciler entrypoint: %s", entry)
 	}
 
-	// Verify credential providers cannot collide with ops-certs or ops-cert-export.
+	// A legacy provider that names a control volume cannot place a credential
+	// over it: the layout mounts only the credentials volume.
 	for _, reserved := range []string{certStorageVolume, certExportVolume} {
 		colliding := monitoringSnapshot(t)
 		for i := range colliding.Providers {
@@ -371,8 +401,14 @@ func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 		for _, role := range []manifest.Instance{plan2.Reconciler, plan2.Broker} {
 			role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 		}
-		if _, err := makeLayout(colliding, plan2, cfg); err == nil {
-			t.Fatalf("expected collision with reserved volume %s to fail", reserved)
+		l, err := makeLayout(colliding, plan2, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := deployment{layout: l}
+		d.commands(cfg, colliding, strings.Repeat("b", 64))
+		if _, mounted := d.layout.roles[0].Devices[reserved]; mounted {
+			t.Fatalf("the reconciler mounts the reserved volume %s", reserved)
 		}
 	}
 }

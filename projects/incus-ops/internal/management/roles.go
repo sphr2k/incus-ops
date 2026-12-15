@@ -22,6 +22,8 @@ import (
 type native interface {
 	GetInstance(context.Context, string) (*api.Instance, string, error)
 	GetCustomVolume(context.Context, string, string) (*api.StorageVolume, string, error)
+	PublishCredentials(context.Context, string, uuid.UUID, string, uint32, uint32, []incusapi.CredentialFile) error
+	ReadRetainedBootstrapFile(context.Context, string, string, uuid.UUID, string, int) ([]byte, error)
 	CheckVolumeProject(context.Context) error
 	CheckRebuild(context.Context, string) error
 	NetworkUsable(context.Context, string) bool
@@ -104,8 +106,16 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 		}
 		argv = beforeClusterSwitch(argv, cluster)
 	}
-	// Hash the role as it was before the credential cutover, so the staged
-	// hash still identifies it once the worker has moved the credentials.
+	// Hash the role as it was before the credential migration and the
+	// cutover, so the staged hash still identifies it once the worker has
+	// moved the credentials.
+	set, err := snapshotSet(p)
+	if err != nil {
+		return "", err
+	}
+	if argv, devices, err = restoreLegacyCredentials(mode, argv, devices, set); err != nil {
+		return "", err
+	}
 	volumes, err := credentialVolumes(p)
 	if err != nil {
 		return "", err

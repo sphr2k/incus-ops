@@ -59,11 +59,12 @@ type LocalSource struct {
 	GID       uint32 `json:"gid,omitempty"`
 }
 
+// DopplerSource reads one Doppler config. Its service token is the file of
+// the named SecretProvider in the reconciler's credentials layout (ADR-044).
 type DopplerSource struct {
 	Project  string        `json:"project"`
 	Config   string        `json:"config"`
-	Token    LocalSource   `json:"token"`
-	TokenKey string        `json:"tokenKey"`
+	Provider string        `json:"provider"`
 	MaxAge   time.Duration `json:"maxAge,omitempty"`
 }
 
@@ -142,7 +143,7 @@ func (source ProviderSource) Valid() bool {
 	}
 	if doppler != nil {
 		return ValidFileKey(doppler.Project) && ValidFileKey(doppler.Config) &&
-			doppler.Token.Valid() && ValidFileKey(doppler.TokenKey) && doppler.MaxAge >= 0
+			ValidFileKey(doppler.Provider) && doppler.MaxAge >= 0
 	}
 	return true
 }

@@ -87,6 +87,8 @@ func TestCrossReleaseExecute(t *testing.T) {
 			if _, same := set.MatchManagementIdentity(p.To); !same {
 				t.Fatal("the successor sees a management identity change in the unchanged revision")
 			}
+			// The handoff ends with the reconciler in the fixed credentials layout.
+			assertLegacyMigrates(t, set)
 		})
 	}
 	for name := range staged {
@@ -110,6 +112,33 @@ func TestCrossReleaseFixturesStageInThisRelease(t *testing.T) {
 		}
 		if _, err := executable(p).Desired(); err != nil {
 			t.Fatalf("%s: %v", dir.Name(), err)
+		}
+	}
+}
+
+// TestFixedLayoutFixturesStage keeps the revisions without the legacy
+// declarations valid for this release. The previous release cannot stage them
+// before it accepts the fixed layout, so they are checked here only.
+func TestFixedLayoutFixturesStage(t *testing.T) {
+	const fixtures = "testdata/fixed-layout"
+	dirs, err := os.ReadDir(fixtures)
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("no fixed-layout fixtures: %v", err)
+	}
+	for _, dir := range dirs {
+		set := decodeFixtureDir(t, filepath.Join(fixtures, dir.Name()))
+		if set.IncusOps.Spec.Credentials != nil {
+			t.Fatalf("%s declares the legacy credentials", dir.Name())
+		}
+		p, err := StagePlan(set)
+		if err != nil || p.IdentityScheme != manifest.ManagementIdentityScheme {
+			t.Fatalf("%s: %v (scheme %d)", dir.Name(), err, p.IdentityScheme)
+		}
+		if _, err := executable(p).Desired(); err != nil {
+			t.Fatalf("%s: %v", dir.Name(), err)
+		}
+		if volumes := set.LegacyCredentialVolumes(); len(volumes) != 0 {
+			t.Fatalf("%s names legacy volumes: %v", dir.Name(), volumes)
 		}
 	}
 }

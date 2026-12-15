@@ -15,10 +15,13 @@ kind: "SecretProvider"
 metadata:
   name: "secrets"
 spec:
-  type: "localFile"
-  localFile:
-    volume: "ops-broker-keys"
-    directory: "keys"
+  type: "doppler"
+  doppler:
+    project: "ops"
+    config: "prod"
+    tokenRef:
+      provider: "files"
+      key: "doppler-token"
 ---
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "IncusOps"

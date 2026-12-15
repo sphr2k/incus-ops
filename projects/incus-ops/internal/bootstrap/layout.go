@@ -1,12 +1,10 @@
 package bootstrap
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,37 +19,26 @@ import (
 const maxInput = 1 << 20
 
 const (
-	brokerControlVolume = "ops-broker-control" // reserved for migration from earlier deployments
-	brokerState         = "ops-broker-state"
-	sockets             = "ops-sockets"
-	journalVolume       = "ops-journal"
-	certStorageVolume   = "ops-certs"
-	certExportVolume    = "ops-cert-export"
-	contracts           = "ops-launch-contracts"
-	wrapper             = "ops-launch-wrapper"
-	handoff             = manifest.HandoffVolume
-	inputs              = "ops-bootstrap-inputs"
-	credentialTarget    = "/ops-credentials"
-	handoffMount        = "/ops-handoff"
+	brokerState       = "ops-broker-state"
+	sockets           = "ops-sockets"
+	journalVolume     = "ops-journal"
+	certStorageVolume = "ops-certs"
+	certExportVolume  = "ops-cert-export"
+	contracts         = "ops-launch-contracts"
+	wrapper           = "ops-launch-wrapper"
+	handoff           = manifest.HandoffVolume
+	inputs            = "ops-bootstrap-inputs"
+	handoffMount      = "/ops-handoff"
 )
+
+const brokerControlVolume = "ops-broker-control" // reserved for migration from earlier deployments
 
 var controlVolumes = []string{incusapi.BrokerExchangeVolume, brokerState, sockets, journalVolume, certStorageVolume, contracts, wrapper, handoff, inputs}
 
-type credential struct {
-	local manifest.LocalFileSpec
-	key   string
-}
-
-func (c credential) file() string {
-	return "/" + path.Join(c.local.Directory, c.key)
-}
-
-func (c credential) target() string {
-	return credentialTarget + "/" + c.local.Volume + c.file()
-}
-
+// stagedFile is one file of the fixed credentials volume, named relative to
+// its root (ADR-044). Its content is cleared after staging.
 type stagedFile struct {
-	credential
+	name string
 	data []byte
 }
 
@@ -59,7 +46,19 @@ type layout struct {
 	pool  string
 	roles [2]api.InstancesPost
 	image manifest.ImageSpec
-	files [2][]stagedFile
+	// credentials are the files of ops-credentials, which only the
+	// reconciler mounts.
+	credentials []stagedFile
+}
+
+// staged reports whether the credentials volume holds the named file.
+func (l layout) staged(name string) bool {
+	for _, file := range l.credentials {
+		if file.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (layout, error) {
@@ -126,21 +125,17 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		return l, fmt.Errorf("the management pool %s is not an approved pool of the standalone member %s", l.pool, cluster.StandaloneMember)
 	}
 
-	spec := set.IncusOps.Spec
-	for _, input := range []struct {
-		ref      manifest.DirectSecretRef
-		filename string
-		private  bool
-	}{
-		{spec.Credentials.IncusClientCertificate, cfg.ClientCert, false},
-		{spec.Credentials.IncusClientKey, cfg.ClientKey, true},
-	} {
-		if err := l.addCredential(0, set, input.ref, input.filename, input.private); err != nil {
-			return l, err
-		}
+	// The inputs are the same with and without the legacy declarations in the
+	// manifest: the fixed credentials layout takes them directly (ADR-044).
+	if err := l.addCredential(manifest.IncusClientCertFile, cfg.ClientCert, false); err != nil {
+		return l, err
 	}
-	if spec.Credentials.GitToken != nil {
-		if err := l.addCredential(0, set, *spec.Credentials.GitToken, cfg.Git.TokenFile, true); err != nil {
+	if err := l.addCredential(manifest.IncusClientKeyFile, cfg.ClientKey, true); err != nil {
+		return l, err
+	}
+	gitRequired := set.IncusOps.Spec.Credentials != nil && set.IncusOps.Spec.Credentials.GitToken != nil
+	if cfg.Git.TokenFile != "" || gitRequired {
+		if err := l.addCredential(manifest.GitTokenFile, cfg.Git.TokenFile, true); err != nil {
 			return l, err
 		}
 	}
@@ -149,7 +144,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 			return l, err
 		}
 	}
-	for _, name := range spec.BrokerProviders {
+	for _, name := range set.IncusOps.Spec.BrokerProviders {
 		var doppler *manifest.DopplerSpec
 		for _, provider := range set.Providers {
 			if provider.Metadata.Name == name {
@@ -161,57 +156,30 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 		}
 		// Provider credentials belong to the reconciler, which resolves all
 		// material itself. The broker receives none.
-		if err := l.addCredential(0, set, doppler.TokenRef, cfg.BrokerTokens[name], true); err != nil {
+		if err := l.addCredential(manifest.ProviderTokenFile(name), cfg.BrokerTokens[name], true); err != nil {
 			return l, fmt.Errorf("provider %s: %w", name, err)
 		}
 	}
 	for alias := range cfg.BrokerTokens {
-		if !slices.Contains(spec.BrokerProviders, alias) {
+		if !slices.Contains(set.IncusOps.Spec.BrokerProviders, alias) {
 			return l, errors.New("broker token input does not match a declared provider")
 		}
 	}
 	return l, nil
 }
 
-func (l *layout) addCredential(role int, set manifest.Set, ref manifest.DirectSecretRef, filename string, private bool) error {
-	destination, err := findCredential(set, ref)
-	if err != nil {
-		return err
+// addCredential reads one input and stages it under name in the credentials
+// volume. A name is staged once.
+func (l *layout) addCredential(name, filename string, private bool) error {
+	if l.staged(name) {
+		return errors.New("inconsistent bootstrap credential destination")
 	}
 	data, err := readInput(filename, private)
 	if err != nil {
-		return fmt.Errorf("input for %s/%s: %w", ref.Provider, ref.Key, err)
+		return fmt.Errorf("input for %s: %w", name, err)
 	}
-	for _, existing := range l.files[1-role] {
-		if existing.local.Volume == destination.local.Volume {
-			return errors.New("bootstrap roles must use separate credential volumes")
-		}
-	}
-	for _, existing := range l.files[role] {
-		if existing.local.Volume != destination.local.Volume {
-			continue
-		}
-		if existing.local != destination.local || (existing.key == destination.key && !bytes.Equal(existing.data, data)) {
-			return errors.New("inconsistent bootstrap credential destination")
-		}
-		if existing.key == destination.key {
-			clear(data)
-			return nil
-		}
-	}
-	l.files[role] = append(l.files[role], stagedFile{credential: destination, data: data})
+	l.credentials = append(l.credentials, stagedFile{name: name, data: data})
 	return nil
-}
-
-func findCredential(set manifest.Set, ref manifest.DirectSecretRef) (credential, error) {
-	for _, provider := range set.Providers {
-		local := provider.Spec.LocalFile
-		if provider.Metadata.Name == ref.Provider && local != nil && ref.Key != "" && ref.Pointer == "" &&
-			local.Volume != brokerControlVolume && local.Volume != certExportVolume && !slices.Contains(controlVolumes, local.Volume) && !strings.HasPrefix(local.Volume, manifest.IncusMetricsVolumePrefix) {
-			return credential{local: *local, key: ref.Key}, nil
-		}
-	}
-	return credential{}, errors.New("bootstrap inputs require a direct localFile key in a dedicated credential volume")
 }
 
 func readInput(filename string, private bool) ([]byte, error) {

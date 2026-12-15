@@ -209,7 +209,7 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			w.Writer.CheckVolumeProject(ctx) != nil {
 			return p.Phase, waitReason("initial handoff checks failed")
 		}
-		volumes, err := credentialVolumes(p)
+		set, err := snapshotSet(p)
 		if err != nil {
 			return p.Phase, err
 		}
@@ -219,16 +219,22 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
 				return p.Phase, waitReason("original management role failed verification")
 			}
-			// Prove before fencing that the credential move is possible and
-			// yields a layout this worker accepts. Failing here leaves the
-			// running deployment untouched.
+			// Copy the credentials into the fixed layout before fencing. The
+			// running roles are untouched, and a failure only waits.
+			if r.mode == "reconcile" {
+				if err := stageCredentials(ctx, w.Writer, p, set, live); err != nil {
+					return p.Phase, err
+				}
+			}
+			// Prove before fencing that the migration is possible and yields
+			// a layout this worker accepts.
 			argv, err := roleArgs(live, r.mode)
 			if err != nil {
 				return p.Phase, err
 			}
 			target := *live
-			if _, target.Devices, err = moveCredentials(r.mode, argv, live.Devices, volumes); err != nil {
-				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be moved", errUpgrade, r.name)
+			if _, target.Devices, err = migrateCredentials(r.mode, argv, live.Devices, set); err != nil {
+				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be migrated", errUpgrade, r.name)
 			}
 			if err := verifyVolumes(ctx, w.Writer, p, &target); err != nil {
 				return p.Phase, err
@@ -404,15 +410,15 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 				}
 			}
 		}
-		// The reconciler holds every provider credential and the broker none.
-		// The broker otherwise keeps its original startup marker: its epoch
-		// and high-water state remain read by the same arguments on the
-		// original volume.
-		volumes, err := credentialVolumes(p)
+		// The reconciler mounts the fixed credentials layout and the broker
+		// none of it. The broker otherwise keeps its original startup marker:
+		// its epoch and high-water state remain read by the same arguments on
+		// the original volume.
+		set, err := snapshotSet(p)
 		if err != nil {
 			return nil, err
 		}
-		argv, config.Devices, err = moveCredentials(r.mode, argv, config.Devices, volumes)
+		argv, config.Devices, err = migrateCredentials(r.mode, argv, config.Devices, set)
 		if err != nil {
 			return nil, err
 		}
@@ -435,7 +441,7 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
 		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) ||
-			!credentialsMoved(live, r.mode, volumes) || (r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
+			!credentialsMigrated(live, r.mode, set) || (r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
 			return nil, errUpgrade
 		}
 	}

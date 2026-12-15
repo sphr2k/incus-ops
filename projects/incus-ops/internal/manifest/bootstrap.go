@@ -33,7 +33,9 @@ func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
 	if plan.Reconciler.Spec.PowerState != "Running" || plan.Broker.Spec.PowerState != "Running" {
 		return BootstrapPlan{}, errors.New("bootstrap requires Running power state for reconciler and broker")
 	}
-	if authenticatedGit && set.IncusOps.Spec.Credentials.GitToken == nil {
+	// A legacy declaration without a Git reference cannot take an
+	// authenticated Git input. The fixed layout has no declaration to check.
+	if creds := set.IncusOps.Spec.Credentials; authenticatedGit && creds != nil && creds.GitToken == nil {
 		return BootstrapPlan{}, errors.New("authenticated Git requires an IncusOps Git credential reference")
 	}
 	plan.Networks = set.managementNetworks(plan)

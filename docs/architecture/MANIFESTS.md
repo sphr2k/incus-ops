@@ -70,7 +70,23 @@ Der Reconciler prüft deklarierte Pools vor ihren abhängigen Instanzen und Volu
 
 `IncusOps.spec.reconcilerRef` und `brokerRef` wählen zwei verschiedene `Instance`-Ressourcen im selben Projekt. Beide deklarieren Image, Rootdisk, Instanzkonfiguration und Power-State über dieselbe API wie Workloads. Beide benötigen dieselbe gepinnte, öffentlich abrufbare OCI-Quelle in `spec.source.oci`. Die Pins lassen sich gemeinsam durch Renovate oder einen Renderer wie Helmfile pflegen. Für den Bootstrap ergeben sich die benötigten Pools aus den nativen Disks und referenzierten Volumes beider Instanzen.
 
-`IncusOps.spec.credentials` bindet die vorbereiteten Zugänge für den Reconciler. `spec.brokerProviders` benennt die deklarierten Provider und deren Credential-Abhängigkeiten. Bootstrap stellt alle Zugänge dem Reconciler bereit; der Broker erhält keines. Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+`spec.brokerProviders` benennt die deklarierten Provider der Managementrollen. Der Broker erhält kein Zugangsdatum; Secret-Env und Secret-Dateien für Workloads löst der Reconciler auf und pusht sie an den Broker, der sie ausliefert, sobald die Managementrollen bereit sind. [Bootstrap-Vertrag](OPERATIONS.md#zielvertrag-für-lokalen-bootstrap-und-übergabe) · [Manifestbeispiel](../../projects/incus-ops/examples/monitoring/gitops/management.yaml)
+
+#### Management-Zugangsdaten
+
+Zertifikat und Schlüssel für Incus, ein optionales Git-Token und das Token jedes Doppler-Providers sind Bootstrap-Eingaben außerhalb des Sollzustands ([ADR-044](../adr/044-management-credentials-bootstrap-input.md)). Kein Manifest nennt sie. Sie liegen im festen Volume `ops-credentials`, das nur der Reconciler schreibgeschützt unter `/ops-credentials` einhängt:
+
+```
+ops-credentials
+  incus-client.crt
+  incus-client.key
+  git-token              optional
+  providers/<provider>   ein Token je Doppler-Provider, Dateiname = Provider-Name
+```
+
+Ein Doppler-`SecretProvider` deklariert nur Projekt und Config. Sein Token liest der Reconciler bei jedem Abruf aus `providers/<name>`; fehlt die Datei, meldet der Provider den Fehler im Status, und nur seine Ressourcen warten.
+
+`IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` sind Altformen. Die Vorbereitungs-Release-Generation akzeptiert sie als Migrationsquelle: Der Management-Handoff kopiert die Dateien aus den bisher deklarierten Volumes in das feste Layout, mountet `ops-credentials` in den Reconciler und stellt seine Argumente auf die festen Pfade um. Die Volumes `ops-reconcile-keys` und `ops-broker-keys` bleiben danach ungenutzt liegen. Jeder `ops-`-Volume gehört incus-ops: Ein `localFile`-Provider darf ein solches Volume nur als Altform-Quelle nennen, und kein Workload-, DNS- oder Registry-Verweis darf es nutzen. Die Breaking-Release-Generation entfernt die Altformen. Bis dahin ändert eine Revision mit Altform die Management-Identität nicht.
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 
@@ -94,7 +110,7 @@ apiVersion: incus-ops.io/v1alpha3
 kind: IncusOps
 metadata: {name: incus-ops, project: ops}
 spec:
-  # reconcilerRef, brokerRef, brokerProviders, credentials wie bisher
+  # reconcilerRef, brokerRef, brokerProviders wie bisher
   prune: false
   cluster:
     standaloneMember: xps
@@ -367,22 +383,6 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
   apiVersion: "incus-ops.io/v1alpha1",
   kind: "SecretProvider",
   metadata: {
-    name: "bootstrap-tokens",
-    project: "home",
-  },
-  spec: {
-    type: "localFile",
-    localFile: {
-      volume: "ops-broker-tokens",
-      directory: "tokens",
-    },
-  },
-}
----
-{
-  apiVersion: "incus-ops.io/v1alpha1",
-  kind: "SecretProvider",
-  metadata: {
     name: "doppler",
     project: "home",
   },
@@ -391,7 +391,6 @@ Native `type=custom` intern erzwingen; keine image-/instance-Volumes manipuliere
     doppler: {
       project: "home",
       config: "prod",
-      tokenRef: {provider: "bootstrap-tokens", key: "doppler.token"},
     },
   },
 }

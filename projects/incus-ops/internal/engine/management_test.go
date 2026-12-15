@@ -127,10 +127,11 @@ metadata:
   name: broker-files
   project: test
 spec:
-  type: localFile
-  localFile:
-    volume: ops-broker-inputs
-    directory: secrets
+  type: doppler
+  doppler:
+    project: fixture
+    config: dev
+    tokenRef: {provider: local-files, key: broker-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps

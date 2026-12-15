@@ -34,13 +34,6 @@ func (d *deployment) stage(ctx context.Context, cfg Options, set manifest.Set, p
 		d.layout.roles[i].Config["oci.uid"] = defaults["oci.uid"]
 		d.layout.roles[i].Config["oci.gid"] = defaults["oci.gid"]
 	}
-	for _, files := range d.layout.files {
-		for _, file := range files {
-			if file.local.UID != d.uid || file.local.GID != d.gid {
-				return errors.New("credential provider UID and GID must match the release image user")
-			}
-		}
-	}
 	if err := d.prepareVolumes(ctx, cfg, pin, set.IncusOps.Spec.MetricsConsumer); err != nil {
 		return err
 	}
@@ -151,27 +144,19 @@ func (d deployment) prepareVolumes(ctx context.Context, cfg Options, pin []byte,
 		}
 		return nil
 	}
-	for _, files := range d.layout.files {
-		for _, file := range files {
-			volume, exists := d.volumes[file.local.Volume]
-			if !exists {
-				var err error
-				volume, err = openVolume(file.local.Volume, d.uid, d.gid, 0700)
-				if err != nil {
-					return err
-				}
+	if len(d.layout.credentials) != 0 {
+		credentials, err := openVolume(manifest.CredentialsVolume, d.uid, d.gid, 0700)
+		if err != nil {
+			return err
+		}
+		if !d.state.Authorized {
+			if err := credentials.Directory(ctx, "/"+manifest.ProvidersDirectory, d.uid, d.gid, 0700); err != nil {
+				return fmt.Errorf("prepare credential directory: %w", err)
 			}
-			if !d.state.Authorized {
-				directory := ""
-				for _, component := range strings.Split(file.local.Directory, "/") {
-					directory += "/" + component
-					if err := volume.Directory(ctx, directory, d.uid, d.gid, 0700); err != nil {
-						return fmt.Errorf("prepare credential directory: %w", err)
-					}
-				}
-			}
-			if err := publish(volume, file.file(), file.data); err != nil {
-				return fmt.Errorf("stage credential in %s: %w", file.local.Volume, err)
+		}
+		for _, file := range d.layout.credentials {
+			if err := publish(credentials, "/"+file.name, file.data); err != nil {
+				return fmt.Errorf("stage credential %s: %w", file.name, err)
 			}
 		}
 	}
@@ -196,11 +181,12 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		req.Source = api.InstanceSource{Type: "image", Fingerprint: fingerprint}
 		req.Config[incusapi.BootstrapOwnerKey] = d.state.Owner.String()
 		req.Config[incusapi.BootstrapIdentityKey] = d.identity
-		for _, file := range d.layout.files[index] {
-			d.mount(req, file.local.Volume, credentialTarget+"/"+file.local.Volume, "true")
-		}
 	}
 	reconciler := &d.layout.roles[0]
+	if len(d.layout.credentials) != 0 {
+		// Only the reconciler mounts the credentials, read-only (ADR-044).
+		d.mount(reconciler, manifest.CredentialsVolume, manifest.CredentialsMount, "true")
+	}
 	primary := d.primary
 	if primary == uuid.Nil {
 		primary = d.state.Owner
@@ -213,12 +199,11 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 	d.mount(reconciler, contracts, "/ops-contracts", "false")
 	d.mount(reconciler, handoff, handoffMount, "false")
 	d.mount(reconciler, inputs, "/ops-inputs", "true")
-	spec := set.IncusOps.Spec.Credentials
-	cert, _ := findCredential(set, spec.IncusClientCertificate)
-	key, _ := findCredential(set, spec.IncusClientKey)
 	args := []string{incusapi.BootstrapBinary, "reconcile", "run",
 		"-controller-id", d.state.Owner.String(), "-endpoint", cfg.Endpoint, "-project", set.ProjectName(),
-		"-server-cert", "/ops-inputs/server.crt", "-client-cert", cert.target(), "-client-key", key.target(),
+		"-server-cert", "/ops-inputs/server.crt",
+		"-client-cert", manifest.CredentialPath(manifest.IncusClientCertFile),
+		"-client-key", manifest.CredentialPath(manifest.IncusClientKeyFile),
 		"-url", cfg.Git.URL, "-ref", cfg.Git.Ref, "-path", cfg.Git.Path,
 		"-journal", "/ops-journal/journal.db",
 		"-cert-storage-dir", "/ops-certs",
@@ -247,9 +232,8 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		d.mount(reconciler, manifest.IncusMetricsVolume(consumer.Name), manifest.IncusMetricsMount, "false")
 		args = append(args, "-incus-metrics")
 	}
-	if spec.GitToken != nil {
-		git, _ := findCredential(set, *spec.GitToken)
-		args = append(args, "-token-file", git.target())
+	if d.layout.staged(manifest.GitTokenFile) {
+		args = append(args, "-token-file", manifest.CredentialPath(manifest.GitTokenFile))
 	}
 	if cfg.Git.CAFile != "" {
 		args = append(args, "-ca-file", "/ops-inputs/git-ca.crt")
@@ -258,7 +242,7 @@ func (d *deployment) commands(cfg Options, set manifest.Set, fingerprint string)
 		args = append(args, "-pool", pool)
 	}
 	// Last, where an upgrade of an earlier deployment appends it as well.
-	args = append(args, "-credentials-dir", credentialTarget)
+	args = append(args, "-credentials-dir", manifest.CredentialsMount)
 	reconciler.Config["oci.entrypoint"] = shellquote.Join(args...)
 
 	broker := &d.layout.roles[1]
@@ -355,7 +339,7 @@ func (d deployment) prepareRole(ctx context.Context, expected api.InstancesPost)
 	if live.StatusCode != api.Stopped || d.state.Authorized {
 		return nil
 	}
-	if err := d.writer.EnsureBootstrapGuestMount(ctx, expected.Name, credentialTarget); err != nil {
+	if err := d.writer.EnsureBootstrapGuestMount(ctx, expected.Name, manifest.CredentialsMount); err != nil {
 		return err
 	}
 	for _, device := range expected.Devices {

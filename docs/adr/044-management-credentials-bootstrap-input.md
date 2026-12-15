@@ -1,6 +1,6 @@
 # ADR-044 — Management-Zugangsdaten sind Bootstrap-Eingabe
 
-**Status** Vorschlag vom 15. Dezember 2026 zu [#384](https://github.com/sphr2k/incus-ops/issues/384). Löst [ADR-040](040-management-configuration.md) ab. Grundlage ist das fachliche Zielmodell aus [ADR-043](043-resource-lifecycle.md) und dem [Glossar](../../GLOSSARY.md).
+**Status** Akzeptiert am 15. Dezember 2026 zu [#384](https://github.com/sphr2k/incus-ops/issues/384). Das Vorbereitungs-Release ist in dem Pull Request umgesetzt, der diese Zeile trägt. Löst [ADR-040](040-management-configuration.md) ab. Grundlage ist das fachliche Zielmodell aus [ADR-043](043-resource-lifecycle.md) und dem [Glossar](../../GLOSSARY.md).
 
 ## Kontext
 

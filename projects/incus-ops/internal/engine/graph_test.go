@@ -148,7 +148,7 @@ func TestGraphMountsIncusMetricsOnlyOnSelectedContainer(t *testing.T) {
 		Metadata: manifest.Metadata{Project: "test"},
 		Spec: manifest.IncusOpsSpec{
 			MetricsConsumer: &manifest.NamedReference{Name: "workload"},
-			Credentials: manifest.ManagementCredentials{
+			Credentials: &manifest.ManagementCredentials{
 				IncusClientCertificate: manifest.DirectSecretRef{Provider: "local", Key: "client.crt"},
 				IncusClientKey:         manifest.DirectSecretRef{Provider: "local", Key: "client.key"},
 			},

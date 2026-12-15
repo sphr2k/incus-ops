@@ -17,12 +17,12 @@ func TestProtectedCredentialsFollowTheSourceNotTheAlias(t *testing.T) {
 	}
 	doppler := func(name, config string) SecretProvider {
 		return SecretProvider{Metadata: Metadata{Name: name, Project: "prod"}, Spec: SecretProviderSpec{Type: "doppler",
-			Doppler: &DopplerSpec{Project: "lab", Config: config, TokenRef: DirectSecretRef{Provider: "tokens", Key: config + "-token"}}}}
+			Doppler: &DopplerSpec{Project: "lab", Config: config, TokenRef: &DirectSecretRef{Provider: "tokens", Key: config + "-token"}}}}
 	}
 	set := Set{
 		IncusOps: &IncusOps{Metadata: Metadata{Name: "incus-ops", Project: "prod"}, Spec: IncusOpsSpec{
 			BrokerProviders: []string{"primary", "alias", "other"},
-			Credentials: ManagementCredentials{
+			Credentials: &ManagementCredentials{
 				IncusClientCertificate: DirectSecretRef{Provider: "management", Key: "client.crt"},
 				IncusClientKey:         DirectSecretRef{Provider: "management", Key: "client.key"},
 			},
@@ -44,8 +44,7 @@ func TestProtectedCredentialsFollowTheSourceNotTheAlias(t *testing.T) {
 	}
 	protected := set.ProtectedCredentials()
 	dopplerSource := func(config string) policy.ProviderSource {
-		return policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "lab", Config: config,
-			Token: policy.LocalSource{Volume: "ops-tokens", Directory: "tokens"}, TokenKey: "irrelevant"}}
+		return policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "lab", Config: config, Provider: "primary"}}
 	}
 	localSource := func(volume, directory string) policy.ProviderSource {
 		return policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: volume, Directory: directory}}

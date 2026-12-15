@@ -120,7 +120,7 @@ func (set Set) managementProviders() []SecretProvider {
 				continue
 			}
 			selected[name] = provider
-			if provider.Spec.Doppler != nil {
+			if provider.Spec.Doppler != nil && provider.Spec.Doppler.TokenRef != nil {
 				token := provider.Spec.Doppler.TokenRef.Provider
 				for _, tp := range set.Providers {
 					if tp.Metadata.Project == project && tp.Metadata.Name == token {
@@ -134,10 +134,12 @@ func (set Set) managementProviders() []SecretProvider {
 	for _, alias := range spec.BrokerProviders {
 		include(alias)
 	}
-	include(spec.Credentials.IncusClientCertificate.Provider)
-	include(spec.Credentials.IncusClientKey.Provider)
-	if spec.Credentials.GitToken != nil {
-		include(spec.Credentials.GitToken.Provider)
+	if creds := spec.Credentials; creds != nil {
+		include(creds.IncusClientCertificate.Provider)
+		include(creds.IncusClientKey.Provider)
+		if creds.GitToken != nil {
+			include(creds.GitToken.Provider)
+		}
 	}
 	providers := make([]SecretProvider, 0, len(selected))
 	for _, name := range slices.Sorted(maps.Keys(selected)) {

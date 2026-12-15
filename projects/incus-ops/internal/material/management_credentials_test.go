@@ -27,7 +27,7 @@ func TestManagementCredentialsResolveFromLocalFilesAndDoppler(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("ops-credentials", "doppler", "service-token", token+"\n")
+	write("", "providers", "doppler", token+"\n")
 	write("ops-local", "dns", "cloudflare-token", "local-dns-token\n")
 	reads := 0
 	values := map[string]string{"CLOUDFLARE_TOKEN": "doppler-dns-token", "REGISTRY_USER": "robot", "REGISTRY_PASS": "registry-pass"}
@@ -51,7 +51,7 @@ func TestManagementCredentialsResolveFromLocalFilesAndDoppler(t *testing.T) {
 		t.Fatal(err)
 	}
 	doppler := policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "fixture", Config: "test",
-		Token: policy.LocalSource{Volume: "ops-credentials", Directory: "doppler"}, TokenKey: "service-token", MaxAge: time.Hour}}
+		Provider: "doppler", MaxAge: time.Hour}}
 	local := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-local", Directory: "dns"}}
 
 	for _, test := range []struct {

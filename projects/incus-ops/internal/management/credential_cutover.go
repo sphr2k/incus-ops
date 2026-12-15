@@ -12,9 +12,9 @@ import (
 
 // The reconciler holds every provider credential and the broker none. A
 // deployment bootstrapped before that cutover has the provider token volumes
-// mounted in the broker. The upgrade worker moves them while both roles are
-// stopped; the role hash is taken over the layout before the move, so a
-// staged plan identifies a role on either side of it.
+// mounted in the broker. The role hash is taken over the layout before that
+// move, so a staged plan identifies a role on either side of it. The layout of
+// ADR-044 is handled by credential_layout.go.
 const (
 	credentialRoot = "/ops-credentials"
 	credentialsArg = "-credentials-dir"
@@ -54,37 +54,6 @@ func cloneDevices(devices api.DevicesMap) api.DevicesMap {
 	return result
 }
 
-// moveCredentials returns the role as it is after the cutover: the reconciler
-// mounts every provider credential volume and names its credential root, and
-// the broker mounts none. It is idempotent.
-func moveCredentials(mode string, argv []string, devices api.DevicesMap, volumes []string) ([]string, api.DevicesMap, error) {
-	devices = cloneDevices(devices)
-	pool := rolePool(devices)
-	if pool == "" {
-		return nil, nil, errUpgrade
-	}
-	for _, volume := range volumes {
-		device, mounted := devices[volume]
-		if mounted && !maps.Equal(device, credentialDevice(device["pool"], volume)) {
-			// The name is taken by something that is not this credential mount.
-			return nil, nil, errUpgrade
-		}
-		if mode == "reconcile" && !mounted {
-			devices[volume] = credentialDevice(pool, volume)
-		}
-		if mode == "broker" {
-			delete(devices, volume)
-		}
-	}
-	if mode == "reconcile" && !namesCredentialRoot(argv) {
-		if slices.Contains(argv, credentialsArg) {
-			return nil, nil, errUpgrade
-		}
-		argv = append(slices.Clone(argv), credentialsArg, credentialRoot)
-	}
-	return argv, devices, nil
-}
-
 // beforeCredentialMove returns the role as it was before the cutover. It is
 // the inverse of moveCredentials and leaves an unmoved role unchanged.
 func beforeCredentialMove(mode string, argv []string, devices api.DevicesMap, volumes []string) ([]string, api.DevicesMap) {
@@ -109,14 +78,4 @@ func beforeCredentialMove(mode string, argv []string, devices api.DevicesMap, vo
 // its credential root, which is where the cutover and bootstrap put it.
 func namesCredentialRoot(argv []string) bool {
 	return len(argv) >= 2 && argv[len(argv)-2] == credentialsArg && argv[len(argv)-1] == credentialRoot
-}
-
-// credentialsMoved verifies the cutover on a live role.
-func credentialsMoved(live *api.Instance, mode string, volumes []string) bool {
-	argv, err := roleArgs(live, mode)
-	if err != nil {
-		return false
-	}
-	wantArgv, wantDevices, err := moveCredentials(mode, argv, live.Devices, volumes)
-	return err == nil && slices.Equal(argv, wantArgv) && maps.EqualFunc(live.Devices, wantDevices, maps.Equal)
 }

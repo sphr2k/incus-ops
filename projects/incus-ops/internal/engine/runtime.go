@@ -606,14 +606,18 @@ func (r *Runtime) PrepareBootstrap(ctx context.Context, revision string) error {
 }
 
 // verifyProviders proves at bootstrap that the reconciler's own credentials
-// read every declared Doppler provider. The broker holds no provider
-// credential and verifies none.
+// read every declared Doppler provider. A provider whose token file is missing
+// is reported in its status and does not reject the revision (ADR-044). The
+// broker holds no provider credential and verifies none.
 func (r *Runtime) verifyProviders(ctx context.Context, accepted sourceSpec) error {
 	if accepted.graph == nil {
 		return nil
 	}
 	for _, source := range accepted.graph.dopplerProviders {
-		if r.authority == nil || r.authority.VerifyDoppler(ctx, source) != nil {
+		if r.authority == nil {
+			return errors.New("reconciler could not verify its provider credentials")
+		}
+		if err := r.authority.VerifyDoppler(ctx, source); err != nil && !errors.Is(err, material.ErrSourceMissing) {
 			return errors.New("reconciler could not verify its provider credentials")
 		}
 	}

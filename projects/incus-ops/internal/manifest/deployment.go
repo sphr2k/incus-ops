@@ -38,6 +38,29 @@ const (
 	DeploymentStatusDevice   = "ops-deployment-status"
 )
 
+// The management credential layout is fixed (ADR-044). The volume holds every
+// credential the reconciler reads, and only the reconciler mounts it, read-only.
+const (
+	CredentialsVolume   = "ops-credentials"
+	CredentialsMount    = "/ops-credentials"
+	IncusClientCertFile = "incus-client.crt"
+	IncusClientKeyFile  = "incus-client.key"
+	GitTokenFile        = "git-token"
+	ProvidersDirectory  = "providers"
+)
+
+// CredentialPath returns the path of a file of the credentials volume inside
+// the reconciler.
+func CredentialPath(file string) string {
+	return CredentialsMount + "/" + file
+}
+
+// ProviderTokenFile is the volume-relative file that holds the token of a
+// Doppler SecretProvider. The name is the provider's name, not a reference.
+func ProviderTokenFile(provider string) string {
+	return ProvidersDirectory + "/" + provider
+}
+
 // IncusMetricsVolume keeps a different consumer on a separate socket mount.
 func IncusMetricsVolume(consumer string) string {
 	name := sha256.Sum256([]byte(consumer))
@@ -45,14 +68,17 @@ func IncusMetricsVolume(consumer string) string {
 }
 
 type IncusOpsSpec struct {
-	Prune           *bool                 `json:"prune,omitempty"`
-	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
-	BrokerRef       NamedReference        `json:"brokerRef"`
-	BrokerProviders []string              `json:"brokerProviders"`
-	Credentials     ManagementCredentials `json:"credentials"`
-	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
-	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
-	ScrapeConsumers []NamedReference      `json:"scrapeDiscoveryConsumerRefs,omitempty"`
+	Prune           *bool          `json:"prune,omitempty"`
+	ReconcilerRef   NamedReference `json:"reconcilerRef"`
+	BrokerRef       NamedReference `json:"brokerRef"`
+	BrokerProviders []string       `json:"brokerProviders"`
+	// Credentials is the legacy declaration of the management credentials
+	// (ADR-044). It is only the migration source of a handoff into the fixed
+	// credentials layout and is removed by the breaking release.
+	Credentials     *ManagementCredentials `json:"credentials,omitempty"`
+	StatusConsumer  *NamedReference        `json:"statusConsumerRef,omitempty"`
+	MetricsConsumer *NamedReference        `json:"metricsConsumerRef,omitempty"`
+	ScrapeConsumers []NamedReference       `json:"scrapeDiscoveryConsumerRefs,omitempty"`
 	// ControlAPI enables the authenticated operator control API on the
 	// reconciler (ADR-038). It is applied from the accepted revision
 	// without a management handoff.
@@ -95,9 +121,12 @@ type LocalFileSpec struct {
 }
 
 type DopplerSpec struct {
-	Project  string          `json:"project"`
-	Config   string          `json:"config"`
-	TokenRef DirectSecretRef `json:"tokenRef"`
+	Project string `json:"project"`
+	Config  string `json:"config"`
+	// TokenRef is the legacy declaration of the provider token. The token of
+	// a Doppler provider is read from the credentials layout (ADR-044); the
+	// reference is only the migration source.
+	TokenRef *DirectSecretRef `json:"tokenRef,omitempty"`
 }
 
 func (ref DirectSecretRef) valid() bool {
@@ -150,8 +179,8 @@ func (spec *IncusOpsSpec) normalize() error {
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("deployment status consumer must select a workload Instance")
 	}
-	if !spec.Credentials.IncusClientCertificate.validDirect() || !spec.Credentials.IncusClientKey.validDirect() ||
-		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.validDirect()) {
+	if creds := spec.Credentials; creds != nil && (!creds.IncusClientCertificate.validDirect() || !creds.IncusClientKey.validDirect() ||
+		(creds.GitToken != nil && !creds.GitToken.validDirect())) {
 		return errors.New("management requires valid direct Incus client and optional Git credential references")
 	}
 	if spec.ControlAPI != nil {
@@ -208,7 +237,7 @@ func (spec *SecretProviderSpec) normalize() error {
 	case "doppler":
 		doppler := spec.Doppler
 		if spec.LocalFile == nil && doppler != nil && validName(doppler.Project) && validName(doppler.Config) &&
-			doppler.TokenRef.validDirect() {
+			(doppler.TokenRef == nil || doppler.TokenRef.validDirect()) {
 			return nil
 		}
 	}

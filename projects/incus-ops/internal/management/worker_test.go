@@ -1,7 +1,9 @@
 package management
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -75,21 +77,31 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
 		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Phase: staged,
 	}
-	// The desired management declares its provider credentials on the volume
-	// ops-broker-inputs, which this deployment still mounts in the broker.
+	// The desired management declares its credentials in the legacy form on
+	// the volume ops-inputs, which the reconciler mounts. The broker's Doppler
+	// token is named by the same volume.
 	snapshot, err := manifest.EncodeSnapshot(decodeSet(t, managementYAML("bridge", "")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.Snapshot = snapshot
-	const credentials = "ops-broker-inputs"
-	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
+	const credentials = "ops-inputs"
+	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int),
+		legacy: map[string][]byte{
+			credentials + "/management/client.crt":   []byte("certificate"),
+			credentials + "/management/client.key":   []byte("key"),
+			credentials + "/management/broker-token": []byte("doppler"),
+		}, published: make(map[string][]byte)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
 		stateVolume := "ops-broker-state"
+		devices := api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}}
 		if r.mode == "reconcile" {
-			entry += " -management-identity " + p.From
-			stateVolume = "ops-journal"
+			entry += " -management-identity " + p.From +
+				" -client-cert /ops-credentials/ops-inputs/management/client.crt" +
+				" -client-key /ops-credentials/ops-inputs/management/client.key -credentials-dir /ops-credentials"
+			devices["state"]["source"] = "ops-journal"
+			devices[credentials] = credentialDevice("local", credentials)
 		} else {
 			entry += " -bootstrap-identity " + p.From
 		}
@@ -97,11 +109,8 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			Architecture: p.Architecture,
 			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": p.FromImage, "oci.entrypoint": entry,
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
-			Devices: api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}},
+			Devices: devices,
 		}}
-		if r.mode == "broker" {
-			n.instances[r.name].Devices[credentials] = credentialDevice("local", credentials)
-		}
 	}
 	n.owner = p.Owner
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
@@ -178,15 +187,22 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			t.Fatalf("role %s did not converge", r.name)
 		}
 	}
-	// The upgrade moved the provider credentials to the reconciler, which
-	// names its credential root; the broker mounts none.
+	// The upgrade moved the credentials into the fixed layout: the reconciler
+	// mounts it read-only and names its files; the legacy mount is gone, and
+	// the broker mounts none of the layout.
 	reconciler, secrets := n.instances[p.Reconciler], n.instances[p.Broker]
-	if !maps.Equal(reconciler.Devices[credentials], credentialDevice("local", credentials)) ||
+	if !maps.Equal(reconciler.Devices[manifest.CredentialsVolume], fixedCredentialDevice("local")) ||
+		reconciler.Devices[credentials] != nil ||
+		!strings.Contains(reconciler.Config["oci.entrypoint"], " -client-cert /ops-credentials/incus-client.crt ") ||
 		!strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir /ops-credentials") {
-		t.Fatalf("reconciler did not receive the provider credentials: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
+		t.Fatalf("reconciler did not move to the fixed credentials layout: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
 	}
-	if _, mounted := secrets.Devices[credentials]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
-		t.Fatalf("broker still holds provider credentials: %v", secrets.Devices)
+	if _, mounted := secrets.Devices[manifest.CredentialsVolume]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
+		t.Fatalf("broker holds credentials: %v", secrets.Devices)
+	}
+	if !maps.EqualFunc(n.published, map[string][]byte{"incus-client.crt": []byte("certificate"),
+		"incus-client.key": []byte("key"), "providers/broker-files": []byte("doppler")}, bytes.Equal) {
+		t.Fatalf("credentials layout holds %v", n.published)
 	}
 	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
 		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||
@@ -223,6 +239,37 @@ type fakeNative struct {
 	startups   []string
 	// imported is the fingerprint ImportOCIImage returns.
 	imported string
+	// legacy holds the files of the legacy volumes, keyed by volume and path,
+	// and published the files of the credentials layout.
+	legacy    map[string][]byte
+	published map[string][]byte
+}
+
+// ReadRetainedBootstrapFile reads a file of a legacy volume.
+func (n *fakeNative) ReadRetainedBootstrapFile(_ context.Context, _, volume string, _ uuid.UUID, file string, _ int) ([]byte, error) {
+	data, ok := n.legacy[volume+file]
+	if !ok {
+		return nil, api.StatusErrorf(http.StatusNotFound, "not found")
+	}
+	return bytes.Clone(data), nil
+}
+
+// PublishCredentials stores the files of the layout. An existing file with
+// other content is a collision.
+func (n *fakeNative) PublishCredentials(_ context.Context, _ string, owner uuid.UUID, _ string, _, _ uint32, files []incusapi.CredentialFile) error {
+	if owner != n.owner {
+		return errors.New("credentials volume owner mismatch")
+	}
+	for _, file := range files {
+		if existing, ok := n.published[file.Name]; ok {
+			if !bytes.Equal(existing, file.Data) {
+				return errors.New("credentials collision")
+			}
+			continue
+		}
+		n.published[file.Name] = bytes.Clone(file.Data)
+	}
+	return nil
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {

@@ -332,7 +332,7 @@ func protectedGitTokenSet(t *testing.T) manifest.Set {
 			Metadata: manifest.Metadata{Name: "management"},
 			Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-management", Directory: "git"}},
 		}},
-		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: manifest.ManagementCredentials{
+		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: &manifest.ManagementCredentials{
 			GitToken: &manifest.DirectSecretRef{Provider: "management", Key: "token"},
 		}}},
 	}
@@ -345,11 +345,11 @@ func TestRenewalReadsTheProviderAgain(t *testing.T) {
 	ctx := t.Context()
 	const token = "dp.st.fixture." + "0123456789abcdefghijABCDEFGHIJ0123456789ab"
 	credentials := t.TempDir()
-	tokenDir := filepath.Join(credentials, "ops-credentials", "doppler")
+	tokenDir := filepath.Join(credentials, "providers")
 	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tokenDir, "service-token"), []byte(token), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokenDir, "doppler"), []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	clock := time.Now()
@@ -372,8 +372,7 @@ func TestRenewalReadsTheProviderAgain(t *testing.T) {
 	delivery := newMaterialDelivery(authority)
 	delivery.now = func() time.Time { return clock }
 	projection := policy.Projection{Key: "APP_KEY", Source: policy.ProviderSource{Doppler: &policy.DopplerSource{
-		Project: "fixture", Config: "test", Token: policy.LocalSource{Volume: "ops-credentials", Directory: "doppler"},
-		TokenKey: "service-token", MaxAge: 10 * time.Minute,
+		Project: "fixture", Config: "test", Provider: "doppler", MaxAge: 10 * time.Minute,
 	}}}
 	binding := policy.Binding{ID: "b-dddddddddddddddddddddddddddddddd", ResourceID: uuid.New(),
 		Env: map[string]string{"VALUE": projection.Selector()}, Outputs: map[string]policy.Projection{projection.Selector(): projection},
