@@ -335,7 +335,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 				current.marker == live.marker && current.nativeUUID() == live.nativeUUID() &&
 				current.instance.LastUsedAt.Equal(startedAt)
-		}, nil, false); err != nil {
+		}, nil, false, false); err != nil {
 			return err
 		}
 		isRunning = false
@@ -389,7 +389,7 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	return a.applyPower(ctx, key, rev, "Running", func(current resourceState) bool {
 		return OwnedOCIInstance(current.instance) && matchesLaunch(current.instance, devices, command) &&
 			!util.IsTrue(current.instance.ExpandedConfig["boot.autorestart"])
-	}, beforeStart, false)
+	}, beforeStart, false, false)
 }
 
 // A Live claim is retryable, but it does not authorize an exec against a
@@ -655,7 +655,7 @@ func (a *Applier) RevokeBound(ctx context.Context, key manifest.Identity, rev jo
 		if !a.options.AllowPower {
 			return ErrUnsupported
 		}
-		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, true); err != nil {
+		if err := a.applyPower(ctx, key, rev, "Stopped", nil, nil, true, false); err != nil {
 			return err
 		}
 		entry, live, err = a.entryAndRead(ctx, key, rev)

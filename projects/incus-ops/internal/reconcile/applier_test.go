@@ -55,6 +55,13 @@ type fixture struct {
 	afterPower      func(*http.Request)
 	extraRoute      func(http.ResponseWriter, *http.Request) bool
 	intercept       func(http.ResponseWriter, *http.Request) bool
+
+	// failedOperations end with a failure. ignoreCleanStop makes the guest
+	// ignore clean stops, which then fail with the instance still running.
+	failedOperations map[string]bool
+	ignoreCleanStop  bool
+	cleanStops       int
+	forcedStops      int
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -164,16 +171,28 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/1.0/instances/" + name + "/state":
 		payload := decode[api.InstanceStatePut](f.t, r)
-		if r.Method != http.MethodPut || payload.Force || (payload.Action != "start" && payload.Action != "stop") {
+		if r.Method != http.MethodPut || (payload.Force && payload.Action != "stop") || (payload.Action != "start" && payload.Action != "stop") {
 			f.t.Errorf("unexpected power request: %s", r.Method)
 			replyError(w, http.StatusBadRequest)
 			return
+		}
+		f.changeCount++
+		if payload.Action == "stop" && payload.Force {
+			f.forcedStops++
+		}
+		if payload.Action == "stop" && !payload.Force {
+			f.cleanStops++
+			if f.ignoreCleanStop {
+				id := uuid.NewString()
+				f.operations[id], f.failedOperations[id] = true, true
+				reply(w, http.StatusAccepted, api.Operation{ID: id, StatusCode: api.Running})
+				return
+			}
 		}
 		f.workload.StatusCode = api.Stopped
 		if payload.Action == "start" {
 			f.workload.StatusCode = api.Running
 		}
-		f.changeCount++
 		if f.afterPower != nil {
 			f.afterPower(r)
 		}
@@ -231,7 +250,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/1.0/operations/"); ok && f.operations[id] {
-			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: api.Success})
+			status := api.Success
+			if f.failedOperations[id] {
+				status = api.Failure
+			}
+			reply(w, http.StatusOK, api.Operation{ID: id, StatusCode: status})
 			return
 		}
 		f.t.Errorf("unexpected native route %s %s", r.Method, r.URL.Path)
@@ -293,7 +316,7 @@ func (f *fixture) change(edit func(*fixture)) {
 
 func testNativeConfig(t *testing.T) (*fixture, incusapi.Config) {
 	t.Helper()
-	f := &fixture{t: t, operations: make(map[string]bool)}
+	f := &fixture{t: t, operations: make(map[string]bool), failedOperations: make(map[string]bool)}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
 	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
 	server.StartTLS()
