@@ -38,10 +38,10 @@ func (r managementRoles) start(role string) error {
 		providerPath := "/ops-provider"
 		providerArgs := []string{"-token-file", providerPath + "/token"}
 		if r.localFile {
-			providerPath = "/ops-credentials/ops-broker-keys"
+			providerPath = "/ops-credentials/fixture-broker-keys"
 			providerArgs = []string{"-credentials-dir", "/ops-credentials"}
 		}
-		mount("ops-broker-keys", providerPath, "true")
+		mount("fixture-broker-keys", providerPath, "true")
 		config["environment.SSL_CERT_FILE"] = providerPath + "/ca.crt"
 		args = append(args,
 			"-control-dir", "/ops-broker-control", "-state-dir", "/ops-state/private",

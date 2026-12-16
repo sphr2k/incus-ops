@@ -8,8 +8,7 @@ import (
 )
 
 func TestRegistryCredentialsCannotBeSelectedByLegacyWorkload(t *testing.T) {
-	provider := ProviderSource{Doppler: &DopplerSource{Project: "fixture", Config: "dev",
-		Token: LocalSource{Volume: "ops-token", Directory: "private"}, TokenKey: "token"}}
+	provider := ProviderSource{Doppler: &DopplerSource{Project: "fixture", Config: "dev", Provider: "doppler"}}
 	bundle := Bundle{Version: Version, Epoch: uuid.New(), Generation: 1, Bindings: []Binding{{
 		ID: "b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ResourceID: uuid.New(), Project: "fixture", Instance: "workload",
 		Provider: Doppler, Env: map[string]string{"APP_PASSWORD": "REGISTRY_PASSWORD"},

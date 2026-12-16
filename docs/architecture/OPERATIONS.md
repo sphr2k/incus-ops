@@ -77,7 +77,7 @@ Für die Kompatibilitätsabnahme wird ein separates IncusOS-System gemäß desse
 | `Instance` | Je eine normale OCI-Instanz für Reconciler und Broker. Bootstrap braucht beide mit `powerState: Running`, `spec.source.oci` und expliziter Rootdisk. |
 | Management-Release | Beide Management-Instanzen deklarieren dieselbe öffentliche OCI-Quelle, Architektur und denselben Release-Digest. Der Release ist vor dem ersten Broker-Start abrufbar. |
 | `StorageVolume` | Die Volumes der Rollen stehen im selben Snapshot. Projekt, Pools und Netze der Rollen hat OpenTofu angelegt; Bootstrap prüft sie nur. |
-| `SecretProvider` und `Secret` | Alle Referenzen aus `spec.brokerProviders` und `spec.credentials` lösen im selben Projekt auf. Ein Doppler-Provider zieht den referenzierten Token und dessen `localFile`-Provider als weitere Abhängigkeiten nach. |
+| `SecretProvider` und `Secret` | Alle Referenzen aus `spec.brokerProviders` lösen im selben Projekt auf. Ein Doppler-Provider hat keine weitere Abhängigkeit; sein Token liegt im festen Credential-Layout (ADR-044). |
 
 Bootstrap bestimmt die Installationsmenge über diese Referenzen. Weitere Pools, Volumes, Images und Workloads dürfen im selben Snapshot stehen und werden nach der Übergabe vom Reconciler angewandt. Die Verzeichnisstruktur dient der Organisation der Dateien.
 
@@ -85,7 +85,7 @@ Bootstrap bestimmt die Installationsmenge über diese Referenzen. Weitere Pools,
 
 Der erste private Git-Abruf, die eigene Incus-Identität des Reconcilers und die Runtime-Tokens der benannten Broker-Provider haben lokale, explizite Credential-Quellen. Ein Doppler-Selektor enthält Projekt, Config und Key. Diese Selektoren stehen in der lokalen Bootstrap-Konfiguration. Der `SecretProvider` im GitOps-Repo deklariert die Ziel-Config für den späteren Broker-Abruf. Bei authentifiziertem Git steht die dauerhafte Git-Token-Referenz in `IncusOps.spec.credentials`. Das gepinnte Incus-Serverzertifikat ist ein eigener lokaler Vertrauensanker.
 
-Bootstrap verwendet die lokale, mit `doppler login` authentifizierte CLI für die ausdrücklich ausgewählten Schlüssel. Den Git-Zugang braucht es vor dem ersten Abruf. Danach überträgt es die Werte ohne Ausgabe in die vorgesehenen geschützten `localFile`-Einträge und prüft die Zugänge der Rollen. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe. Die menschliche CLI-Session bleibt lokal.
+Bootstrap verwendet die lokale, mit `doppler login` authentifizierte CLI für die ausdrücklich ausgewählten Schlüssel. Den Git-Zugang braucht es vor dem ersten Abruf. Danach überträgt es die Werte ohne Ausgabe in das feste Credential-Layout `ops-credentials` (ADR-044) und prüft die Zugänge der Rollen. Ein fehlgeschlagener Abruf erhält einen vorhandenen Credential-Eintrag und sperrt die Erstübergabe. Die menschliche CLI-Session bleibt lokal.
 
 Bootstrap bestätigt die übernommene Revision und die Bereitschaft beider Rollen vor der Writer-Übergabe. Ein dauerhafter Checkpoint erlaubt die Fortsetzung nach einem Abbruch. Ein Retry darf keine fremden vorhandenen Ressourcen übernehmen oder einen zweiten Writer starten.
 

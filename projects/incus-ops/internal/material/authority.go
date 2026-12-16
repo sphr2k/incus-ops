@@ -685,7 +685,7 @@ func (a *Authority) readSource(
 		if a.doppler == nil {
 			return nil, time.Time{}, ErrSourceUnavailable
 		}
-		cacheKey := fmt.Sprintf("doppler:%s/%s:%s:%s:%s", cfg.Project, cfg.Config, cfg.Token.Volume, cfg.Token.Directory, cfg.TokenKey)
+		cacheKey := fmt.Sprintf("doppler:%s/%s:%s", cfg.Project, cfg.Config, cfg.Provider)
 		var missing []string
 		result := make(map[string]string, len(keys))
 		var earliestExp time.Time
@@ -714,14 +714,17 @@ func (a *Authority) readSource(
 		} else {
 			missing = keys
 		}
-		tokenRaw, err := readLocalFile(a.credentialsDir, cfg.Token, cfg.TokenKey, maxTokenBytes)
+		// The token is read on every fetch that reaches the provider, so a
+		// rotated token file takes effect without a restart (ADR-044).
+		tokenRaw, err := readProviderToken(a.credentialsDir, cfg.Provider, maxTokenBytes)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
 		token := strings.TrimSpace(string(tokenRaw))
 		clear(tokenRaw)
 		if token == "" {
-			return nil, time.Time{}, ErrSourceDenied
+			// An empty token file is a missing token: only its provider waits.
+			return nil, time.Time{}, ErrSourceMissing
 		}
 		resolved, err := a.doppler.Resolve(ctx, cfg.Project, cfg.Config, token, missing)
 		if err != nil {
@@ -782,6 +785,43 @@ func outputDigest(env, files map[string]string) [sha256.Size]byte {
 	raw, _ := json.Marshal([2]map[string]string{env, files})
 	defer clear(raw)
 	return sha256.Sum256(raw)
+}
+
+// readProviderToken reads the token of a Doppler provider from the fixed
+// credentials layout: providers/<provider> under the reconciler's credential
+// root. A missing file is reported for that provider only.
+func readProviderToken(credentialsDir, provider string, maxBytes int) ([]byte, error) {
+	// A malformed root or name is a configuration error, not a missing token,
+	// so bootstrap verification does not accept it as one.
+	if credentialsDir == "" || !filepath.IsAbs(credentialsDir) || !policy.ValidFileKey(provider) || maxBytes <= 0 {
+		return nil, ErrSourceUnavailable
+	}
+	root, err := os.OpenRoot(credentialsDir)
+	if err != nil {
+		return nil, ErrSourceUnavailable
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(manifest.ProviderTokenFile(provider))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrSourceMissing
+		}
+		return nil, ErrSourceUnavailable
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, ErrSourceMissing
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, ErrSourceUnavailable
+	}
+	if len(data) > maxBytes {
+		clear(data)
+		return nil, ErrMaterialOversized
+	}
+	return data, nil
 }
 
 func readLocalFile(credentialsDir string, src policy.LocalSource, key string, maxBytes int) ([]byte, error) {

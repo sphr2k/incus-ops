@@ -209,29 +209,11 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			w.Writer.CheckVolumeProject(ctx) != nil {
 			return p.Phase, waitReason("initial handoff checks failed")
 		}
-		volumes, err := credentialVolumes(p)
-		if err != nil {
-			return p.Phase, err
-		}
 		for _, r := range p.roles() {
 			live, _, err := readRole(ctx, w.Writer, p, r)
 			if err != nil || live.Config["volatile.base_image"] != p.FromImage ||
 				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
 				return p.Phase, waitReason("original management role failed verification")
-			}
-			// Prove before fencing that the credential move is possible and
-			// yields a layout this worker accepts. Failing here leaves the
-			// running deployment untouched.
-			argv, err := roleArgs(live, r.mode)
-			if err != nil {
-				return p.Phase, err
-			}
-			target := *live
-			if _, target.Devices, err = moveCredentials(r.mode, argv, live.Devices, volumes); err != nil {
-				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be moved", errUpgrade, r.name)
-			}
-			if err := verifyVolumes(ctx, w.Writer, p, &target); err != nil {
-				return p.Phase, err
 			}
 		}
 		if err := w.checkNetworks(ctx, p); err != nil {
@@ -404,18 +386,6 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 				}
 			}
 		}
-		// The reconciler holds every provider credential and the broker none.
-		// The broker otherwise keeps its original startup marker: its epoch
-		// and high-water state remain read by the same arguments on the
-		// original volume.
-		volumes, err := credentialVolumes(p)
-		if err != nil {
-			return nil, err
-		}
-		argv, config.Devices, err = moveCredentials(r.mode, argv, config.Devices, volumes)
-		if err != nil {
-			return nil, err
-		}
 		argv, config.Devices, err = switchBrokerControl(argv, config.Devices, p, r.mode, false)
 		if err != nil {
 			return nil, err
@@ -435,7 +405,7 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
 		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) ||
-			!credentialsMoved(live, r.mode, volumes) || (r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
+			(r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
 			return nil, errUpgrade
 		}
 	}

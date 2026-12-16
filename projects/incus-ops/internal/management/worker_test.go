@@ -75,35 +75,33 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
 		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Phase: staged,
 	}
-	// The desired management declares its provider credentials on the volume
-	// ops-broker-inputs, which this deployment still mounts in the broker.
+	// The roles run the fixed credentials layout that bootstrap writes (ADR-044).
 	snapshot, err := manifest.EncodeSnapshot(decodeSet(t, managementYAML("bridge", "")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.Snapshot = snapshot
-	const credentials = "ops-broker-inputs"
 	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
 		stateVolume := "ops-broker-state"
+		devices := api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}}
 		if r.mode == "reconcile" {
 			entry += " -management-identity " + p.From
-			stateVolume = "ops-journal"
+			devices["state"]["source"] = "ops-journal"
 		} else {
 			entry += " -bootstrap-identity " + p.From
 		}
 		n.instances[r.name] = &api.Instance{Name: r.name, Type: "container", StatusCode: api.Running, InstancePut: api.InstancePut{
 			Architecture: p.Architecture,
 			Config: api.ConfigMap{"image.type": "oci", "volatile.base_image": p.FromImage, "oci.entrypoint": entry,
+				"oci.uid": "65532", "oci.gid": "65532",
 				incusapi.BootstrapOwnerKey: p.Owner.String(), incusapi.BootstrapIdentityKey: p.From},
-			Devices: api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}},
+			Devices: devices,
 		}}
-		if r.mode == "broker" {
-			n.instances[r.name].Devices[credentials] = credentialDevice("local", credentials)
-		}
 	}
 	n.owner = p.Owner
+	withCredentials(n.instances[p.Reconciler])
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
 	if err != nil {
 		t.Fatal(err)
@@ -178,15 +176,15 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			t.Fatalf("role %s did not converge", r.name)
 		}
 	}
-	// The upgrade moved the provider credentials to the reconciler, which
-	// names its credential root; the broker mounts none.
+	// The handoff keeps the fixed credentials layout: the reconciler mounts it
+	// read-only and names its files, and the broker mounts none of it.
 	reconciler, secrets := n.instances[p.Reconciler], n.instances[p.Broker]
-	if !maps.Equal(reconciler.Devices[credentials], credentialDevice("local", credentials)) ||
+	if !maps.Equal(reconciler.Devices[manifest.CredentialsVolume], fixedCredentialDevice()) ||
 		!strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir /ops-credentials") {
-		t.Fatalf("reconciler did not receive the provider credentials: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
+		t.Fatalf("reconciler lost the fixed credentials layout: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
 	}
-	if _, mounted := secrets.Devices[credentials]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
-		t.Fatalf("broker still holds provider credentials: %v", secrets.Devices)
+	if _, mounted := secrets.Devices[manifest.CredentialsVolume]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
+		t.Fatalf("broker holds credentials: %v", secrets.Devices)
 	}
 	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
 		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||
@@ -223,6 +221,21 @@ type fakeNative struct {
 	startups   []string
 	// imported is the fingerprint ImportOCIImage returns.
 	imported string
+}
+
+// fixedCredentialDevice is the reconciler's read-only mount of the credentials
+// layout (ADR-044).
+func fixedCredentialDevice() map[string]string {
+	return map[string]string{"type": "disk", "pool": "local", "source": manifest.CredentialsVolume,
+		"path": manifest.CredentialsMount, "readonly": "true"}
+}
+
+// withCredentials gives a reconciler the credential arguments and the mount
+// that bootstrap writes.
+func withCredentials(live *api.Instance) {
+	live.Config["oci.entrypoint"] += " -client-cert " + manifest.CredentialPath(manifest.IncusClientCertFile) +
+		" -client-key " + manifest.CredentialPath(manifest.IncusClientKeyFile) + " -credentials-dir " + manifest.CredentialsMount
+	live.Devices[manifest.CredentialsVolume] = fixedCredentialDevice()
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {

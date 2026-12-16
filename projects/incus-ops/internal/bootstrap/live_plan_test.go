@@ -92,7 +92,7 @@ type reviewFixture struct {
 func newReviewFixture(t *testing.T, clustered bool) reviewFixture {
 	t.Helper()
 	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,11 +312,9 @@ func TestBootstrapReviewIsSecretSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, files := range f.d.layout.files {
-		for _, file := range files {
-			if strings.Contains(string(raw), string(file.data)) {
-				t.Fatal("the bootstrap plan contains credential material")
-			}
+	for _, file := range f.d.layout.credentials {
+		if strings.Contains(string(raw), string(file.data)) {
+			t.Fatal("the bootstrap plan contains credential material")
 		}
 	}
 }

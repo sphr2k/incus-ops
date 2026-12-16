@@ -49,16 +49,16 @@ func startGitRecoveryFixture(addr, pool string, localFile bool, recovery string)
 	providerName := "doppler"
 	providerDocs := `---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-tokens"},spec: {
-type: "localFile",localFile: {volume: "ops-broker-tokens",directory: "private"}}}
+type: "localFile",localFile: {volume: "fixture-broker-tokens",directory: "private"}}}
 ---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "doppler"},spec: {
-type: "doppler",doppler: {project: "fixture",config: "dev",tokenRef: {provider: "fixture-tokens",key: "doppler-token"}}}}
+type: "doppler",doppler: {project: "fixture",config: "dev"}}}
 `
 	if localFile {
 		providerName = "fixture-local"
 		providerDocs = `---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "fixture-local"},spec: {
-type: "localFile",localFile: {volume: "ops-broker-keys",directory: "private"}}}
+type: "localFile",localFile: {volume: "fixture-broker-keys",directory: "private"}}}
 `
 	}
 	configSpec := fmt.Sprintf(`env: {APP_KEY: {valueFrom: {secretRef: {provider: "%s",key: "%s"}}}},

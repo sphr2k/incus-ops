@@ -103,11 +103,11 @@ func (d deployment) livePlan(ctx context.Context, r planReader, cfg Options, set
 	if consumer := set.IncusOps.Spec.MetricsConsumer; consumer != nil {
 		volumes[manifest.IncusMetricsVolume(consumer.Name)] = true
 	}
-	for _, files := range d.layout.files {
-		for _, file := range files {
-			volumes[file.local.Volume] = true
-			review.Credentials = append(review.Credentials, file.target())
-		}
+	if len(d.layout.credentials) != 0 {
+		volumes[manifest.CredentialsVolume] = true
+	}
+	for _, file := range d.layout.credentials {
+		review.Credentials = append(review.Credentials, manifest.CredentialPath(file.name))
 	}
 	slices.Sort(review.Credentials)
 	names := make([]string, 0, len(volumes))

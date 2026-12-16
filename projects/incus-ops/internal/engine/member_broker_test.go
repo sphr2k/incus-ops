@@ -368,7 +368,14 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority, err := material.NewAuthority(material.Config{CredentialsDir: selectorCredentials(t)})
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: selectorCredentials(t),
+		Doppler: material.DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
+			out := make(map[string]string, len(keys))
+			for _, key := range keys {
+				out[key] = "synthetic-token"
+			}
+			return out, nil
+		})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,11 +434,11 @@ func newBrokerCluster(t *testing.T, boundNames []string, docs ...string) *broker
 func selectorCredentials(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	secret := filepath.Join(dir, "ops-workload", "app")
-	if err := os.MkdirAll(secret, 0o700); err != nil {
+	tokens := filepath.Join(dir, "providers")
+	if err := os.MkdirAll(tokens, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secret, "TOKEN"), []byte("synthetic-token"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokens, "doppler"), []byte("dp.st.synthetic"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -441,7 +448,7 @@ func selectorCredentials(t *testing.T) string {
 // environment variable compiles to.
 func testSecretBinding(t *testing.T) func(manifest.Identity) *manifest.InstanceBinding {
 	t.Helper()
-	projection := policy.Projection{Source: policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-workload", Directory: "app"}}, Key: "TOKEN"}
+	projection := policy.Projection{Source: policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "fixture", Config: "dev", Provider: "doppler"}}, Key: "TOKEN"}
 	return func(key manifest.Identity) *manifest.InstanceBinding {
 		return &manifest.InstanceBinding{Project: key.Project, Instance: key.Name, Provider: policy.Doppler,
 			Env: map[string]string{"TOKEN": projection.Selector()}, Outputs: map[string]policy.Projection{projection.Selector(): projection}}

@@ -12,7 +12,7 @@ import (
 
 func TestBootstrapWithClusterBlockStartsTheReconcilerInClusterMode(t *testing.T) {
 	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}

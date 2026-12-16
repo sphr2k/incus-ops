@@ -98,7 +98,7 @@ func newPlanBootstrapCommand(state *cliState) *cobra.Command {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return charmcli.Exit(1)
 			}
-			plan, err := desired.PlanBootstrap(cfg.Git.TokenFile != "")
+			plan, err := desired.PlanBootstrap()
 			if err != nil {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return charmcli.Exit(1)
@@ -165,7 +165,7 @@ func newApplyBootstrapCommand(state *cliState) *cobra.Command {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return charmcli.Exit(1)
 			}
-			plan, err := desired.PlanBootstrap(cfg.Git.TokenFile != "")
+			plan, err := desired.PlanBootstrap()
 			if err != nil {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return charmcli.Exit(1)

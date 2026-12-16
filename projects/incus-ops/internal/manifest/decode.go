@@ -309,6 +309,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		}
 		set.Certificates = append(set.Certificates, Certificate{env.APIVersion, env.Kind, env.Metadata, spec})
 	case IncusOpsKind:
+		if err := rejectLegacyCredentials(env.Kind, env.Spec); err != nil {
+			return err
+		}
 		var spec IncusOpsSpec
 		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil ||
 			(!lifecyclePreview && spec.Prune != nil) || spec.normalize() != nil {
@@ -316,6 +319,9 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		}
 		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
 	case SecretProviderKind:
+		if err := rejectLegacyCredentials(env.Kind, env.Spec); err != nil {
+			return err
+		}
 		var spec SecretProviderSpec
 		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
 			return errors.New("invalid SecretProvider")
@@ -329,6 +335,29 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		set.DNSProviders = append(set.DNSProviders, DNSProvider{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
 		return errors.New("unsupported manifest kind")
+	}
+	return nil
+}
+
+// rejectLegacyCredentials refuses the declarations that ADR-044 removed. There
+// is no migration: a deployment that still declares them is re-bootstrapped.
+// Other spec errors are left to the strict decoder.
+func rejectLegacyCredentials(kind Kind, spec []byte) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(spec, &fields) != nil {
+		return nil
+	}
+	switch kind {
+	case IncusOpsKind:
+		if _, ok := fields["credentials"]; ok {
+			return errors.New("IncusOps.spec.credentials was removed by ADR-044: bootstrap the management credentials instead (docs/adr/044-management-credentials-bootstrap-input.md)")
+		}
+	case SecretProviderKind:
+		var doppler map[string]json.RawMessage
+		_ = json.Unmarshal(fields["doppler"], &doppler)
+		if _, ok := doppler["tokenRef"]; ok {
+			return errors.New("SecretProvider.spec.doppler.tokenRef was removed by ADR-044: the reconciler reads the Doppler token from the credentials layout (docs/adr/044-management-credentials-bootstrap-input.md)")
+		}
 	}
 	return nil
 }

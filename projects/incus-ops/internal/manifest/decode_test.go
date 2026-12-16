@@ -286,10 +286,17 @@ func TestBootAutostartDefaults(t *testing.T) {
 	manifests := `
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: doppler}
+metadata: {name: broker-tokens}
 spec:
   type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  localFile: {volume: fixture-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration
@@ -481,7 +488,7 @@ func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := restored.PlanBootstrap(true)
+	plan, err := restored.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,17 +531,10 @@ func managementRoleManifests(digest string) string {
 	return `
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: reconcile-files}
-spec:
-  type: localFile
-  localFile: {volume: ops-reconcile-keys, directory: keys}
----
-apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
 metadata: {name: doppler}
 spec:
-  type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  type: doppler
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
@@ -543,10 +543,6 @@ spec:
   reconcilerRef: {name: incus-ops-reconcile}
   brokerRef: {name: incus-ops-broker}
   brokerProviders: [doppler]
-  credentials:
-    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
-    incusClientKey: {provider: reconcile-files, key: incus-client.key}
-    gitToken: {provider: reconcile-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

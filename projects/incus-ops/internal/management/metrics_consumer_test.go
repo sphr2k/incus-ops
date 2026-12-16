@@ -100,6 +100,7 @@ func metricsFixture(t *testing.T, from, to string) (Plan, *fakeNative) {
 		}}
 	}
 	n.owner = p.Owner
+	withCredentials(n.instances[p.Reconciler])
 	if p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile"); err != nil {
 		t.Fatal(err)
 	}

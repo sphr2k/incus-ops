@@ -68,6 +68,7 @@ func settingsFixture(t *testing.T) (Plan, *fakeNative) {
 		}}
 	}
 	n.owner = p.Owner
+	withCredentials(n.instances[p.Reconciler])
 	if p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,24 +107,13 @@ spec:
 	return `apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata:
-  name: local-files
-  project: test
-spec:
-  type: localFile
-  localFile:
-    volume: ops-inputs
-    directory: management
----
-apiVersion: incus-ops.io/v1alpha1
-kind: SecretProvider
-metadata:
   name: broker-files
   project: test
 spec:
-  type: localFile
-  localFile:
-    volume: ops-broker-inputs
-    directory: secrets
+  type: doppler
+  doppler:
+    project: fixture
+    config: dev
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
@@ -136,9 +126,6 @@ spec:
   brokerRef:
     name: secrets
   brokerProviders: [broker-files]
-  credentials:
-    incusClientCertificate: {provider: local-files, key: client.crt}
-    incusClientKey: {provider: local-files, key: client.key}
 ` + role("controller", "reconcile") + role("secrets", "broker")
 }
 

@@ -1,6 +1,6 @@
 # ADR-044 — Management-Zugangsdaten sind Bootstrap-Eingabe
 
-**Status** Vorschlag vom 15. Dezember 2026 zu [#384](https://github.com/sphr2k/incus-ops/issues/384). Löst [ADR-040](040-management-configuration.md) ab. Grundlage ist das fachliche Zielmodell aus [ADR-043](043-resource-lifecycle.md) und dem [Glossar](../../GLOSSARY.md).
+**Status** Akzeptiert am 15. Dezember 2026 zu [#384](https://github.com/sphr2k/incus-ops/issues/384). Umgesetzt als brechendes Release in [#669](https://github.com/sphr2k/incus-ops/pull/669) ohne Migration (Entscheidung vom 16. Dezember 2026, ersetzt das Vorbereitungs-Release vom 15. Dezember 2026). Löst [ADR-040](040-management-configuration.md) ab. Grundlage ist das fachliche Zielmodell aus [ADR-043](043-resource-lifecycle.md) und dem [Glossar](../../GLOSSARY.md).
 
 ## Kontext
 
@@ -14,7 +14,7 @@ Gemessen am Zielmodell sind diese Zugangsdaten keine **verwaltete Ressource**. S
 
 **Management-Zugangsdaten sind Bootstrap-Eingabe außerhalb des Sollzustands.** Kein Manifest nennt sie, weder eine eigene Kind noch `IncusOps`. `IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` entfallen. Die Kind `ManagementConfiguration` wird nicht eingeführt.
 
-**OpenTofu ist ihr Eigentümer.** Eine neue Ressource `incusops_credentials` im OpenTofu-Provider deklariert sie im privaten Deployment-Repository:
+**OpenTofu ist ihr Eigentümer.** Bis zum Bootstrap trägt sie `incusops_bootstrap` mit den bisherigen Eingaben (`INCUS_OPS_*_FILE`) und schreibt sie in den festen Ablageort. Für Rotation und mehrere Provider folgt eine eigene Ressource `incusops_credentials` (Zielbild, noch nicht umgesetzt):
 
 ```hcl
 resource "incusops_credentials" "target" {
@@ -39,9 +39,9 @@ resource "incusops_credentials" "target" {
 - Ändern sich Zertifikat, Schlüssel oder Git-Token, startet Apply den Reconciler neu. Provider-Tokens liest der Reconciler bei jedem Abruf, sie brauchen keinen Neustart.
 - Einen Handoff löst die Ressource nicht aus. Die Management-Identität aus [ADR-039](039-authored-management-identity.md) bleibt unberührt.
 
-`incusops_bootstrap` bleibt eine einmalige Anlage. Er nimmt die Zugangsdaten nicht mehr selbst entgegen. Die erste Anlage legt das Volume an, `incusops_credentials` füllt es, danach startet der Reconciler.
+`incusops_bootstrap` bleibt eine einmalige Anlage. Mit `incusops_credentials` nimmt er die Zugangsdaten nicht mehr selbst entgegen: Die erste Anlage legt das Volume an, `incusops_credentials` füllt es, danach startet der Reconciler.
 
-**Der Ablageort ist fest.** Ein Volume `ops-credentials` enthält alle Management-Zugangsdaten. Nur der Reconciler bindet es ein, schreibgeschützt unter `/ops-credentials`:
+**Der Ablageort ist fest.** Ein Volume `ops-credentials` enthält alle Management-Zugangsdaten. Nur der Reconciler bindet es ein, schreibgeschützt unter `/ops-credentials`. Der Upgrade-Worker des Handoffs bindet es ebenso ein; er handelt mit den Rechten des Reconcilers und sieht damit auch die Provider-Tokens:
 
 ```
 ops-credentials
@@ -51,7 +51,7 @@ ops-credentials
   providers/<provider>   ein Token je Doppler-Provider, Dateiname = Provider-Name
 ```
 
-Die Startargumente des Reconcilers zeigen fest auf diese Pfade. Seit dem Credential-Cutover bindet der Broker keine Zugangsdaten mehr ein, ein zweites Volume entfällt.
+Die Startargumente des Reconcilers zeigen fest auf diese Pfade. Der Broker bindet keine Zugangsdaten ein; ein zweites Volume entfällt.
 
 **Git deklariert den Provider, nicht seinen Token.**
 
@@ -75,17 +75,19 @@ ACME-CA und Konto-E-Mail bleiben Bootstrap-Argumente.
 
 ## Migration
 
-Ein Release entfernt die alte Form. Danach lehnen Git-Admission, `incus-ops validate` und `render` eine Revision mit `IncusOps.spec.credentials`, `tokenRef` oder einem `localFile`-Provider auf ein `ops-`-Volume ab. Ein Lesepfad für die alte Form im Journal oder im Handoff-Plan entsteht nicht. [#486](https://github.com/sphr2k/incus-ops/issues/486) entfällt damit.
+**Ein brechendes Release ohne Migration.** Die alte Form ist entfernt. Git-Admission, `incus-ops validate` und `render` lehnen eine Revision mit `IncusOps.spec.credentials` oder `SecretProvider.spec.doppler.tokenRef` mit einem Fehler ab, der ADR-044 nennt. Ein `localFile`-Provider, ein DNS- oder Registry-Verweis darf kein `ops-`-Volume nennen. Es gibt keinen Handoff aus der alten Form, keinen Lesepfad im Journal und keinen Vorbereitungs-Release. [#486](https://github.com/sphr2k/incus-ops/issues/486) entfällt damit.
 
-Der laufende Reconciler stagt einen Handoff nur für eine Revision, die er dekodiert (ADR-039). Er kann die Revision ohne alte Felder daher nicht selbst übergeben. **Bestehende Deployments wechseln über ein Vorbereitungs-Release** (Entscheidung vom 15. Dezember 2026, ersetzt den harten Schnitt vom 11. Dezember 2026):
+Ein Handoff kann die Felder nicht entfernen, ohne den Übergang der Management-Identität zu lösen. Darum ersetzt diese Entscheidung das Vorbereitungs-Release vom 15. Dezember 2026. Das Release bleibt ein einziges, ohne Übergang und ohne manuellen Schritt im Git-Commit.
 
-1. Das Vorbereitungs-Release macht die alten Felder optional. Sein Handoff legt `ops-credentials` an, kopiert die Dateien von den bisher deklarierten Orten dorthin und stellt Mounts und Startargumente des Reconcilers auf die festen Pfade um.
-2. Ein einziger Git-Commit hebt das Image auf das brechende Release und entfernt die alten Felder und die Provider `reconcile-files` und `broker-files`. Das Vorbereitungs-Release dekodiert diese Revision und übergibt sie mit dem normalen Handoff.
-3. Das private Repository ersetzt die Umgebungsvariablen von `incusops_bootstrap` durch `incusops_credentials`. Der erste Apply findet die kopierten Dateien mit gleichem Digest vor und ändert nichts.
+**Bestehende Deployments werden neu gebootstrappt.** Dabei entfallen die Journal-Fakten (Bindings, Pins und Inkarnations-IDs). Der neue Reconciler übernimmt die Workloads automatisch:
 
-Ein Release lang sind beide Formen gültig. Es gibt keinen manuellen Schritt und keine Reihenfolge zweier Commits. Die alten Volumes `ops-reconcile-keys` und `ops-broker-keys` bleiben nach dem Wechsel ungenutzt liegen. Das brechende Release löscht sie.
+1. Beide Management-Rollen löschen, ebenso einen etwaigen Upgrade-Worker.
+2. Jedes eigene `ops-`-Custom-Volume löschen.
+3. `ops-`-Devices von Workloads abhängen.
+4. Alle Schlüssel `user.incus-ops.*` von Workload-Instanzen und -Volumes entfernen. Jeder verbleibende Schlüssel, auch `deletion-policy`, gilt als fremde oder defekte Markierung und blockiert die automatische Übernahme.
+5. Bootstrap mit der neuen Form ausführen. Der Bootstrap legt `ops-credentials` an und schreibt die Eingaben aus den bekannten Flags und `INCUS_OPS_*_FILE`.
 
-**Bricht:** jede Git-Revision mit der alten Form, jede private Konfiguration mit Management-Providern vom Typ `localFile` und die Umgebungsvariablen `INCUS_OPS_*_FILE` des OpenTofu-Providers. Die Management-Identität ändert sich einmalig, weil die alten Felder aus der Eingabe entfallen.
+**Bricht:** jede Git-Revision mit der alten Form und jede private Konfiguration mit Management-Providern vom Typ `localFile` auf einem `ops-`-Volume. Die Bootstrap-Eingaben (Flags und `INCUS_OPS_*_FILE` des OpenTofu-Providers) bleiben. Die Management-Identität ändert sich einmalig, weil die alten Felder aus der Eingabe entfallen. Eine Identität aus dem Vorgängerschema passt danach nicht mehr; ein Rollback auf ein Release vor diesem Schnitt braucht eine neue Bootstrap-Anlage.
 
 ## Folgen
 

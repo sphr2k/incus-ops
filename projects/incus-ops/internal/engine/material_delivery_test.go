@@ -106,28 +106,42 @@ func (b *materialBroker) pushed() []*pb.PushMaterialRequest {
 func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	ctx := t.Context()
 	credentials := t.TempDir()
-	secretDir := filepath.Join(credentials, "ops-workload", "app")
-	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+	// The Doppler service token of the provider, in the fixed credentials layout.
+	tokenDir := filepath.Join(credentials, "providers")
+	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(tokenDir, "workload"), []byte("dp.st.synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The Doppler config holds the values; a key removed from it is missing.
+	values := map[string]string{}
 	write := func(key, value string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(secretDir, key), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		values[key] = value
 	}
 	write("DB_PASS", "db-secret-1")
 	write("API_KEY", "api-secret-1")
 
 	clock := time.Now()
-	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	reader := material.DopplerReaderFunc(func(_ context.Context, _, _, _ string, keys []string) (map[string]string, error) {
+		out := make(map[string]string, len(keys))
+		for _, key := range keys {
+			value, ok := values[key]
+			if !ok {
+				return nil, material.ErrSourceMissing
+			}
+			out[key] = value
+		}
+		return out, nil
+	})
+	authority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }, Doppler: reader})
 	if err != nil {
 		t.Fatal(err)
 	}
 	delivery := newMaterialDelivery(authority)
 	delivery.now = func() time.Time { return clock }
 
-	source := policy.ProviderSource{LocalFile: &policy.LocalSource{Volume: "ops-workload", Directory: "app"}}
+	source := policy.ProviderSource{Doppler: &policy.DopplerSource{Project: "example", Config: "app", Provider: "workload"}}
 	binding := func(id, key string) policy.Binding {
 		projection := policy.Projection{Source: source, Key: key}
 		return policy.Binding{ID: id, ResourceID: uuid.New(), Project: "example", Instance: strings.ToLower(key),
@@ -212,9 +226,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 	}
 
 	// A missing source fences its own binding and leaves the other alone.
-	if err := os.Remove(filepath.Join(secretDir, "API_KEY")); err != nil {
-		t.Fatal(err)
-	}
+	delete(values, "API_KEY")
 	advance(6 * time.Minute)
 	if reason := deliver(db, api); reason != materialDenied {
 		t.Fatalf("missing source: %s", reason)
@@ -257,7 +269,7 @@ func TestReconcilerDeliversMaterialAndFencesStartsOnIt(t *testing.T) {
 
 	// A restarted reconciler has lost its counters. It continues above the
 	// revision the broker still holds for this session and is not refused.
-	restartedAuthority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }})
+	restartedAuthority, err := material.NewAuthority(material.Config{CredentialsDir: credentials, Now: func() time.Time { return clock }, Doppler: reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,17 +336,16 @@ func TestProtectedSourceIsNeverDelivered(t *testing.T) {
 	}
 }
 
-// protectedGitTokenSet declares a management Git token on a local provider.
+// protectedGitTokenSet declares a provider on the reserved credentials volume,
+// where the management Git token lives (ADR-044).
 func protectedGitTokenSet(t *testing.T) manifest.Set {
 	t.Helper()
 	return manifest.Set{
 		Providers: []manifest.SecretProvider{{
 			Metadata: manifest.Metadata{Name: "management"},
-			Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-management", Directory: "git"}},
+			Spec: manifest.SecretProviderSpec{Type: "localFile",
+				LocalFile: &manifest.LocalFileSpec{Volume: manifest.CredentialsVolume, Directory: "git"}},
 		}},
-		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: manifest.ManagementCredentials{
-			GitToken: &manifest.DirectSecretRef{Provider: "management", Key: "token"},
-		}}},
 	}
 }
 
@@ -345,11 +356,11 @@ func TestRenewalReadsTheProviderAgain(t *testing.T) {
 	ctx := t.Context()
 	const token = "dp.st.fixture." + "0123456789abcdefghijABCDEFGHIJ0123456789ab"
 	credentials := t.TempDir()
-	tokenDir := filepath.Join(credentials, "ops-credentials", "doppler")
+	tokenDir := filepath.Join(credentials, "providers")
 	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tokenDir, "service-token"), []byte(token), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokenDir, "doppler"), []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	clock := time.Now()
@@ -372,8 +383,7 @@ func TestRenewalReadsTheProviderAgain(t *testing.T) {
 	delivery := newMaterialDelivery(authority)
 	delivery.now = func() time.Time { return clock }
 	projection := policy.Projection{Key: "APP_KEY", Source: policy.ProviderSource{Doppler: &policy.DopplerSource{
-		Project: "fixture", Config: "test", Token: policy.LocalSource{Volume: "ops-credentials", Directory: "doppler"},
-		TokenKey: "service-token", MaxAge: 10 * time.Minute,
+		Project: "fixture", Config: "test", Provider: "doppler", MaxAge: 10 * time.Minute,
 	}}}
 	binding := policy.Binding{ID: "b-dddddddddddddddddddddddddddddddd", ResourceID: uuid.New(),
 		Env: map[string]string{"VALUE": projection.Selector()}, Outputs: map[string]policy.Projection{projection.Selector(): projection},

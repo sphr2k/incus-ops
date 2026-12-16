@@ -10,8 +10,8 @@ apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: fixture-values, project: fixture}
 spec:
-  type: localFile
-  localFile: {volume: ops-fixture-secrets, directory: keys}
+  type: doppler
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration
@@ -285,7 +285,7 @@ spec:
           requiredClaims:
             email:
               - valueFrom:
-                  secretRef: {provider: fixture-values, key: jwt-audience, pointer: /allowedEmail}
+                  secretRef: {provider: fixture-values, key: JWT_AUDIENCE, pointer: /allowedEmail}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Ingress

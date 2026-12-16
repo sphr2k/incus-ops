@@ -988,10 +988,17 @@ spec:
 		instance := decodeOne(t, `
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
-metadata: {name: doppler}
+metadata: {name: broker-tokens}
 spec:
   type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  localFile: {volume: fixture-broker-tokens, directory: tokens}
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata: {name: doppler}
+spec:
+  type: doppler
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration

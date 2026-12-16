@@ -13,7 +13,7 @@ kind: SecretProvider
 metadata: { name: tokens, project: prod }
 spec:
   type: localFile
-  localFile: { volume: ops-tokens, directory: tokens }
+  localFile: { volume: fixture-tokens, directory: tokens }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -23,7 +23,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider

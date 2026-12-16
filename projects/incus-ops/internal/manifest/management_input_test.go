@@ -8,9 +8,12 @@ import (
 	"testing"
 )
 
-// scheme1Golden is the identity that releases up to v0.30 compute for
-// managementRoleManifests(a…a). Changing it breaks staged handoffs.
-const scheme1Golden = "13739e71e1a383becb0865d5d436f6b28e59221273e0302511de8813925c5b13"
+// scheme1Golden is the identity of scheme 1 for managementRoleManifests(a…a)
+// under the fixed credentials layout (ADR-044). It is a declared break: the
+// legacy credential declarations, which earlier releases hashed, are removed
+// without a handoff, so releases before this one cannot hand off into it. The
+// value changes only with the scheme-1 input itself.
+const scheme1Golden = "6f2e308facbf7643fe354a1d13a2a45814939f88e08694a9aa6e6bc8b74a79c2"
 
 func decodeManagement(t *testing.T, doc string) Set {
 	t.Helper()
@@ -75,7 +78,7 @@ func TestManagementIdentityBindsAuthoredInputAndRelease(t *testing.T) {
 		"release": managementRoleManifests(strings.Repeat("b", 64)),
 		"config": strings.Replace(base, "      oci.entrypoint: /ko-app/incus-ops broker run\n",
 			"      oci.entrypoint: /ko-app/incus-ops broker run\n      limits.cpu: \"2\"\n", 1),
-		"provider": strings.Replace(base, "directory: tokens", "directory: other", 1),
+		"provider": strings.Replace(base, "doppler: {project: fixture, config: dev}", "doppler: {project: fixture, config: prd}", 1),
 	}
 	for name, doc := range changed {
 		if got := identityOf(t, decodeManagement(t, doc), ManagementIdentityScheme); got == id {

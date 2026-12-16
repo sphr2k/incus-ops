@@ -118,8 +118,19 @@ metadata:
 spec:
   type: localFile
   localFile:
-    volume: ops-inputs
+    volume: fixture-inputs
     directory: management
+---
+apiVersion: incus-ops.io/v1alpha1
+kind: SecretProvider
+metadata:
+  name: broker-tokens
+  project: test
+spec:
+  type: localFile
+  localFile:
+    volume: fixture-broker-inputs
+    directory: secrets
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -127,10 +138,10 @@ metadata:
   name: broker-files
   project: test
 spec:
-  type: localFile
-  localFile:
-    volume: ops-broker-inputs
-    directory: secrets
+  type: doppler
+  doppler:
+    project: fixture
+    config: dev
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
@@ -143,10 +154,6 @@ spec:
   brokerRef:
     name: broker
   brokerProviders: [broker-files]
-  credentials:
-    incusClientCertificate: {provider: local-files, key: client.crt}
-    incusClientKey: {provider: local-files, key: client.key}
-    gitToken: {provider: local-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

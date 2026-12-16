@@ -10,6 +10,18 @@ The external admin client installs and updates the management roles through the 
 4. Save the controller UUID and broker epoch with the private deployment configuration. On fresh volumes use `reconcile run --initialize-journal` and `broker run --initialize-state` once. `--initialize-journal` needs the cluster ID described below; bootstrap creates it, and a start without it fails before the journal is created. Remove both initialization flags from subsequent starts, including restart after a successful setup. A missing journal or high-water state during restart is a recovery incident.
 5. Start the broker, then start the reconciler in read-only mode to validate source and observation. The broker can wait for the first policy. Enable apply after checking the project and source, then verify policy acknowledgment and a disposable workload. Enable power changes only within the intended single-writer project. Manage the roles from the external admin client.
 
+## Re-bootstrap after the breaking credential release
+
+[ADR-044](../adr/044-management-credentials-bootstrap-input.md) removes the legacy credential declarations (`IncusOps.spec.credentials`, `SecretProvider.spec.doppler.tokenRef`) without a migration. An existing deployment is therefore deleted and bootstrapped again. The journal facts (bindings, policy pins and incarnation IDs) are lost, and the new reconciler adopts the workloads automatically. In this order:
+
+1. Stop apply and keep a copy of the reviewed Git revision and the bootstrap inputs.
+2. Delete both management roles and any upgrade worker instance.
+3. Delete every `ops-` custom volume that the deployment owns.
+4. Detach the `ops-` devices from workload instances.
+5. Remove every `user.incus-ops.*` key from workload instances and volumes, including `user.incus-ops.deletion-policy`. A leftover key reads as a foreign or broken marker and blocks automatic adoption.
+6. Run `incus-ops bootstrap` with the existing inputs: the Incus client certificate and key, the optional Git token and the Doppler broker tokens, as flags or `INCUS_OPS_*_FILE`. Bootstrap writes the fixed `ops-credentials` volume.
+7. Verify the deployment status and a disposable workload before resuming normal reconciliation.
+
 ## Cluster ID
 
 The reconciler binds its journal to the cluster-wide server key `user.ui.incus-ops.cluster-id`, a canonical lower-case UUID. It reads the value from `GET /1.0` over the pinned, authenticated connection. Incus shows only `user.ui.*` server keys to identities without `can_view_sensitive` on the server, so project-restricted reconcilers can read the ID too. The ID is not a credential; TLS verification against the server pin still authenticates the server.

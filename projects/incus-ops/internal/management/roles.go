@@ -41,6 +41,25 @@ type native interface {
 	EnsureBootstrapVolumeRoot(context.Context, string, string, uuid.UUID, string, uint32, uint32, int) error
 }
 
+// rolePool is the pool of the role's bootstrap volumes. Other mounts, such as
+// a metrics volume, may live elsewhere.
+func rolePool(devices api.DevicesMap) string {
+	for _, name := range slices.Sorted(maps.Keys(devices)) {
+		if device := devices[name]; device["type"] == "disk" && device["pool"] != "" && strings.HasPrefix(device["source"], "ops-") {
+			return device["pool"]
+		}
+	}
+	return ""
+}
+
+func cloneDevices(devices api.DevicesMap) api.DevicesMap {
+	result := make(api.DevicesMap, len(devices))
+	for name, device := range devices {
+		result[name] = maps.Clone(device)
+	}
+	return result
+}
+
 // roleNIC is the network device that bootstrap attaches to a role with a
 // Network reference.
 const roleNIC = "eth0"
@@ -104,13 +123,6 @@ func roleHash(live *api.Instance, p Plan, mode string) (string, error) {
 		}
 		argv = beforeClusterSwitch(argv, cluster)
 	}
-	// Hash the role as it was before the credential cutover, so the staged
-	// hash still identifies it once the worker has moved the credentials.
-	volumes, err := credentialVolumes(p)
-	if err != nil {
-		return "", err
-	}
-	argv, devices = beforeCredentialMove(mode, argv, devices, volumes)
 	config[incusapi.BootstrapIdentityKey] = p.From
 	if change, ok := p.Settings[live.Name]; ok {
 		// Hash the role with its previous settings, so the staged hash still

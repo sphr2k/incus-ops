@@ -1,3 +1,6 @@
+# ADR-044 fixed layout: the management credentials are not declared in the
+# manifest. The reconciler reads the credentials volume and the Doppler token of
+# provider doppler from providers/doppler.
 # Management roles as a GitOps repository authors them: a Doppler broker
 # provider, a status reader, scrape discovery and a role resource limit.
 apiVersion: "incus-ops.io/v1alpha1"
@@ -16,16 +19,6 @@ spec:
     - name: "status-reader"
   brokerProviders:
     - "doppler"
-  credentials:
-    incusClientCertificate:
-      provider: "reconcile-files"
-      key: "incus-client.crt"
-    incusClientKey:
-      provider: "reconcile-files"
-      key: "incus-client.key"
-    gitToken:
-      provider: "reconcile-files"
-      key: "git-token"
 ---
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "Instance"

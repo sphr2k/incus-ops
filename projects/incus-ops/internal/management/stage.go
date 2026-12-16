@@ -406,8 +406,10 @@ func workerPayload(live *api.Instance, p Plan) (api.InstancesPost, error) {
 	if err != nil || slices.Contains(argv, WorkerFlag) {
 		return api.InstancesPost{}, errUpgrade
 	}
-	// The worker gets only the identities used to fence the handoff. It has
-	// no journal, broker state, workload volume, or writable credential mount.
+	// The worker gets only the identities used to fence the handoff: no journal,
+	// broker state or workload volume, and no writable mount. Its credentials
+	// volume is the reconciler's ops-credentials volume, mounted read-only as a
+	// whole, so it can read the provider tokens too (ADR-044).
 	if slices.Contains(argv, "-policy-dir") || slices.Contains(argv, "-ack-dir") {
 		return api.InstancesPost{}, errUpgrade
 	}

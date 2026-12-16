@@ -48,14 +48,13 @@ type Expected struct {
 	StandaloneMember string
 }
 
-// credentialRoot is where bootstrap and the credential cutover mount the
-// provider credential volumes of the reconciler.
+// credentialRoot is where bootstrap mounts the fixed credentials layout of the
+// reconciler (ADR-044).
 const credentialRoot = "/ops-credentials"
 
 // Diff compares a live role with the role that bootstrap renders. It
-// normalizes the changes that a management handoff makes: the identity, the
-// cluster switch from ClusterMemberFlag to ClusterConfigFlag and the
-// credential cutover. It reports each of them as a Handoff difference
+// normalizes the changes that a management handoff makes: the identity and the
+// cluster switch from ClusterMemberFlag to ClusterConfigFlag. It reports each of them as a Handoff difference
 // instead of an unrecognized entrypoint.
 func Diff(live *api.Instance, want Expected) []Difference {
 	var diffs []Difference
@@ -99,12 +98,7 @@ func Diff(live *api.Instance, want Expected) []Difference {
 			continue
 		}
 		class := Fixed
-		switch {
-		case nicNetworkOnly(have, wanted):
-			class = Handoff
-		case strings.HasPrefix(have["path"], credentialRoot+"/") || strings.HasPrefix(wanted["path"], credentialRoot+"/"):
-			// The credential cutover moves provider credential mounts
-			// from the broker to the reconciler.
+		if nicNetworkOnly(have, wanted) {
 			class = Handoff
 		}
 		for _, key := range slices.Sorted(maps.Keys(union(have, wanted))) {
@@ -196,11 +190,6 @@ func entrypointDiff(liveEntrypoint, wantEntrypoint string, want Expected) []Diff
 			have = switched
 		}
 	}
-	// The credential cutover appends the credential root last.
-	if want.Mode == Reconcile && endsWithCredentialRoot(wanted) && !slices.Contains(have, CredentialsFlag) {
-		add(Handoff, "entrypoint."+CredentialsFlag, "", credentialRoot)
-		have = append(slices.Clone(have), CredentialsFlag, credentialRoot)
-	}
 	if slices.Equal(have, wanted) {
 		return diffs
 	}
@@ -225,10 +214,6 @@ func entrypointDiff(liveEntrypoint, wantEntrypoint string, want Expected) []Diff
 func singleFlag(argv []string, flag string) (int, bool) {
 	i := slices.Index(argv, flag)
 	return i, i >= 3 && i+1 < len(argv) && !slices.Contains(argv[i+1:], flag)
-}
-
-func endsWithCredentialRoot(argv []string) bool {
-	return len(argv) >= 2 && argv[len(argv)-2] == CredentialsFlag && argv[len(argv)-1] == credentialRoot
 }
 
 // flags groups an argument list by flag. A flag followed by another flag or

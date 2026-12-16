@@ -22,8 +22,9 @@ const (
 )
 
 // ManagementIdentity returns the identity of the current scheme. It binds the
-// authored role definitions, their networks and credential declarations, and
-// the target image. Workload-only revisions keep this identity.
+// authored role definitions, their networks and the target image. Workload-only
+// revisions keep this identity. Management credentials are not part of it: they
+// are bootstrap input (ADR-044).
 func (set Set) ManagementIdentity() (string, error) {
 	return set.ManagementIdentityOf(ManagementIdentityScheme)
 }
@@ -109,35 +110,17 @@ func (set Set) decodedManagementIdentity() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// managementProviders selects the secret providers that the management roles
-// read at bootstrap, including the token provider of a Doppler provider.
+// managementProviders selects the secret providers of the broker providers,
+// whose tokens the reconciler reads from the credentials layout.
 func (set Set) managementProviders() []SecretProvider {
 	project := set.IncusOps.Metadata.Project
 	selected := make(map[string]SecretProvider)
-	include := func(name string) {
+	for _, alias := range set.IncusOps.Spec.BrokerProviders {
 		for _, provider := range set.Providers {
-			if provider.Metadata.Project != project || provider.Metadata.Name != name {
-				continue
-			}
-			selected[name] = provider
-			if provider.Spec.Doppler != nil {
-				token := provider.Spec.Doppler.TokenRef.Provider
-				for _, tp := range set.Providers {
-					if tp.Metadata.Project == project && tp.Metadata.Name == token {
-						selected[token] = tp
-					}
-				}
+			if provider.Metadata.Project == project && provider.Metadata.Name == alias {
+				selected[alias] = provider
 			}
 		}
-	}
-	spec := set.IncusOps.Spec
-	for _, alias := range spec.BrokerProviders {
-		include(alias)
-	}
-	include(spec.Credentials.IncusClientCertificate.Provider)
-	include(spec.Credentials.IncusClientKey.Provider)
-	if spec.Credentials.GitToken != nil {
-		include(spec.Credentials.GitToken.Provider)
 	}
 	providers := make([]SecretProvider, 0, len(selected))
 	for _, name := range slices.Sorted(maps.Keys(selected)) {

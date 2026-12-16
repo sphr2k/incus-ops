@@ -17,6 +17,15 @@ if [[ -z "$tag" ]]; then
 fi
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no previous release tag" >&2; exit 1; }
 
+# A release listed in no-handoff-from cannot hand off into this one (ADR-044).
+# The check resumes by itself once this release is the previous tag.
+while IFS= read -r pattern; do
+  if [[ "$tag" =~ $pattern ]]; then
+    echo "skipping the cross-release handoff: $tag is listed in .ci/cross-release/no-handoff-from"
+    exit 0
+  fi
+done < <(grep -v -E '^[[:space:]]*(#|$)' "$here/no-handoff-from" || true)
+
 work=$(mktemp -d)
 previous="$work/previous"
 cleanup() {

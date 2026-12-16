@@ -38,6 +38,30 @@ const (
 	DeploymentStatusDevice   = "ops-deployment-status"
 )
 
+// The management credential layout is fixed (ADR-044): bootstrap writes it,
+// and only the reconciler mounts the volume, read-only. Every ops- volume is
+// reserved for incus-ops; no manifest may name one.
+const (
+	CredentialsVolume   = "ops-credentials"
+	CredentialsMount    = "/ops-credentials"
+	IncusClientCertFile = "incus-client.crt"
+	IncusClientKeyFile  = "incus-client.key"
+	GitTokenFile        = "git-token"
+	ProvidersDirectory  = "providers"
+)
+
+// CredentialPath returns the path of a file of the credentials volume inside
+// the reconciler.
+func CredentialPath(file string) string {
+	return CredentialsMount + "/" + file
+}
+
+// ProviderTokenFile is the volume-relative file that holds the token of a
+// Doppler SecretProvider. The name is the provider's name, not a reference.
+func ProviderTokenFile(provider string) string {
+	return ProvidersDirectory + "/" + provider
+}
+
 // IncusMetricsVolume keeps a different consumer on a separate socket mount.
 func IncusMetricsVolume(consumer string) string {
 	name := sha256.Sum256([]byte(consumer))
@@ -45,14 +69,13 @@ func IncusMetricsVolume(consumer string) string {
 }
 
 type IncusOpsSpec struct {
-	Prune           *bool                 `json:"prune,omitempty"`
-	ReconcilerRef   NamedReference        `json:"reconcilerRef"`
-	BrokerRef       NamedReference        `json:"brokerRef"`
-	BrokerProviders []string              `json:"brokerProviders"`
-	Credentials     ManagementCredentials `json:"credentials"`
-	StatusConsumer  *NamedReference       `json:"statusConsumerRef,omitempty"`
-	MetricsConsumer *NamedReference       `json:"metricsConsumerRef,omitempty"`
-	ScrapeConsumers []NamedReference      `json:"scrapeDiscoveryConsumerRefs,omitempty"`
+	Prune           *bool            `json:"prune,omitempty"`
+	ReconcilerRef   NamedReference   `json:"reconcilerRef"`
+	BrokerRef       NamedReference   `json:"brokerRef"`
+	BrokerProviders []string         `json:"brokerProviders"`
+	StatusConsumer  *NamedReference  `json:"statusConsumerRef,omitempty"`
+	MetricsConsumer *NamedReference  `json:"metricsConsumerRef,omitempty"`
+	ScrapeConsumers []NamedReference `json:"scrapeDiscoveryConsumerRefs,omitempty"`
 	// ControlAPI enables the authenticated operator control API on the
 	// reconciler (ADR-038). It is applied from the accepted revision
 	// without a management handoff.
@@ -73,12 +96,6 @@ type IncusOpsSpec struct {
 	DefaultNetwork string `json:"defaultNetwork,omitempty"`
 }
 
-type ManagementCredentials struct {
-	IncusClientCertificate DirectSecretRef  `json:"incusClientCertificate"`
-	IncusClientKey         DirectSecretRef  `json:"incusClientKey"`
-	GitToken               *DirectSecretRef `json:"gitToken,omitempty"`
-}
-
 type SecretProviderSpec struct {
 	Type            string         `json:"type"`
 	MaxAge          string         `json:"maxAge,omitempty"`
@@ -94,18 +111,16 @@ type LocalFileSpec struct {
 	GID       uint32 `json:"gid,omitempty"`
 }
 
+// DopplerSpec names one Doppler config. Its service token is not declared
+// here: the reconciler reads it from providers/<name> in the credentials
+// layout (ADR-044).
 type DopplerSpec struct {
-	Project  string          `json:"project"`
-	Config   string          `json:"config"`
-	TokenRef DirectSecretRef `json:"tokenRef"`
+	Project string `json:"project"`
+	Config  string `json:"config"`
 }
 
 func (ref DirectSecretRef) valid() bool {
 	return validName(ref.Provider) && policy.ValidFileKey(ref.Key) && policy.ValidJSONPointer(ref.Pointer)
-}
-
-func (ref DirectSecretRef) validDirect() bool {
-	return ref.valid() && ref.Pointer == ""
 }
 
 // RefreshDuration returns the effective refresh interval (default 15m).
@@ -150,10 +165,6 @@ func (spec *IncusOpsSpec) normalize() error {
 		(!validName(ref.Name) || ManagementName(ref.Name) || *ref == spec.ReconcilerRef || *ref == spec.BrokerRef) {
 		return errors.New("deployment status consumer must select a workload Instance")
 	}
-	if !spec.Credentials.IncusClientCertificate.validDirect() || !spec.Credentials.IncusClientKey.validDirect() ||
-		(spec.Credentials.GitToken != nil && !spec.Credentials.GitToken.validDirect()) {
-		return errors.New("management requires valid direct Incus client and optional Git credential references")
-	}
 	if spec.ControlAPI != nil {
 		if err := spec.ControlAPI.normalize(); err != nil {
 			return err
@@ -196,7 +207,9 @@ func (spec *SecretProviderSpec) normalize() error {
 	switch spec.Type {
 	case "localFile":
 		local := spec.LocalFile
-		if spec.Doppler == nil && local != nil && ManagementName(local.Volume) &&
+		// ops- volumes belong to incus-ops and no localFile provider may name one, nor
+		// the providers directory of the credentials layout (ADR-044).
+		if spec.Doppler == nil && local != nil && !ManagementName(local.Volume) && local.Volume != ProvidersDirectory &&
 			validName(local.Volume) && local.Directory == path.Clean(local.Directory) && !path.IsAbs(local.Directory) {
 			for _, part := range strings.Split(local.Directory, "/") {
 				if !validName(part) {
@@ -207,8 +220,7 @@ func (spec *SecretProviderSpec) normalize() error {
 		}
 	case "doppler":
 		doppler := spec.Doppler
-		if spec.LocalFile == nil && doppler != nil && validName(doppler.Project) && validName(doppler.Config) &&
-			doppler.TokenRef.validDirect() {
+		if spec.LocalFile == nil && doppler != nil && validName(doppler.Project) && validName(doppler.Config) {
 			return nil
 		}
 	}

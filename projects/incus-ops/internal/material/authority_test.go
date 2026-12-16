@@ -25,6 +25,19 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
+// writeProviderToken writes the token of a Doppler provider where the fixed
+// credentials layout keeps it: providers/<provider> under the credential root.
+func writeProviderToken(t *testing.T, root, provider, content string) {
+	t.Helper()
+	dir := filepath.Join(root, "providers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, provider), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeCredFile(t *testing.T, root, vol, dir, key, content string) {
 	t.Helper()
 	full := filepath.Join(root, vol, strings.TrimPrefix(dir, "/"))
@@ -66,7 +79,7 @@ func makeSelfSignedCert(t *testing.T, dnsName string, notAfter time.Time) (chain
 func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 	credDir := t.TempDir()
 	const dopplerToken = "dp.st.synthetic.reconciler.only.token"
-	writeCredFile(t, credDir, "ops-creds", "doppler", "service-token", dopplerToken)
+	writeProviderToken(t, credDir, "doppler", dopplerToken)
 
 	var mu sync.Mutex
 	currentVal := "secret-v1"
@@ -110,8 +123,7 @@ func TestAuthorityDeduplicatedRefreshNoOpGenerationAndRotation(t *testing.T) {
 		Doppler: &policy.DopplerSource{
 			Project:  "homelab",
 			Config:   "prod",
-			Token:    policy.LocalSource{Volume: "ops-creds", Directory: "doppler"},
-			TokenKey: "service-token",
+			Provider: "doppler",
 			MaxAge:   5 * time.Minute,
 		},
 	}
@@ -218,18 +230,13 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 	}
 	doppler := func(name string) manifest.SecretProvider {
 		return manifest.SecretProvider{Metadata: manifest.Metadata{Name: name}, Spec: manifest.SecretProviderSpec{Type: "doppler",
-			Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod", TokenRef: manifest.DirectSecretRef{Provider: "tokens-local", Key: "doppler-token"}}}}
+			Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod"}}}
 	}
-	// The same declaration admission validates: management credentials on
-	// their own volume, tokens on another, and two aliases of one Doppler
-	// config.
+	// Every ops- volume is reserved for incus-ops (ADR-044), and the registry
+	// and DNS tokens sit on workload volumes that must stay separate from it.
 	set := manifest.Set{
 		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{
 			BrokerProviders: []string{"workload-doppler"},
-			Credentials: manifest.ManagementCredentials{
-				IncusClientCertificate: manifest.DirectSecretRef{Provider: "management-local", Key: "incus-cert"},
-				IncusClientKey:         manifest.DirectSecretRef{Provider: "management-local", Key: "incus-key"},
-			},
 		}},
 		Providers: []manifest.SecretProvider{
 			local("management-local", "ops-management", "private"), local("tokens-local", "ops-tokens", "tokens"),
@@ -284,9 +291,10 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 			}
 		}
 	}
-	// A key that no purpose claims on a non-management volume stays available.
-	if err := resolve(tokens, "app-public"); err != nil {
-		t.Fatalf("unprotected workload key failed: %v", err)
+	// Every ops- volume belongs to incus-ops: even a key that no purpose claims
+	// is not available to a workload.
+	if err := resolve(tokens, "app-public"); !errors.Is(err, ErrProtectedSource) {
+		t.Fatalf("a key of an ops- volume was available to a workload: %v", err)
 	}
 }
 
@@ -381,7 +389,7 @@ func TestAuthorityCoherentCertMagicProjectionWithoutExportDir(t *testing.T) {
 
 func TestAuthorityPerCallerMaxAgeAndPerKeyDeadlines(t *testing.T) {
 	credDir := t.TempDir()
-	writeCredFile(t, credDir, "ops-creds", "doppler", "tok", "dp.st.synthetic")
+	writeProviderToken(t, credDir, "doppler", "dp.st.synthetic")
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	clock := now
@@ -404,10 +412,10 @@ func TestAuthorityPerCallerMaxAgeAndPerKeyDeadlines(t *testing.T) {
 	rev := policy.Revision{Epoch: uuid.New(), Generation: 1, Hash: strings.Repeat("d", 64)}
 	session := uuid.New()
 	longSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
-		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: time.Hour,
+		Project: "lab", Config: "prod", Provider: "doppler", MaxAge: time.Hour,
 	}}
 	shortSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
-		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: time.Minute,
+		Project: "lab", Config: "prod", Provider: "doppler", MaxAge: time.Minute,
 	}}
 
 	// Minute 0: fetch KEY_A under 1h maxAge.
@@ -429,7 +437,7 @@ func TestAuthorityPerCallerMaxAgeAndPerKeyDeadlines(t *testing.T) {
 
 	// Minute 3: fetch KEY_B under 5m maxAge; fetching KEY_B must NOT extend KEY_A's original fetchedAt (minute 2).
 	fiveMinSrc := policy.ProviderSource{Doppler: &policy.DopplerSource{
-		Project: "lab", Config: "prod", Token: policy.LocalSource{Volume: "ops-creds", Directory: "doppler"}, TokenKey: "tok", MaxAge: 5 * time.Minute,
+		Project: "lab", Config: "prod", Provider: "doppler", MaxAge: 5 * time.Minute,
 	}}
 	clock = now.Add(3 * time.Minute)
 	bB := policy.Binding{ID: "b-33333333333333333333333333333333", ResourceID: uuid.New(), Env: map[string]string{"B": "B"}, Outputs: map[string]policy.Projection{"B": {Source: fiveMinSrc, Key: "KEY_B"}}}
