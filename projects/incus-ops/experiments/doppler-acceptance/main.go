@@ -199,7 +199,7 @@ func run(endpoint, runtimePath, initPath, tokenFile string, localFile bool, reco
 		return err
 	}
 	defer func() { result = errors.Join(result, admin.DeleteCertificate(fingerprint)) }()
-	volumes := []string{"ops-bins", "ops-journal", "ops-reconcile-keys", "ops-broker-keys", "ops-broker-control", "ops-broker-state", "ops-sockets", "ops-launch-contracts", "ops-launch-wrapper"}
+	volumes := []string{"ops-bins", "ops-journal", "ops-reconcile-keys", "fixture-broker-keys", "ops-broker-control", "ops-broker-state", "ops-sockets", "ops-launch-contracts", "ops-launch-wrapper"}
 	for _, name := range volumes {
 		if err := native.createVolume(name); err != nil {
 			return err
@@ -263,18 +263,18 @@ func run(endpoint, runtimePath, initPath, tokenFile string, localFile bool, reco
 			return err
 		}
 	}
-	if err := native.writeVolume("ops-broker-keys", "token", credential, 0600, "file"); err != nil {
+	if err := native.writeVolume("fixture-broker-keys", "token", credential, 0600, "file"); err != nil {
 		return err
 	}
 	if localFile {
-		if err := native.writeVolume("ops-broker-keys", "private", nil, 0700, "directory"); err != nil {
+		if err := native.writeVolume("fixture-broker-keys", "private", nil, 0700, "directory"); err != nil {
 			return err
 		}
-		if err := native.writeVolume("ops-broker-keys", "private/"+fixtureKey, []byte(fixtureValue), 0400, "file"); err != nil {
+		if err := native.writeVolume("fixture-broker-keys", "private/"+fixtureKey, []byte(fixtureValue), 0400, "file"); err != nil {
 			return err
 		}
 	}
-	if err := native.writeVolume("ops-broker-keys", "ca.crt", caBundle, 0644, "file"); err != nil {
+	if err := native.writeVolume("fixture-broker-keys", "ca.crt", caBundle, 0644, "file"); err != nil {
 		return fmt.Errorf("install fixture TLS roots: %w", err)
 	}
 	if err := native.writeVolume("ops-broker-state", "private", nil, 0700, "directory"); err != nil {
@@ -464,7 +464,7 @@ func verifyBoundLaunch(native nativeFixture, project string, epoch uuid.UUID, lo
 	expectedKey := fixtureKey
 	if localFile {
 		expected := policy.Projection{Key: fixtureKey, Source: policy.ProviderSource{
-			LocalFile: &policy.LocalSource{Volume: "ops-broker-keys", Directory: "private"},
+			LocalFile: &policy.LocalSource{Volume: "fixture-broker-keys", Directory: "private"},
 		}}
 		expectedKey = expected.Selector()
 		if _, ok := binding.Outputs[expectedKey]; !ok || len(binding.Outputs) != 1 {

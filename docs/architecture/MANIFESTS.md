@@ -45,7 +45,7 @@ Identität: `(server-id, effective-project, kind, pool-if-volume, name)`. Server
 |---|---|---|
 | Instance | `InstancesPost`, `InstancePut`, `InstanceStatePut` | P0 Create/Update/Power; OCI/System/VM, bestehende HAOS adoptieren |
 | StorageVolume | `StorageVolumesPost`, `StorageVolumePut` | P0 custom filesystem (block später); unter v1alpha3 Delete standardmäßig, Retain ausdrücklich; unter älteren Versionen Retain standardmäßig, Delete abgelehnt |
-| IncusOps | eigener Typ | Rollenreferenzen und Bootstrap-Credentials |
+| IncusOps | eigener Typ | Rollenreferenzen und Broker-Provider (keine Credentials, ADR-044) |
 | File | eigener Typ | Versionierte, schreibgeschützte OCI-Dateiprojektion |
 | Secret und SecretProvider | eigene Typen | Ausgewählte Workload-Ausgaben und deklarierte Provider |
 | Profile | — | Von OpenTofu verwaltet, kein Manifest |
@@ -86,7 +86,7 @@ ops-credentials
 
 Ein Doppler-`SecretProvider` deklariert nur Projekt und Config. Sein Token liest der Reconciler bei jedem Abruf aus `providers/<name>`; fehlt die Datei, meldet der Provider den Fehler im Status, und nur seine Ressourcen warten.
 
-`IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` sind Altformen. Die Vorbereitungs-Release-Generation akzeptiert sie als Migrationsquelle: Der Management-Handoff kopiert die Dateien aus den bisher deklarierten Volumes in das feste Layout, mountet `ops-credentials` in den Reconciler und stellt seine Argumente auf die festen Pfade um. Die Volumes `ops-reconcile-keys` und `ops-broker-keys` bleiben danach ungenutzt liegen. Jeder `ops-`-Volume gehört incus-ops: Ein `localFile`-Provider darf ein solches Volume nur als Altform-Quelle nennen, und kein Workload-, DNS- oder Registry-Verweis darf es nutzen. Die Breaking-Release-Generation entfernt die Altformen. Bis dahin ändert eine Revision mit Altform die Management-Identität nicht.
+`IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` sind entfallen. Git-Admission, `incus-ops validate` und `render` lehnen beide mit einem Fehler ab, der ADR-044 nennt. Jeder `ops-`-Volume gehört incus-ops: Kein `localFile`-Provider, DNS-Verweis oder Registry-Verweis darf ihn nennen. Bestehende Deployments werden neu gebootstrappt; der Ablauf steht im [Management-Runbook](../runbooks/management-recovery.md#re-bootstrap-after-the-breaking-credential-release).
 
 `IncusOps.spec.controlAPI` aktiviert die authentifizierte Operator-API des Reconcilers: Port, OIDC-Vertrauensregeln mit Issuer, Audience, Rolle und Pflicht-Claims sowie vertrauenswürdige Client-Zertifikats-Fingerprints. Alle Werte sind öffentlich. Der Reconciler übernimmt Änderungen aus der akzeptierten Revision ohne Management-Handoff; das Feld gehört nicht zur Management-Identität. [Vertrag](CONTROL-API.md)
 

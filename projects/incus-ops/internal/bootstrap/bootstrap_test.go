@@ -35,50 +35,48 @@ func TestBootstrapLayoutUsesTheFixedCredentialVolume(t *testing.T) {
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	{
-		l, err := makeLayout(set, plan, cfg)
-		if err != nil {
-			t.Fatal(err)
+	l, err := makeLayout(set, plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every credential, the provider token included, belongs to the
+	// reconciler's credentials volume. The broker receives none.
+	var names []string
+	for _, file := range l.credentials {
+		names = append(names, file.name)
+	}
+	if want := []string{"incus-client.crt", "incus-client.key", "git-token", "providers/doppler"}; !slices.Equal(names, want) {
+		t.Fatalf("credential files = %v, want %v", names, want)
+	}
+	d := deployment{layout: l}
+	d.commands(cfg, set, strings.Repeat("b", 64))
+	reconciler := d.layout.roles[0]
+	broker := d.layout.roles[1]
+	if mount := reconciler.Devices[manifest.CredentialsVolume]; mount["readonly"] != "true" || mount["path"] != manifest.CredentialsMount {
+		t.Fatalf("reconciler must mount the credentials volume read only, got %v", mount)
+	}
+	for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys", manifest.CredentialsVolume} {
+		if _, found := broker.Devices[volume]; found {
+			t.Fatalf("credential volume %s was attached to the broker", volume)
 		}
-		// Every credential, the provider token included, belongs to the
-		// reconciler's credentials volume. The broker receives none.
-		var names []string
+	}
+	for _, flag := range []string{"-client-cert /ops-credentials/incus-client.crt", "-client-key /ops-credentials/incus-client.key",
+		"-token-file /ops-credentials/git-token"} {
+		if !strings.Contains(reconciler.Config["oci.entrypoint"], " "+flag+" ") {
+			t.Fatalf("reconciler arguments miss %q: %s", flag, reconciler.Config["oci.entrypoint"])
+		}
+	}
+	if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+manifest.CredentialsMount) {
+		t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
+	}
+	if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
+		t.Fatalf("wrong assigned network: %s", got)
+	}
+	for _, role := range d.layout.roles {
+		command := role.Config["oci.entrypoint"]
 		for _, file := range l.credentials {
-			names = append(names, file.name)
-		}
-		if want := []string{"incus-client.crt", "incus-client.key", "git-token", "providers/doppler"}; !slices.Equal(names, want) {
-			t.Fatalf("credential files = %v, want %v", names, want)
-		}
-		d := deployment{layout: l}
-		d.commands(cfg, set, strings.Repeat("b", 64))
-		reconciler := d.layout.roles[0]
-		broker := d.layout.roles[1]
-		if mount := reconciler.Devices[manifest.CredentialsVolume]; mount["readonly"] != "true" || mount["path"] != manifest.CredentialsMount {
-			t.Fatalf("reconciler must mount the credentials volume read only, got %v", mount)
-		}
-		for _, volume := range []string{"ops-reconcile-keys", "ops-broker-keys", manifest.CredentialsVolume} {
-			if _, found := broker.Devices[volume]; found {
-				t.Fatalf("credential volume %s was attached to the broker", volume)
-			}
-		}
-		for _, flag := range []string{"-client-cert /ops-credentials/incus-client.crt", "-client-key /ops-credentials/incus-client.key",
-			"-token-file /ops-credentials/git-token"} {
-			if !strings.Contains(reconciler.Config["oci.entrypoint"], " "+flag+" ") {
-				t.Fatalf("reconciler arguments miss %q: %s", flag, reconciler.Config["oci.entrypoint"])
-			}
-		}
-		if !strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir "+manifest.CredentialsMount) {
-			t.Fatalf("reconciler does not name its credential root last: %s", reconciler.Config["oci.entrypoint"])
-		}
-		if got := broker.Devices["eth0"]["network"]; got != "monitoring-net" {
-			t.Fatalf("wrong assigned network: %s", got)
-		}
-		for _, role := range d.layout.roles {
-			command := role.Config["oci.entrypoint"]
-			for _, file := range l.credentials {
-				if strings.Contains(command, string(file.data)) {
-					t.Fatal("bootstrap included a credential value in an entrypoint")
-				}
+			if strings.Contains(command, string(file.data)) {
+				t.Fatal("bootstrap included a credential value in an entrypoint")
 			}
 		}
 	}
@@ -151,8 +149,8 @@ func TestManagementIdentityTracksRolesAndIgnoresWorkloadChanges(t *testing.T) {
 	if edited("victoriametrics.yaml", "powerState: Running", "powerState: Stopped") != original {
 		t.Fatal("workload changes must keep the management authorization")
 	}
-	if edited("management.yaml", "    gitToken: {provider: reconcile-files, key: git-token}\n", "") == original {
-		t.Fatal("management credential changes must require a new authorization")
+	if edited("providers.yaml", "    config: example\n", "    config: other\n") == original {
+		t.Fatal("broker provider changes must require a new authorization")
 	}
 }
 

@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// scheme1Golden is the identity that releases up to v0.30 compute for
-// managementRoleManifests(a…a). Changing it breaks staged handoffs. The broker
-// provider became a Doppler provider whose token tokenRef selects a legacy
-// localFile volume: a localFile broker provider on an ops- volume is refused
-// since ADR-044, and the identity of the encoding for legacy revisions is kept.
+// scheme1Golden is the identity of scheme 1 for managementRoleManifests(a…a)
+// under the fixed credentials layout (ADR-044). It is a declared break: the
+// legacy credential declarations, which earlier releases hashed, are removed
+// without a handoff, so releases before this one cannot hand off into it. The
+// value changes only with the scheme-1 input itself.
 const scheme1Golden = "a9eb4549b2280f17e84e15bff9a58a073a32c725b45acebeb6fd598a863261fd"
 
 func decodeManagement(t *testing.T, doc string) Set {
@@ -78,7 +78,7 @@ func TestManagementIdentityBindsAuthoredInputAndRelease(t *testing.T) {
 		"release": managementRoleManifests(strings.Repeat("b", 64)),
 		"config": strings.Replace(base, "      oci.entrypoint: /ko-app/incus-ops broker run\n",
 			"      oci.entrypoint: /ko-app/incus-ops broker run\n      limits.cpu: \"2\"\n", 1),
-		"provider": strings.Replace(base, "directory: tokens", "directory: other", 1),
+		"provider": strings.Replace(base, "doppler: {project: fixture, config: dev}", "doppler: {project: fixture, config: prd}", 1),
 	}
 	for name, doc := range changed {
 		if got := identityOf(t, decodeManagement(t, doc), ManagementIdentityScheme); got == id {
