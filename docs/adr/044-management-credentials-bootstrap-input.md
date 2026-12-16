@@ -14,7 +14,7 @@ Gemessen am Zielmodell sind diese Zugangsdaten keine **verwaltete Ressource**. S
 
 **Management-Zugangsdaten sind Bootstrap-Eingabe außerhalb des Sollzustands.** Kein Manifest nennt sie, weder eine eigene Kind noch `IncusOps`. `IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` entfallen. Die Kind `ManagementConfiguration` wird nicht eingeführt.
 
-**OpenTofu ist ihr Eigentümer.** Bis zum Bootstrap trägt sie `incusops_bootstrap` mit den bisherigen Eingaben (`INCUS_OPS_*_FILE`) und schreibt sie in den festen Ablageort. Für Rotation und mehrere Provider folgt eine eigene Ressource `incusops_credentials` (Zielbild, noch nicht umgesetzt):
+**OpenTofu ist ihr Eigentümer.** Bis zum Bootstrap trägt sie `incusops_bootstrap` mit den bisherigen Eingaben (`INCUS_OPS_*_FILE`) und schreibt sie in den festen Ablageort. Für Rotation und mehrere Provider folgt eine eigene Ressource `incusops_credentials` (umgesetzt in [#384](https://github.com/sphr2k/incus-ops/issues/384)):
 
 ```hcl
 resource "incusops_credentials" "target" {
@@ -92,7 +92,7 @@ Ein Handoff kann die Felder nicht entfernen, ohne den Übergang der Management-I
 ## Folgen
 
 - Manifeste enthalten keine Angaben zur eigenen Anbindung von incus-ops mehr.
-- Rotation und neue Provider laufen über OpenTofu, ohne Handoff und ohne Git-Commit für den Token.
+- Rotation und neue Provider laufen über OpenTofu, ohne Handoff und ohne Git-Commit für den Token. `incusops_credentials` ist umgesetzt; ein entfernter `git_token_file` bleibt im Volume liegen, entfernte Provider-Token-Dateien werden gelöscht.
 - Mehrere Doppler-Provider sind möglich. Heute kennt der OpenTofu-Provider nur einen Provider namens `doppler`.
 - Ob eine Zugangsdatei fehlt, zeigt erst der laufende Reconciler, nicht `validate`. Der Status meldet es pro Provider.
 - ADR-040 und der Branch `feat/384-management-configuration` sind Historie.

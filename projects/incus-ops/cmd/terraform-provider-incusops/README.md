@@ -16,9 +16,9 @@ Build the binary into an unpacked local provider mirror from the Go module:
 ```sh
 mirror=/absolute/path/to/provider-mirror
 platform="$(go env GOOS)_$(go env GOARCH)"
-package="$mirror/incusops.local/sphr2k/incusops/0.2.1/$platform"
+package="$mirror/incusops.local/sphr2k/incusops/0.3.0-rc.2/$platform"
 mkdir -p "$package"
-go build -o "$package/terraform-provider-incusops_v0.2.1" ./cmd/terraform-provider-incusops
+go build -o "$package/terraform-provider-incusops_v0.3.0-rc.2" ./cmd/terraform-provider-incusops
 ```
 
 Select the mirror with a task-specific `TF_CLI_CONFIG_FILE`:
@@ -50,6 +50,22 @@ provider verifies the exact Git revision and recomputes the reviewed digest
 before changing Incus. A retry can recover a completed handoff by checking
 the role owner, the handoff marker and the broker acknowledgement. The
 resource has no destroy operation.
+
+## Management credentials
+
+`incusops_credentials` writes the reconciler's credentials into the
+`ops-credentials` volume after bootstrap has created it (ADR-044). It reads
+the files on the runner and stores only their SHA-256 digests in state. A
+changed certificate, key or Git token restarts the reconciler. A changed
+provider token does not, because the reconciler reads it on every fetch.
+Apply never triggers a handoff.
+
+Connection settings are the same as for `incusops_bootstrap`: the operator
+uses `INCUS_OPS_SERVER_CERT_FILE`, `INCUS_OPS_CLIENT_CERT_FILE` and
+`INCUS_OPS_CLIENT_KEY_FILE`. Destroy only removes the resource from state and
+deletes no files from the volume. A `git_token_file` that is removed from the
+configuration stays in the volume as well. A provider token file that leaves
+`provider_token_files` is deleted from the volume.
 
 ## Checkpoint scope
 
