@@ -776,6 +776,10 @@ class Queue:
         root = self.work / "tests"
         root.mkdir(parents=True, mode=0o700, exist_ok=True)
         checkout, log = root / test_id, root / f"{test_id}.log"
+        # Held until this process exits: the kernel drops it when the runner
+        # dies, which is how reap() tells a live run from an orphan.
+        runner = (root / f"{test_id}.lock").open("a")
+        fcntl.flock(runner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run = TestRun(
             id=test_id,
             owner=owner,
@@ -851,6 +855,8 @@ class Queue:
                     entry.outcome, entry.detail = outcome, detail
                     entry.phase = "passed" if outcome and outcome.passed else "failed"
                     entry.finished_at = datetime.now(UTC)
+                    (root / f"{test_id}.lock").unlink(missing_ok=True)
+                    runner.close()
                     return entry
         raise QueueError(f"test {test_id} left the queue history")
 
@@ -1037,6 +1043,32 @@ class Queue:
             if not follow:
                 return 0
             time.sleep(0.5)
+
+    def runner_alive(self, run: TestRun) -> bool:
+        """A running test is alive exactly while its runner holds the lock
+        file. A run without a lock file (from before the lock) has no runner."""
+        path = self.work / "tests" / f"{run.id}.lock"
+        try:
+            with path.open("r") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
+        return False
+
+    def reap(self) -> None:
+        """Fail running tests whose runner process is gone."""
+        with self.state() as state:
+            if all(t.phase != "running" or self.runner_alive(t) for t in state.tests):
+                return
+        with self.state(write=True) as state:
+            for run in state.tests:
+                if run.phase == "running" and not self.runner_alive(run):
+                    run.phase = "failed"
+                    run.finished_at = datetime.now(UTC)
+                    run.detail = "the runner process exited before the test finished; run the test again"
+                    (self.work / "tests" / f"{run.id}.lock").unlink(missing_ok=True)
 
     def lookup(self, build_id: str) -> Build | TestRun:
         with self.state() as state:
@@ -1408,6 +1440,7 @@ def main() -> int:
     elif action == "fail":
         print_json(queue.finish(args.owner, args.id, detail=args.detail))
     elif action == "status":
+        queue.reap()
         print_json(queue.lookup(args.id))
     elif action == "rollout-claim":
         print_json(queue.claim_rollout(args.owner, args.id))
@@ -1420,6 +1453,8 @@ def main() -> int:
         deadline = time.monotonic() + args.timeout
         lookup = queue.lookup if action == "wait" else queue.lookup_rollout
         while True:
+            if action == "wait":
+                queue.reap()
             snapshot = lookup(args.id)
             if isinstance(snapshot, (Build, TestRun)):
                 if snapshot.phase in FINISHED:
@@ -1439,6 +1474,8 @@ def main() -> int:
                 return 124
             time.sleep(min(2, remaining))
     else:
+        if action == "list":
+            queue.reap()
         with queue.state() as state:
             print_json(state if action == "list" else {"valid": True})
     return 0

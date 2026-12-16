@@ -309,6 +309,9 @@ if head != inputs["revision"]:
     sys.exit("checkout is not the pinned revision")
 if sys.argv[1] == "crash":
     sys.exit(3)
+if sys.argv[1] == "hang":
+    import time
+    time.sleep(60)
 passed = sys.argv[1] == "pass"
 print(json.dumps({"passed": passed, "packages": 2, "failed": [] if passed else ["example/pkg"]}))
 """
@@ -419,6 +422,35 @@ class TestRunTest(unittest.TestCase):
         self.assertEqual(run["phase"], "failed")
         self.assertIsNone(run["outcome"])
         self.assertIn("exited 3", run["detail"])
+
+    def test_a_run_whose_runner_died_is_failed_and_a_live_one_is_kept(self):
+        self.configure("hang")
+        runner = subprocess.Popen(
+            [CLI, "test", "sample", "--owner", "agent", "--issue", "7",
+             "--ref", self.revision],
+            env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        # Like an agent shell that ends: the whole process group dies.
+        kill = lambda: os.killpg(runner.pid, 9)
+        self.addCleanup(lambda: runner.poll() is None and kill())
+        deadline = time.monotonic() + 20
+        tests = []
+        while not tests and time.monotonic() < deadline:
+            tests = json.loads(self.cli("list", "sample").stdout)["tests"]
+            time.sleep(0.2)
+        self.assertEqual(len(tests), 1)
+        run_id = tests[0]["id"]
+        # The runner is alive: list, status and wait leave the run alone.
+        listed = json.loads(self.cli("list", "sample").stdout)["tests"]
+        self.assertEqual(listed[0]["phase"], "running")
+        self.assertEqual(self.cli("wait", "sample", run_id, "--timeout", "1").returncode, 124)
+        kill()
+        runner.wait()
+        status = json.loads(self.cli("status", "sample", run_id).stdout)
+        self.assertEqual(status["phase"], "failed")
+        self.assertIn("runner process exited", status["detail"])
+        self.assertEqual(self.cli("wait", "sample", run_id).returncode, 1)
 
     def test_a_project_without_a_test_command_is_rejected(self):
         (self.config / "sample.json").write_text(
