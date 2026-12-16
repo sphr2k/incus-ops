@@ -336,17 +336,16 @@ func TestProtectedSourceIsNeverDelivered(t *testing.T) {
 	}
 }
 
-// protectedGitTokenSet declares a management Git token on a local provider.
+// protectedGitTokenSet declares a provider on the reserved credentials volume,
+// where the management Git token lives (ADR-044).
 func protectedGitTokenSet(t *testing.T) manifest.Set {
 	t.Helper()
 	return manifest.Set{
 		Providers: []manifest.SecretProvider{{
 			Metadata: manifest.Metadata{Name: "management"},
-			Spec:     manifest.SecretProviderSpec{Type: "localFile", LocalFile: &manifest.LocalFileSpec{Volume: "ops-management", Directory: "git"}},
+			Spec: manifest.SecretProviderSpec{Type: "localFile",
+				LocalFile: &manifest.LocalFileSpec{Volume: manifest.CredentialsVolume, Directory: "git"}},
 		}},
-		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{Credentials: &manifest.ManagementCredentials{
-			GitToken: &manifest.DirectSecretRef{Provider: "management", Key: "token"},
-		}}},
 	}
 }
 

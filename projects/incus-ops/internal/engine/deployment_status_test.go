@@ -147,21 +147,12 @@ func TestStatusConsumerProjectionOnlyMountsSanitizedSubtree(t *testing.T) {
 	}
 	set := manifest.Set{
 		Instances: []manifest.Instance{instance("reader"), instance("other")},
-		Providers: []manifest.SecretProvider{{
-			Metadata: manifest.Metadata{Name: "fixture-input-provider", Project: project},
-			Spec: manifest.SecretProviderSpec{Type: "localFile",
-				LocalFile: &manifest.LocalFileSpec{Volume: "fixture-inputs", Directory: "management"}},
-		}},
 		IncusOps: &manifest.IncusOps{
 			Metadata: manifest.Metadata{Name: "example", Project: project},
 			Spec: manifest.IncusOpsSpec{
 				ReconcilerRef:  manifest.NamedReference{Name: "fixture-reconciler"},
 				BrokerRef:      manifest.NamedReference{Name: "fixture-broker"},
 				StatusConsumer: &manifest.NamedReference{Name: "reader"},
-				Credentials: &manifest.ManagementCredentials{
-					IncusClientCertificate: manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.crt"},
-					IncusClientKey:         manifest.DirectSecretRef{Provider: "fixture-input-provider", Key: "client.key"},
-				},
 			},
 		},
 	}
@@ -199,21 +190,21 @@ kind: SecretProvider
 metadata: {name: reconcile-files}
 spec:
   type: localFile
-  localFile: {volume: ops-reconcile-keys, directory: keys}
+  localFile: {volume: fixture-reconcile-keys, directory: keys}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: broker-tokens}
 spec:
   type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  localFile: {volume: fixture-broker-tokens, directory: tokens}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: fixture, config: dev, tokenRef: {provider: broker-tokens, key: doppler.token}}
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration
@@ -229,10 +220,6 @@ spec:
   reconcilerRef: {name: incus-ops-reconcile}
   brokerRef: {name: incus-ops-broker}
   brokerProviders: [doppler]
-  credentials:
-    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
-    incusClientKey: {provider: reconcile-files, key: incus-client.key}
-    gitToken: {provider: reconcile-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

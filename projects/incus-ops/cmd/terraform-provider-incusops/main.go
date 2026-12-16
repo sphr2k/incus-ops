@@ -121,7 +121,7 @@ func run(ctx context.Context, settings bootstrap.Options, project string) error 
 	if err != nil {
 		return err
 	}
-	layout, err := set.PlanBootstrap(true)
+	layout, err := set.PlanBootstrap()
 	if err != nil {
 		return err
 	}

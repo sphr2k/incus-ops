@@ -52,7 +52,7 @@ func startGitRecoveryFixture(addr, pool string, localFile bool, recovery string)
 type: "localFile",localFile: {volume: "ops-broker-tokens",directory: "private"}}}
 ---
 {apiVersion: "incus-ops.io/v1alpha1",kind: "SecretProvider",metadata: {name: "doppler"},spec: {
-type: "doppler",doppler: {project: "fixture",config: "dev",tokenRef: {provider: "fixture-tokens",key: "doppler-token"}}}}
+type: "doppler",doppler: {project: "fixture",config: "dev"}}}
 `
 	if localFile {
 		providerName = "fixture-local"

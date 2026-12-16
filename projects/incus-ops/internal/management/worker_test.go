@@ -1,9 +1,7 @@
 package management
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -77,32 +75,20 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		FromImage: strings.Repeat("c", 64), ToImage: strings.Repeat("d", 64),
 		Architecture: "x86_64", Reconciler: "controller", Broker: "secrets", Phase: staged,
 	}
-	// The desired management declares its credentials in the legacy form on
-	// the volume ops-inputs, which the reconciler mounts. The broker's Doppler
-	// token is named by the same volume.
+	// The roles run the fixed credentials layout that bootstrap writes (ADR-044).
 	snapshot, err := manifest.EncodeSnapshot(decodeSet(t, managementYAML("bridge", "")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.Snapshot = snapshot
-	const credentials = "ops-inputs"
-	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int),
-		legacy: map[string][]byte{
-			credentials + "/management/client.crt":   []byte("certificate"),
-			credentials + "/management/client.key":   []byte("key"),
-			"ops-broker-inputs/secrets/broker-token": []byte("doppler"),
-		}, published: make(map[string][]byte)}
+	n := &fakeNative{instances: make(map[string]*api.Instance), rebuilds: make(map[string]int)}
 	for _, r := range p.roles() {
 		entry := incusapi.BootstrapBinary + " " + r.mode + " run"
 		stateVolume := "ops-broker-state"
 		devices := api.DevicesMap{"state": {"type": "disk", "path": "/ops-state", "source": stateVolume, "pool": "local"}}
 		if r.mode == "reconcile" {
-			entry += " -management-identity " + p.From +
-				" -client-cert /ops-credentials/ops-inputs/management/client.crt" +
-				" -client-key /ops-credentials/ops-inputs/management/client.key -credentials-dir /ops-credentials"
+			entry += " -management-identity " + p.From
 			devices["state"]["source"] = "ops-journal"
-			devices[credentials] = credentialDevice("local", credentials)
-			devices["ops-broker-inputs"] = credentialDevice("local", "ops-broker-inputs")
 		} else {
 			entry += " -bootstrap-identity " + p.From
 		}
@@ -115,6 +101,7 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 		}}
 	}
 	n.owner = p.Owner
+	withCredentials(n.instances[p.Reconciler])
 	p.ReconcilerSpec, err = roleHash(n.instances[p.Reconciler], p, "reconcile")
 	if err != nil {
 		t.Fatal(err)
@@ -189,22 +176,15 @@ func TestUpgradeResumesWithTheSameVolumes(t *testing.T) {
 			t.Fatalf("role %s did not converge", r.name)
 		}
 	}
-	// The upgrade moved the credentials into the fixed layout: the reconciler
-	// mounts it read-only and names its files; the legacy mount is gone, and
-	// the broker mounts none of the layout.
+	// The handoff keeps the fixed credentials layout: the reconciler mounts it
+	// read-only and names its files, and the broker mounts none of it.
 	reconciler, secrets := n.instances[p.Reconciler], n.instances[p.Broker]
-	if !maps.Equal(reconciler.Devices[manifest.CredentialsVolume], fixedCredentialDevice("local")) ||
-		reconciler.Devices[credentials] != nil ||
-		!strings.Contains(reconciler.Config["oci.entrypoint"], " -client-cert /ops-credentials/incus-client.crt ") ||
+	if !maps.Equal(reconciler.Devices[manifest.CredentialsVolume], fixedCredentialDevice()) ||
 		!strings.HasSuffix(reconciler.Config["oci.entrypoint"], " -credentials-dir /ops-credentials") {
-		t.Fatalf("reconciler did not move to the fixed credentials layout: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
+		t.Fatalf("reconciler lost the fixed credentials layout: %v %q", reconciler.Devices, reconciler.Config["oci.entrypoint"])
 	}
 	if _, mounted := secrets.Devices[manifest.CredentialsVolume]; mounted || strings.Contains(secrets.Config["oci.entrypoint"], "-credentials-dir") {
 		t.Fatalf("broker holds credentials: %v", secrets.Devices)
-	}
-	if !maps.EqualFunc(n.published, map[string][]byte{"incus-client.crt": []byte("certificate"),
-		"incus-client.key": []byte("key"), "providers/broker-files": []byte("doppler")}, bytes.Equal) {
-		t.Fatalf("credentials layout holds %v", n.published)
 	}
 	if n.instances[p.Reconciler].Devices["state"]["source"] != "ops-journal" ||
 		n.instances[p.Broker].Devices["state"]["source"] != "ops-broker-state" ||
@@ -241,56 +221,21 @@ type fakeNative struct {
 	startups   []string
 	// imported is the fingerprint ImportOCIImage returns.
 	imported string
-	// legacy holds the files of the legacy volumes, keyed by volume and path,
-	// and published the files of the credentials layout.
-	legacy    map[string][]byte
-	published map[string][]byte
 }
 
-// ReadRetainedBootstrapFile reads a file of a legacy volume.
-func (n *fakeNative) ReadRetainedBootstrapFile(_ context.Context, _, volume string, _ uuid.UUID, file string, _ int) ([]byte, error) {
-	data, ok := n.legacy[volume+file]
-	if !ok {
-		return nil, api.StatusErrorf(http.StatusNotFound, "not found")
-	}
-	return bytes.Clone(data), nil
+// fixedCredentialDevice is the reconciler's read-only mount of the credentials
+// layout (ADR-044).
+func fixedCredentialDevice() map[string]string {
+	return map[string]string{"type": "disk", "pool": "local", "source": manifest.CredentialsVolume,
+		"path": manifest.CredentialsMount, "readonly": "true"}
 }
 
-// withLegacyCredentials gives a reconciler the credential arguments, mounts and
-// files of a deployment that declares its credentials in the legacy form (see
-// managementYAML), which is the state a handoff migrates.
-func withLegacyCredentials(n *fakeNative, live *api.Instance) {
-	live.Config["oci.uid"], live.Config["oci.gid"] = "65532", "65532"
-	live.Config["oci.entrypoint"] += " -client-cert /ops-credentials/ops-inputs/management/client.crt" +
-		" -client-key /ops-credentials/ops-inputs/management/client.key -credentials-dir /ops-credentials"
-	live.Devices["ops-inputs"] = credentialDevice("local", "ops-inputs")
-	live.Devices["ops-broker-inputs"] = credentialDevice("local", "ops-broker-inputs")
-	n.legacy = map[string][]byte{
-		"ops-inputs/management/client.crt":       []byte("certificate"),
-		"ops-inputs/management/client.key":       []byte("key"),
-		"ops-broker-inputs/secrets/broker-token": []byte("doppler"),
-	}
-}
-
-// PublishCredentials stores the files of the layout. An existing file with
-// other content is a collision.
-func (n *fakeNative) PublishCredentials(_ context.Context, _ string, owner uuid.UUID, _ string, _, _ uint32, files []incusapi.CredentialFile) error {
-	if owner != n.owner {
-		return errors.New("credentials volume owner mismatch")
-	}
-	if n.published == nil {
-		n.published = make(map[string][]byte)
-	}
-	for _, file := range files {
-		if existing, ok := n.published[file.Name]; ok {
-			if !bytes.Equal(existing, file.Data) {
-				return errors.New("credentials collision")
-			}
-			continue
-		}
-		n.published[file.Name] = bytes.Clone(file.Data)
-	}
-	return nil
+// withCredentials gives a reconciler the credential arguments and the mount
+// that bootstrap writes.
+func withCredentials(live *api.Instance) {
+	live.Config["oci.entrypoint"] += " -client-cert " + manifest.CredentialPath(manifest.IncusClientCertFile) +
+		" -client-key " + manifest.CredentialPath(manifest.IncusClientKeyFile) + " -credentials-dir " + manifest.CredentialsMount
+	live.Devices[manifest.CredentialsVolume] = fixedCredentialDevice()
 }
 
 func (n *fakeNative) GetInstance(_ context.Context, name string) (*api.Instance, string, error) {

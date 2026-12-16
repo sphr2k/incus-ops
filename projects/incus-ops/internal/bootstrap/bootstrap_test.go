@@ -19,41 +19,23 @@ import (
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
-// withoutLegacyDeclarations is the manifest as the fixed layout admits it:
-// IncusOps.spec.credentials and every tokenRef are removed (ADR-044).
-func withoutLegacyDeclarations(set manifest.Set) manifest.Set {
-	spec := *set.IncusOps
-	spec.Spec.Credentials = nil
-	set.IncusOps = &spec
-	set.Providers = slices.Clone(set.Providers)
-	for i := range set.Providers {
-		if doppler := set.Providers[i].Spec.Doppler; doppler != nil {
-			copied := *doppler
-			copied.TokenRef = nil
-			set.Providers[i].Spec.Doppler = &copied
-		}
-	}
-	return set
-}
-
 func TestBootstrapLayoutUsesTheFixedCredentialVolume(t *testing.T) {
-	legacy := monitoringSnapshot(t)
-	plan, err := legacy.PlanBootstrap(true)
+	set := monitoringSnapshot(t)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := Options{ClientCert: testInput(t, "synthetic-pem-data"), ClientKey: testInput(t, "synthetic-private-key-data"),
 		BrokerTokens: map[string]string{"doppler": testInput(t, "synthetic-token")}}
 	cfg.Git.TokenFile = testInput(t, "synthetic-git-read-marker")
-	if _, err := makeLayout(legacy, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
+	if _, err := makeLayout(set, plan, cfg); err == nil || !strings.Contains(err.Error(), "published") {
 		t.Fatalf("placeholder must be rejected, got %v", err)
 	}
 
 	for _, role := range []manifest.Instance{plan.Reconciler, plan.Broker} {
 		role.Spec.Source.OCI.Digest = "sha256:" + strings.Repeat("a", 64)
 	}
-	// The layout is the same with and without the legacy declarations.
-	for _, set := range []manifest.Set{legacy, withoutLegacyDeclarations(legacy)} {
+	{
 		l, err := makeLayout(set, plan, cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -104,7 +86,7 @@ func TestBootstrapLayoutUsesTheFixedCredentialVolume(t *testing.T) {
 
 func TestBootstrapWiresPinnedControlWithoutUnixVolume(t *testing.T) {
 	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +298,7 @@ func testInput(t *testing.T, data string) string {
 
 func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +376,7 @@ func TestBootstrapGivesOnlyTheReconcilerCertificateStorage(t *testing.T) {
 				break
 			}
 		}
-		plan2, err := colliding.PlanBootstrap(true)
+		plan2, err := colliding.PlanBootstrap()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -209,40 +209,11 @@ func (w upgradeWorker) step(ctx context.Context, p Plan) (phase, error) {
 			w.Writer.CheckVolumeProject(ctx) != nil {
 			return p.Phase, waitReason("initial handoff checks failed")
 		}
-		set, err := snapshotSet(p)
-		if err != nil {
-			return p.Phase, err
-		}
 		for _, r := range p.roles() {
 			live, _, err := readRole(ctx, w.Writer, p, r)
 			if err != nil || live.Config["volatile.base_image"] != p.FromImage ||
 				verifyVolumes(ctx, w.Writer, p, live) != nil || w.Writer.CheckRebuild(ctx, r.name) != nil {
 				return p.Phase, waitReason("original management role failed verification")
-			}
-			// Copy the credentials into the fixed layout before fencing. The
-			// running roles are untouched, and a failure only waits.
-			if r.mode == "reconcile" {
-				if err := stageCredentials(ctx, w.Writer, p, set, live); err != nil {
-					return p.Phase, err
-				}
-			}
-			// Prove before fencing that the migration is possible and yields
-			// a layout this worker accepts.
-			argv, err := roleArgs(live, r.mode)
-			if err != nil {
-				return p.Phase, err
-			}
-			migrated, devices, err := migrateCredentials(r.mode, argv, live.Devices, set)
-			if err != nil {
-				return p.Phase, fmt.Errorf("%w: provider credentials of role %s cannot be migrated", errUpgrade, r.name)
-			}
-			if err := migratedRoleMatches(live, p, r, migrated, devices); err != nil {
-				return p.Phase, err
-			}
-			target := *live
-			target.Devices = devices
-			if err := verifyVolumes(ctx, w.Writer, p, &target); err != nil {
-				return p.Phase, err
 			}
 		}
 		if err := w.checkNetworks(ctx, p); err != nil {
@@ -415,18 +386,6 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 				}
 			}
 		}
-		// The reconciler mounts the fixed credentials layout and the broker
-		// none of it. The broker otherwise keeps its original startup marker:
-		// its epoch and high-water state remain read by the same arguments on
-		// the original volume.
-		set, err := snapshotSet(p)
-		if err != nil {
-			return nil, err
-		}
-		argv, config.Devices, err = migrateCredentials(r.mode, argv, config.Devices, set)
-		if err != nil {
-			return nil, err
-		}
 		argv, config.Devices, err = switchBrokerControl(argv, config.Devices, p, r.mode, false)
 		if err != nil {
 			return nil, err
@@ -446,7 +405,7 @@ func (w upgradeWorker) replaceRoot(ctx context.Context, p Plan, r role) (*api.In
 		}
 		live, _, err = readRole(ctx, w.Writer, p, r)
 		if err != nil || live.Config[incusapi.BootstrapIdentityKey] != p.To || !settingsApplied(live, p, r) ||
-			!credentialsMigrated(live, r.mode, set) || (r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
+			(r.mode == "reconcile" && !clusterSwitched(live, cluster)) {
 			return nil, errUpgrade
 		}
 	}

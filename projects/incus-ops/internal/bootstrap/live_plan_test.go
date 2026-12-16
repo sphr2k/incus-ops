@@ -92,7 +92,7 @@ type reviewFixture struct {
 func newReviewFixture(t *testing.T, clustered bool) reviewFixture {
 	t.Helper()
 	set := monitoringSnapshot(t)
-	plan, err := set.PlanBootstrap(true)
+	plan, err := set.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}

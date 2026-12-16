@@ -1,9 +1,0 @@
-apiVersion: "incus-ops.io/v1alpha1"
-kind: "SecretProvider"
-metadata:
-  name: "doppler"
-spec:
-  type: "doppler"
-  doppler:
-    project: "monitoring"
-    config: "example"

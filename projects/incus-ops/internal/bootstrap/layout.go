@@ -133,8 +133,7 @@ func makeLayout(set manifest.Set, plan manifest.BootstrapPlan, cfg Options) (lay
 	if err := l.addCredential(manifest.IncusClientKeyFile, cfg.ClientKey, true); err != nil {
 		return l, err
 	}
-	gitRequired := set.IncusOps.Spec.Credentials != nil && set.IncusOps.Spec.Credentials.GitToken != nil
-	if cfg.Git.TokenFile != "" || gitRequired {
+	if cfg.Git.TokenFile != "" {
 		if err := l.addCredential(manifest.GitTokenFile, cfg.Git.TokenFile, true); err != nil {
 			return l, err
 		}

@@ -61,18 +61,11 @@ type LocalSource struct {
 
 // DopplerSource reads one Doppler config. Its service token is the file of
 // the named SecretProvider in the reconciler's credentials layout (ADR-044).
-//
-// LegacyToken and LegacyTokenKey are the token location of a bundle that an
-// earlier release persisted. They are decoded so that a broker or journal can
-// still read and acknowledge that bundle across the upgrade; new bundles name
-// Provider instead and never set them.
 type DopplerSource struct {
-	Project        string        `json:"project"`
-	Config         string        `json:"config"`
-	Provider       string        `json:"provider,omitempty"`
-	LegacyToken    *LocalSource  `json:"token,omitempty"`
-	LegacyTokenKey string        `json:"tokenKey,omitempty"`
-	MaxAge         time.Duration `json:"maxAge,omitempty"`
+	Project  string        `json:"project"`
+	Config   string        `json:"config"`
+	Provider string        `json:"provider"`
+	MaxAge   time.Duration `json:"maxAge,omitempty"`
 }
 
 var ErrProjection = errors.New("invalid secret projection")
@@ -149,13 +142,8 @@ func (source ProviderSource) Valid() bool {
 		return local.Valid()
 	}
 	if doppler != nil {
-		if !ValidFileKey(doppler.Project) || !ValidFileKey(doppler.Config) || doppler.MaxAge < 0 {
-			return false
-		}
-		if doppler.Provider != "" {
-			return ValidFileKey(doppler.Provider) && doppler.LegacyToken == nil && doppler.LegacyTokenKey == ""
-		}
-		return doppler.LegacyToken != nil && doppler.LegacyToken.Valid() && ValidFileKey(doppler.LegacyTokenKey)
+		return ValidFileKey(doppler.Project) && ValidFileKey(doppler.Config) && ValidFileKey(doppler.Provider) &&
+			doppler.MaxAge >= 0
 	}
 	return true
 }

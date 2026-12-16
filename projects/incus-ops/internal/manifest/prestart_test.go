@@ -19,23 +19,6 @@ func boundOCIInstanceForPreStart(steps []PreStartStep) Set {
 				Doppler: &DopplerSpec{
 					Project: "demo",
 					Config:  "prd",
-					TokenRef: &DirectSecretRef{
-						Provider: "local-token",
-						Key:      "token",
-					},
-				},
-			},
-		}, {
-			APIVersion: Version,
-			Kind:       SecretProviderKind,
-			Metadata:   Metadata{Project: "demo", Name: "local-token"},
-			Spec: SecretProviderSpec{
-				Type: "localFile",
-				LocalFile: &LocalFileSpec{
-					Volume:    "ops-doppler-token",
-					Directory: "doppler",
-					UID:       65532,
-					GID:       65532,
 				},
 			},
 		}},

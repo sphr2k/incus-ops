@@ -13,14 +13,14 @@ kind: SecretProvider
 metadata: {name: local}
 spec:
   type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  localFile: {volume: fixture-tokens, directory: private}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: sample, config: dry, tokenRef: {provider: local, key: provider-token}}
+  doppler: {project: sample, config: dry}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance
@@ -67,14 +67,14 @@ kind: SecretProvider
 metadata: {name: local}
 spec:
   type: localFile
-  localFile: {volume: ops-tokens, directory: private}
+  localFile: {volume: fixture-tokens, directory: private}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: sample, config: dry, tokenRef: {provider: local, key: provider-token}}
+  doppler: {project: sample, config: dry}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

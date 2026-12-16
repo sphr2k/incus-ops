@@ -1,25 +1,5 @@
-# The smallest management installation: roles on the default profile
-# network with local file credentials.
-apiVersion: "incus-ops.io/v1alpha1"
-kind: "SecretProvider"
-metadata:
-  name: "files"
-spec:
-  type: "localFile"
-  localFile:
-    volume: "ops-reconcile-keys"
-    directory: "keys"
----
-apiVersion: "incus-ops.io/v1alpha1"
-kind: "SecretProvider"
-metadata:
-  name: "tokens"
-spec:
-  type: "localFile"
-  localFile:
-    volume: "ops-broker-keys"
-    directory: "keys"
----
+# The smallest management installation: roles on the default profile network.
+# The management credentials are bootstrap input (ADR-044) and not declared.
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "SecretProvider"
 metadata:
@@ -29,9 +9,6 @@ spec:
   doppler:
     project: "ops"
     config: "prod"
-    tokenRef:
-      provider: "tokens"
-      key: "doppler-token"
 ---
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "IncusOps"
@@ -45,13 +22,6 @@ spec:
     name: "broker"
   brokerProviders:
     - "secrets"
-  credentials:
-    incusClientCertificate:
-      provider: "files"
-      key: "client.crt"
-    incusClientKey:
-      provider: "files"
-      key: "client.key"
 ---
 apiVersion: "incus-ops.io/v1alpha1"
 kind: "Instance"

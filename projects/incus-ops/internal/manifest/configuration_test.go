@@ -107,7 +107,7 @@ kind: SecretProvider
 metadata: { name: bootstrap-tokens, project: prod }
 spec:
   type: localFile
-  localFile: { volume: ops-broker-tokens, directory: tokens }
+  localFile: { volume: fixture-broker-tokens, directory: tokens }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -119,7 +119,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider
@@ -309,7 +308,7 @@ kind: SecretProvider
 metadata: { name: bootstrap-tokens, project: prod }
 spec:
   type: localFile
-  localFile: { volume: ops-broker-tokens, directory: tokens }
+  localFile: { volume: fixture-broker-tokens, directory: tokens }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
@@ -319,7 +318,6 @@ spec:
   doppler:
     project: homelab
     config: prod
-    tokenRef: { provider: bootstrap-tokens, key: doppler.token }
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: DNSProvider

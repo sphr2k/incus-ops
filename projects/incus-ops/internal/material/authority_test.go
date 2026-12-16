@@ -230,18 +230,13 @@ func TestAuthorityProtectedKeyRejectionIncludingAliasesAndPurposeBounds(t *testi
 	}
 	doppler := func(name string) manifest.SecretProvider {
 		return manifest.SecretProvider{Metadata: manifest.Metadata{Name: name}, Spec: manifest.SecretProviderSpec{Type: "doppler",
-			Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod", TokenRef: &manifest.DirectSecretRef{Provider: "tokens-local", Key: "doppler-token"}}}}
+			Doppler: &manifest.DopplerSpec{Project: "lab", Config: "prod"}}}
 	}
-	// The same declaration admission validates: management credentials on
-	// their own volume, tokens on another, and two aliases of one Doppler
-	// config.
+	// Every ops- volume is reserved for incus-ops (ADR-044), and the registry
+	// and DNS tokens sit on workload volumes that must stay separate from it.
 	set := manifest.Set{
 		IncusOps: &manifest.IncusOps{Spec: manifest.IncusOpsSpec{
 			BrokerProviders: []string{"workload-doppler"},
-			Credentials: &manifest.ManagementCredentials{
-				IncusClientCertificate: manifest.DirectSecretRef{Provider: "management-local", Key: "incus-cert"},
-				IncusClientKey:         manifest.DirectSecretRef{Provider: "management-local", Key: "incus-key"},
-			},
 		}},
 		Providers: []manifest.SecretProvider{
 			local("management-local", "ops-management", "private"), local("tokens-local", "ops-tokens", "tokens"),

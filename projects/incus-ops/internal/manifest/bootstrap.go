@@ -25,18 +25,13 @@ func (set Set) validateIncusOps() error {
 }
 
 // PlanBootstrap adds startup requirements to an already decoded Git snapshot.
-func (set Set) PlanBootstrap(authenticatedGit bool) (BootstrapPlan, error) {
+func (set Set) PlanBootstrap() (BootstrapPlan, error) {
 	plan, err := set.managementInstances()
 	if err != nil {
 		return BootstrapPlan{}, err
 	}
 	if plan.Reconciler.Spec.PowerState != "Running" || plan.Broker.Spec.PowerState != "Running" {
 		return BootstrapPlan{}, errors.New("bootstrap requires Running power state for reconciler and broker")
-	}
-	// A legacy declaration without a Git reference cannot take an
-	// authenticated Git input. The fixed layout has no declaration to check.
-	if creds := set.IncusOps.Spec.Credentials; authenticatedGit && creds != nil && creds.GitToken == nil {
-		return BootstrapPlan{}, errors.New("authenticated Git requires an IncusOps Git credential reference")
 	}
 	plan.Networks = set.managementNetworks(plan)
 	plan.Pools, err = set.managementPools(plan)

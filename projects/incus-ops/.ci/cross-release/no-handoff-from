@@ -1,0 +1,4 @@
+# Releases whose management handoff into this release is unsupported (ADR-044):
+# the breaking release has no migration, so existing deployments are re-bootstrapped.
+# One extended regular expression per line, matched against the previous tag.
+^v0\.54\.

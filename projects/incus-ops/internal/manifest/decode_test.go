@@ -289,14 +289,14 @@ kind: SecretProvider
 metadata: {name: broker-tokens}
 spec:
   type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  localFile: {volume: fixture-broker-tokens, directory: tokens}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: fixture, config: dev, tokenRef: {provider: broker-tokens, key: doppler.token}}
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Configuration
@@ -488,7 +488,7 @@ func TestBootAutostartDefaultsForManagementRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := restored.PlanBootstrap(true)
+	plan, err := restored.PlanBootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,21 +534,21 @@ kind: SecretProvider
 metadata: {name: reconcile-files}
 spec:
   type: localFile
-  localFile: {volume: ops-reconcile-keys, directory: keys}
+  localFile: {volume: fixture-reconcile-keys, directory: keys}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: broker-tokens}
 spec:
   type: localFile
-  localFile: {volume: ops-broker-tokens, directory: tokens}
+  localFile: {volume: fixture-broker-tokens, directory: tokens}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: SecretProvider
 metadata: {name: doppler}
 spec:
   type: doppler
-  doppler: {project: fixture, config: dev, tokenRef: {provider: broker-tokens, key: doppler.token}}
+  doppler: {project: fixture, config: dev}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: IncusOps
@@ -557,10 +557,6 @@ spec:
   reconcilerRef: {name: incus-ops-reconcile}
   brokerRef: {name: incus-ops-broker}
   brokerProviders: [doppler]
-  credentials:
-    incusClientCertificate: {provider: reconcile-files, key: incus-client.crt}
-    incusClientKey: {provider: reconcile-files, key: incus-client.key}
-    gitToken: {provider: reconcile-files, key: git-token}
 ---
 apiVersion: incus-ops.io/v1alpha1
 kind: Instance

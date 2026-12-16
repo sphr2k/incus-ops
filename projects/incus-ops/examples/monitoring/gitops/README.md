@@ -4,8 +4,8 @@ Dieses Beispiel zeigt die GitOps-Quelle für ein Incus-Projekt. Der veröffentli
 
 - Projekt `monitoring`, Bridge `monitoring-net` und Pool `metrics` legt OpenTofu im privaten Deployment an. Die Manifeste referenzieren sie nur über den Namen: beide Management-Rollen und VictoriaMetrics über `networkRef`, das Volume über `pool`. Incus vergibt die Adressen per DHCP.
 - [storage.yaml](storage.yaml) deklariert das persistente Daten-Volume.
-- [providers.yaml](providers.yaml) hält Management- und Provider-Credentials auf getrennten Volumes; beide gehören dem Reconciler, der Broker erhält keines. Der Doppler-Provider referenziert den für ihn freigegebenen Service Token aus dem geschützten localFile-Volume.
-- [management.yaml](management.yaml) enthält das gemeinsame `Image` und die zwei `Instance`-Manifeste für Reconciler und Broker. `IncusOps` ordnet ihnen die Rollen zu und referenziert Broker-Provider und Credentials. Der Digest im `Image` muss im privaten Deployment durch den verifizierten Release-Digest ersetzt werden.
+- [providers.yaml](providers.yaml) deklariert den Doppler-Provider. Sein Service Token liegt nicht im Manifest, sondern im Bootstrap-Volume `ops-credentials` unter `providers/doppler` (ADR-044). Management-Credentials sind ebenfalls Bootstrap-Eingabe und stehen in keinem Manifest.
+- [management.yaml](management.yaml) enthält das gemeinsame `Image` und die zwei `Instance`-Manifeste für Reconciler und Broker. `IncusOps` ordnet ihnen die Rollen zu und referenziert die Broker-Provider. Der Digest im `Image` muss im privaten Deployment durch den verifizierten Release-Digest ersetzt werden.
 - [victoriametrics.yaml](victoriametrics.yaml) enthält das gepinnte Image, die Scrape-Datei, das TLS-Secret sowie die Instanz und ihre Mounts.
 
 ```sh
