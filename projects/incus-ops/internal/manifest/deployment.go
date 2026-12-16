@@ -211,8 +211,9 @@ func (spec *SecretProviderSpec) normalize() error {
 	switch spec.Type {
 	case "localFile":
 		local := spec.LocalFile
-		// ops- volumes belong to incus-ops and no localFile provider may name one (ADR-044).
-		if spec.Doppler == nil && local != nil && !ManagementName(local.Volume) &&
+		// ops- volumes belong to incus-ops and no localFile provider may name one, nor
+		// the providers directory of the credentials layout (ADR-044).
+		if spec.Doppler == nil && local != nil && !ManagementName(local.Volume) && local.Volume != ProvidersDirectory &&
 			validName(local.Volume) && local.Directory == path.Clean(local.Directory) && !path.IsAbs(local.Directory) {
 			for _, part := range strings.Split(local.Directory, "/") {
 				if !validName(part) {

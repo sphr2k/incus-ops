@@ -791,8 +791,10 @@ func outputDigest(env, files map[string]string) [sha256.Size]byte {
 // credentials layout: providers/<provider> under the reconciler's credential
 // root. A missing file is reported for that provider only.
 func readProviderToken(credentialsDir, provider string, maxBytes int) ([]byte, error) {
+	// A malformed root or name is a configuration error, not a missing token,
+	// so bootstrap verification does not accept it as one.
 	if credentialsDir == "" || !filepath.IsAbs(credentialsDir) || !policy.ValidFileKey(provider) || maxBytes <= 0 {
-		return nil, ErrSourceMissing
+		return nil, ErrSourceUnavailable
 	}
 	root, err := os.OpenRoot(credentialsDir)
 	if err != nil {
