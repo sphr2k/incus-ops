@@ -254,9 +254,15 @@ Use Run Cloud for Go tests and build from the unmerged topic. Product CI can
 run in parallel. Keep the product PR open until the live test passes. Protected
 product integration and signed releases follow their separate delivery path.
 
-Install or update the workstation CLI from the repository root with
-`install -m 755 scripts/dev-queue ~/scripts/dev-queue`. The queue keeps its
-configuration and state separately from the executable.
+Link the workstation CLI from the repository root with
+`ln -sf "$PWD/scripts/dev-queue" ~/scripts/dev-queue`, so it follows the
+checkout. The queue keeps its configuration and state separately from the
+executable.
+
+A test run belongs to the process that started it. If that process exits
+before the run finishes, for example because an agent ended its shell,
+`list`, `status` and `wait` mark the run as failed. Start a test in the
+foreground and report its result before you finish.
 
 **Test.** Run the Go tests of an exact commit with `~/scripts/dev-queue test
 incus-ops --owner <thread-id> --issue <number> --ref HEAD`. Pass `go test`
