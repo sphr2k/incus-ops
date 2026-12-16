@@ -123,10 +123,6 @@ func (ref DirectSecretRef) valid() bool {
 	return validName(ref.Provider) && policy.ValidFileKey(ref.Key) && policy.ValidJSONPointer(ref.Pointer)
 }
 
-func (ref DirectSecretRef) validDirect() bool {
-	return ref.valid() && ref.Pointer == ""
-}
-
 // RefreshDuration returns the effective refresh interval (default 15m).
 func (spec SecretProviderSpec) RefreshDuration() time.Duration {
 	if spec.RefreshInterval == "" {
