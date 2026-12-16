@@ -14,7 +14,7 @@ Gemessen am Zielmodell sind diese Zugangsdaten keine **verwaltete Ressource**. S
 
 **Management-Zugangsdaten sind Bootstrap-Eingabe außerhalb des Sollzustands.** Kein Manifest nennt sie, weder eine eigene Kind noch `IncusOps`. `IncusOps.spec.credentials` und `SecretProvider.spec.doppler.tokenRef` entfallen. Die Kind `ManagementConfiguration` wird nicht eingeführt.
 
-**OpenTofu ist ihr Eigentümer.** Eine neue Ressource `incusops_credentials` im OpenTofu-Provider deklariert sie im privaten Deployment-Repository:
+**OpenTofu ist ihr Eigentümer.** Bis zum Bootstrap trägt sie `incusops_bootstrap` mit den bisherigen Eingaben (`INCUS_OPS_*_FILE`) und schreibt sie in den festen Ablageort. Für Rotation und mehrere Provider folgt eine eigene Ressource `incusops_credentials` (Zielbild, noch nicht umgesetzt):
 
 ```hcl
 resource "incusops_credentials" "target" {
@@ -39,9 +39,9 @@ resource "incusops_credentials" "target" {
 - Ändern sich Zertifikat, Schlüssel oder Git-Token, startet Apply den Reconciler neu. Provider-Tokens liest der Reconciler bei jedem Abruf, sie brauchen keinen Neustart.
 - Einen Handoff löst die Ressource nicht aus. Die Management-Identität aus [ADR-039](039-authored-management-identity.md) bleibt unberührt.
 
-`incusops_bootstrap` bleibt eine einmalige Anlage. Er nimmt die Zugangsdaten nicht mehr selbst entgegen. Die erste Anlage legt das Volume an, `incusops_credentials` füllt es, danach startet der Reconciler.
+`incusops_bootstrap` bleibt eine einmalige Anlage. Mit `incusops_credentials` nimmt er die Zugangsdaten nicht mehr selbst entgegen: Die erste Anlage legt das Volume an, `incusops_credentials` füllt es, danach startet der Reconciler.
 
-**Der Ablageort ist fest.** Ein Volume `ops-credentials` enthält alle Management-Zugangsdaten. Nur der Reconciler bindet es ein, schreibgeschützt unter `/ops-credentials`:
+**Der Ablageort ist fest.** Ein Volume `ops-credentials` enthält alle Management-Zugangsdaten. Nur der Reconciler bindet es ein, schreibgeschützt unter `/ops-credentials`. Der Upgrade-Worker des Handoffs bindet es ebenso ein; er handelt mit den Rechten des Reconcilers und sieht damit auch die Provider-Tokens:
 
 ```
 ops-credentials

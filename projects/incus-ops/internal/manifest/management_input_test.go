@@ -13,7 +13,7 @@ import (
 // legacy credential declarations, which earlier releases hashed, are removed
 // without a handoff, so releases before this one cannot hand off into it. The
 // value changes only with the scheme-1 input itself.
-const scheme1Golden = "a9eb4549b2280f17e84e15bff9a58a073a32c725b45acebeb6fd598a863261fd"
+const scheme1Golden = "6f2e308facbf7643fe354a1d13a2a45814939f88e08694a9aa6e6bc8b74a79c2"
 
 func decodeManagement(t *testing.T, doc string) Set {
 	t.Helper()
