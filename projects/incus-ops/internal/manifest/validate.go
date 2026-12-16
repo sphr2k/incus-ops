@@ -23,6 +23,12 @@ func validName(name string) bool {
 	return len(name) <= 255 && resourceName.MatchString(name)
 }
 
+// ValidName reports whether name is a valid resource name, such as a
+// provider name, which is also a volume file name (ADR-044).
+func ValidName(name string) bool {
+	return validName(name)
+}
+
 // ManagementName identifies the namespace owned by external bootstrap.
 func ManagementName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "ops-")

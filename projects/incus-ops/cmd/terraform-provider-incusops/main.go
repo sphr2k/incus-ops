@@ -61,6 +61,7 @@ func provider() *schema.Provider {
 				return diag.Errorf("bootstrap has no destroy operation; remove it from OpenTofu state without destroying the Incus resources")
 			},
 		},
+		"incusops_credentials": credentialsResource(),
 	}}
 }
 
