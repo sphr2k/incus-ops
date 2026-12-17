@@ -13,6 +13,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/sphr2k/incus-ops/internal/initwrap"
+	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/policy"
 )
 
@@ -33,6 +34,7 @@ func declareSecretTree(t *testing.T, run *boundRun, incusStatus int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.refresh.Changed = func(context.Context) ChangedScopes { return ChangedScopes{} }
 	run.f.change(func(s *fixture) {
 		routes, expand := s.extraRoute, s.intercept
 		s.extraRoute = func(w http.ResponseWriter, r *http.Request) bool {
@@ -60,29 +62,89 @@ func declareSecretTree(t *testing.T, run *boundRun, incusStatus int) {
 	})
 }
 
-// Confirms the incident of #677 against the fake Incus server: the instance
-// is stopped for the launch change before Incus refuses the tmpfs disk, and
-// it is not started again.
-func TestRefusedSecretMountDiskStopsInstance(t *testing.T) {
-	run := startBoundRun(t)
-	declareSecretTree(t, run, http.StatusInternalServerError)
-	run.refresh.Changed = func(context.Context) ChangedScopes { return ChangedScopes{} }
+// A project that forbids the tmpfs disk is recognised before the instance is
+// stopped for the launch change: the run of #677 continues untouched.
+func TestForbiddenSecretMountLeavesInstanceRunning(t *testing.T) {
+	for label, config := range map[string]map[string]string{
+		"default":   {"restricted": "true"},
+		"managed":   {"restricted": "true", "restricted.devices.disk": "managed"},
+		"block":     {"restricted": "true", "restricted.devices.disk": "block"},
+		"allowlist": {"restricted": "true", "restricted.devices.disk": "allow", "restricted.devices.disk.paths": "/srv"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			run := startBoundRun(t)
+			declareSecretTree(t, run, http.StatusInternalServerError)
+			var writes int
+			run.f.change(func(s *fixture) {
+				s.projectConfig = config
+				writes = s.changeCount
+			})
 
-	err := run.attemptRecovery(run.desired)
-	if !errors.Is(err, ErrRecovery) {
-		t.Fatalf("refused tmpfs disk returned %v", err)
-	}
-	run.f.change(func(s *fixture) {
-		if s.workload.StatusCode != api.Stopped || len(run.powered) != 1 {
-			t.Fatalf("instance is %v after power changes %v", s.workload.StatusCode, run.powered)
-		}
-		for _, device := range s.workload.Devices {
-			if device["source"] == "tmpfs:" {
-				t.Fatal("refused device reached the instance")
+			if err := run.attemptRecovery(run.desired); !errors.Is(err, ErrSecretMountForbidden) {
+				t.Fatalf("forbidden tmpfs disk returned %v", err)
 			}
-		}
-	})
-	if !strings.Contains(err.Error(), "not yet confirmed") {
-		t.Fatalf("unexpected cause: %v", err)
+			run.f.change(func(s *fixture) {
+				if s.workload.StatusCode != api.Running || len(run.powered) != 0 || s.changeCount != writes {
+					t.Fatalf("instance is %v after power changes %v and %d writes", s.workload.StatusCode, run.powered, s.changeCount-writes)
+				}
+			})
+		})
+	}
+}
+
+// A project that admits the disk gets it: the instance restarts with the
+// tmpfs mount.
+func TestAllowedSecretMountIsApplied(t *testing.T) {
+	for label, config := range map[string]map[string]string{
+		"unrestricted": nil,
+		"allow":        {"restricted": "true", "restricted.devices.disk": "allow"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			run := startBoundRun(t)
+			declareSecretTree(t, run, 0)
+			run.f.change(func(s *fixture) { s.projectConfig = config })
+
+			if err := run.attemptRecovery(run.desired); err != nil {
+				t.Fatal(err)
+			}
+			run.f.change(func(s *fixture) {
+				device := s.workload.Devices[secretMountDeviceName(secretTreeRoot)]
+				if s.workload.StatusCode != api.Running || device["source"] != "tmpfs:" || device["path"] != secretTreeRoot {
+					t.Fatalf("instance is %v with device %v", s.workload.StatusCode, device)
+				}
+			})
+		})
+	}
+}
+
+// A refusal the preflight cannot foresee still stops the instance first
+// (#677 follow-up). The error then carries the Incus cause with the device.
+func TestRefusedSubmissionCarriesNativeCause(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		class  error
+	}{
+		{http.StatusInternalServerError, ErrRecovery},
+		{http.StatusForbidden, ErrUnsupported},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			run := startBoundRun(t)
+			declareSecretTree(t, run, tc.status)
+
+			err := run.attemptRecovery(run.desired)
+			var submit *SubmitError
+			if !errors.Is(err, tc.class) || !errors.As(err, &submit) {
+				t.Fatalf("refused tmpfs disk returned %v", err)
+			}
+			if submit.Action != journal.Update || !strings.Contains(submit.Cause, secretMountDeviceName(secretTreeRoot)) ||
+				!strings.Contains(submit.Cause, "not backed by a pool") {
+				t.Fatalf("cause: %s %q", submit.Action, submit.Cause)
+			}
+			run.f.change(func(s *fixture) {
+				if s.workload.StatusCode != api.Stopped {
+					t.Fatalf("instance is %v", s.workload.StatusCode)
+				}
+			})
+		})
 	}
 }

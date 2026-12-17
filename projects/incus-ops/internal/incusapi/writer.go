@@ -86,7 +86,7 @@ func (w *Writer) UpdateInstance(ctx context.Context, name, etag string, payload 
 	}
 	op, err := w.server.WithContext(ctx).UpdateInstance(name, payload, etag)
 	if op == nil && instanceUpdateDenied(err) {
-		return uuid.Nil, ErrUnsafeMutation
+		return uuid.Nil, errors.Join(ErrUnsafeMutation, err)
 	}
 	return operationID(op, err)
 }

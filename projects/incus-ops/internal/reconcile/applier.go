@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/ownership"
+	"github.com/sphr2k/incus-ops/internal/redact"
 	"github.com/sphr2k/incus-ops/internal/telemetry"
 )
 
@@ -28,6 +30,22 @@ var (
 	ErrStartExited  = errors.New("instance exited after confirmed start")
 	ErrOperation    = errors.New("native operation ended without a confirmed effect")
 )
+
+// SubmitError is a native request that Incus refused (Class ErrUnsupported)
+// or that failed without a confirmed effect (Class ErrRecovery). Cause is the
+// redacted, single-line Incus error. It names devices and config keys and
+// never carries file content, which no native request contains.
+type SubmitError struct {
+	Class  error
+	Action journal.Action
+	Cause  string
+}
+
+func (e *SubmitError) Error() string {
+	return fmt.Sprintf("%v: %s: %s", e.Class, e.Action, e.Cause)
+}
+
+func (e *SubmitError) Unwrap() error { return e.Class }
 
 // Guard verifies current source freshness, Incus coverage and dependency
 // readiness. The applier calls it again immediately before native submission.
@@ -340,13 +358,13 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 		case errors.Is(err, incusapi.ErrNotDispatched):
 			return errors.Join(ErrRead, err)
 		case errors.Is(err, incusapi.ErrUnsafeMutation):
-			return ErrUnsupported
+			return &SubmitError{Class: ErrUnsupported, Action: r.Action, Cause: redact.Detail(err)}
 		case api.StatusErrorCheck(err, http.StatusPreconditionFailed):
 			return journal.ErrStale
 		case api.StatusErrorCheck(err, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity):
-			return ErrUnsupported
+			return &SubmitError{Class: ErrUnsupported, Action: r.Action, Cause: redact.Detail(err)}
 		default:
-			return ErrRecovery
+			return &SubmitError{Class: ErrRecovery, Action: r.Action, Cause: redact.Detail(err)}
 		}
 	})
 	if err != nil {

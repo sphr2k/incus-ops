@@ -61,11 +61,11 @@ type fixture struct {
 	// ignore clean stops, which then fail with the instance still running.
 	failedOperations map[string]bool
 	ignoreCleanStop  bool
+	cleanStops       int
+	forcedStops      int
 
 	// projectConfig adds keys such as restrictions to the project read.
 	projectConfig map[string]string
-	cleanStops       int
-	forcedStops      int
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {

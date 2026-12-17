@@ -241,6 +241,9 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 			return ErrLiveFileUpdate
 		}
 	}
+	if err := a.checkSecretMounts(ctx, live.instance, len(grant.Files) > 0, grant.MountRoots); err != nil {
+		return err
+	}
 	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles, desired.Spec.PreStart)
 	if err != nil {
 		return err
