@@ -297,40 +297,80 @@ type templateBuffer struct {
 	remaining *int
 }
 
+// Write charges every call at least one unit, so a loop iteration always
+// consumes render budget, also when it writes an empty value.
 func (out *templateBuffer) Write(p []byte) (int, error) {
 	if err := out.ctx.Err(); err != nil {
 		return 0, err
 	}
-	if len(p) > *out.remaining || out.data.Len()+len(p) > MaxInputBytes {
+	cost := max(len(p), 1)
+	if cost > *out.remaining || out.data.Len()+len(p) > MaxInputBytes {
 		return 0, errRenderBudget
 	}
-	*out.remaining -= len(p)
+	*out.remaining -= cost
 	return out.data.Write(p)
 }
 
-// Limit untrusted revisions to interpolation and bounded helpers. Standard
-// loops, named templates and formatting functions can expand independently
-// of the size limit on bytes written.
+const maxTemplateBlockDepth = 4
+
+// Limit untrusted revisions to interpolation, bounded helpers, conditionals
+// and loops. Named templates and formatting functions can expand
+// independently of the size limit on bytes written. A loop cannot: each
+// iteration must write, and every write consumes render budget.
 func validSourceTemplate(t *template.Template) bool {
 	if t.Tree == nil || t.Root == nil || len(t.Templates()) != 1 {
 		return false
 	}
-	for _, node := range t.Root.Nodes {
-		switch n := node.(type) {
-		case *parse.TextNode:
-		case *parse.ActionNode:
-			if !validTemplatePipe(n.Pipe, 0) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	valid, _ := validTemplateList(t.Root, 0)
+	return valid
 }
 
-func validTemplatePipe(pipe *parse.PipeNode, depth int) bool {
-	if depth > 8 || len(pipe.Decl) != 0 || len(pipe.Cmds) > 4 {
+// validTemplateList also reports whether the list itself writes output on
+// every execution, outside nested blocks.
+func validTemplateList(list *parse.ListNode, depth int) (valid, writes bool) {
+	if list == nil {
+		return true, false
+	}
+	for _, node := range list.Nodes {
+		switch n := node.(type) {
+		case *parse.TextNode:
+			writes = writes || len(n.Text) > 0
+		case *parse.ActionNode:
+			if !validTemplatePipe(n.Pipe, 0, 0) {
+				return false, false
+			}
+			writes = true
+		case *parse.IfNode:
+			if !validTemplateBranch(&n.BranchNode, depth, 0, false) {
+				return false, false
+			}
+		case *parse.RangeNode:
+			if !validTemplateBranch(&n.BranchNode, depth, 2, true) {
+				return false, false
+			}
+		default:
+			return false, false
+		}
+	}
+	return true, writes
+}
+
+func validTemplateBranch(branch *parse.BranchNode, depth, variables int, loop bool) bool {
+	if depth >= maxTemplateBlockDepth || !validTemplatePipe(branch.Pipe, 0, variables) {
+		return false
+	}
+	valid, writes := validTemplateList(branch.List, depth+1)
+	if !valid || loop && !writes {
+		return false
+	}
+	valid, _ = validTemplateList(branch.ElseList, depth+1)
+	return valid
+}
+
+// validTemplatePipe allows variable declarations only for the loop variables
+// of a range.
+func validTemplatePipe(pipe *parse.PipeNode, depth, variables int) bool {
+	if pipe == nil || depth > 8 || len(pipe.Decl) > variables || pipe.IsAssign || len(pipe.Cmds) > 4 {
 		return false
 	}
 	for _, command := range pipe.Cmds {
@@ -348,9 +388,9 @@ func validTemplatePipe(pipe *parse.PipeNode, depth int) bool {
 				default:
 					return false
 				}
-			case *parse.FieldNode, *parse.StringNode, *parse.NumberNode, *parse.BoolNode:
+			case *parse.FieldNode, *parse.VariableNode, *parse.DotNode, *parse.StringNode, *parse.NumberNode, *parse.BoolNode:
 			case *parse.PipeNode:
-				if !validTemplatePipe(n, depth+1) {
+				if !validTemplatePipe(n, depth+1, 0) {
 					return false
 				}
 			default:
