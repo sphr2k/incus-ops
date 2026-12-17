@@ -79,9 +79,17 @@ func TestForbiddenSecretMountLeavesInstanceRunning(t *testing.T) {
 				s.projectConfig = config
 				writes = s.changeCount
 			})
+			before, err := run.a.journal.Get(t.Context(), instanceKey)
+			if err != nil || before.Launch == nil {
+				t.Fatalf("launch before the attempt: %v", err)
+			}
 
 			if err := run.attemptRecovery(run.desired); !errors.Is(err, ErrSecretMountForbidden) {
 				t.Fatalf("forbidden tmpfs disk returned %v", err)
+			}
+			after, err := run.a.journal.Get(t.Context(), instanceKey)
+			if err != nil || after.Launch == nil || *after.Launch != *before.Launch {
+				t.Fatalf("the launch contract was replaced: %v", err)
 			}
 			run.f.change(func(s *fixture) {
 				if s.workload.StatusCode != api.Running || len(run.powered) != 0 || s.changeCount != writes {

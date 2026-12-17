@@ -209,6 +209,11 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 	if err := volumes.validateNative(ctx, a.native); err != nil {
 		return err
 	}
+	// Checked before a rebuild, a new launch contract or a stop touches the
+	// current run.
+	if err := a.checkSecretMounts(ctx, live.instance, len(grant.Files) > 0, grant.MountRoots); err != nil {
+		return err
+	}
 	source, err := InstanceRootSource(desired, nil)
 	if err != nil {
 		return err
@@ -240,9 +245,6 @@ func (a *Applier) BoundInstance(ctx context.Context, desired manifest.Instance, 
 		if liveStaticChanged(started.StaticFiles, staticTreeFiles, refresh.LiveTreeRoots) {
 			return ErrLiveFileUpdate
 		}
-	}
-	if err := a.checkSecretMounts(ctx, live.instance, len(grant.Files) > 0, grant.MountRoots); err != nil {
-		return err
 	}
 	launch, err := a.provisionLaunch(ctx, desired.Spec.Incus, key, rev, volumes, entry, live.instance, grant, publication, staticTreeFiles, desired.Spec.PreStart)
 	if err != nil {
