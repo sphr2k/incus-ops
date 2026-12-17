@@ -93,6 +93,12 @@ Eine verlorene Antwort auf Anlegen oder Neustart wird nicht gespeichert. Der nä
 
 Der Zeitpunkt richtet sich nach der Wiederholung des Abgleichs.
 
+### Abgelehnte native Änderung
+
+Lehnt Incus eine Anfrage ab, meldet die Ressource `native_change_rejected` (HTTP 400, 403 oder 422). Scheitert die Anfrage auf andere Weise, meldet sie `native_change_failed`. Der Reconciler schreibt die bereinigte Incus-Meldung einmal je Ursache als Warnung in sein Log. Sie nennt das Gerät oder den Schlüssel. `lifecycle_change_required` meldet eine Änderung, die incus-ops unter der aktiven Lifecycle-Policy selbst ablehnt. `native_effect_unconfirmed` meldet eine gesendete Änderung, deren Wirkung noch nicht beobachtet ist.
+
+Ein Ziel für Secret- oder Zertifikatsdateien außerhalb von `/dev/shm` braucht ein `tmpfs:`-Disk-Gerät. Ein eingeschränktes Projekt erlaubt es nur mit `restricted.devices.disk=allow` ohne `restricted.devices.disk.paths`. Der Reconciler liest das Projekt, bevor er die Instanz für die Änderung stoppt. Verbietet das Projekt das Gerät, meldet die Instanz `secret_mount_forbidden_by_project` und läuft unverändert weiter. Ziele unter `/dev/shm` brauchen kein Gerät. `incus-ops validate` kennt das Projekt nicht und prüft diese Einschränkung nicht.
+
 ## Identität und Kopien
 
 Eine Instanz, die lokal umbenannt wurde, wird über UUID und vollständige Marker wiedererkannt. Nur mit `-allow-power` benennt incus-ops sie in den deklarierten Namen zurück. Dafür muss die Instanz gestoppt sein. Eine laufende Instanz bleibt unverändert.

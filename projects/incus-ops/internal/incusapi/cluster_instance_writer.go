@@ -70,7 +70,7 @@ func (w *ClusterInstanceWriter) Update(ctx context.Context, member string, enrol
 	}
 	op, err := c.server.WithContext(ctx).UseTarget(member).UpdateInstance(name, put, etag)
 	if op == nil && instanceUpdateDenied(err) {
-		return uuid.Nil, ErrUnsafeMutation
+		return uuid.Nil, errors.Join(ErrUnsafeMutation, err)
 	}
 	return operationID(op, err)
 }

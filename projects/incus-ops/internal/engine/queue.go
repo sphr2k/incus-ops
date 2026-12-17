@@ -529,11 +529,15 @@ func (q *workQueue) covered(ctx context.Context, scope observer.Scope) bool {
 	return coverage.Scope == scope && coverage.Connected && coverage.Complete
 }
 
-// logImageCause names why a native image could not be staged. The status
-// carries one reason code for a wrong architecture, a registry failure and a
-// timeout alike. The error holds registry names and architectures, no secret.
+// logImageCause names why a native image could not be staged or why Incus
+// refused or failed a native request. The status carries one reason code for
+// a wrong architecture, a registry failure and a timeout alike, and one for
+// every refused request. The error holds registry names, architectures and
+// the redacted Incus error, which names the device or key, no secret.
 func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error) {
-	if logger == nil || (!errors.Is(err, incusapi.ErrOCIImage) && !errors.Is(err, incusapi.ErrDiskImage) && !errors.Is(err, journal.ErrOwnership)) {
+	var submit *reconcile.SubmitError
+	if logger == nil || (!errors.Is(err, incusapi.ErrOCIImage) && !errors.Is(err, incusapi.ErrDiskImage) &&
+		!errors.Is(err, journal.ErrOwnership) && !errors.As(err, &submit)) {
 		return
 	}
 	cause := err.Error()
@@ -618,6 +622,21 @@ func statusReason(err error) string {
 		return "image_import_unavailable"
 	case errors.Is(err, reconcile.ErrImageChanged):
 		return "image_update_pending"
+	case errors.Is(err, reconcile.ErrSecretMountForbidden):
+		return "secret_mount_forbidden_by_project"
+	}
+	// The general classes come last: a joined error keeps its specific reason.
+	var submit *reconcile.SubmitError
+	switch {
+	case errors.As(err, &submit) && errors.Is(err, reconcile.ErrUnsupported):
+		// Incus refused the request; the warning log names its error.
+		return "native_change_rejected"
+	case submit != nil:
+		return "native_change_failed"
+	case errors.Is(err, reconcile.ErrUnsupported):
+		return "lifecycle_change_required"
+	case errors.Is(err, reconcile.ErrRecovery):
+		return "native_effect_unconfirmed"
 	default:
 		return "apply_blocked"
 	}

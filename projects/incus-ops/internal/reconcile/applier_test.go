@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -62,6 +63,9 @@ type fixture struct {
 	ignoreCleanStop  bool
 	cleanStops       int
 	forcedStops      int
+
+	// projectConfig adds keys such as restrictions to the project read.
+	projectConfig map[string]string
 }
 
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -96,9 +100,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusServiceUnavailable)
 			return
 		}
-		reply(w, http.StatusOK, map[string]any{"name": project, "config": map[string]string{
+		config := map[string]string{
 			"features.storage.volumes": fmt.Sprint(!f.inherited), "features.images": f.projectImages,
-		}})
+		}
+		maps.Copy(config, f.projectConfig)
+		reply(w, http.StatusOK, map[string]any{"name": project, "config": config})
 	case "/1.0/instances":
 		if r.Method == http.MethodGet {
 			items := []api.Instance{}
