@@ -15,7 +15,7 @@ func TestStrictRolloutEvidence(t *testing.T) {
 	revision, digest := strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64)
 	child := "sha256:" + strings.Repeat("c", 64)
 	healthy := func() Deployment {
-		verified := Condition{Verified, "test_verified"}
+		verified := Condition{State: Verified, Reason: "test_verified"}
 		fingerprint := strings.Repeat("d", 64)
 		role := func(kind, name string) Role {
 			return Role{Role: kind, Name: name, State: "Running", Architecture: "x86_64", Fingerprint: fingerprint,
@@ -23,7 +23,7 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		}
 		resource := func(name string) Resource {
 			return Resource{Kind: "Instance", Name: name, Project: "example", Accepted: true,
-				Reconciliation: verified, Health: Condition{NotApplicable, "service_not_declared"}}
+				Reconciliation: verified, Health: Condition{State: NotApplicable, Reason: "service_not_declared"}}
 		}
 		return Deployment{
 			SchemaVersion: SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(), Project: "example",
@@ -43,10 +43,10 @@ func TestStrictRolloutEvidence(t *testing.T) {
 	}
 	certificate := func(delivered, applied string, observed, expires time.Time) Resource {
 		return Resource{Kind: "Certificate", Name: "edge", Project: "example", Accepted: true,
-			Reconciliation: Condition{Verified, "certificate_ready"}, Health: Condition{NotApplicable, "service_not_declared"},
-			Certificate: &CertificateLifecycle{Issuance: Condition{Verified, "certificate_ready"},
+			Reconciliation: Condition{State: Verified, Reason: "certificate_ready"}, Health: Condition{State: NotApplicable, Reason: "service_not_declared"},
+			Certificate: &CertificateLifecycle{Issuance: Condition{State: Verified, Reason: "certificate_ready"},
 				IssuedGeneration: "cert-current", NotAfter: now.Add(time.Hour), ObservedAt: now, Consumers: []CertificateConsumer{
-					{Condition: Condition{Verified, "certificate_application_observed"}, Project: "example", Instance: "edge",
+					{Condition: Condition{State: Verified, Reason: "certificate_application_observed"}, Project: "example", Instance: "edge",
 						Scope: "Live", DeliveredGeneration: delivered, AppliedGeneration: applied, ObservedAt: observed, FreshUntil: expires},
 				}},
 		}
@@ -58,29 +58,29 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		{"healthy", "rollout_converged", func(d *Deployment) {}},
 		{"proven absent orphan", "rollout_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
-				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{State: Verified, Reason: AbsentOrphanReason}})
 		}},
 		{"proven absent volume", "rollout_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "StorageVolume", Project: "example", Pool: "local", Name: "old",
-				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentVolumeReason}})
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{State: Verified, Reason: AbsentVolumeReason}})
 		}},
 		{"volume with instance orphan reason", "resource_not_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "StorageVolume", Project: "example", Pool: "local", Name: "old",
-				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{State: Verified, Reason: AbsentOrphanReason}})
 		}},
 		{"unverified orphan", "resource_not_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
-				Observed: Observed{State: "Missing"}, Reconciliation: Condition{Pending, AbsentOrphanReason}})
+				Observed: Observed{State: "Missing"}, Reconciliation: Condition{State: Pending, Reason: AbsentOrphanReason}})
 		}},
 		{"present orphan", "resource_not_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, Resource{Kind: "Instance", Project: "example", Name: "old",
-				Observed: Observed{State: "Present"}, Reconciliation: Condition{Verified, AbsentOrphanReason}})
+				Observed: Observed{State: "Present"}, Reconciliation: Condition{State: Verified, Reason: AbsentOrphanReason}})
 		}},
 		{"old file", "status_stale", func(d *Deployment) { d.PublishedAt = now.Add(-MaxAge - time.Second) }},
 		{"wrong revision", "revision_mismatch", func(d *Deployment) { d.ActiveRevision = strings.Repeat("1", 40) }},
 		{"rejected source", "source_unverified", func(d *Deployment) { d.Source.CandidateRevision = strings.Repeat("1", 40) }},
 		{"blocked candidate", BlockedReason, func(d *Deployment) {
-			d.Source.Condition = Condition{Unknown, BlockedReason}
+			d.Source.Condition = Condition{State: Unknown, Reason: BlockedReason}
 			d.Source.CandidateRevision = strings.Repeat("1", 40)
 		}},
 		{"incomplete inventory", "observation_incomplete", func(d *Deployment) { d.Observation.State = Unknown }},
@@ -93,16 +93,16 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		{"missing broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.State = Unknown }},
 		{"stale broker ACK", "broker_ack_unverified", func(d *Deployment) { d.Broker.ObservedAt = now.Add(-MaxAckAge - time.Second) }},
 		{"reported material delivered", "rollout_converged", func(d *Deployment) {
-			d.Broker.Material = Condition{Verified, "material_delivered"}
+			d.Broker.Material = Condition{State: Verified, Reason: "material_delivered"}
 		}},
 		{"acknowledged without available material", "material_unavailable", func(d *Deployment) {
-			d.Broker.Material = Condition{Pending, "material_unavailable"}
+			d.Broker.Material = Condition{State: Pending, Reason: "material_unavailable"}
 		}},
 		{"acknowledged with material denied", "material_denied", func(d *Deployment) {
-			d.Broker.Material = Condition{Unhealthy, "material_denied"}
+			d.Broker.Material = Condition{State: Unhealthy, Reason: "material_denied"}
 		}},
 		{"acknowledged with unknown material state", "material_unreported", func(d *Deployment) {
-			d.Broker.Material = Condition{Unknown, "material_unreported"}
+			d.Broker.Material = Condition{State: Unknown, Reason: "material_unreported"}
 		}},
 		{"applied certificate", "rollout_converged", func(d *Deployment) {
 			d.Resources = append(d.Resources, certificate("cert-current", "cert-current", now, now.Add(time.Minute)))
@@ -112,27 +112,27 @@ func TestStrictRolloutEvidence(t *testing.T) {
 		}},
 		{"intentionally stopped certificate consumer", "rollout_converged", func(d *Deployment) {
 			resource := certificate("", "", time.Time{}, time.Time{})
-			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerStopped}
+			resource.Certificate.Consumers[0].Condition = Condition{State: NotApplicable, Reason: CertificateConsumerStopped}
 			d.Resources = append(d.Resources, resource)
 		}},
 		{"unmanaged certificate consumer", "rollout_converged", func(d *Deployment) {
 			resource := certificate("", "", time.Time{}, time.Time{})
-			resource.Certificate.Consumers[0].Condition = Condition{NotApplicable, CertificateConsumerUnmanaged}
+			resource.Certificate.Consumers[0].Condition = Condition{State: NotApplicable, Reason: CertificateConsumerUnmanaged}
 			d.Resources = append(d.Resources, resource)
 		}},
 		{"inherited certificate with current delivery", "rollout_converged", func(d *Deployment) {
 			resource := certificate("cert-current", "", now, now.Add(time.Minute))
-			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			resource.Certificate.Consumers[0].Condition = Condition{State: Unknown, Reason: CertificateConsumerInherited}
 			d.Resources = append(d.Resources, resource)
 		}},
 		{"inherited certificate with stale delivery", "certificate_application_unverified", func(d *Deployment) {
 			resource := certificate("cert-current", "", now.Add(-MaxAckAge-time.Second), now.Add(time.Minute))
-			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			resource.Certificate.Consumers[0].Condition = Condition{State: Unknown, Reason: CertificateConsumerInherited}
 			d.Resources = append(d.Resources, resource)
 		}},
 		{"inherited certificate with replaced issuance", "certificate_application_unverified", func(d *Deployment) {
 			resource := certificate("cert-old", "", now, now.Add(time.Minute))
-			resource.Certificate.Consumers[0].Condition = Condition{Unknown, CertificateConsumerInherited}
+			resource.Certificate.Consumers[0].Condition = Condition{State: Unknown, Reason: CertificateConsumerInherited}
 			d.Resources = append(d.Resources, resource)
 		}},
 		{"expired certificate delivery", "certificate_application_unverified", func(d *Deployment) {
@@ -164,8 +164,8 @@ func TestBlockedCandidateIsNotDown(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	d := Deployment{PublishedAt: now, ActiveRevision: strings.Repeat("a", 40),
 		Release: Release{PinnedDigest: "sha256:" + strings.Repeat("b", 64)},
-		Source:  Source{Condition: Condition{Unknown, BlockedReason}, Detail: "cause", CandidateRevision: strings.Repeat("c", 40)}}
-	if got := d.Summarize(now); got != (Condition{Pending, BlockedReason}) {
+		Source:  Source{Condition: Condition{State: Unknown, Reason: BlockedReason}, Detail: "cause", CandidateRevision: strings.Repeat("c", 40)}}
+	if got := d.Summarize(now); got != (Condition{State: Pending, Reason: BlockedReason}) {
 		t.Fatalf("blocked candidate summarized as %+v", got)
 	}
 	if got := d.Summarize(now.Add(MaxAge + time.Second)); got.Reason != "status_stale" {
@@ -175,7 +175,7 @@ func TestBlockedCandidateIsNotDown(t *testing.T) {
 
 func TestDecodeVersionBoundsAndVerification(t *testing.T) {
 	report := Deployment{SchemaVersion: SchemaVersion, ServerID: uuid.New(), ControllerID: uuid.New(),
-		Project: "example", PublishedAt: time.Now(), Verification: &Condition{Verified, "untrusted_input"}}
+		Project: "example", PublishedAt: time.Now(), Verification: &Condition{State: Verified, Reason: "untrusted_input"}}
 	data, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)

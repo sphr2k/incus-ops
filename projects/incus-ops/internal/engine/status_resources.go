@@ -312,6 +312,7 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	var observedVersion uint64
 	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
+	item.Reconciliation.Detail = action.Detail
 	item.Retained = entry.Applied != nil && entry.Applied.Retained
 	// Delivery evidence belongs to the action that observed it; an action of
 	// another revision carries none.

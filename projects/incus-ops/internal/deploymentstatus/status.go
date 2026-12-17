@@ -59,6 +59,10 @@ func ValidVersion(value string) bool { return versionPattern.MatchString(value) 
 type Condition struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
+	// Detail is the redacted, single-line cause of a refused native change
+	// (for example the Incus error that names the rejected device). Empty
+	// when the reason carries the whole meaning.
+	Detail string `json:"detail,omitempty"`
 }
 
 type VolumeMaintenance struct {
@@ -279,7 +283,7 @@ func (d Deployment) WithCurrentCertificateEvidence(now time.Time) Deployment {
 				certificate.Consumers = slices.Clone(certificate.Consumers)
 				changed = true
 			}
-			consumer.Condition = Condition{Unknown, "certificate_application_stale"}
+			consumer.Condition = Condition{State: Unknown, Reason: "certificate_application_stale"}
 			consumer.DeliveredGeneration, consumer.AppliedGeneration = "", ""
 			certificate.Consumers[j] = consumer
 		}
@@ -290,7 +294,7 @@ func (d Deployment) WithCurrentCertificateEvidence(now time.Time) Deployment {
 			}
 			resource.Certificate = &certificate
 			if certificate.Issuance.State == Verified {
-				resource.Reconciliation = Condition{Pending, "certificate_consumers_pending"}
+				resource.Reconciliation = Condition{State: Pending, Reason: "certificate_consumers_pending"}
 				resource.Diff = Diff{State: Unknown, Reason: "certificate_application_unverified"}
 			}
 			resource.AppliedRevision, d.AppliedRevision = "", ""
@@ -362,24 +366,24 @@ func (d Deployment) Stale(now time.Time) bool { return !recent(d.PublishedAt, no
 // Healthy.
 func (d Deployment) Summarize(now time.Time) Condition {
 	if d.Stale(now) {
-		return Condition{Unknown, "status_stale"}
+		return Condition{State: Unknown, Reason: "status_stale"}
 	}
 	evaluable := ValidCommit(d.ActiveRevision) && ValidDigest(d.Release.PinnedDigest)
-	worst := Condition{Unknown, "status_unevaluated"}
+	worst := Condition{State: Unknown, Reason: "status_unevaluated"}
 	if evaluable {
 		worst = d.Evaluate(now, d.ActiveRevision, d.Release.PinnedDigest)
 	}
 	for _, condition := range d.Conditions {
 		rank, known := severity(condition.State)
 		if !known {
-			condition = Condition{Unknown, "status_condition_invalid"}
+			condition = Condition{State: Unknown, Reason: "status_condition_invalid"}
 		}
 		if current, _ := severity(worst.State); rank > current {
 			worst = condition
 		}
 	}
 	if worst.State == Verified {
-		return Condition{Healthy, worst.Reason}
+		return Condition{State: Healthy, Reason: worst.Reason}
 	}
 	return worst
 }
@@ -411,31 +415,31 @@ func recent(timestamp, now time.Time, age time.Duration) bool {
 func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 	switch {
 	case !ValidCommit(revision) || !ValidDigest(digest):
-		return Condition{Unknown, "invalid_expectation"}
+		return Condition{State: Unknown, Reason: "invalid_expectation"}
 	case !recent(d.PublishedAt, now, MaxAge):
-		return Condition{Unknown, "status_stale"}
+		return Condition{State: Unknown, Reason: "status_stale"}
 	case d.ActiveRevision != revision:
-		return Condition{Pending, "revision_mismatch"}
+		return Condition{State: Pending, Reason: "revision_mismatch"}
 	case d.Source.Reason == BlockedReason:
 		// Fresh evidence proves the reconciler runs; it keeps the active
 		// revision and waits for the operator to resolve the candidate.
-		return Condition{Pending, BlockedReason}
+		return Condition{State: Pending, Reason: BlockedReason}
 	case d.Source.State != Verified || d.Source.CandidateRevision != revision ||
 		d.Source.ValidUntil.IsZero() || !d.Source.ValidUntil.After(now) ||
 		d.Source.VerifiedAt.IsZero() || d.Source.VerifiedAt.After(d.PublishedAt):
-		return Condition{Unknown, "source_unverified"}
+		return Condition{State: Unknown, Reason: "source_unverified"}
 	case d.Observation.State != Verified:
-		return Condition{Unknown, "observation_incomplete"}
+		return Condition{State: Unknown, Reason: "observation_incomplete"}
 	case d.Journal.State != Verified:
-		return Condition{Unknown, "journal_unavailable"}
+		return Condition{State: Unknown, Reason: "journal_unavailable"}
 	case d.Handoff.State != Verified:
-		return Condition{Pending, "handoff_unverified"}
+		return Condition{State: Pending, Reason: "handoff_unverified"}
 	case d.Release.State != Verified || !ValidVersion(d.Release.Version) ||
 		!ValidCommit(d.Release.SourceRevision) || !ValidDigest(d.Release.PinnedDigest) ||
 		!fingerprintPattern.MatchString(d.Release.ManagementIdentity):
-		return Condition{Unknown, "release_unverified"}
+		return Condition{State: Unknown, Reason: "release_unverified"}
 	case len(d.Release.Roles) != 2 || len(d.Resources) == 0:
-		return Condition{Unknown, "roles_unverified"}
+		return Condition{State: Unknown, Reason: "roles_unverified"}
 	}
 	seen := make(map[string]bool, len(d.Release.Roles))
 	first := d.Release.Roles[0]
@@ -447,25 +451,25 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 			!ValidDigest(role.PlatformDigest) || role.PlatformDigest != first.PlatformDigest ||
 			!recent(role.ObservedAt, now, MaxAge) || role.ObservedAt.After(d.PublishedAt) ||
 			role.StartedAt.IsZero() || role.StartedAt.After(role.ObservedAt) {
-			return Condition{Unknown, "roles_unverified"}
+			return Condition{State: Unknown, Reason: "roles_unverified"}
 		}
 		if role.State != "Running" {
-			return Condition{Unhealthy, "role_not_running"}
+			return Condition{State: Unhealthy, Reason: "role_not_running"}
 		}
 		if digest != d.Release.PinnedDigest && digest != role.PlatformDigest {
-			return Condition{Unhealthy, "release_digest_mismatch"}
+			return Condition{State: Unhealthy, Reason: "release_digest_mismatch"}
 		}
 		seen[role.Role] = true
 	}
 	for _, role := range d.Release.Roles {
 		if role.Role == "broker" && d.Broker.ObservedAt.Before(role.StartedAt) {
-			return Condition{Unknown, "broker_ack_unverified"}
+			return Condition{State: Unknown, Reason: "broker_ack_unverified"}
 		}
 	}
 	if d.Broker.State != Verified || d.Broker.PolicyEpoch == uuid.Nil || d.Broker.Session == uuid.Nil ||
 		d.Broker.PolicyGeneration == 0 || !fingerprintPattern.MatchString(d.Broker.PolicyHash) ||
 		!recent(d.Broker.ObservedAt, now, MaxAckAge) || d.Broker.ObservedAt.After(d.PublishedAt) {
-		return Condition{Unknown, "broker_ack_unverified"}
+		return Condition{State: Unknown, Reason: "broker_ack_unverified"}
 	}
 	// Older reports omit material evidence. For reports that supply it,
 	// an acknowledged policy cannot stand in for delivered material.
@@ -475,12 +479,12 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 		case Unknown, Pending, Unhealthy:
 			return d.Broker.Material
 		default:
-			return Condition{Unknown, "material_unreported"}
+			return Condition{State: Unknown, Reason: "material_unreported"}
 		}
 	}
 	if d.memberBrokersBlock() {
 		// Bound instances on that member cannot start or change.
-		return Condition{Pending, "member_broker_not_ready"}
+		return Condition{State: Pending, Reason: "member_broker_not_ready"}
 	}
 	observedRoles := make(map[string]bool, len(d.Release.Roles))
 	for _, resource := range d.Resources {
@@ -492,19 +496,19 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 			certificate := resource.Certificate
 			if certificate.Issuance.State != Verified || certificate.ObservedAt.IsZero() ||
 				certificate.ObservedAt.After(d.PublishedAt) || !now.Before(certificate.NotAfter) {
-				return Condition{Pending, "certificate_issuance_unverified"}
+				return Condition{State: Pending, Reason: "certificate_issuance_unverified"}
 			}
 			for _, consumer := range certificate.Consumers {
 				if !consumer.ApplicationRequired() {
 					continue
 				}
 				if !consumer.converged(certificate.IssuedGeneration, now, d.PublishedAt) {
-					return Condition{Pending, "certificate_application_unverified"}
+					return Condition{State: Pending, Reason: "certificate_application_unverified"}
 				}
 			}
 		}
 		if !resource.Accepted || resource.Reconciliation.State != Verified {
-			return Condition{Pending, "resource_not_converged"}
+			return Condition{State: Pending, Reason: "resource_not_converged"}
 		}
 		if resource.Kind == "Instance" {
 			for _, role := range d.Release.Roles {
@@ -514,16 +518,16 @@ func (d Deployment) Evaluate(now time.Time, revision, digest string) Condition {
 			}
 		}
 		if resource.Health.State != Verified && resource.Health.State != NotApplicable {
-			return Condition{Unhealthy, "resource_health_unverified"}
+			return Condition{State: Unhealthy, Reason: "resource_health_unverified"}
 		}
 	}
 	if len(observedRoles) != len(d.Release.Roles) {
-		return Condition{Unknown, "role_resources_unverified"}
+		return Condition{State: Unknown, Reason: "role_resources_unverified"}
 	}
 	if d.AppliedRevision != revision {
-		return Condition{Pending, "revision_not_applied"}
+		return Condition{State: Pending, Reason: "revision_not_applied"}
 	}
-	return Condition{Verified, "rollout_converged"}
+	return Condition{State: Verified, Reason: "rollout_converged"}
 }
 
 func provenAbsent(resource Resource) bool {

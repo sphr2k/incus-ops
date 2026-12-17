@@ -145,6 +145,10 @@ func runValidateLocal(cmd *cobra.Command, format output.Format, args []string, p
 		return charmcli.Exit(1)
 	}
 
+	for _, warning := range set.SecretTargetWarnings() {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+warning)
+	}
+
 	res := validateResult{Mode: "local", Valid: true, ManifestCount: set.Count()}
 	if identity {
 		digest, idErr := set.ManagementIdentity()
