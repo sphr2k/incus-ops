@@ -81,4 +81,7 @@ func TestRefusalDetailCarriesOnlyTheNativeCause(t *testing.T) {
 	if got := refusalDetail(reconcile.ErrRecovery); got != "" {
 		t.Fatalf("detail without a native cause = %q, want empty", got)
 	}
+	if got := refusalDetail(fmt.Errorf("check: %w", reconcile.ErrSecretMountForbidden)); got != reconcile.ErrSecretMountForbidden.Error() {
+		t.Fatalf("pre-check detail = %q, want the fixed project sentence", got)
+	}
 }

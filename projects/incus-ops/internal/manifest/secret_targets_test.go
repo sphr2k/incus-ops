@@ -51,3 +51,18 @@ func TestSecretTargetWarningsAcceptShmOnly(t *testing.T) {
 		t.Fatalf("shm target warned: %v", got)
 	}
 }
+
+// A file directly under /dev/shm mounts /dev/shm itself, which is not a private
+// subdirectory, so it still needs the tmpfs disk.
+func TestSecretTargetWarningsRejectDirectShmFile(t *testing.T) {
+	set := Set{Configurations: []Configuration{{
+		Metadata: Metadata{Name: "app", Project: "demo"},
+		Spec: ConfigurationSpec{Files: map[string]FileProjection{
+			"/dev/shm/tls.crt": certificateProjection(),
+		}},
+	}}}
+	got := set.SecretTargetWarnings()
+	if len(got) != 1 || !strings.Contains(got[0], "/dev/shm/tls.crt") {
+		t.Fatalf("direct /dev/shm file warnings = %v, want one naming it", got)
+	}
+}

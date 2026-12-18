@@ -550,12 +550,16 @@ func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error)
 	logger.Warn("reconcile refused with its cause", zap.String("resource", id), zap.Error(err))
 }
 
-// refusalDetail returns the redacted Incus cause of a refused native change.
-// Only that error carries a cause; the reason code alone says the rest.
+// refusalDetail returns the redacted cause of a refused change. A native
+// refusal carries the Incus cause; the project pre-check carries its own fixed
+// sentence, which names no secret value or Incus text.
 func refusalDetail(err error) string {
 	var submit *reconcile.SubmitError
 	if errors.As(err, &submit) {
 		return submit.Cause
+	}
+	if errors.Is(err, reconcile.ErrSecretMountForbidden) {
+		return reconcile.ErrSecretMountForbidden.Error()
 	}
 	return ""
 }
