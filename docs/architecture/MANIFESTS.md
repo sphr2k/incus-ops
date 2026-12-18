@@ -4,7 +4,7 @@
 
 Der lokale v1alpha1-Decoder prüft die Ressourcen der veröffentlichten Version. Die als Zielvertrag oder Entwurf gekennzeichneten Abschnitte beschreiben die Erweiterungen aus [#75](https://github.com/sphr2k/incus-ops/issues/75) und [#77](https://github.com/sphr2k/incus-ops/issues/77).
 
-[Incus-Ops `Ingress`](../adr/036-unified-ingress.md) beschreibt HTTP-, TCP-, UDP- und TLS-Passthrough-Routing an einem vorhandenen Gateway-Listener. Die daraus erzeugten Routen und Policies werden über [ManifestMapping](MANIFEST-MAPPING.md) und `Configuration` zugestellt. Die [Authoring-Beispiele](../adr/examples/036-ingress-authoring.md) zeigen öffentliche und geschützte HTTP-Routen, getrennte Upstream-Credentials und Transport-Routen.
+[Incus-Ops `Ingress`](../adr/036-unified-ingress.md) beschreibt HTTP-, TCP-, UDP- und TLS-Passthrough-Routing an einem vorhandenen Gateway-Listener. Die daraus erzeugten Routen und Policies werden über [ManifestMapping](MANIFEST-MAPPING.md) und `Configuration` zugestellt. Die [Authoring-Beispiele](../adr/examples/036-ingress-authoring.md) zeigen öffentliche und geschützte HTTP-Routen, getrennte Upstream-Credentials und Transport-Routen. [ADR-045](../adr/045-integrated-ingress-auth-and-projections.md) ([#687](https://github.com/sphr2k/incus-ops/issues/687)) ergänzt selektives Gateway-Cookie-Stripping für zustandsbehaftete Web-Apps ([#683](https://github.com/sphr2k/incus-ops/issues/683)), deklaratives `OIDC + API-Key`-Dual-Auth samt direkter Secret-Projektion ([#684](https://github.com/sphr2k/incus-ops/issues/684)), die Projektion von OIDC-Callback-URIs in die Dex-`Configuration` ([#685](https://github.com/sphr2k/incus-ops/issues/685)) sowie `dnsProviderRef` direkt am `Ingress` ([#686](https://github.com/sphr2k/incus-ops/issues/686)).
 
 ## 1. Designprinzipien
 
@@ -495,7 +495,7 @@ Persistente Volumes deklarieren `initial.uid`/`initial.gid` bei der Erstellung; 
 
 ## Öffentliche DNS-Hostnamen einer Instance
 
-`Instance.spec.dns` enthält die gewünschten Hostnamen. Jeder Eintrag referenziert einen `DNSProvider` im selben Projekt mit `providerRef.name`. Eine Instance kann mehrere Hostnamen und Provider verwenden. Reconciler und Broker dürfen keine Veröffentlichung deklarieren.
+`Instance.spec.dns` enthält die gewünschten Hostnamen. Jeder Eintrag referenziert einen `DNSProvider` im selben Projekt mit `providerRef.name`. Eine Instance kann mehrere Hostnamen und Provider verwenden. Reconciler und Broker dürfen keine Veröffentlichung deklarieren. Gemäß [ADR-045](../adr/045-integrated-ingress-auth-and-projections.md) ([#686](https://github.com/sphr2k/incus-ops/issues/686)) können `http`- und `tlsPassthrough`-`Ingress`-Ressourcen ihren Hostnamen künftig auch direkt mit `dnsProviderRef` am `Ingress` veröffentlichen, ohne ihn auf der Gateway-`Instance` zu wiederholen.
 
 ```text
 spec:

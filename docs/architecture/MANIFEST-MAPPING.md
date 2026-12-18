@@ -1,6 +1,6 @@
 # ManifestMapping
 
-[ADR-034](../adr/034-manifest-mapping.md) records the decision. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks rollout and deployment verification. This document is the accepted contract for an additive source for the [existing Configuration tree](CONFIGURATION-DELIVERY.md), not a new delivery controller.
+[ADR-034](../adr/034-manifest-mapping.md) records the decision. [#388](https://github.com/sphr2k/incus-ops/issues/388) tracks rollout and deployment verification. This document is the accepted contract for an additive source for the [existing Configuration tree](CONFIGURATION-DELIVERY.md), not a new delivery controller. [ADR-045](../adr/045-integrated-ingress-auth-and-projections.md) ([#684](https://github.com/sphr2k/incus-ops/issues/684)) extends the `generated` branch with mapping-scoped `ingressGeneratedRef` projection so broker-authorized `Ingress` credentials and private policies do not need per-app entries in the Gateway `Configuration`.
 
 ## Authoring
 
