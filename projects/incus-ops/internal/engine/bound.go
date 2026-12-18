@@ -77,7 +77,11 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if launchErr != nil {
 			return launchErr
 		}
-		return errBinding
+		return &bindingError{
+			reason:   "secret_binding_pending",
+			detail:   formatBindingContext(n, n.memberID(), "secret launcher is not ready"),
+			nextStep: "Wait for the secret broker launcher to initialize.",
+		}
 	}
 	stager, err := q.stagerOn(ctx, n.memberID())
 	if err != nil {
@@ -130,8 +134,15 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 			return err
 		}
 		current, currentPublication, err := q.readyGrant(ctx, launch, n, active)
-		if err != nil || currentPublication != publication || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
-			return errBinding
+		if err != nil {
+			return err
+		}
+		if currentPublication != publication || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
+			return &bindingError{
+				reason:   "policy_revision_changed",
+				detail:   formatBindingContext(n, n.memberID(), "policy grant changed during dispatch"),
+				nextStep: "Wait for the next reconcile pass to use the updated policy grant.",
+			}
 		}
 		return nil
 	}
@@ -172,25 +183,44 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 // current session and, when the reconciler delivers material, holding the
 // issued generation. One member's broker never stands in for another's.
 func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n node, rev journal.Revision) (policy.Binding, policy.Revision, error) {
+	member := n.memberID()
 	prepared, err := launch.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
-		return policy.Binding{}, policy.Revision{}, errBinding
+		return policy.Binding{}, policy.Revision{}, &bindingError{
+			reason:   "policy_not_prepared",
+			detail:   formatBindingContext(n, member, "policy bundle is not yet prepared for active revision"),
+			nextStep: "Wait for the policy controller to publish the bundle for this revision.",
+		}
 	}
 	snapshot, err := policy.DecodeBundle(prepared.Data)
 	if err != nil || snapshot.Revision != prepared.Revision {
-		return policy.Binding{}, policy.Revision{}, errBinding
+		return policy.Binding{}, policy.Revision{}, &bindingError{
+			reason:   "policy_bundle_stale",
+			detail:   formatBindingContext(n, member, "prepared policy bundle is unreadable or revision-mismatched"),
+			nextStep: "Wait for the policy bundle to be republished.",
+		}
 	}
 	ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 	if err != nil {
-		return policy.Binding{}, policy.Revision{}, errBinding
+		return policy.Binding{}, policy.Revision{}, &bindingError{
+			reason:   "broker_ack_missing",
+			detail:   formatBindingContext(n, member, "broker has not acknowledged the prepared policy"),
+			nextStep: "Wait for the broker to acknowledge the policy, or inspect broker status.",
+		}
 	}
 	for _, binding := range snapshot.Bundle.Bindings {
 		if binding.Project == n.key.Project && binding.Instance == n.key.Name && binding.Provider == n.binding.Provider &&
 			maps.Equal(n.binding.Env, binding.Env) && maps.Equal(n.binding.Files, binding.Files) &&
 			maps.Equal(n.binding.FileActivations, binding.FileActivations) &&
 			slices.Equal(n.binding.MountRoots, binding.MountRoots) &&
-			sameOutputSelectors(binding.Outputs, n.binding.Outputs) &&
-			ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) == nil {
+			sameOutputSelectors(binding.Outputs, n.binding.Outputs) {
+			if ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) != nil {
+				return policy.Binding{}, policy.Revision{}, &bindingError{
+					reason:   "broker_ack_missing",
+					detail:   formatBindingContext(n, member, "broker ACK is expired or missing this binding"),
+					nextStep: "Wait for the broker to refresh its policy acknowledgement.",
+				}
+			}
 			if launch.material != nil {
 				if err := launch.material.confirm(ctx, launch.rpc, prepared.Revision, binding); err != nil {
 					return policy.Binding{}, policy.Revision{}, err
@@ -199,7 +229,11 @@ func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n nod
 			return binding, prepared.Revision, nil
 		}
 	}
-	return policy.Binding{}, policy.Revision{}, errBinding
+	return policy.Binding{}, policy.Revision{}, &bindingError{
+		reason:   "policy_binding_missing",
+		detail:   formatBindingContext(n, member, "instance binding is absent from the prepared policy bundle"),
+		nextStep: "Wait for the policy controller to include this instance binding.",
+	}
 }
 
 func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev journal.Revision, stopUnlaunched bool) (bool, error) {
@@ -245,19 +279,35 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		}
 		prepared, err := launch.policy(ctx, q.store)
 		if err != nil || prepared.Source != active {
-			return errBinding
+			return &bindingError{
+				reason:   "policy_not_prepared",
+				detail:   formatMemberContext(member, "revocation waiting on prepared policy for active revision"),
+				nextStep: "Wait for the policy controller to publish the revocation bundle.",
+			}
 		}
 		snapshot, err := policy.DecodeBundle(prepared.Data)
 		if err != nil || snapshot.Revision != prepared.Revision {
-			return errBinding
+			return &bindingError{
+				reason:   "policy_bundle_stale",
+				detail:   formatMemberContext(member, "prepared revocation policy bundle is invalid or stale"),
+				nextStep: "Wait for the policy bundle to be republished.",
+			}
 		}
 		ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
-			return errBinding
+			return &bindingError{
+				reason:   "broker_ack_missing",
+				detail:   formatMemberContext(member, "broker has not acknowledged revocation policy"),
+				nextStep: "Wait for the broker to acknowledge the updated policy.",
+			}
 		}
 		for _, binding := range snapshot.Bundle.Bindings {
 			if binding.Project == key.Project && binding.Instance == key.Name {
-				return errBinding
+				return &bindingError{
+					reason:   "policy_revocation_pending",
+					detail:   formatMemberContext(member, "binding still present in prepared policy"),
+					nextStep: "Wait for the policy bundle to drop the retired binding.",
+				}
 			}
 		}
 		return nil

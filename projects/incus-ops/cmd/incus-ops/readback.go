@@ -905,11 +905,15 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 	for _, line := range r.SectionLines("SUMMARY", width) {
 		_, _ = fmt.Fprintln(w, line)
 	}
+	appliedDisplay := dashIfEmpty(report.AppliedRevision)
+	if report.AppliedRevision == "" && report.ActiveRevision != "" {
+		appliedDisplay = "— (not yet applied)"
+	}
 	details := []render.Detail{
 		{Key: "Project", Value: dashIfEmpty(report.Project)},
 		{Key: "Release", Value: dashIfEmpty(report.Release.Version)},
 		{Key: "Active revision", Value: dashIfEmpty(report.ActiveRevision)},
-		{Key: "Applied revision", Value: dashIfEmpty(report.AppliedRevision)},
+		{Key: "Applied revision", Value: appliedDisplay},
 	}
 	if report.Source.CandidateRevision != "" && report.Source.CandidateRevision != report.ActiveRevision {
 		details = append(details, render.Detail{
@@ -953,6 +957,13 @@ func renderDeploymentStatus(w io.Writer, report deploymentstatus.Deployment, wid
 			_, _ = fmt.Fprintln(w, line)
 		}
 		_ = renderKindSummaryTable(w, summarizeKinds(report.Resources))
+		if blockers := collectResourceBlockers(report.Resources); len(blockers) > 0 {
+			_, _ = fmt.Fprintln(w)
+			for _, line := range r.SectionLines("BLOCKERS", width) {
+				_, _ = fmt.Fprintln(w, line)
+			}
+			_ = renderBlockerTable(w, blockers)
+		}
 	}
 
 	if report.Verification != nil {
@@ -1118,6 +1129,21 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	)
 	if len(res.Diff.Fields) > 0 {
 		details = append(details, render.Detail{Key: "Drifted fields", Value: strings.Join(res.Diff.Fields, ", "), Tone: render.ToneWarning})
+	}
+	if res.Detail != "" {
+		details = append(details, render.Detail{Key: "Detail", Value: res.Detail, Tone: conditionTone(string(res.Reconciliation.State))})
+	}
+	if res.Reconciliation.State != "" && res.Reconciliation.State != deploymentstatus.Verified {
+		kindLabel := "transient (waiting)"
+		kindTone := render.ToneWarning
+		if res.Actionable {
+			kindLabel = "actionable error"
+			kindTone = render.ToneError
+		}
+		details = append(details, render.Detail{Key: "Blocker type", Value: kindLabel, Tone: kindTone})
+	}
+	if res.NextStep != "" {
+		details = append(details, render.Detail{Key: "Next step", Value: res.NextStep})
 	}
 	if res.Certificate != nil && !res.Certificate.NotAfter.IsZero() {
 		details = append(details, render.Detail{Key: "Certificate valid until", Value: res.Certificate.NotAfter.UTC().Format(time.RFC3339)})
@@ -1305,4 +1331,52 @@ func reconciliationText(c deploymentstatus.Condition) string {
 		text += ": " + c.Detail
 	}
 	return text
+}
+
+func collectResourceBlockers(resources []deploymentstatus.Resource) []deploymentstatus.Resource {
+	var blockers []deploymentstatus.Resource
+	for _, res := range resources {
+		if strings.EqualFold(res.Reconciliation.State, deploymentstatus.Verified) ||
+			strings.EqualFold(res.Reconciliation.State, deploymentstatus.NotApplicable) {
+			continue
+		}
+		blockers = append(blockers, res)
+	}
+	return blockers
+}
+
+func renderBlockerTable(w io.Writer, blockers []deploymentstatus.Resource) error {
+	r := render.New(w)
+	rows := make([][]render.Cell, 0, len(blockers))
+	for _, res := range blockers {
+		name := res.Kind + "/" + res.Name
+		if res.Member != "" {
+			name += " (" + res.Member + ")"
+		}
+		kindLabel := "Transient"
+		kindTone := render.ToneWarning
+		if res.Actionable {
+			kindLabel = "Actionable"
+			kindTone = render.ToneError
+		}
+		detail := res.Reconciliation.Reason
+		if res.Detail != "" {
+			detail += ": " + res.Detail
+		}
+		if res.AppliedRevision == "" && res.Observed.State == "Present" && res.Observed.Power == "Stopped" &&
+			!strings.Contains(detail, "ops-file-*") {
+			detail += " (Applied revision: —; Configuration/ops-file-* not yet applied)"
+		}
+		next := dashIfEmpty(res.NextStep)
+		rows = append(rows, []render.Cell{
+			render.Text(name),
+			render.Styled(kindLabel, kindTone),
+			render.Text(detail),
+			render.Text(next),
+		})
+	}
+	return r.Table(w, render.Table{
+		Headers: []string{"RESOURCE", "TYPE", "BLOCKER", "NEXT STEP"},
+		Rows:    rows,
+	})
 }

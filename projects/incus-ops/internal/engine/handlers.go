@@ -215,7 +215,11 @@ func (q *workQueue) handleNode(ctx context.Context, target reconcileTarget, acti
 		err = q.memberHold(n)
 	case n.binding != nil:
 		if q.stager == nil {
-			err = errBinding
+			err = &bindingError{
+				reason:   "secret_stager_unavailable",
+				detail:   formatBindingContext(n, n.memberID(), "instance stager is not initialized"),
+				nextStep: "Wait for the reconciler to initialize its stager.",
+			}
 		} else {
 			err = q.reconcileBound(ctx, n, active.Revision)
 		}

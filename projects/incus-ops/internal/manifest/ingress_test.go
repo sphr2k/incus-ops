@@ -194,7 +194,7 @@ spec:
 	forwardToUI := "          forwardTo: [{ route: ui, backendRef: { name: ui } }]\n"
 	input := ingressFixture(ingressHeader + ingressOIDC)
 	for _, test := range []struct{ name, input, want string }{
-		{"unknown typed field", strings.Replace(input, "sameSite: Lax", "sameSITE: Lax", 1), "unknown or duplicate"},
+		{"unknown typed field", strings.Replace(input, "sameSite: Lax", "sameSITE: Lax", 1), `unknown field "http.authProfiles.browser.oidc.sameSITE"`},
 		{"missing auth", strings.Replace(input, "auth: browser", "", 1), "explicit auth"},
 		{"unknown auth", strings.Replace(input, "auth: browser", "auth: missing", 1), "unknown auth"},
 		{"duplicate identity", input + ingressHeader + ingressOIDC, "duplicate or reserved Ingress"},

@@ -86,9 +86,13 @@ type materialDelivery struct {
 }
 
 type deliveryRetry struct {
-	after    time.Time
-	attempts int
-	reason   string
+	after          time.Time
+	attempts       int
+	reason         string
+	granularReason string
+	errMsg         string
+	actionable     bool
+	nextStep       string
 }
 
 type deliveredPolicy struct {
@@ -178,13 +182,31 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 			freshSince = now
 		}
 		failure := ""
+		granularReason := ""
+		errMsg := ""
+		actionable := false
+		nextStep := ""
 		result, err := d.authority.ResolveBinding(ctx, protected, revision, session, binding, freshSince)
 		switch {
-		case errors.Is(err, material.ErrSourceDenied) || errors.Is(err, material.ErrSourceMissing) || errors.Is(err, material.ErrProtectedSource):
+		case errors.Is(err, material.ErrSourceMissing):
 			d.forget(binding.ID)
 			failure = materialDenied
+			granularReason = "secret_key_missing"
+			errMsg = err.Error()
+			actionable = true
+			nextStep = "Create or verify the missing secret key in the SecretProvider."
+		case errors.Is(err, material.ErrSourceDenied) || errors.Is(err, material.ErrProtectedSource):
+			d.forget(binding.ID)
+			failure = materialDenied
+			granularReason = "secret_material_denied"
+			errMsg = err.Error()
+			actionable = true
+			nextStep = "Check SecretProvider credentials and access permissions."
 		case err != nil:
 			failure = materialUnavailable
+			granularReason = "secret_provider_error"
+			errMsg = err.Error()
+			nextStep = "Check SecretProvider connectivity and status."
 		default:
 			bundle := result.Bundle
 			err = rpc.PushMaterialBundle(ctx, bundle)
@@ -192,6 +214,9 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 			clear(bundle.Files)
 			if err != nil {
 				failure = materialPushBlocked
+				granularReason = "broker_material_push_blocked"
+				errMsg = "broker rejected or failed to receive material push"
+				nextStep = "Wait for broker material push to succeed, or check broker connectivity."
 				break
 			}
 			d.mu.Lock()
@@ -203,7 +228,15 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 		if failure != "" {
 			d.mu.Lock()
 			delay := min(deliveryRetryBase<<min(retry.attempts, 8), deliveryRetryMax)
-			d.retry[binding.ID] = deliveryRetry{after: now.Add(delay), attempts: retry.attempts + 1, reason: failure}
+			d.retry[binding.ID] = deliveryRetry{
+				after:          now.Add(delay),
+				attempts:       retry.attempts + 1,
+				reason:         failure,
+				granularReason: granularReason,
+				errMsg:         errMsg,
+				actionable:     actionable,
+				nextStep:       nextStep,
+			}
 			d.mu.Unlock()
 			reason = worseDelivery(reason, failure)
 		}
@@ -281,11 +314,30 @@ func (d *materialDelivery) forget(binding string) {
 func (d *materialDelivery) confirm(ctx context.Context, rpc *brokercontrol.Client, revision policy.Revision, binding policy.Binding) error {
 	issued, known := d.issuedFor(revision, binding)
 	if !known {
-		return errBinding
+		d.mu.Lock()
+		retry, hasRetry := d.retry[binding.ID]
+		d.mu.Unlock()
+		if hasRetry && retry.granularReason != "" {
+			return &bindingError{
+				reason:     retry.granularReason,
+				detail:     formatPolicyBindingContext(binding, "", retry.errMsg),
+				actionable: retry.actionable,
+				nextStep:   retry.nextStep,
+			}
+		}
+		return &bindingError{
+			reason:   "secret_material_pending",
+			detail:   formatPolicyBindingContext(binding, "", "secret material has not been delivered yet"),
+			nextStep: "Wait for secret material delivery from the authority.",
+		}
 	}
 	status, err := rpc.GetStatus(ctx)
 	if err != nil {
-		return errBinding
+		return &bindingError{
+			reason:   "broker_material_unconfirmed",
+			detail:   formatPolicyBindingContext(binding, "", "unable to query broker status"),
+			nextStep: "Wait for the member broker to respond.",
+		}
 	}
 	_, err = issued.observe(status, rpc.Scope(), binding, d.now())
 	return err
@@ -304,7 +356,11 @@ func (m issuedMaterial) observe(status *pb.BrokerStatus, scope brokercontrol.Sco
 	readiness, err := brokercontrol.ConfirmMaterial(status, scope, m.revision, m.session, binding.ID,
 		m.incarnation, m.generation, now, brokerAckMaxAge)
 	if err != nil {
-		return brokercontrol.MaterialReadiness{}, errBinding
+		return brokercontrol.MaterialReadiness{}, &bindingError{
+			reason:   "broker_material_unconfirmed",
+			detail:   formatPolicyBindingContext(binding, "", "broker has not confirmed resident secret material"),
+			nextStep: "Wait for the member broker to confirm the delivered secret generation.",
+		}
 	}
 	return readiness, nil
 }

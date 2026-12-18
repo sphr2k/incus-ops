@@ -44,7 +44,11 @@ func (m secretRefreshControl) prepare(ctx context.Context) error {
 		return ctx.Err()
 	}
 	if !current {
-		return errBinding
+		return &bindingError{
+			reason:   "broker_refresh_unreported",
+			detail:   formatBindingContext(m.node, m.node.memberID(), "broker refresh state is missing or stale before startup"),
+			nextStep: "Wait for the broker to report current refresh state.",
+		}
 	}
 	return m.rpc.PrepareStartup(ctx, m.revision, report.Session, m.binding, uuid.New())
 }
@@ -172,7 +176,11 @@ func (m *secretRefreshControl) consume(ctx context.Context, activation string) (
 		return false, nil
 	}
 	if m.rpc == nil || m.store == nil {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "broker_refresh_unavailable",
+			detail:   formatBindingContext(m.node, m.node.memberID(), "broker RPC or store unavailable for refresh"),
+			nextStep: "Wait for the broker connection to become ready.",
+		}
 	}
 	started, err := m.liveRunStart(ctx, activation)
 	if err != nil || (activation == policy.ActivationLive && m.native != nil && started.IsZero()) {
@@ -225,13 +233,21 @@ func (m *secretRefreshControl) liveCurrent(ctx context.Context) error {
 	report, result, changed := m.changeOf(ctx)
 	if !claim.Consumed || !changed || !result.Live || report.Revision != claim.Revision ||
 		report.Session != claim.Session || result.Startup != claim.Startup || result.Event != claim.Event {
-		return errBinding
+		return &bindingError{
+			reason:   "secret_refresh_claim_stale",
+			detail:   formatBindingContext(m.node, m.node.memberID(), "live secret refresh claim is no longer current"),
+			nextStep: "Wait for the next reconcile pass to claim the updated refresh event.",
+		}
 	}
 	// The materialization is only for the native run it was claimed in. A
 	// replacement run may have read other files.
 	started, err := m.liveRunStart(ctx, policy.ActivationLive)
 	if err != nil || (m.native != nil && (started.IsZero() || !started.Equal(m.liveStarted))) {
-		return errBinding
+		return &bindingError{
+			reason:   "secret_refresh_run_changed",
+			detail:   formatBindingContext(m.node, m.node.memberID(), "instance restarted during live secret refresh"),
+			nextStep: "Wait for the next reconcile pass against the new instance run.",
+		}
 	}
 	return nil
 }
@@ -250,7 +266,11 @@ func (m *secretRefreshControl) liveApplied(ctx context.Context) error {
 		return err
 	}
 	if !confirmed {
-		return errBinding
+		return &bindingError{
+			reason:   "broker_live_refresh_unconfirmed",
+			detail:   formatBindingContext(m.node, m.node.memberID(), "broker did not confirm live secret application"),
+			nextStep: "Wait for the broker to confirm live secret delivery.",
+		}
 	}
 	return nil
 }

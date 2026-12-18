@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -224,8 +225,14 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	switch env.Kind {
 	case "Image":
 		var spec ImageSpec
-		if !previewImage || ManagementName(env.Metadata.Name) || decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("invalid or unsupported Image")
+		if !previewImage || ManagementName(env.Metadata.Name) {
+			return fmt.Errorf("invalid or unsupported Image %q", env.Metadata.Name)
+		}
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid Image %q spec: %w", env.Metadata.Name, err)
+		}
+		if err := spec.normalize(); err != nil {
+			return fmt.Errorf("invalid Image %q spec: %w", env.Metadata.Name, err)
 		}
 		preview.images = append(preview.images, Object[ImageSpec]{env.APIVersion, env.Kind, env.Metadata, spec})
 	case ScrapeTargetKind:
@@ -237,13 +244,13 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	case IngressKind:
 		var spec IngressSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Ingress spec: %w", err)
+			return fmt.Errorf("invalid Ingress %q spec: %w", env.Metadata.Name, err)
 		}
 		set.Ingresses = append(set.Ingresses, Ingress{env.APIVersion, env.Kind, env.Metadata, spec})
 	case ManifestMappingKind:
 		var spec ManifestMappingSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid ManifestMapping spec: %w", err)
+			return fmt.Errorf("invalid ManifestMapping %q spec: %w", env.Metadata.Name, err)
 		}
 		if err := spec.normalize(); err != nil {
 			return err
@@ -257,7 +264,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 				ImageRef *NamedReference `json:"imageRef,omitempty"`
 			}
 			if err := decodeStrict(env.Spec, &candidate); err != nil {
-				return fmt.Errorf("invalid Instance spec: %w", err)
+				return fmt.Errorf("invalid Instance %q spec: %w", env.Metadata.Name, err)
 			}
 			if err := candidate.takeDerivedBootConfig(mode == decodeJournal); err != nil {
 				return err
@@ -268,7 +275,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			spec = candidate.InstanceSpec
 		} else {
 			if err := decodeStrict(env.Spec, &spec); err != nil {
-				return fmt.Errorf("invalid Instance spec: %w", err)
+				return fmt.Errorf("invalid Instance %q spec: %w", env.Metadata.Name, err)
 			}
 			if err := spec.takeDerivedBootConfig(mode == decodeJournal); err != nil {
 				return err
@@ -284,7 +291,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	case StorageVolumeKind:
 		var spec StorageVolumeSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid StorageVolume spec: %w", err)
+			return fmt.Errorf("invalid StorageVolume %q spec: %w", env.Metadata.Name, err)
 		}
 		if err := spec.normalize(lifecyclePreview); err != nil {
 			return err
@@ -293,7 +300,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	case ConfigurationKind:
 		var spec ConfigurationSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Configuration spec: %w", err)
+			return fmt.Errorf("invalid Configuration %q spec: %w", env.Metadata.Name, err)
 		}
 		if err := spec.normalize(); err != nil {
 			return err
@@ -302,7 +309,7 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 	case CertificateKind:
 		var spec CertificateSpec
 		if err := decodeStrict(env.Spec, &spec); err != nil {
-			return fmt.Errorf("invalid Certificate spec: %w", err)
+			return fmt.Errorf("invalid Certificate %q spec: %w", env.Metadata.Name, err)
 		}
 		if err := spec.normalize(); err != nil {
 			return err
@@ -312,10 +319,18 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 		if err := rejectLegacyCredentials(env.Kind, env.Spec); err != nil {
 			return err
 		}
+		if set.IncusOps != nil {
+			return errors.New("expected at most one IncusOps")
+		}
 		var spec IncusOpsSpec
-		if set.IncusOps != nil || decodeStrict(env.Spec, &spec) != nil ||
-			(!lifecyclePreview && spec.Prune != nil) || spec.normalize() != nil {
-			return errors.New("expected exactly one valid IncusOps")
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid IncusOps %q spec: %w", env.Metadata.Name, err)
+		}
+		if !lifecyclePreview && spec.Prune != nil {
+			return fmt.Errorf("invalid IncusOps %q spec: prune requires %s", env.Metadata.Name, LifecycleVersion)
+		}
+		if err := spec.normalize(); err != nil {
+			return fmt.Errorf("invalid IncusOps %q spec: %w", env.Metadata.Name, err)
 		}
 		set.IncusOps = &IncusOps{env.APIVersion, env.Kind, env.Metadata, spec}
 	case SecretProviderKind:
@@ -323,14 +338,20 @@ func (set *Set) add(node *yaml.Node, mode decodeMode, preview *lifecycleSources)
 			return err
 		}
 		var spec SecretProviderSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("invalid SecretProvider")
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid SecretProvider %q spec: %w", env.Metadata.Name, err)
+		}
+		if err := spec.normalize(); err != nil {
+			return fmt.Errorf("invalid SecretProvider %q spec: %w", env.Metadata.Name, err)
 		}
 		set.Providers = append(set.Providers, SecretProvider{env.APIVersion, env.Kind, env.Metadata, spec})
 	case DNSProviderKind:
 		var spec DNSProviderSpec
-		if decodeStrict(env.Spec, &spec) != nil || spec.normalize() != nil {
-			return errors.New("invalid DNSProvider")
+		if err := decodeStrict(env.Spec, &spec); err != nil {
+			return fmt.Errorf("invalid DNSProvider %q spec: %w", env.Metadata.Name, err)
+		}
+		if err := spec.normalize(); err != nil {
+			return fmt.Errorf("invalid DNSProvider %q spec: %w", env.Metadata.Name, err)
 		}
 		set.DNSProviders = append(set.DNSProviders, DNSProvider{env.APIVersion, env.Kind, env.Metadata, spec})
 	default:
@@ -364,14 +385,76 @@ func rejectLegacyCredentials(kind Kind, spec []byte) error {
 
 func decodeStrict(data []byte, target any) error {
 	strictErrors, err := strictjson.UnmarshalStrict(data, target)
-	// Decoder errors may include user-supplied values and keys.
+	// Decoder errors must redact user-supplied values, while preserving
+	// structural field paths and keys so operators can locate mistakes.
 	if err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			expected := friendlyGoType(typeErr.Type)
+			if typeErr.Field != "" {
+				return fmt.Errorf("unexpected field type at %q: got %s, expected %s", typeErr.Field, typeErr.Value, expected)
+			}
+			return fmt.Errorf("unexpected field type: got %s, expected %s", typeErr.Value, expected)
+		}
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) {
+			return errors.New("invalid JSON syntax")
+		}
 		return errors.New("unexpected field type")
 	}
 	if len(strictErrors) > 0 {
-		return errors.New("unknown or duplicate field")
+		seen := make(map[string]struct{}, len(strictErrors))
+		msgs := make([]string, 0, len(strictErrors))
+		for _, se := range strictErrors {
+			var msg string
+			var fe strictjson.FieldError
+			if errors.As(se, &fe) {
+				path := fe.FieldPath()
+				switch {
+				case strings.Contains(se.Error(), "duplicate"):
+					msg = fmt.Sprintf("duplicate field %q", path)
+				case strings.Contains(se.Error(), "unknown"):
+					msg = fmt.Sprintf("unknown field %q", path)
+				default:
+					msg = fmt.Sprintf("invalid field %q", path)
+				}
+			} else {
+				msg = "unknown or duplicate field"
+			}
+			if _, ok := seen[msg]; !ok {
+				seen[msg] = struct{}{}
+				msgs = append(msgs, msg)
+			}
+		}
+		return errors.New(strings.Join(msgs, "; "))
 	}
 	return nil
+}
+
+func friendlyGoType(t reflect.Type) string {
+	if t == nil {
+		return "unknown"
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "bool"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "integer"
+	case reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	case reflect.Map, reflect.Struct:
+		return "object"
+	default:
+		return t.String()
+	}
 }
 
 func renderKYAML(node *yaml.Node) ([]byte, error) {

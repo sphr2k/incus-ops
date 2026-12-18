@@ -509,6 +509,15 @@ func newEventsCommand(state *cliState) *cobra.Command {
 	return cmd
 }
 
+type syncBlocker struct {
+	Resource   string `json:"resource" yaml:"resource"`
+	Member     string `json:"member,omitempty" yaml:"member,omitempty"`
+	Reason     string `json:"reason" yaml:"reason"`
+	Detail     string `json:"detail,omitempty" yaml:"detail,omitempty"`
+	Actionable bool   `json:"actionable,omitempty" yaml:"actionable,omitempty"`
+	NextStep   string `json:"nextStep,omitempty" yaml:"nextStep,omitempty"`
+}
+
 type syncPayload struct {
 	RunID             uint64                      `json:"runId" yaml:"runId"`
 	Coalesced         bool                        `json:"coalesced" yaml:"coalesced"`
@@ -518,6 +527,7 @@ type syncPayload struct {
 	CandidateRevision string                      `json:"candidateRevision,omitempty" yaml:"candidateRevision,omitempty"`
 	Reason            string                      `json:"reason,omitempty" yaml:"reason,omitempty"`
 	Convergence       *deploymentstatus.Condition `json:"convergence,omitempty" yaml:"convergence,omitempty"`
+	Blockers          []syncBlocker               `json:"blockers,omitempty" yaml:"blockers,omitempty"`
 }
 
 func newSyncCommand(state *cliState) *cobra.Command {
@@ -551,8 +561,13 @@ func newSyncCommand(state *cliState) *cobra.Command {
 				CandidateRevision: resp.GetCandidateRevision(), Reason: resp.GetReason()}
 			converged := true
 			if wait {
-				condition := awaitConvergence(ctx, client, resp.GetActiveRevision(), started)
+				var progress io.Writer
+				if format == output.Human {
+					progress = cmd.ErrOrStderr()
+				}
+				condition, blockers := awaitConvergence(ctx, client, resp.GetActiveRevision(), started, progress)
 				payload.Convergence = &condition
+				payload.Blockers = blockers
 				converged = resp.GetSourceFresh() && condition.State == deploymentstatus.Healthy
 			}
 			if err := output.Write(cmd.OutOrStdout(), format, payload, output.Renderers[syncPayload]{
@@ -568,7 +583,27 @@ func newSyncCommand(state *cliState) *cobra.Command {
 					}
 					if p.Convergence != nil {
 						_, err := fmt.Fprintf(w, "Convergence: %s (%s)\n", p.Convergence.State, p.Convergence.Reason)
-						return err
+						if err != nil {
+							return err
+						}
+					}
+					for _, b := range p.Blockers {
+						kindLabel := "transient"
+						if b.Actionable {
+							kindLabel = "actionable"
+						}
+						name := b.Resource
+						if b.Member != "" {
+							name += " (" + b.Member + ")"
+						}
+						line := fmt.Sprintf("  - %s [%s]: %s", name, kindLabel, b.Reason)
+						if b.Detail != "" {
+							line += " — " + b.Detail
+						}
+						_, _ = fmt.Fprintln(w, line)
+						if b.NextStep != "" {
+							_, _ = fmt.Fprintf(w, "    next: %s\n", b.NextStep)
+						}
 					}
 					return nil
 				},
@@ -589,16 +624,26 @@ func newSyncCommand(state *cliState) *cobra.Command {
 
 // awaitConvergence polls status until a document sampled after the trigger
 // shows the revision applied and healthy, or ctx ends.
-func awaitConvergence(ctx context.Context, client controlv1connect.ControlServiceClient, revision string, after time.Time) deploymentstatus.Condition {
+func awaitConvergence(ctx context.Context, client controlv1connect.ControlServiceClient, revision string, after time.Time, progress io.Writer) (deploymentstatus.Condition, []syncBlocker) {
 	last := deploymentstatus.Condition{State: deploymentstatus.Unknown, Reason: "status_unavailable"}
+	var lastBlockers []syncBlocker
+	lastSig := ""
 	for {
 		resp, err := client.GetStatus(ctx, &controlv1.GetStatusRequest{})
 		if err == nil {
 			if report, err := decodeDocument(resp.GetDeploymentJson()); err == nil {
 				last = report.Summarize(time.Now())
+				lastBlockers = extractSyncBlockers(report)
 				if report.PublishedAt.After(after) && report.ActiveRevision == revision &&
 					report.AppliedRevision == revision && last.State == deploymentstatus.Healthy {
-					return last
+					return last, nil
+				}
+				if progress != nil {
+					sig := formatBlockerSignature(last, lastBlockers)
+					if sig != "" && sig != lastSig {
+						lastSig = sig
+						_, _ = fmt.Fprintln(progress, sig)
+					}
 				}
 			}
 		}
@@ -607,8 +652,49 @@ func awaitConvergence(ctx context.Context, client controlv1connect.ControlServic
 			if last.State == deploymentstatus.Healthy {
 				last = deploymentstatus.Condition{State: deploymentstatus.Pending, Reason: "revision_not_applied"}
 			}
-			return last
+			return last, lastBlockers
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+func extractSyncBlockers(report deploymentstatus.Deployment) []syncBlocker {
+	var out []syncBlocker
+	for _, res := range report.Resources {
+		if strings.EqualFold(res.Reconciliation.State, deploymentstatus.Verified) ||
+			strings.EqualFold(res.Reconciliation.State, deploymentstatus.NotApplicable) {
+			continue
+		}
+		out = append(out, syncBlocker{
+			Resource:   res.Kind + "/" + res.Name,
+			Member:     res.Member,
+			Reason:     res.Reconciliation.Reason,
+			Detail:     res.Detail,
+			Actionable: res.Actionable,
+			NextStep:   res.NextStep,
+		})
+	}
+	return out
+}
+
+func formatBlockerSignature(cond deploymentstatus.Condition, blockers []syncBlocker) string {
+	if len(blockers) == 0 {
+		if cond.Reason == "" {
+			return ""
+		}
+		return fmt.Sprintf("Waiting: %s (%s)", cond.State, cond.Reason)
+	}
+	parts := make([]string, 0, len(blockers))
+	for _, b := range blockers {
+		kindLabel := "transient"
+		if b.Actionable {
+			kindLabel = "actionable"
+		}
+		part := fmt.Sprintf("%s [%s: %s]", b.Resource, kindLabel, b.Reason)
+		if b.Detail != "" {
+			part += " (" + b.Detail + ")"
+		}
+		parts = append(parts, part)
+	}
+	return "Waiting: " + strings.Join(parts, "; ")
 }

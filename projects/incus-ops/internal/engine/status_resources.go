@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/resource"
@@ -313,6 +314,12 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	item.Observed, observedVersion = p.observed(ctx, n.observation(), true)
 	item.Reconciliation = condition(deploymentstatus.Pending, action.Reason)
 	item.Reconciliation.Detail = action.Detail
+	item.Detail = action.Detail
+	item.Actionable = action.Actionable
+	item.NextStep = action.NextStep
+	if !item.Actionable && item.NextStep == "" {
+		item.Actionable, item.NextStep = defaultNextStep(action.Reason)
+	}
 	item.Retained = entry.Applied != nil && entry.Applied.Retained
 	// Delivery evidence belongs to the action that observed it; an action of
 	// another revision carries none.
@@ -339,6 +346,19 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 	if !postconditionVerified(active.Fresh, action, item.Observed.State, observedVersion, item.Diff.State) {
 		if action.Ready {
 			item.Reconciliation = condition(deploymentstatus.Pending, "postcondition_unverified")
+		}
+		if n.instance != nil && item.Observed.State == "Present" && item.Observed.Power == "Stopped" &&
+			(len(n.files) > 0 || len(n.instance.Spec.ConfigurationRefs) > 0 || n.bound) &&
+			(entry.Applied == nil || len(n.liveFileDevices()) == 0) {
+			unappliedMsg := "Configuration/ops-file-* devices not yet applied; instance remains Stopped until binding/configuration converges"
+			if item.Detail == "" {
+				item.Detail = unappliedMsg
+			} else if !strings.Contains(item.Detail, "ops-file-*") {
+				item.Detail = item.Detail + "; " + unappliedMsg
+			}
+			if item.NextStep == "" {
+				item.NextStep = "Do not start the instance manually or remove its entrypoint; resolve the blocking secret/configuration dependency first."
+			}
 		}
 		return item
 	}

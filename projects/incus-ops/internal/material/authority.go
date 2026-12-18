@@ -370,6 +370,7 @@ func (a *Authority) ResolveBinding(
 	for srcKey, g := range groups {
 		vals, exp, err := a.readProviderSource(ctx, g.source, slices.Sorted(maps.Keys(g.keys)), freshSince, now)
 		if err != nil {
+			err = fmt.Errorf("%w (provider %s)", err, formatProviderSource(g.source))
 			return a.handleResolveFailure(policyRev, session, binding, err, now)
 		}
 		fetchedBySource[srcKey] = vals
@@ -431,7 +432,11 @@ func (a *Authority) ResolveBinding(
 			return subPlan.RenderCertificate(raw)
 		}
 		srcKey, _ := json.Marshal(sub.Source)
-		return subPlan.Render(fetchedBySource[string(srcKey)])
+		renderedSub, renderErr := subPlan.Render(fetchedBySource[string(srcKey)])
+		if renderErr != nil {
+			return "", fmt.Errorf("%w: key %q in %s", ErrSourceMissing, sub.Key, formatProviderSource(sub.Source))
+		}
+		return renderedSub, nil
 	}
 
 	rendered := make(map[string]string, len(ids))
@@ -450,7 +455,10 @@ func (a *Authority) ResolveBinding(
 			val, err = resolveSub(proj)
 		}
 		if err != nil {
-			return ResolveResult{}, ErrSourceMissing
+			if errors.Is(err, ErrSourceMissing) {
+				return ResolveResult{}, err
+			}
+			return ResolveResult{}, fmt.Errorf("%w: projection %s", ErrSourceMissing, id)
 		}
 		rendered[id] = val
 	}
@@ -870,4 +878,15 @@ func readLocalFile(credentialsDir string, src policy.LocalSource, key string, ma
 		return nil, ErrMaterialOversized
 	}
 	return data, nil
+}
+
+func formatProviderSource(source policy.ProviderSource) string {
+	switch {
+	case source.Doppler != nil:
+		return fmt.Sprintf("doppler:%s/%s", source.Doppler.Project, source.Doppler.Config)
+	case source.LocalFile != nil:
+		return fmt.Sprintf("localFile:%s/%s", source.LocalFile.Volume, source.LocalFile.Directory)
+	default:
+		return "provider"
+	}
 }

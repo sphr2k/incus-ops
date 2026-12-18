@@ -70,7 +70,11 @@ func (q *workQueue) prune(ctx context.Context, entry journal.Entry, rev journal.
 				return err
 			}
 			if launch == nil {
-				return errBinding
+				return &bindingError{
+					reason:   "secret_binding_pending",
+					detail:   formatMemberContext(entryMember(entry), "secret launcher not ready for volume pruning"),
+					nextStep: "Wait for the secret broker launcher to initialize.",
+				}
 			}
 		}
 		_, err := q.revokeBound(ctx, entry.Key, rev, false)
