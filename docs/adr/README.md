@@ -45,3 +45,4 @@ Accepted decisions and proposals; later ADRs supersede conflicting earlier state
 - [ADR-042 — Mutually pinned self-signed broker control](042-pinned-self-signed-broker-control.md)
 - [ADR-043 — Identität und Lebenszyklus deklarierter Ressourcen](043-resource-lifecycle.md)
 - [ADR-044 — Management-Zugangsdaten sind Bootstrap-Eingabe](044-management-credentials-bootstrap-input.md)
+- [ADR-045 — Integrated Ingress authentication patterns and Dex/DNS/credential projections](045-integrated-ingress-auth-and-projections.md)

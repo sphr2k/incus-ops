@@ -1,6 +1,6 @@
 # ADR-036 — Unified Ingress authoring for native gateway routes
 
-**Status:** Accepted. [#407](https://github.com/sphr2k/incus-ops/issues/407) tracks delivery. The standalone fixture qualifies HTTP, TCP, UDP and SNI-based TLS passthrough with Envoy Gateway v1.10.0 and Envoy v1.40.2. Production migration belongs to the deployment repository.
+**Status:** Accepted. [#407](https://github.com/sphr2k/incus-ops/issues/407) tracks delivery. Extended by [ADR-045](045-integrated-ingress-auth-and-projections.md) ([#687](https://github.com/sphr2k/incus-ops/issues/687)) for selective gateway-cookie stripping (`StripGatewayOnly`), first-class `OIDC + API-Key` dual auth with `ingressGeneratedRef` secret projection, Dex OIDC callback projection, and co-located `Ingress` DNS publication. The standalone fixture qualifies HTTP, TCP, UDP and SNI-based TLS passthrough with Envoy Gateway v1.10.0 and Envoy v1.40.2. Production migration belongs to the deployment repository.
 
 ## Context
 
