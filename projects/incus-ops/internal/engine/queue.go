@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -48,7 +49,9 @@ type actionStatus struct {
 	Retained bool
 	Reason   string
 	// Detail is the redacted cause behind Reason, when one is known.
-	Detail                 string
+	Detail     string
+	Actionable bool
+	NextStep   string
 	Observed               uint64
 	AdoptionApproval       journal.Digest
 	RebuildApproval        journal.Digest
@@ -254,9 +257,22 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	result := outcome.status
 	err = outcome.err
 	if err != nil {
+		reason, detail, actionable, nextStep := statusDiagnostic(err)
 		if result.Reason == "" {
-			result.Reason = statusReason(err)
-			result.Detail = refusalDetail(err)
+			result.Reason = reason
+		}
+		if result.Detail == "" {
+			if ref := refusalDetail(err); ref != "" {
+				result.Detail = ref
+			} else {
+				result.Detail = detail
+			}
+		}
+		if !result.Actionable {
+			result.Actionable = actionable
+		}
+		if result.NextStep == "" {
+			result.NextStep = nextStep
 		}
 		q.logImageCause(logger, id, err)
 		var approval *reconcile.RebuildApprovalRequired
@@ -451,7 +467,12 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 	}
 	if intended == stageInstance {
 		if n.binding == nil || n.binding.Provider != policy.Doppler {
-			return errBinding
+			return &bindingError{
+				reason:     "binding_provider_unsupported",
+				detail:     formatBindingContext(n, n.memberID(), "staged launch requires a Doppler SecretProvider"),
+				actionable: true,
+				nextStep:   "Check the Configuration and SecretProvider referenced by this Instance.",
+			}
 		}
 	} else if key.Kind == manifest.InstanceKind {
 		bound, err := q.store.BoundInstance(ctx, key)
@@ -459,14 +480,22 @@ func (q *workQueue) authorize(ctx context.Context, key manifest.Identity, rev jo
 			return reconcile.ErrGuard
 		}
 		if bound {
-			return errBinding
+			return &bindingError{
+				reason:   "bound_instance_transition_pending",
+				detail:   fmt.Sprintf("Instance %s/%s is retiring its previous bound launch", key.Project, key.Name),
+				nextStep: "Wait for bound secret launch retirement to complete.",
+			}
 		}
 	}
 	if err := q.checkPools(ctx, native, n); err != nil {
 		return err
 	}
 	if n.bound && intended != stageInstance {
-		return errBinding
+		return &bindingError{
+			reason:   "bound_instance_stage_pending",
+			detail:   formatBindingContext(n, n.memberID(), "Instance requires staged secret launch"),
+			nextStep: "Wait for staged launch to be prepared.",
+		}
 	}
 	for _, dep := range n.requires {
 		if !q.covered(ctx, dep.Scope) {
@@ -606,6 +635,13 @@ func statusReason(err error) string {
 		return "instance_exited_after_start"
 	case errors.Is(err, errPaused):
 		return "apply_paused"
+	case func() bool {
+		var be *bindingError
+		return errors.As(err, &be) && be.reason != ""
+	}():
+		var be *bindingError
+		_ = errors.As(err, &be)
+		return be.reason
 	case errors.Is(err, errBinding):
 		return "secret_binding_pending"
 	case errors.Is(err, errRevoked):
@@ -622,9 +658,6 @@ func statusReason(err error) string {
 		return "management_storage_protected"
 	case errors.Is(err, errDependency):
 		return "dependency_pending"
-	case errors.Is(err, errBinding):
-		// Policy acknowledgement or delivered material is missing.
-		return "secret_binding_not_ready"
 	case errors.Is(err, reconcile.ErrGuard), errors.Is(err, journal.ErrStale):
 		return "authority_unavailable"
 	case errors.Is(err, reconcile.ErrNameConflict):

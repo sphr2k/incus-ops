@@ -86,15 +86,27 @@ func (q *workQueue) finalizeRetired(ctx context.Context, entry journal.Entry, re
 		return false, err
 	}
 	if launch == nil {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "secret_binding_pending",
+			detail:   formatMemberContext(entryMember(entry), "secret launcher not ready to finalize retired instance"),
+			nextStep: "Wait for the secret broker launcher to initialize.",
+		}
 	}
 	prepared, err := launch.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "policy_not_prepared",
+			detail:   formatMemberContext(entryMember(entry), "finalization waiting on prepared policy for active revision"),
+			nextStep: "Wait for the policy controller to publish the revocation bundle.",
+		}
 	}
 	ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 	if err != nil {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "broker_ack_missing",
+			detail:   formatMemberContext(entryMember(entry), "finalization waiting on broker policy acknowledgement"),
+			nextStep: "Wait for the broker to acknowledge the updated policy.",
+		}
 	}
 	if !absent() {
 		return false, reconcile.ErrGuard

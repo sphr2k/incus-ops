@@ -165,6 +165,9 @@ type Resource struct {
 	Desired          *Desired  `json:"desired,omitempty"`
 	Observed         Observed  `json:"observed"`
 	Reconciliation   Condition `json:"reconciliation"`
+	Detail           string    `json:"detail,omitempty"`
+	Actionable       bool      `json:"actionable,omitempty"`
+	NextStep         string    `json:"nextStep,omitempty"`
 	Health           Condition `json:"health"`
 	Diff             Diff      `json:"diff"`
 	// Configuration is the delivery evidence of a running Instance whose

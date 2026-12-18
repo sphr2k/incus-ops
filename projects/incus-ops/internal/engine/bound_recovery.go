@@ -94,11 +94,19 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 
 	prepared, err := launcher.policy(ctx, q.store)
 	if err != nil || prepared.Source != rev {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "policy_not_prepared",
+			detail:   formatBindingContext(n, member, "recovery waiting on prepared policy for active revision"),
+			nextStep: "Wait for the policy controller to prepare the policy bundle.",
+		}
 	}
 	ack, err := readBrokerAck(ctx, launcher.rpc, prepared.Revision)
 	if err != nil {
-		return false, errBinding
+		return false, &bindingError{
+			reason:   "broker_ack_missing",
+			detail:   formatBindingContext(n, member, "recovery waiting on broker policy acknowledgement"),
+			nextStep: "Wait for the broker to acknowledge the policy.",
+		}
 	}
 	if err := guard(ctx); err != nil {
 		return false, err
@@ -112,7 +120,11 @@ func (q *workQueue) recoverMissingBound(ctx context.Context, launcher *boundLaun
 	}
 	if err := q.store.ResetMissingBoundInstance(ctx, entry, rev, ack, brokerAckMaxAge); err != nil {
 		if errors.Is(err, journal.ErrPending) {
-			return false, errBinding
+			return false, &bindingError{
+				reason:   "bound_recovery_pending",
+				detail:   formatBindingContext(n, member, "waiting on broker ACK freshness before resetting missing bound instance"),
+				nextStep: "Wait for the broker ACK to refresh.",
+			}
 		}
 		return false, err
 	}

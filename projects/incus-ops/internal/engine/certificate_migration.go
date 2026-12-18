@@ -119,7 +119,11 @@ func (q *workQueue) retainCertificateApplication(ctx context.Context, native *in
 		return nil
 	}
 	if native == nil {
-		return errBinding
+		return &bindingError{
+			reason:   "secret_binding_pending",
+			detail:   formatBindingContext(n, n.memberID(), "native writer unavailable to record certificate application"),
+			nextStep: "Wait for the native Incus writer to become available.",
+		}
 	}
 	entry, err := q.store.Get(ctx, n.key)
 	if err != nil {
