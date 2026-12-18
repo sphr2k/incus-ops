@@ -192,21 +192,20 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 			d.forget(binding.ID)
 			failure = materialDenied
 			granularReason = "secret_key_missing"
-			errMsg = err.Error()
+			errMsg, nextStep = formatSourceMissingDiagnostic(err, binding)
 			actionable = true
-			nextStep = "Create or verify the missing secret key in the SecretProvider."
 		case errors.Is(err, material.ErrSourceDenied) || errors.Is(err, material.ErrProtectedSource):
 			d.forget(binding.ID)
 			failure = materialDenied
 			granularReason = "secret_material_denied"
-			errMsg = err.Error()
+			errMsg = "Access denied to secret provider"
 			actionable = true
-			nextStep = "Check SecretProvider credentials and access permissions."
+			nextStep = "Verify SecretProvider credentials and access permissions."
 		case err != nil:
 			failure = materialUnavailable
 			granularReason = "secret_provider_error"
-			errMsg = err.Error()
-			nextStep = "Check SecretProvider connectivity and status."
+			errMsg = "Unable to reach secret provider"
+			nextStep = "Check SecretProvider connectivity and service status."
 		default:
 			bundle := result.Bundle
 			err = rpc.PushMaterialBundle(ctx, bundle)
@@ -215,8 +214,8 @@ func (d *materialDelivery) deliver(ctx context.Context, rpc *brokercontrol.Clien
 			if err != nil {
 				failure = materialPushBlocked
 				granularReason = "broker_material_push_blocked"
-				errMsg = "broker rejected or failed to receive material push"
-				nextStep = "Wait for broker material push to succeed, or check broker connectivity."
+				errMsg = "Waiting for secret broker to accept secret delivery"
+				nextStep = "Wait for secret delivery to succeed, or check secret broker status."
 				break
 			}
 			d.mu.Lock()
@@ -327,16 +326,16 @@ func (d *materialDelivery) confirm(ctx context.Context, rpc *brokercontrol.Clien
 		}
 		return &bindingError{
 			reason:   "secret_material_pending",
-			detail:   formatPolicyBindingContext(binding, "", "secret material has not been delivered yet"),
-			nextStep: "Wait for secret material delivery from the authority.",
+			detail:   formatPolicyBindingContext(binding, "", "Waiting for secret delivery"),
+			nextStep: "Wait for secret delivery to complete.",
 		}
 	}
 	status, err := rpc.GetStatus(ctx)
 	if err != nil {
 		return &bindingError{
 			reason:   "broker_material_unconfirmed",
-			detail:   formatPolicyBindingContext(binding, "", "unable to query broker status"),
-			nextStep: "Wait for the member broker to respond.",
+			detail:   formatPolicyBindingContext(binding, "", "Waiting for secret broker to respond"),
+			nextStep: "Wait for the secret broker to respond.",
 		}
 	}
 	_, err = issued.observe(status, rpc.Scope(), binding, d.now())
@@ -358,8 +357,8 @@ func (m issuedMaterial) observe(status *pb.BrokerStatus, scope brokercontrol.Sco
 	if err != nil {
 		return brokercontrol.MaterialReadiness{}, &bindingError{
 			reason:   "broker_material_unconfirmed",
-			detail:   formatPolicyBindingContext(binding, "", "broker has not confirmed resident secret material"),
-			nextStep: "Wait for the member broker to confirm the delivered secret generation.",
+			detail:   formatPolicyBindingContext(binding, "", "Waiting for secret broker to confirm delivered secrets"),
+			nextStep: "Wait for the secret broker to confirm the delivered secrets.",
 		}
 	}
 	return readiness, nil

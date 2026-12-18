@@ -79,8 +79,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		}
 		return &bindingError{
 			reason:   "secret_binding_pending",
-			detail:   formatBindingContext(n, n.memberID(), "secret launcher is not ready"),
-			nextStep: "Wait for the secret broker launcher to initialize.",
+			detail:   formatBindingContext(n, n.memberID(), "Waiting for secret launcher to initialize"),
+			nextStep: "Wait for the secret launcher to initialize.",
 		}
 	}
 	stager, err := q.stagerOn(ctx, n.memberID())
@@ -140,8 +140,8 @@ func (q *workQueue) reconcileBound(ctx context.Context, n node, rev journal.Revi
 		if currentPublication != publication || current.ID != grant.ID || current.ResourceID != grant.ResourceID {
 			return &bindingError{
 				reason:   "policy_revision_changed",
-				detail:   formatBindingContext(n, n.memberID(), "policy grant changed during dispatch"),
-				nextStep: "Wait for the next reconcile pass to use the updated policy grant.",
+				detail:   formatBindingContext(n, n.memberID(), "Secret configuration updated during startup; retrying"),
+				nextStep: "Wait for the next reconcile pass to apply the updated secret configuration.",
 			}
 		}
 		return nil
@@ -188,24 +188,24 @@ func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n nod
 	if err != nil || prepared.Source != rev {
 		return policy.Binding{}, policy.Revision{}, &bindingError{
 			reason:   "policy_not_prepared",
-			detail:   formatBindingContext(n, member, "policy bundle is not yet prepared for active revision"),
-			nextStep: "Wait for the policy controller to publish the bundle for this revision.",
+			detail:   formatBindingContext(n, member, "Waiting for secret broker sync"),
+			nextStep: "Wait for secret broker sync to complete.",
 		}
 	}
 	snapshot, err := policy.DecodeBundle(prepared.Data)
 	if err != nil || snapshot.Revision != prepared.Revision {
 		return policy.Binding{}, policy.Revision{}, &bindingError{
 			reason:   "policy_bundle_stale",
-			detail:   formatBindingContext(n, member, "prepared policy bundle is unreadable or revision-mismatched"),
-			nextStep: "Wait for the policy bundle to be republished.",
+			detail:   formatBindingContext(n, member, "Waiting for secret broker sync"),
+			nextStep: "Wait for secret broker sync to refresh.",
 		}
 	}
 	ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 	if err != nil {
 		return policy.Binding{}, policy.Revision{}, &bindingError{
 			reason:   "broker_ack_missing",
-			detail:   formatBindingContext(n, member, "broker has not acknowledged the prepared policy"),
-			nextStep: "Wait for the broker to acknowledge the policy, or inspect broker status.",
+			detail:   formatBindingContext(n, member, "Waiting for secret broker acknowledgement"),
+			nextStep: "Wait for the secret broker to confirm the configuration.",
 		}
 	}
 	for _, binding := range snapshot.Bundle.Bindings {
@@ -217,13 +217,13 @@ func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n nod
 			if ack.Confirm(prepared.Revision, binding.ID, time.Now(), brokerAckMaxAge) != nil {
 				return policy.Binding{}, policy.Revision{}, &bindingError{
 					reason:   "broker_ack_missing",
-					detail:   formatBindingContext(n, member, "broker ACK is expired or missing this binding"),
-					nextStep: "Wait for the broker to refresh its policy acknowledgement.",
+					detail:   formatBindingContext(n, member, "Waiting for secret broker acknowledgement"),
+					nextStep: "Wait for the secret broker to refresh its acknowledgement.",
 				}
 			}
 			if launch.material != nil {
 				if err := launch.material.confirm(ctx, launch.rpc, prepared.Revision, binding); err != nil {
-					return policy.Binding{}, policy.Revision{}, err
+					return policy.Binding{}, policy.Revision{}, enrichBindingConfigContext(err, n)
 				}
 			}
 			return binding, prepared.Revision, nil
@@ -231,8 +231,8 @@ func (q *workQueue) readyGrant(ctx context.Context, launch *boundLauncher, n nod
 	}
 	return policy.Binding{}, policy.Revision{}, &bindingError{
 		reason:   "policy_binding_missing",
-		detail:   formatBindingContext(n, member, "instance binding is absent from the prepared policy bundle"),
-		nextStep: "Wait for the policy controller to include this instance binding.",
+		detail:   formatBindingContext(n, member, "Waiting for secret broker sync"),
+		nextStep: "Wait for secret broker sync to include this instance.",
 	}
 }
 
@@ -281,32 +281,32 @@ func (q *workQueue) revokeBound(ctx context.Context, key manifest.Identity, rev 
 		if err != nil || prepared.Source != active {
 			return &bindingError{
 				reason:   "policy_not_prepared",
-				detail:   formatMemberContext(member, "revocation waiting on prepared policy for active revision"),
-				nextStep: "Wait for the policy controller to publish the revocation bundle.",
+				detail:   formatMemberContext(member, "Waiting for secret broker sync to revoke old access"),
+				nextStep: "Wait for secret broker sync to complete.",
 			}
 		}
 		snapshot, err := policy.DecodeBundle(prepared.Data)
 		if err != nil || snapshot.Revision != prepared.Revision {
 			return &bindingError{
 				reason:   "policy_bundle_stale",
-				detail:   formatMemberContext(member, "prepared revocation policy bundle is invalid or stale"),
-				nextStep: "Wait for the policy bundle to be republished.",
+				detail:   formatMemberContext(member, "Waiting for secret broker sync to revoke old access"),
+				nextStep: "Wait for secret broker sync to refresh.",
 			}
 		}
 		ack, err := readBrokerAck(ctx, launch.rpc, prepared.Revision)
 		if err != nil || !ack.Current(prepared.Revision, time.Now(), brokerAckMaxAge) {
 			return &bindingError{
 				reason:   "broker_ack_missing",
-				detail:   formatMemberContext(member, "broker has not acknowledged revocation policy"),
-				nextStep: "Wait for the broker to acknowledge the updated policy.",
+				detail:   formatMemberContext(member, "Waiting for secret broker acknowledgement"),
+				nextStep: "Wait for the secret broker to confirm the updated configuration.",
 			}
 		}
 		for _, binding := range snapshot.Bundle.Bindings {
 			if binding.Project == key.Project && binding.Instance == key.Name {
 				return &bindingError{
 					reason:   "policy_revocation_pending",
-					detail:   formatMemberContext(member, "binding still present in prepared policy"),
-					nextStep: "Wait for the policy bundle to drop the retired binding.",
+					detail:   formatMemberContext(member, "Waiting for secret broker to drop retired access"),
+					nextStep: "Wait for secret broker sync to drop the retired access.",
 				}
 			}
 		}

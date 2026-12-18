@@ -1133,14 +1133,17 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 	if res.Detail != "" {
 		details = append(details, render.Detail{Key: "Detail", Value: res.Detail, Tone: conditionTone(string(res.Reconciliation.State))})
 	}
-	if res.Reconciliation.State != "" && res.Reconciliation.State != deploymentstatus.Verified {
+	if res.Reconciliation.State != "" && res.Reconciliation.State != deploymentstatus.Verified && res.Reconciliation.State != deploymentstatus.NotApplicable {
 		kindLabel := "transient (waiting)"
 		kindTone := render.ToneWarning
 		if res.Actionable {
 			kindLabel = "actionable error"
 			kindTone = render.ToneError
 		}
-		details = append(details, render.Detail{Key: "Blocker type", Value: kindLabel, Tone: kindTone})
+		details = append(details,
+			render.Detail{Key: "Blocker", Value: humanBlockerSummary(res.Reconciliation.Reason, res.Detail), Tone: kindTone},
+			render.Detail{Key: "Blocker type", Value: kindLabel, Tone: kindTone},
+		)
 	}
 	if res.NextStep != "" {
 		details = append(details, render.Detail{Key: "Next step", Value: res.NextStep})
@@ -1359,11 +1362,9 @@ func renderBlockerTable(w io.Writer, blockers []deploymentstatus.Resource) error
 			kindLabel = "Actionable"
 			kindTone = render.ToneError
 		}
-		detail := res.Reconciliation.Reason
-		if res.Detail != "" {
-			detail += ": " + res.Detail
-		}
-		if res.AppliedRevision == "" && res.Observed.State == "Present" && res.Observed.Power == "Stopped" &&
+		detail := humanBlockerSummary(res.Reconciliation.Reason, res.Detail)
+		if res.Reconciliation.Reason != "instance_exited_after_start" &&
+			res.AppliedRevision == "" && res.Observed.State == "Present" && res.Observed.Power == "Stopped" &&
 			!strings.Contains(detail, "ops-file-*") {
 			detail += " (Applied revision: —; Configuration/ops-file-* not yet applied)"
 		}
@@ -1379,4 +1380,125 @@ func renderBlockerTable(w io.Writer, blockers []deploymentstatus.Resource) error
 		Headers: []string{"RESOURCE", "TYPE", "BLOCKER", "NEXT STEP"},
 		Rows:    rows,
 	})
+}
+
+
+func humanReasonLabel(reason string) string {
+	switch reason {
+	case "secret_key_missing":
+		return "Missing secret"
+	case "secret_material_denied":
+		return "Secret access denied"
+	case "secret_provider_error":
+		return "Secret provider error"
+	case "secret_material_pending":
+		return "Waiting for secret delivery"
+	case "secret_binding_pending", "bound_instance_stage_pending", "bound_instance_transition_pending", "secret_stager_unavailable":
+		return "Waiting for secret setup"
+	case "secret_binding_revoked":
+		return "Secret access revoked"
+	case "secret_binding_restart_disabled":
+		return "Instance restart disabled for secret update"
+	case "secret_start_paced":
+		return "Waiting before retrying instance start"
+	case "secret_mount_forbidden_by_project":
+		return "Project forbids secret mount"
+	case "policy_not_prepared", "policy_bundle_stale", "policy_binding_missing", "policy_revocation_pending":
+		return "Waiting for secret broker sync"
+	case "policy_revision_changed":
+		return "Secret configuration updated; retrying"
+	case "broker_ack_missing":
+		return "Waiting for secret broker acknowledgement"
+	case "broker_material_unconfirmed":
+		return "Waiting for secret broker confirmation"
+	case "broker_material_push_blocked":
+		return "Secret delivery to broker blocked"
+	case "bound_recovery_pending":
+		return "Waiting for secret broker confirmation"
+	case "binding_provider_unsupported":
+		return "Unsupported secret provider"
+	case "instance_exited_after_start":
+		return "Container exited after start"
+	case "dependency_pending":
+		return "Waiting for dependency"
+	case "member_unavailable":
+		return "Cluster member unavailable"
+	case "member_rejected":
+		return "Cluster member rejected placement"
+	case "member_launch_unavailable", "member_broker_pending":
+		return "Waiting for member secret broker"
+	case "adoption_approval_required":
+		return "Adoption approval required"
+	case "adoption_unavailable":
+		return "Adoption unavailable"
+	case "name_conflict":
+		return "Resource name conflict"
+	case "ownership_conflict":
+		return "Resource ownership conflict"
+	case "file_mount_conflict":
+		return "Overlapping file or mount path"
+	case "live_file_update_unsupported":
+		return "Restart required for file update"
+	case "file_update_pending":
+		return "File update pending"
+	case "file_projection_unavailable":
+		return "File projection unavailable"
+	case "image_import_unavailable":
+		return "Image import failed"
+	case "image_update_pending":
+		return "Image update pending"
+	case "image_rebuild_snapshots_present":
+		return "Snapshots block image rebuild"
+	case "project_unavailable":
+		return "Incus project missing"
+	case "network_unavailable":
+		return "Incus network missing"
+	case "network_change_requires_migration":
+		return "Network change requires migration"
+	case "pool_unavailable":
+		return "Incus storage pool missing"
+	case "management_storage_protected":
+		return "Protected management storage referenced"
+	case "apply_paused":
+		return "Reconciliation paused"
+	case "postcondition_unverified":
+		return "Waiting for resource state to settle"
+	case "native_change_rejected":
+		return "Incus rejected change"
+	case "native_change_failed":
+		return "Incus change failed"
+	case "native_effect_unconfirmed", "native_state_unverified":
+		return "Incus operation unconfirmed"
+	case "lifecycle_change_required":
+		return "Lifecycle policy blocks change"
+	case "authority_unavailable":
+		return "Waiting for controller lock"
+	case "apply_blocked":
+		return "Apply blocked"
+	case "":
+		return "Pending"
+	default:
+		text := strings.ReplaceAll(reason, "_", " ")
+		return strings.ToUpper(text[:1]) + text[1:]
+	}
+}
+
+func humanBlockerSummary(reason, detail string) string {
+	label := humanReasonLabel(reason)
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return label
+	}
+	lowerDetail := strings.ToLower(detail)
+	lowerLabel := strings.ToLower(label)
+	if strings.HasPrefix(lowerDetail, lowerLabel) ||
+		strings.HasPrefix(lowerDetail, "missing secret") ||
+		strings.HasPrefix(lowerDetail, "waiting for ") ||
+		strings.HasPrefix(lowerDetail, "access denied") ||
+		strings.HasPrefix(lowerDetail, "unable to ") ||
+		strings.HasPrefix(lowerDetail, "secret configuration ") ||
+		strings.HasPrefix(lowerDetail, "container exited") {
+		return detail
+	}
+	return label + ": " + detail
 }

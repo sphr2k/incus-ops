@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 
 	"github.com/google/uuid"
 
@@ -62,4 +63,48 @@ func (c *Client) ImageReleaseLabels(ctx context.Context, fingerprint, architectu
 // disk device to a subdirectory of its custom volume.
 func (c *Client) SupportsDeploymentStatusMount() bool {
 	return c.server.HasExtension("disk_volume_subpath")
+}
+
+
+// ReadInstanceConsoleLog fetches the tail of an instance's console log, scanning
+// at most maxScanBytes from Incus and retaining up to tailBytes.
+func (c *Client) ReadInstanceConsoleLog(ctx context.Context, name string, maxScanBytes int64) ([]byte, error) {
+	if c == nil || c.server == nil || name == "" {
+		return nil, nil
+	}
+	if maxScanBytes <= 0 {
+		maxScanBytes = 256 * 1024
+	}
+	const tailBytes = 8 * 1024
+	body, err := c.server.WithContext(ctx).GetInstanceConsoleLog(name, nil)
+	if body != nil {
+		defer func() { _ = body.Close() }()
+	}
+	if err != nil || body == nil {
+		return nil, err
+	}
+	var tail []byte
+	buf := make([]byte, 4096)
+	var scanned int64
+	for scanned < maxScanBytes {
+		toRead := int64(len(buf))
+		if rem := maxScanBytes - scanned; rem < toRead {
+			toRead = rem
+		}
+		n, readErr := body.Read(buf[:toRead])
+		if n > 0 {
+			scanned += int64(n)
+			tail = append(tail, buf[:n]...)
+			if len(tail) > tailBytes {
+				tail = append([]byte(nil), tail[len(tail)-tailBytes:]...)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return tail, readErr
+		}
+	}
+	return tail, nil
 }

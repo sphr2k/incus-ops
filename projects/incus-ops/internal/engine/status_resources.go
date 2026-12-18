@@ -347,7 +347,8 @@ func (p *statusPublisher) nativeResource(ctx context.Context, active sourceSpec,
 		if action.Ready {
 			item.Reconciliation = condition(deploymentstatus.Pending, "postcondition_unverified")
 		}
-		if n.instance != nil && item.Observed.State == "Present" && item.Observed.Power == "Stopped" &&
+		if item.Reconciliation.Reason != "instance_exited_after_start" &&
+			n.instance != nil && item.Observed.State == "Present" && item.Observed.Power == "Stopped" &&
 			(len(n.files) > 0 || len(n.instance.Spec.ConfigurationRefs) > 0 || n.bound) &&
 			(entry.Applied == nil || len(n.liveFileDevices()) == 0) {
 			unappliedMsg := "Configuration/ops-file-* devices not yet applied; instance remains Stopped until binding/configuration converges"
