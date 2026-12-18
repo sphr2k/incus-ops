@@ -71,3 +71,17 @@ func TestStatusReasonNamesNativeRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusalDetailCarriesOnlyTheNativeCause(t *testing.T) {
+	refused := &reconcile.SubmitError{Class: reconcile.ErrUnsupported, Action: journal.Update,
+		Cause: `Invalid device "ops-secret-0123456789ab" on container "app": Attaching disks not backed by a pool is forbidden`}
+	if got := refusalDetail(errors.Join(reconcile.ErrUnsupported, refused)); got != refused.Cause {
+		t.Fatalf("detail = %q, want the native cause", got)
+	}
+	if got := refusalDetail(reconcile.ErrRecovery); got != "" {
+		t.Fatalf("detail without a native cause = %q, want empty", got)
+	}
+	if got := refusalDetail(fmt.Errorf("check: %w", reconcile.ErrSecretMountForbidden)); got != reconcile.ErrSecretMountForbidden.Error() {
+		t.Fatalf("pre-check detail = %q, want the fixed project sentence", got)
+	}
+}

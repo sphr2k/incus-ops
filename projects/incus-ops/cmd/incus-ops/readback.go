@@ -1112,7 +1112,7 @@ func renderResourceDescribe(w io.Writer, res deploymentstatus.Resource, width in
 		details = append(details, render.Detail{Key: "Observed type", Value: res.Observed.Type})
 	}
 	details = append(details,
-		render.Detail{Key: "Reconciliation", Value: strings.TrimSpace(string(res.Reconciliation.State) + " " + res.Reconciliation.Reason), Tone: conditionTone(string(res.Reconciliation.State))},
+		render.Detail{Key: "Reconciliation", Value: reconciliationText(res.Reconciliation), Tone: conditionTone(string(res.Reconciliation.State))},
 		render.Detail{Key: "Health", Value: strings.TrimSpace(string(res.Health.State) + " " + res.Health.Reason), Tone: conditionTone(string(res.Health.State))},
 		render.Detail{Key: "Diff", Value: strings.TrimSpace(res.Diff.State + " " + res.Diff.Reason), Tone: conditionTone(res.Diff.State)},
 	)
@@ -1295,4 +1295,14 @@ func memberBrokerDetail(member deploymentstatus.MemberBroker) render.Detail {
 		value += ", earlier release"
 	}
 	return render.Detail{Key: "Broker " + member.Member, Value: value, Tone: conditionTone(member.State)}
+}
+
+// reconciliationText renders a condition with the redacted cause of a refused
+// native change, when the status carries one.
+func reconciliationText(c deploymentstatus.Condition) string {
+	text := strings.TrimSpace(string(c.State) + " " + c.Reason)
+	if c.Detail != "" {
+		text += ": " + c.Detail
+	}
+	return text
 }

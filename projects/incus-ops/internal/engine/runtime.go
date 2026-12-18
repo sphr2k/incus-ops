@@ -801,8 +801,9 @@ func encodeStatus(encoder *json.Encoder, event state.Event) error {
 			RebuildApproval  journal.Digest `json:",omitempty"`
 			RebuildFrom      string         `json:",omitempty"`
 			RebuildTo        string         `json:",omitempty"`
+			Detail           string         `json:",omitempty"`
 		}{"action", value.Metadata().ID(), current.Revision.Commit, current.Ready, current.Retained, current.Reason,
-			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo})
+			current.AdoptionApproval, current.RebuildApproval, current.RebuildFrom, current.RebuildTo, current.Detail})
 	case *observer.Coverage:
 		return encoder.Encode(struct {
 			Kind     string

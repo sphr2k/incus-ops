@@ -43,10 +43,12 @@ var (
 )
 
 type actionStatus struct {
-	Revision               journal.Revision
-	Ready                  bool
-	Retained               bool
-	Reason                 string
+	Revision journal.Revision
+	Ready    bool
+	Retained bool
+	Reason   string
+	// Detail is the redacted cause behind Reason, when one is known.
+	Detail                 string
 	Observed               uint64
 	AdoptionApproval       journal.Digest
 	RebuildApproval        journal.Digest
@@ -254,6 +256,7 @@ func (q *workQueue) Reconcile(ctx context.Context, logger *zap.Logger, rt contro
 	if err != nil {
 		if result.Reason == "" {
 			result.Reason = statusReason(err)
+			result.Detail = refusalDetail(err)
 		}
 		q.logImageCause(logger, id, err)
 		var approval *reconcile.RebuildApprovalRequired
@@ -545,6 +548,20 @@ func (q *workQueue) logImageCause(logger *zap.Logger, id resource.ID, err error)
 		return
 	}
 	logger.Warn("reconcile refused with its cause", zap.String("resource", id), zap.Error(err))
+}
+
+// refusalDetail returns the redacted cause of a refused change. A native
+// refusal carries the Incus cause; the project pre-check carries its own fixed
+// sentence, which names no secret value or Incus text.
+func refusalDetail(err error) string {
+	var submit *reconcile.SubmitError
+	if errors.As(err, &submit) {
+		return submit.Cause
+	}
+	if errors.Is(err, reconcile.ErrSecretMountForbidden) {
+		return reconcile.ErrSecretMountForbidden.Error()
+	}
+	return ""
 }
 
 func statusReason(err error) string {
