@@ -12,6 +12,7 @@ import (
 	"github.com/sphr2k/incus-ops/internal/journal"
 	"github.com/sphr2k/incus-ops/internal/manifest"
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 func TestBindingErrorGranularDiagnostics(t *testing.T) {
@@ -68,5 +69,43 @@ func TestNativeResourceSurfacesUnappliedConfigurationAndBindingDetail(t *testing
 	}
 	if !item.Actionable || !strings.Contains(item.Detail, "app-config") || item.NextStep == "" {
 		t.Fatalf("expected actionable diagnostic with app-config detail, got %+v", item)
+	}
+}
+
+
+func TestStartExitedStatusDiagnosticIncludesConsoleTail(t *testing.T) {
+	err := &reconcile.StartExitedError{ConsoleTail: "/entrypoint.sh: nc: not found"}
+	reason, detail, actionable, nextStep := statusDiagnostic(err)
+	if reason != "instance_exited_after_start" {
+		t.Fatalf("reason = %q, want instance_exited_after_start", reason)
+	}
+	if !actionable || detail != "/entrypoint.sh: nc: not found" || nextStep == "" {
+		t.Fatalf("unexpected diagnostic: detail=%q actionable=%v nextStep=%q", detail, actionable, nextStep)
+	}
+}
+
+func TestFormatSourceMissingDiagnosticForDoppler(t *testing.T) {
+	rawErr := errors.New(`required material source or key is missing: key "DB_PASS" in doppler:app/prod`)
+	detail, nextStep := formatSourceMissingDiagnostic(rawErr, policy.Binding{Provider: "doppler"})
+	if !strings.Contains(detail, `Missing secret "DB_PASS" in SecretProvider/doppler (app/prod)`) {
+		t.Fatalf("unexpected detail: %q", detail)
+	}
+	if nextStep != "Run: doppler secrets set DB_PASS --project app --config prod" {
+		t.Fatalf("unexpected nextStep: %q", nextStep)
+	}
+	enriched := enrichBindingConfigContext(&bindingError{
+		reason:     "secret_key_missing",
+		detail:     detail,
+		actionable: true,
+		nextStep:   nextStep,
+	}, node{
+		instance: &manifest.Instance{
+			Spec: manifest.InstanceSpec{
+				ConfigurationRefs: []manifest.NamedReference{{Name: "app-config"}},
+			},
+		},
+	})
+	if !strings.Contains(enriched.Error(), "referenced by Configuration/app-config") {
+		t.Fatalf("expected Configuration/app-config in enriched error, got %q", enriched.Error())
 	}
 }

@@ -682,7 +682,7 @@ func formatBlockerSignature(cond deploymentstatus.Condition, blockers []syncBloc
 		if cond.Reason == "" {
 			return ""
 		}
-		return fmt.Sprintf("Waiting: %s (%s)", cond.State, cond.Reason)
+		return fmt.Sprintf("Waiting: %s (%s)", cond.State, humanReasonLabel(cond.Reason))
 	}
 	parts := make([]string, 0, len(blockers))
 	for _, b := range blockers {
@@ -690,10 +690,7 @@ func formatBlockerSignature(cond deploymentstatus.Condition, blockers []syncBloc
 		if b.Actionable {
 			kindLabel = "actionable"
 		}
-		part := fmt.Sprintf("%s [%s: %s]", b.Resource, kindLabel, b.Reason)
-		if b.Detail != "" {
-			part += " (" + b.Detail + ")"
-		}
+		part := fmt.Sprintf("%s [%s] %s", b.Resource, kindLabel, humanBlockerSummary(b.Reason, b.Detail))
 		parts = append(parts, part)
 	}
 	return "Waiting: " + strings.Join(parts, "; ")

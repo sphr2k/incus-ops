@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/lxc/incus/v7/shared/api"
@@ -30,6 +32,22 @@ var (
 	ErrStartExited  = errors.New("instance exited after confirmed start")
 	ErrOperation    = errors.New("native operation ended without a confirmed effect")
 )
+
+// StartExitedError is returned when an instance transitions to Stopped
+// immediately after a confirmed start. ConsoleTail holds a bounded, redacted
+// tail of the instance console log when available.
+type StartExitedError struct {
+	ConsoleTail string
+}
+
+func (e *StartExitedError) Error() string {
+	if e.ConsoleTail != "" {
+		return fmt.Sprintf("%s: %s", ErrStartExited, e.ConsoleTail)
+	}
+	return ErrStartExited.Error()
+}
+
+func (e *StartExitedError) Unwrap() error { return ErrStartExited }
 
 // SubmitError is a native request that Incus refused (Class ErrUnsupported)
 // or that failed without a confirmed effect (Class ErrRecovery). Cause is the
@@ -406,7 +424,7 @@ func (a *Applier) execute(ctx context.Context, p plan) (result error) {
 	actual, err := current.project(fields, r.Action)
 	if r.Action == journal.Power && current.instance != nil {
 		if confirmed && r.PowerTarget == "Running" && current.instance.StatusCode == api.Stopped {
-			return ErrStartExited
+			return &StartExitedError{ConsoleTail: a.consoleLogTail(ctx, r.Key.Name)}
 		}
 		actual, err = powerProjection(current.instance, fields, current.instance.StatusCode)
 	}
@@ -471,4 +489,57 @@ func (a *Applier) Retain(ctx context.Context, key manifest.Identity, rev journal
 		return journal.ErrOwnership
 	}
 	return a.journal.Retain(ctx, key, rev, live.marker)
+}
+
+
+const (
+	maxConsoleTailLines = 5
+	maxConsoleTailBytes = 400
+)
+
+func (a *Applier) consoleLogTail(ctx context.Context, name string) string {
+	if a == nil || a.native == nil || name == "" {
+		return ""
+	}
+	raw, err := a.native.ReadInstanceConsoleLog(ctx, name, 256*1024)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	return formatConsoleTail(raw)
+}
+
+func formatConsoleTail(raw []byte) string {
+	lines := strings.Split(string(raw), "\n")
+	nonEmpty := make([]string, 0, len(lines))
+	for _, line := range lines {
+		cleaned := strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\t' {
+				return ' '
+			}
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, line)
+		cleaned = strings.TrimSpace(cleaned)
+		if cleaned != "" {
+			nonEmpty = append(nonEmpty, cleaned)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return ""
+	}
+	if len(nonEmpty) > maxConsoleTailLines {
+		nonEmpty = nonEmpty[len(nonEmpty)-maxConsoleTailLines:]
+	}
+	text := redact.Text(strings.Join(nonEmpty, " | "))
+	if len(text) <= maxConsoleTailBytes {
+		return text
+	}
+	const ellipsis = "…"
+	start := len(text) - (maxConsoleTailBytes - len(ellipsis))
+	for start < len(text) && (text[start]&0xC0) == 0x80 {
+		start++
+	}
+	return ellipsis + text[start:]
 }

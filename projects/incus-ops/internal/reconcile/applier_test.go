@@ -55,6 +55,7 @@ type fixture struct {
 	beforeMutation  func(*http.Request)
 	afterPower      func(*http.Request)
 	extraRoute      func(http.ResponseWriter, *http.Request) bool
+	consoleLog      string
 	intercept       func(http.ResponseWriter, *http.Request) bool
 
 	// failedOperations end with a failure. ignoreCleanStop makes the guest
@@ -91,7 +92,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", "\"fixture-config\"")
 		reply(w, http.StatusOK, map[string]any{
 			"auth": "trusted", "auth_user_method": "tls", "auth_user_name": strings.Repeat("a", 64), "config": map[string]string{},
-			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd", "container_backup", "storage_api_volume_snapshots"},
+			"api_extensions": []string{"projects", "storage", "instances", "instances_rebuild", "container_exec_user_group_cwd", "container_backup", "storage_api_volume_snapshots", "console"},
 			"environment":    map[string]any{"architectures": []string{"x86_64"}},
 		})
 	case "/1.0/projects/" + project:
@@ -203,6 +204,17 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.afterPower(r)
 		}
 		f.accept(w)
+	case "/1.0/instances/" + name + "/console":
+		if r.Method != http.MethodGet {
+			replyError(w, http.StatusMethodNotAllowed)
+			return
+		}
+		if f.consoleLog == "" {
+			replyError(w, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte(f.consoleLog))
 	case volumePath:
 		if r.Method == http.MethodGet {
 			items := []api.StorageVolume{}
@@ -1060,4 +1072,52 @@ func TestInstanceRemovesColdLocalDriftWithAuthorizedRestart(t *testing.T) {
 			t.Fatalf("expected stop, one cleanup update, restart and a no-op retry; writes=%d", s.changeCount)
 		}
 	})
+}
+
+
+func TestStartExitedIncludesBoundedRedactedConsoleTail(t *testing.T) {
+	a, f, _, rev, _ := testApplier(t)
+	ctx := t.Context()
+	instance := desiredInstance()
+
+	longPrefix := strings.Repeat("x", 450)
+	consoleBody := strings.Join([]string{
+		"line1: ignoring early boot message",
+		"line2: " + longPrefix,
+		"line3: starting app with token=supersecret1234567890",
+		"line4: /entrypoint.sh: line 12: nc: not found",
+		"",
+	}, "\n")
+
+	f.change(func(s *fixture) {
+		s.consoleLog = consoleBody
+		s.extraRoute = func(_ http.ResponseWriter, r *http.Request) bool {
+			if strings.HasPrefix(r.URL.Path, "/1.0/operations/") && s.workload.StatusCode == api.Running {
+				s.workload.StatusCode = api.Stopped
+				s.etag++
+			}
+			return false
+		}
+	})
+
+	err := a.Instance(ctx, instance, rev)
+	if !errors.Is(err, ErrStartExited) {
+		t.Fatalf("expected ErrStartExited, got %v", err)
+	}
+	var exited *StartExitedError
+	if !errors.As(err, &exited) {
+		t.Fatalf("expected *StartExitedError, got %T", err)
+	}
+	if exited.ConsoleTail == "" {
+		t.Fatal("expected non-empty ConsoleTail")
+	}
+	if len(exited.ConsoleTail) > maxConsoleTailBytes {
+		t.Fatalf("ConsoleTail length %d exceeds max %d: %q", len(exited.ConsoleTail), maxConsoleTailBytes, exited.ConsoleTail)
+	}
+	if strings.Contains(exited.ConsoleTail, "supersecret1234567890") {
+		t.Fatalf("ConsoleTail leaked secret: %q", exited.ConsoleTail)
+	}
+	if !strings.Contains(exited.ConsoleTail, "nc: not found") {
+		t.Fatalf("ConsoleTail missing crash line: %q", exited.ConsoleTail)
+	}
 }

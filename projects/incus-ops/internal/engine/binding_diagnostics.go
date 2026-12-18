@@ -3,10 +3,12 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sphr2k/incus-ops/internal/policy"
+	"github.com/sphr2k/incus-ops/internal/reconcile"
 )
 
 type bindingError struct {
@@ -32,6 +34,14 @@ func statusDiagnostic(err error) (reason, detail string, actionable bool, nextSt
 	var be *bindingError
 	if errors.As(err, &be) && be.reason != "" {
 		return be.reason, be.detail, be.actionable, be.nextStep
+	}
+	var exited *reconcile.StartExitedError
+	if errors.As(err, &exited) {
+		if exited.ConsoleTail != "" {
+			return "instance_exited_after_start", exited.ConsoleTail, true, "Fix the container startup error shown in the console output and re-sync."
+		}
+		_, next := defaultNextStep("instance_exited_after_start")
+		return "instance_exited_after_start", "", true, next
 	}
 	reason = statusReason(err)
 	actionable, nextStep = defaultNextStep(reason)
@@ -65,7 +75,7 @@ func defaultNextStep(reason string) (actionable bool, nextStep string) {
 	case "management_storage_protected":
 		return true, "Remove references to protected management storage from workload manifests."
 	case "instance_exited_after_start":
-		return true, "Inspect the instance console/logs in Incus to diagnose why the workload exited."
+		return true, "Check the instance console log (incus console <name> --show-log) to see why the container exited, fix the startup error, and re-sync."
 	case "apply_paused":
 		return true, "Resume reconciliation when maintenance is complete."
 	case "member_unavailable":
@@ -73,11 +83,11 @@ func defaultNextStep(reason string) (actionable bool, nextStep string) {
 	case "member_rejected":
 		return true, "Check cluster member enrollment and placement constraints."
 	case "member_launch_unavailable", "member_broker_pending":
-		return false, "Wait for the member broker and launcher to become ready."
+		return false, "Wait for the secret broker on the cluster member to become ready."
 	case "dependency_pending":
-		return false, "Wait for upstream dependencies (volumes or instances) to converge."
+		return false, "Wait for upstream dependencies (volumes or instances) to become ready."
 	case "authority_unavailable":
-		return false, "Wait for leader/authority lock to stabilize."
+		return false, "Wait for controller lock to stabilize."
 	default:
 		return false, ""
 	}
@@ -110,10 +120,10 @@ func formatNodeConfigRefs(n node) string {
 func formatBindingContext(n node, member, msg string) string {
 	var parts []string
 	if cfgs := formatNodeConfigRefs(n); cfgs != "" {
-		parts = append(parts, "Configuration "+cfgs)
+		parts = append(parts, "Configuration/"+cfgs)
 	}
 	if n.binding != nil && n.binding.Provider != "" {
-		parts = append(parts, "provider "+n.binding.Provider)
+		parts = append(parts, "SecretProvider/"+n.binding.Provider)
 	}
 	if member != "" {
 		parts = append(parts, "member "+member)
@@ -128,13 +138,13 @@ func formatPolicyBindingContext(binding policy.Binding, member, msg string) stri
 	var parts []string
 	if binding.Instance != "" {
 		if binding.Project != "" {
-			parts = append(parts, fmt.Sprintf("Instance %s/%s", binding.Project, binding.Instance))
+			parts = append(parts, fmt.Sprintf("Instance/%s (%s)", binding.Instance, binding.Project))
 		} else {
-			parts = append(parts, "Instance "+binding.Instance)
+			parts = append(parts, "Instance/"+binding.Instance)
 		}
 	}
 	if binding.Provider != "" {
-		parts = append(parts, "provider "+binding.Provider)
+		parts = append(parts, "SecretProvider/"+binding.Provider)
 	}
 	if member != "" {
 		parts = append(parts, "member "+member)
@@ -143,4 +153,49 @@ func formatPolicyBindingContext(binding policy.Binding, member, msg string) stri
 		return msg
 	}
 	return fmt.Sprintf("%s (%s)", msg, strings.Join(parts, ", "))
+}
+
+func enrichBindingConfigContext(err error, n node) error {
+	var be *bindingError
+	if !errors.As(err, &be) {
+		return err
+	}
+	cfgs := formatNodeConfigRefs(n)
+	if cfgs == "" || strings.Contains(be.detail, "Configuration/") {
+		return err
+	}
+	copyErr := *be
+	if copyErr.detail == "" {
+		copyErr.detail = "referenced by Configuration/" + cfgs
+	} else {
+		copyErr.detail = fmt.Sprintf("%s (referenced by Configuration/%s)", copyErr.detail, cfgs)
+	}
+	return &copyErr
+}
+
+var (
+	dopplerMissingRe = regexp.MustCompile(`key "([^"]+)" in doppler:([^/\s]+)/([^\s]+)`)
+	localMissingRe   = regexp.MustCompile(`key "([^"]+)" in localFile:([^\s]+)`)
+)
+
+func formatSourceMissingDiagnostic(err error, binding policy.Binding) (detail, nextStep string) {
+	provider := binding.Provider
+	if provider == "" {
+		provider = "secret"
+	}
+	if err != nil {
+		errText := err.Error()
+		if m := dopplerMissingRe.FindStringSubmatch(errText); len(m) == 4 {
+			key, proj, cfg := m[1], m[2], m[3]
+			msg := fmt.Sprintf("Missing secret %q in SecretProvider/%s (%s/%s)", key, provider, proj, cfg)
+			return msg, fmt.Sprintf("Run: doppler secrets set %s --project %s --config %s", key, proj, cfg)
+		}
+		if m := localMissingRe.FindStringSubmatch(errText); len(m) == 3 {
+			key, loc := m[1], m[2]
+			msg := fmt.Sprintf("Missing secret %q in SecretProvider/%s (%s)", key, provider, loc)
+			return msg, fmt.Sprintf("Create or verify secret file %q in %s.", key, loc)
+		}
+	}
+	msg := fmt.Sprintf("Missing secret or credentials in SecretProvider/%s", provider)
+	return msg, fmt.Sprintf("Verify the credentials and secret keys for SecretProvider/%s.", provider)
 }
