@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 WORKDIR /src
 ADD --checksum=sha256:021d82fc8e9620fd09ab72427d71f25aaf4c05ed5010d86eaae1346577e43e7b https://codeload.github.com/windtf/wireproxy/tar.gz/e00074911d2e8b23bac6b74703fa1a2b522cff2b /tmp/wireproxy.tar.gz
 COPY reverse-udp.patch /tmp/reverse-udp.patch
